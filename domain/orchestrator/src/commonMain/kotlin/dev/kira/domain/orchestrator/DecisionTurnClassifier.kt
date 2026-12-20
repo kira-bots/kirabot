@@ -56,6 +56,9 @@ class DecisionTurnClassifier(
     private val breakers = mutableMapOf<String, BreakerState>()
     private val turnCache = linkedMapOf<String, DecisionTurnOutcome>()
 
+    /** True when online and a dedicated decision model target is configured locally (zero network calls). */
+    suspend fun hasConfiguredTarget(): Boolean = isOnline() && resolveTarget() != null
+
     suspend fun classify(
         spaceId: SpaceId,
         chatId: ChatId,

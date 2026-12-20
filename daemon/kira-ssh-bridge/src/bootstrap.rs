@@ -31,6 +31,8 @@ pub struct BootstrapOptions {
     pub data_dir: Option<String>,
     #[serde(default, alias = "expected_release_pubkey_hex")]
     pub expected_release_pubkey_hex: Option<String>,
+    #[serde(default, alias = "public_host")]
+    pub public_host: Option<String>,
 }
 
 fn default_release_base_url() -> String {
@@ -49,6 +51,7 @@ impl Default for BootstrapOptions {
             label: None,
             data_dir: None,
             expected_release_pubkey_hex: None,
+            public_host: None,
         }
     }
 }
@@ -156,6 +159,35 @@ pub fn generate_bootstrap_script(opts: &BootstrapOptions) -> Result<String, Boot
         None => String::new(),
     };
 
+    let public_host_init_block = match opts
+        .public_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(host) => {
+            if host.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                return Err(BootstrapError::InvalidOption(
+                    "publicHost".into(),
+                    "must not contain whitespace or control chars".into(),
+                ));
+            }
+            let host_q = shell_quote(host);
+            format!(
+                r#"if [ -z "$TS_ARGS" ]; then
+  BUNDLE_JSON="$("$BIN_PATH" init --bootstrap-json --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" {label_arg} --public-host {host_q} --san {host_q})"
+else
+  # shellcheck disable=SC2086
+  BUNDLE_JSON="$("$BIN_PATH" init --bootstrap-json --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" {label_arg} $TS_ARGS)"
+fi"#
+            )
+        }
+        None => format!(
+            r#"# shellcheck disable=SC2086
+BUNDLE_JSON="$("$BIN_PATH" init --bootstrap-json --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" {label_arg} $TS_ARGS)""#
+        ),
+    };
+
     let script = format!(
         r#"#!/bin/sh
 set -eu
@@ -229,8 +261,7 @@ fi
 mv -f "$TMP_DIR/kira-daemon.new" "$BIN_PATH"
 
 # 4. Initialize identity, TLS cert, DB and mint 5-min single-use pairing nonce
-# shellcheck disable=SC2086
-BUNDLE_JSON="$("$BIN_PATH" init --bootstrap-json --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" {label_arg} $TS_ARGS)"
+{public_host_init_block}
 
 # 5. Detect init system and install hardened service unit
 INIT_SYSTEM="standalone"
@@ -368,6 +399,7 @@ mod tests {
             label: Some("Home's $(rm -rf /)".into()),
             data_dir: None,
             expected_release_pubkey_hex: None,
+            public_host: Some("203.0.113.77".into()),
         };
         let script = generate_bootstrap_script(&opts).expect("generate script");
         assert!(script.contains("uname -sm"));
@@ -379,6 +411,15 @@ mod tests {
         assert!(script.contains("kira-daemon"));
         // Label must be safely single-quoted so `$(rm -rf /)` cannot execute.
         assert!(script.contains("--label 'Home'\\''s $(rm -rf /)'"));
+        // Public host is passed to init with --public-host and --san when Tailscale is absent.
+        assert!(script.contains("--public-host '203.0.113.77' --san '203.0.113.77'"));
+
+        // Rejects whitespace/control injection in public_host.
+        let bad_host = BootstrapOptions {
+            public_host: Some("1.2.3.4; rm -rf /".into()),
+            ..Default::default()
+        };
+        assert!(generate_bootstrap_script(&bad_host).is_err());
 
         // Rejects insecure cleartext remote URL.
         let bad = BootstrapOptions {

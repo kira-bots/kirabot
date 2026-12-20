@@ -690,21 +690,21 @@ class SimBackendFullE2ETest {
                 assertTrue(simGet("/sim/status")["mcp_issues"]!!.jsonArray.size >= 3)
                 assertTrue(simGet("/sim/status")["webhooks"]!!.jsonArray.size >= 1)
 
-                // MCP auto-disable on repeated failures (AUTO_DISABLE_THRESHOLD = 5) & 1-tap recovery
+                // Transient HTTP 500s open the in-memory circuit breaker without permanently disabling the server in SQLite,
+                // and 1-tap reconnect clears consecutive failures & lastError once upstream recovers.
                 simPost("/sim/fault", """{"mcp_fail_tools":true}""")
                 repeat(5) {
                     rt.mcpService.syncTools(srv.id)
                 }
                 controller.refreshAll()
-                val quarantined = controller.ui.value.mcp.servers.first { it.id == srv.id }
-                assertTrue(quarantined.quarantined || !quarantined.enabled, "expected quarantine/disable on repeated failures, got: $quarantined")
+                val degraded = controller.ui.value.mcp.servers.first { it.id == srv.id }
+                assertTrue(degraded.enabled && !degraded.quarantined, "transient HTTP 500s must not permanently disable MCP server: $degraded")
+                assertTrue(degraded.consecutiveFailures >= 5 && !degraded.lastError.isNullOrBlank(), "expected recorded transient failures: $degraded")
                 simPost("/sim/fault", """{"mcp_fail_tools":false}""")
-                controller.unquarantineMcpServer(srv.id)
                 controller.reEnableMcpServer(srv.id)
-                controller.refreshMcpTools(srv.id)
                 controller.ui.first { ui ->
                     val s = ui.mcp.servers.first { it.id == srv.id }
-                    !s.quarantined && s.enabled
+                    !s.quarantined && s.enabled && s.consecutiveFailures == 0 && s.lastError == null
                 }
 
                 controller.shutdown()

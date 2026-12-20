@@ -15,7 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -49,47 +50,18 @@
       }
     },
     {
-      "summary": "Open the navigation drawer to reach Settings.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "accessibility_id": "drawer.settings",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Kira's model setup controls.",
       "action": {
         "selector": {
-          "accessibility_id": "drawer.settings",
+          "role": "radio",
+          "label": "Settings",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.models"
+            "accessibility_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -105,6 +77,24 @@
           "timeout_ms": 5000,
           "bind_snapshot": false
         }
+      }
+    },
+    {
+      "summary": "Open settings.group.models.",
+      "action": {
+        "selector": {
+          "accessibility_id": "settings.group.models",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -325,11 +315,30 @@
       }
     },
     {
-      "summary": "Return to Chats and open the new conversation action.",
+      "summary": "Return to Settings root.",
       "action": {
         "selector": {
           "role": "button",
           "label": "Back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to Home chat via the bottom tab bar.",
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Home",
           "visible": true
         }
       },
@@ -355,18 +364,18 @@
       }
     },
     {
-      "summary": "Open the navigation drawer to start a new chat.",
+      "summary": "Open the application menu to start a new chat.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "drawer.new-chat",
-            "visible": true
+            "label": "New chat"
           },
           "state": "present"
         },
@@ -374,22 +383,12 @@
       }
     },
     {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Start a fresh conversation.",
       "action": {
         "selector": {
-          "accessibility_id": "drawer.new-chat",
-          "visible": true
+          "role": "button",
+          "label": "New chat",
+          "index": 0
         }
       },
       "expect": {

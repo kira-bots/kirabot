@@ -38,24 +38,6 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Open Agents in the navigation bar.",
       "action": {
         "selector": {
@@ -458,24 +440,6 @@
           "state": "absent"
         },
         "timeout_ms": 10000
-      }
-    },
-    {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
       }
     },
     {

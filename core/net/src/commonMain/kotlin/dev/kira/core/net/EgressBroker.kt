@@ -16,11 +16,19 @@ import kotlin.time.ExperimentalTime
 fun interface EngineFactory {
     /** [guard] is non-null for `url_read` engines, which must resolve through it and must not use a proxy. */
     fun create(guard: SsrfGuard?): HttpClientEngine
+
+    /**
+     * Builds an engine that authenticates the TLS peer exclusively by constant-time leaf SPKI SHA-256 pin
+     * matching [expectedSpkiSha256]. Test [EngineFactory] lambdas inherit the default delegation to [create].
+     */
+    fun createSpkiPinned(expectedSpkiSha256: String, streaming: Boolean = false): HttpClientEngine =
+        create(guard = null)
 }
 
 /** OkHttp on Android and the JVM, Darwin on Apple platforms. */
 expect object PlatformEngines : EngineFactory {
     override fun create(guard: SsrfGuard?): HttpClientEngine
+    override fun createSpkiPinned(expectedSpkiSha256: String, streaming: Boolean): HttpClientEngine
 }
 
 /**
@@ -47,9 +55,17 @@ class EgressBroker(
      */
     private val pinnedTransport: PinnedTransport? = if (engines === PlatformEngines) platformPinnedTransport() else null,
 ) : AutoCloseable {
+    private data class SpkiClientKey(
+        val purpose: EgressPurpose,
+        val destination: Origin,
+        val spkiSha256: String,
+        val streaming: Boolean,
+    )
+
     private val allowlistedEngine by lazy { engines.create(guard = null) }
     private val guardedEngine by lazy { engines.create(guard = guard) }
     private val cachedClients = mutableMapOf<Pair<EgressPurpose, Origin>, HttpClient>()
+    private val cachedSpkiClients = mutableMapOf<SpkiClientKey, Pair<HttpClient, HttpClientEngine>>()
     private var cachedUrlReaderClient: HttpClient? = null
     private var cachedWebhookClient: HttpClient? = null
     private val lock = SimpleLock()
@@ -76,6 +92,54 @@ class EgressBroker(
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * Returns a cached client bound to [purpose] and [destination] whose TLS transport enforces leaf
+     * SubjectPublicKeyInfo SHA-256 pinning against [spkiSha256].
+     *
+     * Unary calls use bounded connect/socket/request timeouts (15 s / 20 s / 25 s) so unreachable peers
+     * fail promptly; [streaming] relaxes socket/request timeouts for long-lived streams.
+     */
+    fun spkiPinnedClient(
+        purpose: EgressPurpose,
+        destination: Origin,
+        spkiSha256: String,
+        streaming: Boolean = false,
+    ): HttpClient {
+        require(purpose != EgressPurpose.URL_READ) { "Use urlReader() for untrusted URLs" }
+        val normalizedPin = spkiSha256.trim().lowercase()
+        require(isValidSpkiSha256Hex(normalizedPin)) { "spkiSha256 must be a 64-character hex SHA-256 digest" }
+        val key = SpkiClientKey(purpose, destination, normalizedPin, streaming)
+        return lock.withLock {
+            cachedSpkiClients.getOrPut(key) {
+                val pinnedEngine = engines.createSpkiPinned(normalizedPin, streaming)
+                val client = HttpClient(pinnedEngine) {
+                    followRedirects = false
+                    expectSuccess = false
+                    install(HttpTimeout) {
+                        connectTimeoutMillis = 15_000
+                        socketTimeoutMillis = if (streaming) Long.MAX_VALUE else 20_000
+                        requestTimeoutMillis = if (streaming) Long.MAX_VALUE else 25_000
+                    }
+                    install(WebSockets) {
+                        if (platformPinnedTransport() == null) {
+                            pingIntervalMillis = 20_000
+                        }
+                    }
+                    install(
+                        egressPlugin(purpose) { origin ->
+                            if (origin != destination && !sameWebSocketOrigin(origin, destination)) {
+                                EgressDecision.Denied(DenialReason.BOUND_ORIGIN_MISMATCH, "$origin != $destination")
+                            } else {
+                                policy.decide(purpose, destination)
+                            }
+                        },
+                    )
+                }
+                client to pinnedEngine
+            }.first
         }
     }
 
@@ -140,21 +204,31 @@ class EgressBroker(
 
     internal fun cachedClientCount(): Int = lock.withLock {
         cachedClients.size +
+            cachedSpkiClients.size +
             (if (cachedUrlReaderClient != null) 1 else 0) +
             (if (cachedWebhookClient != null) 1 else 0)
     }
 
     override fun close() {
-        val toClose = lock.withLock {
+        val (toClose, pinnedEnginesToClose) = lock.withLock {
             val all = cachedClients.values.toMutableList()
             cachedClients.clear()
+            val pinnedEngines = mutableListOf<HttpClientEngine>()
+            cachedSpkiClients.values.forEach { (client, engine) ->
+                all += client
+                if (engines === PlatformEngines) {
+                    pinnedEngines += engine
+                }
+            }
+            cachedSpkiClients.clear()
             cachedUrlReaderClient?.let { all += it }
             cachedUrlReaderClient = null
             cachedWebhookClient?.let { all += it }
             cachedWebhookClient = null
-            all
+            all to pinnedEngines
         }
         toClose.forEach { it.close() }
+        pinnedEnginesToClose.forEach { it.close() }
     }
 
     private fun io.ktor.client.HttpClientConfig<*>.configureCommon(streaming: Boolean) {

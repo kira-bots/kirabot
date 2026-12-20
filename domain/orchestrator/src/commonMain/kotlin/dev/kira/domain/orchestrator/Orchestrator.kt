@@ -18,6 +18,7 @@ import dev.kira.core.model.RunState
 import dev.kira.core.model.SpaceId
 import dev.kira.core.model.ToolCallStatus
 import dev.kira.domain.conversations.ActiveBranchResolver
+import dev.kira.domain.conversations.PreparedTurnContext
 import dev.kira.domain.conversations.TurnExecutor
 import dev.kira.domain.memory.ContextAssembler
 import dev.kira.domain.providers.AttachmentSource
@@ -113,21 +114,7 @@ class Orchestrator(
         route: ResolvedRoute,
         history: List<Message>,
         systemPrompt: String?,
-    ): Flow<InferenceEvent> = flow {
-        val port = when (val p = dialects.requirePort(route.account.dialect)) {
-            is Outcome.Failure -> {
-                emit(InferenceEvent.Failed(p.error))
-                return@flow
-            }
-            is Outcome.Success -> p.value
-        }
-
-        val runRow = store.runs.start(chatId.value, userMessage.id.value)
-        val runId = RunId(runRow.id)
-        val startedAt = clock.nowMillis()
-
-        val scopes = allowedScopesProvider(spaceId, chatId, userMessage.text)
-        val toolDefs = toolFilter(spaceId, chatId, registry.definitionsFor(scopes))
+    ): Flow<InferenceEvent> {
         val activeHistory = ActiveBranchResolver.resolve(
             history.filter { it.state == MessageState.COMPLETE || it.id == userMessage.id },
             userMessage.id,
@@ -143,13 +130,45 @@ class Orchestrator(
             retrievedMemories = emptyList(),
             maxContextTokens = route.capabilities.contextWindow,
         )
+        return executePrepared(
+            spaceId = spaceId,
+            chatId = chatId,
+            userMessage = userMessage,
+            assistantMessageId = assistantMessageId,
+            route = route,
+            prepared = PreparedTurnContext(assembled.systemPrompt, assembled.historyMessages),
+        )
+    }
+
+    override fun executePrepared(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userMessage: Message,
+        assistantMessageId: MessageId,
+        route: ResolvedRoute,
+        prepared: PreparedTurnContext,
+    ): Flow<InferenceEvent> = flow {
+        val port = when (val p = dialects.requirePort(route.account.dialect)) {
+            is Outcome.Failure -> {
+                emit(InferenceEvent.Failed(p.error))
+                return@flow
+            }
+            is Outcome.Success -> p.value
+        }
+
+        val runRow = store.runs.start(chatId.value, userMessage.id.value)
+        val runId = RunId(runRow.id)
+        val startedAt = clock.nowMillis()
+
+        val scopes = allowedScopesProvider(spaceId, chatId, userMessage.text)
+        val toolDefs = toolFilter(spaceId, chatId, registry.definitionsFor(scopes))
         val effectiveSystemPrompt = if (toolDefs.any { it.name == ConsultDecisionModelTool.TOOL_NAME }) {
-            insertBeforeVolatileSections(assembled.systemPrompt, ConsultDecisionModelTool.GUIDANCE_NOTE)
+            insertBeforeVolatileSections(prepared.systemPrompt, ConsultDecisionModelTool.GUIDANCE_NOTE)
         } else {
-            assembled.systemPrompt
+            prepared.systemPrompt
         }
         val conversation = when (
-            val built = InferenceHistory.build(assembled.historyMessages, route, attachments, userMessage.id)
+            val built = InferenceHistory.build(prepared.historyMessages, route, attachments, userMessage.id)
         ) {
             is Outcome.Success -> built.value.toMutableList()
             is Outcome.Failure -> {
@@ -158,6 +177,11 @@ class Orchestrator(
                 emit(InferenceEvent.Failed(built.error))
                 return@flow
             }
+        }
+        // Mark the stable history boundary right before the current user turn for Anthropic HISTORY_PREFIX caching.
+        val lastUserIdxForCache = conversation.indexOfLast { it.role == MessageRole.USER }
+        if (lastUserIdxForCache > 0) {
+            conversation[lastUserIdxForCache - 1] = conversation[lastUserIdxForCache - 1].copy(cacheBreakpoint = true)
         }
 
         // A file the user attached on THIS turn is someone else's words: mark the run tainted so an instruction inside
@@ -391,7 +415,7 @@ class Orchestrator(
                     waitingApproval = true
                 }
 
-                // Feed tool results back as data (untrusted outputs wrapped)
+                // Feed tool results back as data (untrusted outputs wrapped) and mark as cache breakpoint for next step.
                 val resultParts = results.map { res ->
                     InferencePart.ToolResult(
                         callId = res.callId,
@@ -400,7 +424,7 @@ class Orchestrator(
                         isError = res.isError,
                     )
                 }
-                conversation += InferenceMessage(MessageRole.TOOL, resultParts)
+                conversation += InferenceMessage(MessageRole.TOOL, resultParts, cacheBreakpoint = true)
 
                 if (step == limits.maxSteps) {
                     emit(InferenceEvent.TextDelta("\n\n[Run stopped: step limit reached]"))
@@ -766,10 +790,14 @@ class Orchestrator(
         }
 
         private val VOLATILE_MARKERS = listOf(
-            "\n\n## Retrieved Context",
+            "\n\n## Retrieved Memories",
+            "\n\n## Relevant Past Excerpts",
+            "\n\n## Memory Note",
+            "\n\n## Routing Hint",
             "\n\n## Life Hub Context",
-            "\n\nNote: the context planner",
-            "\n\nCurrent local time:",
+            "\n\n## Vision Extraction Hint",
+            "\n\n## Current Time",
+            "\n\n## Approved External Web Results",
         )
 
         internal fun insertBeforeVolatileSections(systemPrompt: String?, note: String): String {

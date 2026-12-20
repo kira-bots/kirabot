@@ -957,4 +957,99 @@ class MemoryEngineTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun chatContextPresetsAndQuantizedAnchorEvictionKeepPrefixAppendOnlyUntilRollover() {
+        assertEquals(ChatContextPreset.BALANCED, ChatContextPreset.fromStorage(null))
+        assertEquals(ChatContextPreset.BALANCED, ChatContextPreset.fromStorage("unknown"))
+        assertEquals(ChatContextPreset.COMPACT, ChatContextPreset.fromStorage("compact"))
+        assertEquals(ChatContextPreset.EXTENDED, ChatContextPreset.fromStorage("EXTENDED"))
+        assertEquals(ChatContextPreset.FULL, ChatContextPreset.fromStorage("full"))
+
+        val spaceId = SpaceId("sp-1")
+        val chatId = dev.kira.core.model.ChatId("c-1")
+        fun mkHistory(count: Int): List<dev.kira.core.model.Message> = (0 until count).map { i ->
+            dev.kira.core.model.Message(
+                id = dev.kira.core.model.MessageId("m$i"),
+                spaceId = spaceId,
+                chatId = chatId,
+                parentId = null,
+                branchRootId = null,
+                versionOf = null,
+                role = if (i % 2 == 0) dev.kira.core.model.MessageRole.USER else dev.kira.core.model.MessageRole.ASSISTANT,
+                state = dev.kira.core.model.MessageState.COMPLETE,
+                routeId = null,
+                clientMessageId = dev.kira.core.model.ClientMessageId("cm$i"),
+                errorCode = null,
+                parts = listOf(dev.kira.core.model.MessagePart(0, dev.kira.core.model.PartKind.TEXT, "Message $i content", null)),
+                createdAt = i.toLong(),
+                updatedAt = i.toLong(),
+            )
+        }
+
+        // COMPACT: targetTurns=8 (16 msgs), slackTurns=4 (8 msgs) -> append-only through 24 msgs.
+        val h24 = mkHistory(24)
+        val beforeRollover = ContextAssembler.assemble(
+            spaceInstructions = null,
+            profileBlock = "",
+            rollingSummary = null,
+            recentHistory = h24,
+            retrievedMemories = emptyList(),
+            maxContextTokens = 128_000,
+            contextPreset = ChatContextPreset.COMPACT,
+            anchorMessageId = null,
+        )
+        assertEquals(24, beforeRollover.historyMessages.size)
+        assertNull(beforeRollover.newAnchorMessageId)
+        assertTrue(beforeRollover.evictedMessages.isEmpty())
+        assertTrue("browser_open" in beforeRollover.systemPrompt, "CORE_SYSTEM_PROMPT must mention live browser_open")
+
+        // At 25 messages (> 24), rollover advances anchor cleanly to a USER message boundary keeping <= 16 msgs.
+        val h25 = mkHistory(25)
+        val rolled = ContextAssembler.assemble(
+            spaceInstructions = null,
+            profileBlock = "",
+            rollingSummary = null,
+            recentHistory = h25,
+            retrievedMemories = emptyList(),
+            maxContextTokens = 128_000,
+            contextPreset = ChatContextPreset.COMPACT,
+            anchorMessageId = null,
+        )
+        val anchor1 = assertNotNull(rolled.newAnchorMessageId)
+        assertTrue(rolled.historyMessages.size <= 16)
+        assertEquals(dev.kira.core.model.MessageRole.USER, rolled.historyMessages.first().role)
+        assertEquals(anchor1, rolled.historyMessages.first().id.value)
+        assertEquals(25, rolled.evictedMessages.size + rolled.historyMessages.size)
+        assertTrue(rolled.evictedMessages.none { ev -> rolled.historyMessages.any { it.id == ev.id } })
+
+        // Subsequent turns from anchor1 stay strictly append-only (identical anchor!) until hitting slack again.
+        val h30 = mkHistory(30)
+        val appended = ContextAssembler.assemble(
+            spaceInstructions = null,
+            profileBlock = "",
+            rollingSummary = "Earlier summary",
+            recentHistory = h30,
+            retrievedMemories = emptyList(),
+            maxContextTokens = 128_000,
+            contextPreset = ChatContextPreset.COMPACT,
+            anchorMessageId = anchor1,
+        )
+        assertEquals(anchor1, appended.newAnchorMessageId, "anchor must stay byte-stable during slack window")
+        assertEquals(rolled.historyMessages.map { it.id }, appended.historyMessages.take(rolled.historyMessages.size).map { it.id })
+        assertEquals(rolled.evictedMessages.map { it.id }, appended.evictedMessages.map { it.id })
+
+        // FULL keeps all 30 messages within 128k context window without eviction.
+        val fullCtx = ContextAssembler.assemble(
+            spaceInstructions = null,
+            profileBlock = "",
+            rollingSummary = null,
+            recentHistory = h30,
+            retrievedMemories = emptyList(),
+            maxContextTokens = 128_000,
+            contextPreset = ChatContextPreset.FULL,
+            anchorMessageId = null,
+        )
+        assertEquals(30, fullCtx.historyMessages.size)
+        assertNull(fullCtx.newAnchorMessageId)
+    }
 }

@@ -15,7 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -102,13 +103,47 @@
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "role": "radio",
+          "label": "Settings",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
             "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.appearance in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.appearance"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 8
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.appearance.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.appearance",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.dark"
           },
           "state": "present"
         },
@@ -194,7 +229,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "فتح القائمة",
+            "role": "radio",
+            "label": "الرئيسية",
             "visible": true
           },
           "state": "present"
@@ -278,7 +314,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "فتح القائمة",
+            "role": "radio",
+            "label": "الرئيسية",
             "visible": true
           },
           "state": "present"
@@ -287,27 +324,10 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "فتح القائمة",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "إغلاق القائمة"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Open Memory at the large size in Arabic.",
       "action": {
         "selector": {
+          "role": "radio",
           "label": "الذاكرة",
           "visible": true
         }
@@ -475,13 +495,47 @@
       "summary": "Open Settings in Arabic.",
       "action": {
         "selector": {
-          "label": "الإعدادات"
+          "role": "radio",
+          "label": "الإعدادات",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
             "resource_id": "settings.root"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.appearance in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.appearance"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 8
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.appearance.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.appearance",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.dark"
           },
           "state": "present"
         },
@@ -557,7 +611,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"

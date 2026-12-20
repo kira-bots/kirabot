@@ -40,6 +40,7 @@ data class SshBootstrapOptions(
     val port: Int = 8443,
     val label: String? = null,
     val dataDir: String? = null,
+    val publicHost: String? = null,
 )
 
 @Serializable
@@ -154,8 +155,14 @@ class SshBootstrapOrchestrator(
             return Outcome.Failure(KiraError.InvalidRequest("provide an SSH private key or password"))
         }
 
+        val effectiveOptions = if (options.publicHost.isNullOrBlank()) {
+            options.copy(publicHost = spec.host.trim())
+        } else {
+            options
+        }
+
         onStage(SshBootstrapStage.INSTALLING_DAEMON)
-        val bundle = when (val boot = ssh.bootstrapDaemon(spec, options)) {
+        val bundle = when (val boot = ssh.bootstrapDaemon(spec, effectiveOptions)) {
             is Outcome.Failure -> return boot
             is Outcome.Success -> boot.value
         }

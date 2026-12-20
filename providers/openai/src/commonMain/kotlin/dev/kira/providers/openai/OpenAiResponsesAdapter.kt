@@ -291,10 +291,18 @@ class OpenAiResponsesAdapter(
 
     internal fun buildResponsesRequestBody(request: InferenceRequest): JsonObject = buildJsonObject {
         val isReasoningModel = isReasoningModel(request)
+        // Keep `instructions` byte-stable across turns so OpenAI prefix caching (`prompt_cache_key`) hits
+        // consistently; move per-turn volatile suffixes onto the latest user message.
+        val lastUserIdx = request.messages.indexOfLast { it.role == MessageRole.USER }
+        val (stableSystem, volatileTurnContext) = if (lastUserIdx >= 0) {
+            splitVolatileSystemSuffix(request.systemPrompt)
+        } else {
+            request.systemPrompt to null
+        }
         put("model", request.route.modelId)
         put("stream", true)
         put("store", false)
-        request.systemPrompt?.takeIf { it.isNotBlank() }?.let { put("instructions", it) }
+        stableSystem?.takeIf { it.isNotBlank() }?.let { put("instructions", it) }
         request.promptCacheKey?.takeIf { it.isNotBlank() }?.let { put("prompt_cache_key", it) }
         request.maxOutputTokens?.let { put("max_output_tokens", it) }
         // A caller may ask for a processing tier ("priority" trades price for latency); none leaves the account default.
@@ -315,7 +323,7 @@ class OpenAiResponsesAdapter(
                 put("include", buildJsonArray { add(JsonPrimitive("reasoning.encrypted_content")) })
             }
         }
-        put("input", buildInputItems(request))
+        put("input", buildInputItems(request, volatileTurnContext, lastUserIdx))
 
         val toolsArray = buildJsonArray {
             request.tools.forEach { tool ->
@@ -364,12 +372,23 @@ class OpenAiResponsesAdapter(
         }
     }
 
-    private fun buildInputItems(request: InferenceRequest): JsonArray = buildJsonArray {
-        request.messages.forEach { msg ->
+    private fun buildInputItems(
+        request: InferenceRequest,
+        volatileTurnContext: String? = null,
+        lastUserIdx: Int = -1,
+    ): JsonArray = buildJsonArray {
+        request.messages.forEachIndexed { idx, msg ->
             val contentParts = mutableListOf<JsonElement>()
             val opaqueReasoning = mutableListOf<JsonObject>()
             val toolCalls = mutableListOf<InferencePart.ToolCall>()
             val toolResults = mutableListOf<InferencePart.ToolResult>()
+
+            if (idx == lastUserIdx && !volatileTurnContext.isNullOrBlank()) {
+                contentParts += buildJsonObject {
+                    put("type", "input_text")
+                    put("text", volatileTurnContext)
+                }
+            }
 
             msg.parts.forEach { part ->
                 when (part) {
@@ -447,9 +466,30 @@ class OpenAiResponsesAdapter(
         )
     }
 
+    private fun splitVolatileSystemSuffix(systemPrompt: String?): Pair<String?, String?> {
+        if (systemPrompt.isNullOrBlank()) return systemPrompt to null
+        val splitAt = VOLATILE_MARKERS.mapNotNull { marker ->
+            systemPrompt.indexOf(marker).takeIf { it >= 0 }
+        }.minOrNull() ?: return systemPrompt to null
+        val stable = systemPrompt.substring(0, splitAt).trimEnd()
+        val volatile = systemPrompt.substring(splitAt).trim()
+        return stable.takeIf { it.isNotBlank() } to volatile.takeIf { it.isNotBlank() }
+    }
+
     companion object {
         /** [InferenceRequest.options] key for the Responses API `service_tier` ("auto", "default", "flex", "priority"). */
         const val SERVICE_TIER: String = "service_tier"
+
+        private val VOLATILE_MARKERS = listOf(
+            "\n\n## Retrieved Memories",
+            "\n\n## Relevant Past Excerpts",
+            "\n\n## Memory Note",
+            "\n\n## Routing Hint",
+            "\n\n## Life Hub Context",
+            "\n\n## Vision Extraction Hint",
+            "\n\n## Current Time",
+            "\n\n## Approved External Web Results",
+        )
     }
 
     private fun isReasoningModel(request: InferenceRequest): Boolean {

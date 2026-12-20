@@ -9,7 +9,8 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present",
@@ -19,7 +20,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -40,18 +42,18 @@
       }
     },
     {
-      "summary": "Open the app menu.",
+      "summary": "Open Settings.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "role": "radio",
+          "label": "Settings",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "resource_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -59,16 +61,31 @@
       }
     },
     {
-      "summary": "Open Settings.",
+      "summary": "Scroll to settings.group.privacy in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.privacy"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 8
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.privacy.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "resource_id": "settings.group.privacy",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.models"
+            "resource_id": "settings.backup"
           },
           "state": "present"
         },

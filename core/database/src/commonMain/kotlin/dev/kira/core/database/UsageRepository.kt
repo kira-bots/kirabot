@@ -28,7 +28,48 @@ class UsageRepository internal constructor(private val store: KiraStore) {
         purpose: String = "chat",
         tokensReasoning: Long = 0L,
         latencyMs: Long = 0L,
-    ): Usage_record = store.write {
+    ): Usage_record = if (purpose == "chat") {
+        store.write {
+            insertUsageLocked(
+                spaceId, chatId, runId, accountId, routeId, modelId,
+                tokensIn, tokensCached, tokensCacheWrite, tokensOut,
+                audioInSeconds, audioOutSeconds, costMicros, estimated, priceVersion,
+                atMillis, triggerMessageId, purpose, tokensReasoning, latencyMs,
+            )
+        }
+    } else {
+        store.writeQuiet {
+            insertUsageLocked(
+                spaceId, chatId, runId, accountId, routeId, modelId,
+                tokensIn, tokensCached, tokensCacheWrite, tokensOut,
+                audioInSeconds, audioOutSeconds, costMicros, estimated, priceVersion,
+                atMillis, triggerMessageId, purpose, tokensReasoning, latencyMs,
+            )
+        }
+    }
+
+    private fun WriteScope.insertUsageLocked(
+        spaceId: String,
+        chatId: String?,
+        runId: String?,
+        accountId: String,
+        routeId: String,
+        modelId: String,
+        tokensIn: Long,
+        tokensCached: Long,
+        tokensCacheWrite: Long,
+        tokensOut: Long,
+        audioInSeconds: Double,
+        audioOutSeconds: Double,
+        costMicros: Long,
+        estimated: Boolean,
+        priceVersion: String,
+        atMillis: Long?,
+        triggerMessageId: String?,
+        purpose: String,
+        tokensReasoning: Long,
+        latencyMs: Long,
+    ): Usage_record {
         val id = newId()
         val ts = atMillis ?: now
         db.usageQueries.insertUsage(
@@ -63,7 +104,7 @@ class UsageRepository internal constructor(private val store: KiraStore) {
             put("cost_micros", costMicros)
             put("estimated", estimated)
         })
-        db.usageQueries.listUsageSince(ts).executeAsList().first { it.id == id }
+        return db.usageQueries.listUsageSince(ts).executeAsList().first { it.id == id }
     }
 
     fun listSince(sinceMillis: Long): List<Usage_record> =

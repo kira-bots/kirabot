@@ -19,6 +19,8 @@ import dev.kira.core.model.PartKind
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
 import dev.kira.core.model.ThreadStatus
+import dev.kira.domain.memory.CHAT_CONTEXT_SIZE_SETTING
+import dev.kira.domain.memory.ChatContextPreset
 import dev.kira.domain.memory.ContextAssembler
 import dev.kira.domain.memory.GroundingChecker
 import dev.kira.domain.memory.MemoryRetriever
@@ -28,6 +30,7 @@ import dev.kira.domain.memory.ProfileBlockBuilder
 import dev.kira.domain.memory.RetrievedMemory
 import dev.kira.domain.memory.toDomain
 import dev.kira.domain.providers.AttachmentSource
+import dev.kira.domain.providers.CacheBreakpoint
 import dev.kira.domain.providers.CapabilityRequirements
 import dev.kira.domain.providers.DialectPortResolver
 import dev.kira.domain.providers.InferenceEvent
@@ -51,6 +54,7 @@ import dev.kira.domain.usage.UsageRecorder
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -155,6 +159,12 @@ object ActiveBranchResolver {
     }
 }
 
+/** Already-assembled turn system prompt and trimmed history from [ConversationEngine], avoiding duplicate assembly. */
+data class PreparedTurnContext(
+    val systemPrompt: String,
+    val historyMessages: List<Message>,
+)
+
 /**
  * Inner turn execution seam (T-R1-CORE-03).
  * Before T-R1-ORCH-01 lands, [DirectProviderTurnExecutor] streams straight from the selected [InferencePort].
@@ -170,6 +180,23 @@ fun interface TurnExecutor {
         history: List<Message>,
         systemPrompt: String?,
     ): Flow<InferenceEvent>
+
+    fun executePrepared(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userMessage: Message,
+        assistantMessageId: MessageId,
+        route: ResolvedRoute,
+        prepared: PreparedTurnContext,
+    ): Flow<InferenceEvent> = execute(
+        spaceId = spaceId,
+        chatId = chatId,
+        userMessage = userMessage,
+        assistantMessageId = assistantMessageId,
+        route = route,
+        history = prepared.historyMessages,
+        systemPrompt = prepared.systemPrompt,
+    )
 }
 
 /** Turn complexity signal used ONLY when the chat is in Auto mode (`explicitRouteId == null`). */
@@ -238,6 +265,18 @@ fun interface RetrievalGate {
      * small talk and ordinary non-memory turns never run speculative searches.
      */
     fun shouldPrefetchFallbackMemory(spaceId: SpaceId, userText: String): Boolean = false
+
+    /**
+     * Whether this gate may auto-spawn a child thread from Main Kira for [userText].
+     * Defaults true for custom gates; production `TurnRouter` returns true only when a Decision Model is configured.
+     */
+    suspend fun maySpawnThread(spaceId: SpaceId, userText: String): Boolean = true
+
+    /**
+     * Whether [ConversationEngine] should prefetch the user query embedding concurrently alongside [decideForTurn]
+     * (e.g. while a Decision Model classifies a turn in a space with saved memories). Defaults false.
+     */
+    suspend fun shouldPrefetchQueryEmbedding(spaceId: SpaceId, userText: String): Boolean = false
 }
 
 /**
@@ -269,10 +308,6 @@ class DirectProviderTurnExecutor(
         history: List<Message>,
         systemPrompt: String?,
     ): Flow<InferenceEvent> {
-        val port = when (val p = dialects.requirePort(route.account.dialect)) {
-            is Outcome.Failure -> return flow { emit(InferenceEvent.Failed(p.error)) }
-            is Outcome.Success -> p.value
-        }
         val activeHistory = ActiveBranchResolver.resolve(
             history.filter { it.state == MessageState.COMPLETE || it.id == userMessage.id },
             userMessage.id,
@@ -285,19 +320,46 @@ class DirectProviderTurnExecutor(
             retrievedMemories = emptyList(),
             maxContextTokens = route.capabilities.contextWindow,
         )
+        return executePrepared(
+            spaceId = spaceId,
+            chatId = chatId,
+            userMessage = userMessage,
+            assistantMessageId = assistantMessageId,
+            route = route,
+            prepared = PreparedTurnContext(assembled.systemPrompt, assembled.historyMessages),
+        )
+    }
+
+    override fun executePrepared(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userMessage: Message,
+        assistantMessageId: MessageId,
+        route: ResolvedRoute,
+        prepared: PreparedTurnContext,
+    ): Flow<InferenceEvent> {
+        val port = when (val p = dialects.requirePort(route.account.dialect)) {
+            is Outcome.Failure -> return flow { emit(InferenceEvent.Failed(p.error)) }
+            is Outcome.Success -> p.value
+        }
         return flow {
-            val messages = when (val built = InferenceHistory.build(assembled.historyMessages, route, attachments, userMessage.id)) {
-                is Outcome.Success -> built.value
+            val messages = when (val built = InferenceHistory.build(prepared.historyMessages, route, attachments, userMessage.id)) {
+                is Outcome.Success -> built.value.toMutableList()
                 is Outcome.Failure -> {
                     emit(InferenceEvent.Failed(built.error))
                     return@flow
                 }
             }
+            val lastUserIdx = messages.indexOfLast { it.role == MessageRole.USER }
+            if (lastUserIdx > 0) {
+                messages[lastUserIdx - 1] = messages[lastUserIdx - 1].copy(cacheBreakpoint = true)
+            }
             val req = InferenceRequest(
                 route = route.route,
                 account = route.account,
-                systemPrompt = assembled.systemPrompt,
+                systemPrompt = prepared.systemPrompt,
                 messages = messages,
+                cachePlan = setOf(CacheBreakpoint.SYSTEM, CacheBreakpoint.TOOLS, CacheBreakpoint.HISTORY_PREFIX),
                 promptCacheKey = chatId.value,
             )
             emitAll(port.stream(req).failWhenIdle(streamIdleMillis))
@@ -472,27 +534,17 @@ class ConversationEngine(
 
         val isHomeChat = chat.is_home != 0L
         val incognito = chat.incognito != 0L
-        val precomputedRetrieval = if (incognito) {
-            Retrieval(emptyList())
-        } else {
-            retrieveFor(
-                spaceId = spaceId,
-                chatId = chatId,
-                userText = text,
-                triggerMessageId = userMsg.id,
-                isHomeChat = isHomeChat,
-                incognito = false,
-            )
-        }
 
-        val candidates = when (
+        // Fast local route & budget pre-check (< 1 ms, zero network) so missing routes, unsupported attachments,
+        // or hard budget limits fail immediately before inserting a streaming assistant placeholder.
+        val preliminaryCandidates = when (
             val r = selectRouteChain(
                 spaceId = spaceId,
                 chatId = chatId,
                 userMsg = userMsg,
                 explicitRouteId = explicitRouteId,
                 spaceDefault = space.default_route_id,
-                complexity = precomputedRetrieval.complexity,
+                complexity = TurnComplexity.COMPLEX_MAIN,
             )
         ) {
             is Outcome.Failure -> {
@@ -501,106 +553,14 @@ class ConversationEngine(
             }
             is Outcome.Success -> r.value
         }
-        val resolved = candidates.first()
-
-        val shouldSpawn = isHomeChat && !incognito && allowSpawn && versionOf == null && precomputedRetrieval.spawnThread
-        if (shouldSpawn) {
-            val threadTitle = precomputedRetrieval.suggestedThreadTitle?.trim()?.takeIf { it.isNotEmpty() }
-                ?: TitleService.heuristicTitle(text)
-            val childChat = store.chats.createThread(
-                spaceId = spaceId.value,
-                parentChatId = chatId.value,
-                spawnSourceMessageId = userMsg.id.value,
-                title = threadTitle,
-                titleSource = "auto",
-                threadStatus = ThreadStatus.RUNNING.wire,
-            )
-            val childChatId = ChatId(childChat.id)
-            val childInsert = store.messages.insertUserMessage(
-                chatId = childChat.id,
-                clientMsgId = "spawn:${userMsg.id.value}:${store.newId()}",
-                text = text,
-                parentId = null,
-            )
-            val childUserRow = childInsert.message
-            attachments.forEach { store.messages.attachPart(childUserRow.id, PartKind.ATTACHMENT.wire, it.fileName, it.sha256) }
-            voiceClip?.let { store.messages.attachPart(childUserRow.id, PartKind.AUDIO.wire, it.fileName, it.sha256) }
-            val childUserMsg = childUserRow.toModel(store.messages.parts(childUserRow.id))
-            val childHistory = loadActiveBranch(childChatId, childUserMsg.id)
-            val assembledSystem = buildEnrichedSystemPrompt(
-                spaceId = spaceId,
-                chatId = childChatId,
-                spaceInstructions = space.instructions,
-                userText = text,
-                activeHistory = childHistory,
-                contextWindow = resolved.capabilities.contextWindow,
-                incognito = false,
-                triggerMessageId = childUserMsg.id,
-                precomputedRetrieval = precomputedRetrieval,
-                hasImageAttachment = hasImageAttachment(spaceId, childChatId, childUserMsg),
-            )
-            val estimatedInputTokens = estimatePromptTokens(assembledSystem, childHistory)
-            val estimatedMicros = CostCalculator.estimateMaxCostMicros(
-                estimatedInputTokens = estimatedInputTokens,
-                maxOutputTokens = resolved.capabilities.maxOutputTokens.toLong().coerceAtMost(4_096L),
-                pricing = resolved.pricing,
-            )
-            val budgetWarning = when (val check = budgetGuard.evaluate(resolved.account.id, estimatedMicros)) {
-                is BudgetCheck.Blocked -> {
-                    store.messages.transition(userMsg.id.value, MessageState.SENDING.wire, MessageState.FAILED.wire, "budget_exceeded")
-                    store.messages.transition(childUserMsg.id.value, MessageState.SENDING.wire, MessageState.FAILED.wire, "budget_exceeded")
-                    store.chats.updateThreadMeta(childChat.id, ThreadStatus.FAILED.wire, "Spending budget limit exceeded")
-                    return@withContext Outcome.Failure(KiraError.Policy("spending budget limit exceeded"))
-                }
-                is BudgetCheck.Warn -> check
-                BudgetCheck.Allowed -> null
-            }
-            store.messages.transition(userMsg.id.value, MessageState.SENDING.wire, MessageState.COMPLETE.wire)
-            store.messages.transition(childUserMsg.id.value, MessageState.SENDING.wire, MessageState.COMPLETE.wire)
-            val committedHomeUser = store.messages.get(userMsg.id.value)!!.toModel(store.messages.parts(userMsg.id.value))
-            val committedChildUser = store.messages.get(childUserMsg.id.value)!!.toModel(store.messages.parts(childUserMsg.id.value))
-            retrievalGate?.carryPlan(chatId, childChatId)
-            val assistant = startAssistantStream(
-                spaceId = spaceId,
-                chatId = childChatId,
-                userMessage = committedChildUser,
-                candidates = candidates,
-                systemPrompt = assembledSystem,
-                assistantClientMsgId = "reply:${childUserMsg.id.value}:${store.newId()}",
-                versionOf = null,
-                estimatedInputTokens = estimatedInputTokens,
-                isThreadChat = true,
-            )
-            return@withContext Outcome.Success(
-                SendResult(
-                    userMessage = committedHomeUser,
-                    assistantMessage = assistant,
-                    budgetWarning = budgetWarning,
-                    spawnedThreadId = childChatId,
-                ),
-            )
-        }
-
-        val activeHistory = loadActiveBranch(chatId, userMsg.id)
-        val assembledSystem = buildEnrichedSystemPrompt(
-            spaceId = spaceId,
-            chatId = chatId,
-            spaceInstructions = space.instructions,
-            userText = text,
-            activeHistory = activeHistory,
-            contextWindow = resolved.capabilities.contextWindow,
-            incognito = incognito,
-            triggerMessageId = userMsg.id,
-            precomputedRetrieval = precomputedRetrieval,
-            hasImageAttachment = hasImageAttachment(spaceId, chatId, userMsg),
+        val preliminaryResolved = preliminaryCandidates.first()
+        val quickEstTokens = ((text.length + (space.instructions?.length ?: 0)) / 4L).coerceAtLeast(100L)
+        val quickEstMicros = CostCalculator.estimateMaxCostMicros(
+            estimatedInputTokens = quickEstTokens,
+            maxOutputTokens = preliminaryResolved.capabilities.maxOutputTokens.toLong().coerceAtMost(4_096L),
+            pricing = preliminaryResolved.pricing,
         )
-        val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
-        val estimatedMicros = CostCalculator.estimateMaxCostMicros(
-            estimatedInputTokens = estimatedInputTokens,
-            maxOutputTokens = resolved.capabilities.maxOutputTokens.toLong().coerceAtMost(4_096L),
-            pricing = resolved.pricing,
-        )
-        val budgetWarning = when (val check = budgetGuard.evaluate(resolved.account.id, estimatedMicros)) {
+        val budgetWarning = when (val check = budgetGuard.evaluate(preliminaryResolved.account.id, quickEstMicros)) {
             is BudgetCheck.Blocked -> {
                 store.messages.transition(userMsg.id.value, MessageState.SENDING.wire, MessageState.FAILED.wire, "budget_exceeded")
                 return@withContext Outcome.Failure(KiraError.Policy("spending budget limit exceeded"))
@@ -609,17 +569,122 @@ class ConversationEngine(
             BudgetCheck.Allowed -> null
         }
 
+        // Only Main Kira with an active Decision Model gate can auto-spawn a child thread. For every other turn,
+        // commit the user bubble + initial STREAMING assistant row immediately so the UI updates on frame 1 and
+        // run retrieval, complexity route selection, and context assembly inside the background streaming job.
+        val gate = retrievalGate
+        val canAutoSpawn = isHomeChat && !incognito && allowSpawn && versionOf == null &&
+            gate != null && gate.maySpawnThread(spaceId, text)
+
+        if (canAutoSpawn && gate != null) {
+            val trimmedText = text.trim()
+            val prefetchedEmb = if (
+                retriever != null &&
+                trimmedText.isNotEmpty() &&
+                (turnQueryEmbedder != null || queryEmbedder != null) &&
+                gate.shouldPrefetchQueryEmbedding(spaceId, text)
+            ) {
+                scope.async(io) { embed(trimmedText, spaceId, chatId, userMsg.id) }
+            } else {
+                null
+            }
+            val decision = try {
+                gate.decideForTurn(spaceId, chatId, text, userMsg.id, isHomeChat = true, incognito = false)
+            } catch (e: CancellationException) {
+                prefetchedEmb?.cancel()
+                throw e
+            }
+            if (!decision.memory) prefetchedEmb?.cancel()
+
+            if (decision.spawnThread) {
+                val threadTitle = decision.suggestedThreadTitle?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: TitleService.heuristicTitle(text)
+                val childChat = store.chats.createThread(
+                    spaceId = spaceId.value,
+                    parentChatId = chatId.value,
+                    spawnSourceMessageId = userMsg.id.value,
+                    title = threadTitle,
+                    titleSource = "auto",
+                    threadStatus = ThreadStatus.RUNNING.wire,
+                )
+                val childChatId = ChatId(childChat.id)
+                val childInsert = store.messages.insertUserMessage(
+                    chatId = childChat.id,
+                    clientMsgId = "spawn:${userMsg.id.value}:${store.newId()}",
+                    text = text,
+                    parentId = null,
+                )
+                val childUserRow = childInsert.message
+                attachments.forEach { store.messages.attachPart(childUserRow.id, PartKind.ATTACHMENT.wire, it.fileName, it.sha256) }
+                voiceClip?.let { store.messages.attachPart(childUserRow.id, PartKind.AUDIO.wire, it.fileName, it.sha256) }
+                store.messages.transition(userMsg.id.value, MessageState.SENDING.wire, MessageState.COMPLETE.wire)
+                store.messages.transition(childUserRow.id, MessageState.SENDING.wire, MessageState.COMPLETE.wire)
+                val committedHomeUser = store.messages.get(userMsg.id.value)!!.toModel(store.messages.parts(userMsg.id.value))
+                val committedChildUser = store.messages.get(childUserRow.id)!!.toModel(store.messages.parts(childUserRow.id))
+                gate.carryPlan(chatId, childChatId)
+                val assistant = startAssistantStream(
+                    spaceId = spaceId,
+                    chatId = childChatId,
+                    userMessage = committedChildUser,
+                    preliminaryCandidates = preliminaryCandidates,
+                    spaceInstructions = space.instructions,
+                    spaceDefaultRouteId = space.default_route_id,
+                    explicitRouteId = explicitRouteId,
+                    incognito = false,
+                    isHomeChat = false,
+                    assistantClientMsgId = "reply:${childUserRow.id}:${store.newId()}",
+                    versionOf = null,
+                    isThreadChat = true,
+                    precomputedDecision = decision,
+                    prefetchedEmbedding = prefetchedEmb,
+                )
+                return@withContext Outcome.Success(
+                    SendResult(
+                        userMessage = committedHomeUser,
+                        assistantMessage = assistant,
+                        budgetWarning = budgetWarning,
+                        spawnedThreadId = childChatId,
+                    ),
+                )
+            }
+
+            store.messages.transition(userMsg.id.value, MessageState.SENDING.wire, MessageState.COMPLETE.wire)
+            val committedUser = store.messages.get(userMsg.id.value)!!.toModel(store.messages.parts(userMsg.id.value))
+            val assistant = startAssistantStream(
+                spaceId = spaceId,
+                chatId = chatId,
+                userMessage = committedUser,
+                preliminaryCandidates = preliminaryCandidates,
+                spaceInstructions = space.instructions,
+                spaceDefaultRouteId = space.default_route_id,
+                explicitRouteId = explicitRouteId,
+                incognito = false,
+                isHomeChat = true,
+                assistantClientMsgId = "reply:${userMsg.id.value}:${store.newId()}",
+                versionOf = null,
+                isThreadChat = false,
+                precomputedDecision = decision,
+                prefetchedEmbedding = prefetchedEmb,
+            )
+            return@withContext Outcome.Success(
+                SendResult(userMessage = committedUser, assistantMessage = assistant, budgetWarning = budgetWarning),
+            )
+        }
+
         store.messages.transition(userMsg.id.value, MessageState.SENDING.wire, MessageState.COMPLETE.wire)
         val committedUser = store.messages.get(userMsg.id.value)!!.toModel(store.messages.parts(userMsg.id.value))
         val assistant = startAssistantStream(
             spaceId = spaceId,
             chatId = chatId,
             userMessage = committedUser,
-            candidates = candidates,
-            systemPrompt = assembledSystem,
+            preliminaryCandidates = preliminaryCandidates,
+            spaceInstructions = space.instructions,
+            spaceDefaultRouteId = space.default_route_id,
+            explicitRouteId = explicitRouteId,
+            incognito = incognito,
+            isHomeChat = isHomeChat,
             assistantClientMsgId = "reply:${userMsg.id.value}:${store.newId()}",
             versionOf = null,
-            estimatedInputTokens = estimatedInputTokens,
             isThreadChat = !isHomeChat,
         )
         Outcome.Success(SendResult(userMessage = committedUser, assistantMessage = assistant, budgetWarning = budgetWarning))
@@ -696,48 +761,23 @@ class ConversationEngine(
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("user message not found"))
         val userMsg = userRow.toModel(store.messages.parts(userRow.id))
         val incognito = chat.incognito != 0L
-        val precomputedRetrieval = if (incognito) {
-            Retrieval(emptyList())
-        } else {
-            retrieveFor(
-                spaceId = spaceId,
-                chatId = chatId,
-                userText = userMsg.text,
-                triggerMessageId = userMsg.id,
-                isHomeChat = false,
-                incognito = false,
-            )
-        }
-        val candidates = when (
+        val preliminaryCandidates = when (
             val r = selectRouteChain(
                 spaceId = spaceId,
                 chatId = chatId,
                 userMsg = userMsg,
                 explicitRouteId = explicitRouteId,
                 spaceDefault = space.default_route_id,
-                complexity = precomputedRetrieval.complexity,
+                complexity = TurnComplexity.COMPLEX_MAIN,
             )
         ) {
             is Outcome.Failure -> return@withContext r
             is Outcome.Success -> r.value
         }
-        val resolved = candidates.first()
-        val activeHistory = loadActiveBranch(chatId, userMsg.id)
-        val assembledSystem = buildEnrichedSystemPrompt(
-            spaceId = spaceId,
-            chatId = chatId,
-            spaceInstructions = space.instructions,
-            userText = userMsg.text,
-            activeHistory = activeHistory,
-            contextWindow = resolved.capabilities.contextWindow,
-            incognito = incognito,
-            triggerMessageId = userMsg.id,
-            precomputedRetrieval = precomputedRetrieval,
-            hasImageAttachment = hasImageAttachment(spaceId, chatId, userMsg),
-        )
-        val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
+        val resolved = preliminaryCandidates.first()
+        val quickEstTokens = ((userMsg.text.length + (space.instructions?.length ?: 0)) / 4L).coerceAtLeast(100L)
         val estimatedMicros = CostCalculator.estimateMaxCostMicros(
-            estimatedInputTokens = estimatedInputTokens,
+            estimatedInputTokens = quickEstTokens,
             maxOutputTokens = resolved.capabilities.maxOutputTokens.toLong().coerceAtMost(4_096L),
             pricing = resolved.pricing,
         )
@@ -754,11 +794,14 @@ class ConversationEngine(
             spaceId = spaceId,
             chatId = chatId,
             userMessage = userMsg.copy(state = MessageState.COMPLETE),
-            candidates = candidates,
-            systemPrompt = assembledSystem,
+            preliminaryCandidates = preliminaryCandidates,
+            spaceInstructions = space.instructions,
+            spaceDefaultRouteId = space.default_route_id,
+            explicitRouteId = explicitRouteId,
+            incognito = incognito,
+            isHomeChat = false,
             assistantClientMsgId = "retry:${userMsg.id.value}:${store.newId()}",
             versionOf = previousReplyId,
-            estimatedInputTokens = estimatedInputTokens,
             isThreadChat = chat.is_home == 0L,
         )
         Outcome.Success(assistant)
@@ -789,49 +832,23 @@ class ConversationEngine(
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("user message not found"))
         val userMsg = userRow.toModel(store.messages.parts(userRow.id))
         val incognito = chat.incognito != 0L
-        val precomputedRetrieval = if (incognito) {
-            Retrieval(emptyList())
-        } else {
-            retrieveFor(
-                spaceId = spaceId,
-                chatId = chatId,
-                userText = userMsg.text,
-                triggerMessageId = userMsg.id,
-                isHomeChat = false,
-                incognito = false,
-            )
-        }
-        val candidates = when (
+        val preliminaryCandidates = when (
             val r = selectRouteChain(
                 spaceId = spaceId,
                 chatId = chatId,
                 userMsg = userMsg,
                 explicitRouteId = explicitRouteId,
                 spaceDefault = space.default_route_id,
-                complexity = precomputedRetrieval.complexity,
+                complexity = TurnComplexity.COMPLEX_MAIN,
             )
         ) {
             is Outcome.Failure -> return@withContext r
             is Outcome.Success -> r.value
         }
-        val resolved = candidates.first()
-        val activeHistory = loadActiveBranch(chatId, userMsg.id)
-        val baseSystem = buildEnrichedSystemPrompt(
-            spaceId = spaceId,
-            chatId = chatId,
-            spaceInstructions = space.instructions,
-            userText = userMsg.text,
-            activeHistory = activeHistory,
-            contextWindow = resolved.capabilities.contextWindow,
-            incognito = incognito,
-            triggerMessageId = userMsg.id,
-            precomputedRetrieval = precomputedRetrieval,
-            hasImageAttachment = hasImageAttachment(spaceId, chatId, userMsg),
-        )
-        val assembledSystem = "$baseSystem\n\n$approvedResultsBlock"
-        val estimatedInputTokens = estimatePromptTokens(assembledSystem, activeHistory)
+        val resolved = preliminaryCandidates.first()
+        val quickEstTokens = ((userMsg.text.length + approvedResultsBlock.length + (space.instructions?.length ?: 0)) / 4L).coerceAtLeast(100L)
         val estimatedMicros = CostCalculator.estimateMaxCostMicros(
-            estimatedInputTokens = estimatedInputTokens,
+            estimatedInputTokens = quickEstTokens,
             maxOutputTokens = resolved.capabilities.maxOutputTokens.toLong().coerceAtMost(4_096L),
             pricing = resolved.pricing,
         )
@@ -845,12 +862,16 @@ class ConversationEngine(
             spaceId = spaceId,
             chatId = chatId,
             userMessage = userMsg.copy(state = MessageState.COMPLETE),
-            candidates = candidates,
-            systemPrompt = assembledSystem,
+            preliminaryCandidates = preliminaryCandidates,
+            spaceInstructions = space.instructions,
+            spaceDefaultRouteId = space.default_route_id,
+            explicitRouteId = explicitRouteId,
+            incognito = incognito,
+            isHomeChat = false,
             assistantClientMsgId = "approved-continue:${userMsg.id.value}:${store.newId()}",
             versionOf = previousReplyId,
-            estimatedInputTokens = estimatedInputTokens,
             isThreadChat = chat.is_home == 0L,
+            trailingVolatileBlock = approvedResultsBlock,
         )
         Outcome.Success(assistant)
     }
@@ -1034,7 +1055,12 @@ class ConversationEngine(
         return ActiveBranchResolver.resolve(all, leafUserMessageId)
     }
 
-    private suspend fun buildEnrichedSystemPrompt(
+    private data class PreparedTurn(
+        val context: PreparedTurnContext,
+        val estimatedInputTokens: Long,
+    )
+
+    private suspend fun prepareTurnContext(
         spaceId: SpaceId,
         chatId: ChatId,
         spaceInstructions: String?,
@@ -1045,7 +1071,8 @@ class ConversationEngine(
         triggerMessageId: MessageId? = null,
         precomputedRetrieval: Retrieval? = null,
         hasImageAttachment: Boolean = false,
-    ): String {
+        trailingVolatileBlock: String? = null,
+    ): PreparedTurn {
         // Ephemeral/incognito chats never read personal memories or write rolling summaries (Phase 3C).
         val profileBlock = if (incognito) {
             ""
@@ -1062,23 +1089,56 @@ class ConversationEngine(
         }
         val docExcerpts = if (incognito || !retrieval.spaceDocs) emptyList() else knowledgeSearch?.invoke(spaceId, userText).orEmpty()
         val lifeHubBlock = if (incognito || !retrieval.lifeHub) null else lifeHubContextProvider?.invoke(spaceId, userText, clock.nowMillis())
-        val rollingSummary = if (incognito) null else rollingSummaryFor(chatId, activeHistory)
         val skillBlock = spaceSkillsProvider?.invoke(spaceId)?.takeIf { it.isNotBlank() }
         val effectiveSpaceInstructions = listOfNotNull(
             spaceInstructions?.trim()?.takeIf { it.isNotEmpty() },
             skillBlock,
         ).joinToString("\n\n").takeIf { it.isNotEmpty() }
+
+        val contextPreset = ChatContextPreset.fromStorage(store.settings.get(CHAT_CONTEXT_SIZE_SETTING))
+        val anchorKey = contextAnchorKey(chatId)
+        val summaryKey = rollingSummaryKey(chatId)
+        val previousAnchorId = if (incognito) null else store.settings.get(anchorKey)
+        // Only apply a persisted rolling summary when a quantized anchor exists; otherwise nothing has been evicted yet.
+        val existingSummary = if (incognito || previousAnchorId == null) null else store.settings.get(summaryKey)
+
         val assembled = ContextAssembler.assemble(
             spaceInstructions = effectiveSpaceInstructions,
             profileBlock = profileBlock,
-            rollingSummary = rollingSummary,
+            rollingSummary = existingSummary,
             recentHistory = activeHistory,
             retrievedMemories = retrieval.memories,
             historySnippets = docExcerpts,
             maxContextTokens = contextWindow,
+            contextPreset = contextPreset,
+            anchorMessageId = previousAnchorId,
         )
-        return buildString {
-            append(assembled.systemPrompt)
+
+        // Quantized rolling summary: recompute and persist ONLY when anchorMessageId rolls forward,
+        // summarizing strictly the evicted messages BEFORE anchorMessageId so stableSystem stays
+        // byte-identical across turns and never duplicates verbatim kept messages.
+        val newAnchorId = assembled.newAnchorMessageId
+        val stableSystemPrompt = if (!incognito && newAnchorId != previousAnchorId) {
+            val updatedSummary = if (newAnchorId != null && assembled.evictedMessages.isNotEmpty()) {
+                rollingSummaryFor(chatId, assembled.evictedMessages).also {
+                    store.settings.putQuiet(anchorKey, newAnchorId)
+                }
+            } else {
+                store.settings.deleteQuiet(anchorKey)
+                store.settings.deleteQuiet(summaryKey)
+                null
+            }
+            ContextAssembler.buildSystemPrompt(
+                spaceInstructions = effectiveSpaceInstructions,
+                profileBlock = profileBlock,
+                rollingSummary = updatedSummary,
+            )
+        } else {
+            assembled.systemPrompt
+        }
+
+        val finalSystemPrompt = buildString {
+            append(stableSystemPrompt)
             assembled.retrievedContextBlock?.let { block ->
                 append("\n\n")
                 append(block)
@@ -1103,27 +1163,35 @@ class ConversationEngine(
             // and the reminder was refused as past (live OpenAI qualification, 2026-12-05).
             append("\n\n")
             append(currentTimeLine(clock.nowMillis(), timeZoneProvider()))
+            trailingVolatileBlock?.takeIf { it.isNotBlank() }?.let { extra ->
+                append("\n\n")
+                append(extra)
+            }
         }
+        val trimmedHistory = assembled.historyMessages
+        return PreparedTurn(
+            context = PreparedTurnContext(systemPrompt = finalSystemPrompt, historyMessages = trimmedHistory),
+            estimatedInputTokens = estimatePromptTokens(finalSystemPrompt, trimmedHistory),
+        )
     }
 
     /**
-     * Maintains a compact deterministic rolling summary of older turns once a conversation exceeds
-     * [ROLLING_SUMMARY_TRIGGER_TURNS], preserving early decisions/facts after context trimming (Phase 3C).
+     * Recomputes and quietly persists `chat.summary.<chatId>` strictly from [evictedMessages] before the
+     * rolled-forward anchor, so the cached system prompt prefix stays byte-stable between rollovers and
+     * never duplicates verbatim kept history.
      */
-    private fun rollingSummaryFor(chatId: ChatId, activeHistory: List<Message>): String? {
-        val key = "chat.summary.${chatId.value}"
-        if (activeHistory.size <= ROLLING_SUMMARY_TRIGGER_TURNS) {
-            return store.settings.get(key)
-        }
-        val older = activeHistory.dropLast(ROLLING_SUMMARY_KEEP_RECENT)
-        val digest = older.mapNotNull { msg ->
+    private fun rollingSummaryFor(chatId: ChatId, evictedMessages: List<Message>): String? {
+        val key = rollingSummaryKey(chatId)
+        val digest = evictedMessages.mapNotNull { msg ->
             val snippet = msg.text.replace('\n', ' ').trim().take(120)
             if (snippet.isEmpty()) null else "${msg.role.wire}: $snippet"
-        }.takeLast(10).joinToString("\n").take(1_200)
+        }.takeLast(12).joinToString("\n").take(1_200)
         if (digest.isNotBlank()) {
-            store.settings.put(key, digest)
+            store.settings.putQuiet(key, digest)
+            return digest
         }
-        return digest.ifBlank { store.settings.get(key) }
+        store.settings.deleteQuiet(key)
+        return null
     }
 
     /**
@@ -1204,27 +1272,54 @@ class ConversationEngine(
             return Retrieval(memories)
         }
         val trimmedUserText = userText.trim()
-        val (decision, prefetchedUserHits) = if (
-            memRetriever != null &&
+        val canPrefetchFallback = memRetriever != null &&
             trimmedUserText.isNotEmpty() &&
             gate.shouldPrefetchFallbackMemory(spaceId, userText)
-        ) {
-            coroutineScope {
+        val canPrefetchEmb = !canPrefetchFallback &&
+            memRetriever != null &&
+            trimmedUserText.isNotEmpty() &&
+            (turnQueryEmbedder != null || queryEmbedder != null) &&
+            gate.shouldPrefetchQueryEmbedding(spaceId, userText)
+
+        return when {
+            canPrefetchFallback -> coroutineScope {
                 val prefetched = async {
-                    memRetriever.retrieve(spaceId, trimmedUserText, embed(trimmedUserText, spaceId, chatId, triggerMessageId), matchAnyTerm = true)
+                    memRetriever!!.retrieve(spaceId, trimmedUserText, embed(trimmedUserText, spaceId, chatId, triggerMessageId), matchAnyTerm = true)
                 }
                 val d = gate.decideForTurn(spaceId, chatId, userText, triggerMessageId, isHomeChat = isHomeChat, incognito = incognito)
-                if (!d.memory) {
+                val hits = if (!d.memory) {
                     prefetched.cancel()
-                    d to null
+                    null
                 } else {
-                    d to prefetched.await()
+                    prefetched.await()
                 }
+                finishRetrieval(spaceId, chatId, userText, triggerMessageId, d, prefetchedUserHits = hits, prefetchedUserEmbedding = null)
             }
-        } else {
-            gate.decideForTurn(spaceId, chatId, userText, triggerMessageId, isHomeChat = isHomeChat, incognito = incognito) to null
+            canPrefetchEmb -> coroutineScope {
+                val prefetchedEmb = async { embed(trimmedUserText, spaceId, chatId, triggerMessageId) }
+                val d = gate.decideForTurn(spaceId, chatId, userText, triggerMessageId, isHomeChat = isHomeChat, incognito = incognito)
+                if (!d.memory) prefetchedEmb.cancel()
+                finishRetrieval(spaceId, chatId, userText, triggerMessageId, d, prefetchedUserHits = null, prefetchedUserEmbedding = if (d.memory) prefetchedEmb else null)
+            }
+            else -> {
+                val d = gate.decideForTurn(spaceId, chatId, userText, triggerMessageId, isHomeChat = isHomeChat, incognito = incognito)
+                finishRetrieval(spaceId, chatId, userText, triggerMessageId, d, prefetchedUserHits = null, prefetchedUserEmbedding = null)
+            }
         }
+    }
+
+    private suspend fun finishRetrieval(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        userText: String,
+        triggerMessageId: MessageId?,
+        decision: RetrievalDecision,
+        prefetchedUserHits: List<RetrievedMemory>?,
+        prefetchedUserEmbedding: Deferred<Pair<String, FloatArray>?>?,
+    ): Retrieval {
+        val memRetriever = retriever
         if (!decision.memory || memRetriever == null) {
+            prefetchedUserEmbedding?.cancel()
             return Retrieval(
                 memories = emptyList(),
                 spaceDocs = decision.spaceDocs,
@@ -1235,12 +1330,19 @@ class ConversationEngine(
                 complexity = decision.complexity,
             )
         }
-        val extraQueries = if (prefetchedUserHits != null) {
+        val trimmedUserText = userText.trim()
+        val extraQueries = if (prefetchedUserHits != null || prefetchedUserEmbedding != null) {
             decision.queries.map { it.trim() }.filter { it.isNotEmpty() && it != trimmedUserText }.distinct()
         } else {
             (decision.queries + trimmedUserText).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         }
-        // The query embeddings are fetched together, so an extra query adds no sequential wait.
+        // Fetch any extra query embeddings concurrently while reusing any prefetched user-query embedding.
+        val userHitsFromPrefetchedEmb = if (prefetchedUserEmbedding != null && trimmedUserText.isNotEmpty()) {
+            val emb = runCatching { prefetchedUserEmbedding.await() }.getOrNull()
+            memRetriever.retrieve(spaceId, trimmedUserText, emb, matchAnyTerm = true)
+        } else {
+            emptyList()
+        }
         val extraFound = if (extraQueries.isEmpty()) {
             emptyList()
         } else {
@@ -1248,11 +1350,13 @@ class ConversationEngine(
             extraQueries.zip(embeddings)
                 .flatMap { (query, embedding) -> memRetriever.retrieve(spaceId, query, embedding, matchAnyTerm = true) }
         }
-        val found = (extraFound + prefetchedUserHits.orEmpty())
+        val found = (extraFound + prefetchedUserHits.orEmpty() + userHitsFromPrefetchedEmb)
             .sortedByDescending { it.rrfScore }
             .distinctBy { it.item.id }
             .take(MemoryRetriever.DEFAULT_MAX_RESULTS)
-        val triedQueries = (extraQueries + listOfNotNull(trimmedUserText.takeIf { prefetchedUserHits != null })).distinct()
+        val triedQueries = (
+            extraQueries + listOfNotNull(trimmedUserText.takeIf { prefetchedUserHits != null || prefetchedUserEmbedding != null })
+            ).distinct()
         // The rewrite runs on the planner's route, so it is skipped when that route is paused, failed or off (the
         // latency gate's paused route waited 2.5 s per turn) and when the space holds no memory a rewrite could find
         // (a new user would otherwise pay for a call on every personal question).
@@ -1310,18 +1414,24 @@ class ConversationEngine(
         spaceId: SpaceId,
         chatId: ChatId,
         userMessage: Message,
-        candidates: List<ResolvedRoute>,
-        systemPrompt: String?,
+        preliminaryCandidates: List<ResolvedRoute>,
+        spaceInstructions: String?,
+        spaceDefaultRouteId: String?,
+        explicitRouteId: RouteId?,
+        incognito: Boolean,
+        isHomeChat: Boolean,
         assistantClientMsgId: String,
         versionOf: String?,
-        estimatedInputTokens: Long,
         isThreadChat: Boolean = false,
+        precomputedDecision: RetrievalDecision? = null,
+        prefetchedEmbedding: Deferred<Pair<String, FloatArray>?>? = null,
+        trailingVolatileBlock: String? = null,
     ): Message {
-        val primary = candidates.first()
+        val initialPrimary = preliminaryCandidates.first()
         val assistantRow = store.messages.startAssistant(
             chatId = chatId.value,
             parentId = userMessage.id.value,
-            routeId = primary.route.id.value,
+            routeId = initialPrimary.route.id.value,
             clientMsgId = assistantClientMsgId,
             versionOf = versionOf,
         )
@@ -1329,8 +1439,6 @@ class ConversationEngine(
             runCatching { store.chats.updateThreadMeta(chatId.value, ThreadStatus.RUNNING.wire) }
         }
         val assistantId = MessageId(assistantRow.id)
-        val history = loadActiveBranch(chatId, userMessage.id)
-            .filter { it.id != assistantId }
 
         // Start LAZY so the job is ALWAYS registered in activeTurns before running (fixes stuck-streaming race, Issue #25).
         val job = scope.launch(context = io, start = CoroutineStart.LAZY) {
@@ -1342,7 +1450,8 @@ class ConversationEngine(
             var failedError: KiraError? = null
             var terminalState = MessageState.COMPLETE
             var nextExtraPartIdx = 2L
-            var servedRoute = primary
+            var servedRoute = initialPrimary
+            var estimatedInputTokens = ((userMessage.text.length + (spaceInstructions?.length ?: 0)) / 4L).coerceAtLeast(100L)
 
             fun flushParts() {
                 if (textBuf.isNotEmpty()) {
@@ -1402,86 +1511,180 @@ class ConversationEngine(
             }
 
             try {
-                for (attemptIdx in candidates.indices) {
-                    val candidate = candidates[attemptIdx]
-                    if (attemptIdx > 0) {
-                        val estMicros = CostCalculator.estimateMaxCostMicros(
-                            estimatedInputTokens = estimatedInputTokens,
-                            maxOutputTokens = candidate.capabilities.maxOutputTokens.toLong().coerceAtMost(4_096L),
-                            pricing = candidate.pricing,
-                        )
-                        if (budgetGuard.evaluate(candidate.account.id, estMicros) is BudgetCheck.Blocked) {
-                            continue
-                        }
-                        failedError = null
-                        terminalState = MessageState.COMPLETE
+                // Pre-stream retrieval, complexity-aware route selection, and single-pass context assembly run
+                // inside the background job so send() releases UI/DB immediately on frame 1.
+                val retrieval = when {
+                    incognito -> {
+                        prefetchedEmbedding?.cancel()
+                        Retrieval(emptyList())
                     }
-                    servedRoute = candidate
-                    if (servedRoute.route.id != primary.route.id) {
-                        runCatching { store.messages.setRouteId(assistantId.value, servedRoute.route.id.value) }
-                    }
-                    turnExecutor.execute(
+                    precomputedDecision != null -> finishRetrieval(
                         spaceId = spaceId,
                         chatId = chatId,
-                        userMessage = userMessage,
-                        assistantMessageId = assistantId,
-                        route = candidate,
-                        history = history,
-                        systemPrompt = systemPrompt,
-                    ).collect { event ->
-                        when (event) {
-                            is InferenceEvent.TextDelta -> {
-                                textBuf.append(event.text)
-                                val live = textBuf.toString()
-                                _liveReplies.update { it + (assistantId.value to live) }
-                                if (clock.nowMillis() - lastCheckpoint >= checkpointIntervalMillis) {
-                                    flushParts()
-                                }
+                        userText = userMessage.text,
+                        triggerMessageId = userMessage.id,
+                        decision = precomputedDecision,
+                        prefetchedUserHits = null,
+                        prefetchedUserEmbedding = prefetchedEmbedding,
+                    )
+                    else -> retrieveFor(
+                        spaceId = spaceId,
+                        chatId = chatId,
+                        userText = userMessage.text,
+                        triggerMessageId = userMessage.id,
+                        isHomeChat = isHomeChat,
+                        incognito = false,
+                    )
+                }
+                val candidates = if (
+                    retrieval.complexity == TurnComplexity.SIMPLE_FAST &&
+                    explicitRouteId == null &&
+                    spaceDefaultRouteId == null
+                ) {
+                    (
+                        selectRouteChain(
+                            spaceId = spaceId,
+                            chatId = chatId,
+                            userMsg = userMessage,
+                            explicitRouteId = null,
+                            spaceDefault = null,
+                            complexity = TurnComplexity.SIMPLE_FAST,
+                        ) as? Outcome.Success
+                        )?.value ?: preliminaryCandidates
+                } else {
+                    preliminaryCandidates
+                }
+                val primary = candidates.first()
+                servedRoute = primary
+                if (primary.route.id != initialPrimary.route.id) {
+                    runCatching { store.messages.setRouteId(assistantId.value, primary.route.id.value) }
+                }
+
+                val activeHistory = loadActiveBranch(chatId, userMessage.id)
+                    .filter { it.id != assistantId }
+                val hasImg = hasImageAttachment(spaceId, chatId, userMessage)
+                var prepared = prepareTurnContext(
+                    spaceId = spaceId,
+                    chatId = chatId,
+                    spaceInstructions = spaceInstructions,
+                    userText = userMessage.text,
+                    activeHistory = activeHistory,
+                    contextWindow = primary.capabilities.contextWindow,
+                    incognito = incognito,
+                    triggerMessageId = userMessage.id,
+                    precomputedRetrieval = retrieval,
+                    hasImageAttachment = hasImg,
+                    trailingVolatileBlock = trailingVolatileBlock,
+                )
+                estimatedInputTokens = prepared.estimatedInputTokens
+
+                val exactEstMicros = CostCalculator.estimateMaxCostMicros(
+                    estimatedInputTokens = estimatedInputTokens,
+                    maxOutputTokens = primary.capabilities.maxOutputTokens.toLong().coerceAtMost(4_096L),
+                    pricing = primary.pricing,
+                )
+                if (budgetGuard.evaluate(primary.account.id, exactEstMicros) is BudgetCheck.Blocked) {
+                    failedError = KiraError.Policy("spending budget limit exceeded")
+                    terminalState = MessageState.FAILED
+                } else {
+                    var preparedWindow = primary.capabilities.contextWindow
+                    for (attemptIdx in candidates.indices) {
+                        val candidate = candidates[attemptIdx]
+                        if (attemptIdx > 0) {
+                            val estMicros = CostCalculator.estimateMaxCostMicros(
+                                estimatedInputTokens = estimatedInputTokens,
+                                maxOutputTokens = candidate.capabilities.maxOutputTokens.toLong().coerceAtMost(4_096L),
+                                pricing = candidate.pricing,
+                            )
+                            if (budgetGuard.evaluate(candidate.account.id, estMicros) is BudgetCheck.Blocked) {
+                                continue
                             }
-                            is InferenceEvent.ReasoningSummaryDelta -> {
-                                reasoningBuf.append(event.text)
-                                if (clock.nowMillis() - lastCheckpoint >= checkpointIntervalMillis) {
-                                    flushParts()
-                                }
-                            }
-                            is InferenceEvent.Citation -> {
-                                val body = "${event.title ?: event.url}\n${event.url}"
-                                store.messages.checkpoint(assistantId.value, nextExtraPartIdx++, PartKind.CITATION.wire, body, event.url)
-                            }
-                            is InferenceEvent.Usage -> finalUsage = event.usage
-                            is InferenceEvent.Completed -> {
-                                terminalState = when (event.stopReason) {
-                                    StopReason.CANCELLED -> MessageState.STOPPED
-                                    else -> MessageState.COMPLETE
-                                }
-                            }
-                            is InferenceEvent.Failed -> {
-                                failedError = event.error
-                                KiraLog.e(
-                                    "ConversationEngine",
-                                    "turn failed chat=${chatId.value} model=${candidate.route.modelId} dialect=${candidate.account.dialect.wire} err=${event.error::class.simpleName} key=${event.error.messageKey} detail=${event.error.detail.orEmpty()}",
+                            if (candidate.capabilities.contextWindow < preparedWindow) {
+                                prepared = prepareTurnContext(
+                                    spaceId = spaceId,
+                                    chatId = chatId,
+                                    spaceInstructions = spaceInstructions,
+                                    userText = userMessage.text,
+                                    activeHistory = activeHistory,
+                                    contextWindow = candidate.capabilities.contextWindow,
+                                    incognito = incognito,
+                                    triggerMessageId = userMessage.id,
+                                    precomputedRetrieval = retrieval,
+                                    hasImageAttachment = hasImg,
+                                    trailingVolatileBlock = trailingVolatileBlock,
                                 )
-                                terminalState = if (event.error is KiraError.Network || event.error is KiraError.ProviderUnavailable) {
-                                    MessageState.INTERRUPTED
-                                } else {
-                                    MessageState.FAILED
-                                }
+                                preparedWindow = candidate.capabilities.contextWindow
+                                estimatedInputTokens = prepared.estimatedInputTokens
                             }
-                            is InferenceEvent.ThinkingBlock,
-                            is InferenceEvent.OpaqueReasoning,
-                            is InferenceEvent.ToolCallStart,
-                            is InferenceEvent.ToolCallArgsDelta,
-                            is InferenceEvent.ToolCallEnd,
-                            -> Unit
+                            failedError = null
+                            terminalState = MessageState.COMPLETE
                         }
+                        servedRoute = candidate
+                        if (servedRoute.route.id != initialPrimary.route.id) {
+                            runCatching { store.messages.setRouteId(assistantId.value, servedRoute.route.id.value) }
+                        }
+                        turnExecutor.executePrepared(
+                            spaceId = spaceId,
+                            chatId = chatId,
+                            userMessage = userMessage,
+                            assistantMessageId = assistantId,
+                            route = candidate,
+                            prepared = prepared.context,
+                        ).collect { event ->
+                            when (event) {
+                                is InferenceEvent.TextDelta -> {
+                                    textBuf.append(event.text)
+                                    val live = textBuf.toString()
+                                    _liveReplies.update { it + (assistantId.value to live) }
+                                    if (clock.nowMillis() - lastCheckpoint >= checkpointIntervalMillis) {
+                                        flushParts()
+                                    }
+                                }
+                                is InferenceEvent.ReasoningSummaryDelta -> {
+                                    reasoningBuf.append(event.text)
+                                    if (clock.nowMillis() - lastCheckpoint >= checkpointIntervalMillis) {
+                                        flushParts()
+                                    }
+                                }
+                                is InferenceEvent.Citation -> {
+                                    val body = "${event.title ?: event.url}\n${event.url}"
+                                    store.messages.checkpoint(assistantId.value, nextExtraPartIdx++, PartKind.CITATION.wire, body, event.url)
+                                }
+                                is InferenceEvent.Usage -> finalUsage = event.usage
+                                is InferenceEvent.Completed -> {
+                                    terminalState = when (event.stopReason) {
+                                        StopReason.CANCELLED -> MessageState.STOPPED
+                                        else -> MessageState.COMPLETE
+                                    }
+                                }
+                                is InferenceEvent.Failed -> {
+                                    failedError = event.error
+                                    KiraLog.e(
+                                        "ConversationEngine",
+                                        "turn failed chat=${chatId.value} model=${candidate.route.modelId} dialect=${candidate.account.dialect.wire} err=${event.error::class.simpleName} key=${event.error.messageKey} detail=${event.error.detail.orEmpty()}",
+                                    )
+                                    terminalState = if (event.error is KiraError.Network || event.error is KiraError.ProviderUnavailable) {
+                                        MessageState.INTERRUPTED
+                                    } else {
+                                        MessageState.FAILED
+                                    }
+                                }
+                                is InferenceEvent.ThinkingBlock,
+                                is InferenceEvent.OpaqueReasoning,
+                                is InferenceEvent.ToolCallStart,
+                                is InferenceEvent.ToolCallArgsDelta,
+                                is InferenceEvent.ToolCallEnd,
+                                -> Unit
+                            }
+                        }
+                        val err = failedError
+                        val canFailover = err != null &&
+                            textBuf.isEmpty() &&
+                            reasoningBuf.isEmpty() &&
+                            (err is KiraError.RateLimit || err is KiraError.ProviderUnavailable || err is KiraError.Network) &&
+                            attemptIdx < candidates.lastIndex
+                        if (!canFailover) break
                     }
-                    val err = failedError
-                    val canFailover = err != null &&
-                        textBuf.isEmpty() &&
-                        reasoningBuf.isEmpty() &&
-                        (err is KiraError.RateLimit || err is KiraError.ProviderUnavailable || err is KiraError.Network) &&
-                        attemptIdx < candidates.lastIndex
-                    if (!canFailover) break
                 }
                 if (terminalState == MessageState.COMPLETE && "[m:" in textBuf) {
                     val cited = textBuf.toString()
@@ -1497,7 +1700,7 @@ class ConversationEngine(
                     textBuf.append(GroundingChecker.ungroundedRecallNotice(textBuf.toString()))
                 }
                 flushParts()
-                if (servedRoute.route.id != primary.route.id) {
+                if (servedRoute.route.id != initialPrimary.route.id) {
                     runCatching { store.messages.setRouteId(assistantId.value, servedRoute.route.id.value) }
                 }
                 activeLock.withLock {
@@ -1512,6 +1715,7 @@ class ConversationEngine(
                 updateThreadTerminalMeta(terminalState, failedError?.detail)
                 recordTerminalUsage()
             } catch (e: CancellationException) {
+                prefetchedEmbedding?.cancel()
                 withContext(NonCancellable) {
                     runCatching {
                         flushParts()
@@ -1522,6 +1726,7 @@ class ConversationEngine(
                 }
                 throw e
             } catch (t: Throwable) {
+                prefetchedEmbedding?.cancel()
                 withContext(NonCancellable) {
                     runCatching {
                         flushParts()
@@ -1531,6 +1736,7 @@ class ConversationEngine(
                     }
                 }
             } finally {
+                prefetchedEmbedding?.cancel()
                 // After the terminal write above, so the reply's text never goes back to an older checkpoint.
                 _liveReplies.update { it - assistantId.value }
                 activeLock.withLock {
@@ -1566,13 +1772,13 @@ class ConversationEngine(
 
     companion object {
         private const val SUMMARY_RECEIPT_MAX_CHARS: Int = 140
-        /** The most a rewrite may add to a turn that found no memory (it runs only on such turns). */
-        const val RESCUE_BUDGET_MILLIS: Long = 2_500
+        /** The most a rewrite may add to a turn that found no memory (tightly capped to cut pre-stream latency). */
+        const val RESCUE_BUDGET_MILLIS: Long = 1_200L
         const val MAX_RESCUE_QUERIES: Int = 6
         const val DEFAULT_CHECKPOINT_INTERVAL_MS: Long = 1_500L
         const val STALE_QUEUE_MILLIS: Long = 24L * 60 * 60 * 1000
-        private const val ROLLING_SUMMARY_TRIGGER_TURNS: Int = 16
-        private const val ROLLING_SUMMARY_KEEP_RECENT: Int = 8
+        internal fun contextAnchorKey(chatId: ChatId): String = "chat.context_anchor.${chatId.value}"
+        internal fun rollingSummaryKey(chatId: ChatId): String = "chat.summary.${chatId.value}"
 
         /** [KiraError.InvalidRequest] detail: the turn has a file the model can't read. */
         const val ATTACHMENT_NOT_SUPPORTED = "attachment_not_supported_by_model"

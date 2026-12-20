@@ -42,11 +42,11 @@ class McpServiceTest {
         val store = (opener.open() as StoreOpenResult.Opened).store
         try {
             var currentDescription = "Read weather safely"
-            var failCalls = false
+            var failWithAuth = false
             val fakeClient = object : McpClientPort {
                 override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
                 override suspend fun listTools(server: McpServerEndpoint): Outcome<List<McpToolSpec>> =
-                    if (failCalls) Outcome.Failure(KiraError.Network("down"))
+                    if (failWithAuth) Outcome.Failure(KiraError.Auth("HTTP 401 Unauthorized"))
                     else Outcome.Success(
                         listOf(
                             McpToolSpec(
@@ -96,8 +96,8 @@ class McpServiceTest {
             assertEquals(listOf("get_weather"), sync2.changedTools)
             assertIs<ToolOutcome.ProposedEffect>(tool.invoke(ctx, JsonObject(emptyMap())))
 
-            // Auto-disable after 5 consecutive failures
-            failCalls = true
+            // Auto-disable after 5 consecutive terminal Auth failures
+            failWithAuth = true
             repeat(5) { svc.syncTools(server.id) }
             assertEquals(0L, store.mcp.getServer(server.id)!!.enabled)
             assertFalse(tool.invoke(ctx, JsonObject(emptyMap())) is ToolOutcome.Result)
@@ -521,6 +521,147 @@ class McpServiceTest {
             svc.setToolPolicy(spaceId, server.id, "t3_thread_send", McpToolPolicyKind.DENY)
             val denied = assertIs<ToolOutcome.Error>(sendTool.invoke(ctx, buildJsonObject { put("text", "hi3") }))
             assertEquals("policy_denied", denied.code)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun transientHttp530UsesHalfOpenCircuitBreakerWithoutDisablingServerAndSupportsAutoHealAndDisable() = runTest {
+        val dir = Files.createTempDirectory("kira-mcp-circuit-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            var nowMillis = 1_000_000L
+            val fakeClock = KiraClock { nowMillis }
+            var listOutcome: Outcome<List<McpToolSpec>> = Outcome.Success(
+                listOf(
+                    McpToolSpec(
+                        name = "status",
+                        description = "Check status",
+                        inputSchema = buildJsonObject { put("type", "object") },
+                        annotations = buildJsonObject { put("readOnlyHint", true) },
+                    ),
+                ),
+            )
+            var callOutcome: Outcome<McpCallResult> = Outcome.Failure(KiraError.ProviderUnavailable("MCP HTTP 530"))
+            var callAttempts = 0
+            val releasedIds = mutableListOf<String>()
+            val fakeClient = object : McpClientPort {
+                override fun release(serverId: String) { releasedIds += serverId }
+                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = listOutcome
+                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> {
+                    callAttempts++
+                    return callOutcome
+                }
+                override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
+                    Outcome.Success(JsonObject(emptyMap()))
+            }
+
+            val policy = DestinationPolicy()
+            val svc = McpServerService(store, secrets, fakeClient, policy, clock = fakeClock)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val ctx = ToolContext(spaceId, ChatId("c1"), RunId("r1"), isTainted = false)
+
+            val srv = assertIs<Outcome.Success<dev.kira.core.database.db.Mcp_server>>(
+                svc.addServer("t3code", McpTransportKind.HTTP, "https://t3.example.com/mcp"),
+            ).value
+            assertIs<Outcome.Success<SyncToolsReport>>(svc.syncTools(srv.id))
+            svc.setToolPolicy(spaceId, srv.id, "status", McpToolPolicyKind.ALLOW)
+            val registry = ToolRegistry()
+            svc.registerToolsInto(registry)
+            val tool = registry.get(McpServerService.kiraToolName(srv.id, "status"))!!
+
+            // 3 consecutive transient HTTP 530 errors open the in-memory circuit breaker (30s) WITHOUT disabling DB!
+            repeat(3) {
+                val res = assertIs<ToolOutcome.Error>(tool.invoke(ctx, JsonObject(emptyMap())))
+                assertEquals("mcp_error", res.code)
+            }
+            assertEquals(3, callAttempts)
+            val rowAfter3 = store.mcp.getServer(srv.id)!!
+            assertEquals(1L, rowAfter3.enabled, "transient HTTP 530 must NEVER flip enabled=0 in DB")
+            assertEquals(3L, rowAfter3.consecutive_failures)
+            assertEquals("MCP HTTP 530", rowAfter3.last_error)
+            assertEquals(30_000L, svc.circuitCooldownRemainingMillis(srv.id))
+
+            // During cooldown, calls fast-fail with mcp_circuit_open without hitting the server.
+            nowMillis += 10_000L
+            val duringCooldown = assertIs<ToolOutcome.Error>(tool.invoke(ctx, JsonObject(emptyMap())))
+            assertEquals("mcp_circuit_open", duringCooldown.code)
+            assertEquals(3, callAttempts)
+
+            // After 30s cooldown, half-open probe fires automatically; failed probe backs off to 60s.
+            nowMillis += 20_000L
+            assertIs<ToolOutcome.Error>(tool.invoke(ctx, JsonObject(emptyMap())))
+            assertEquals(4, callAttempts)
+            assertEquals(60_000L, svc.circuitCooldownRemainingMillis(srv.id))
+            assertEquals(1L, store.mcp.getServer(srv.id)!!.enabled)
+
+            // After 60s cooldown, failed probe backs off to 300s.
+            nowMillis += 60_000L
+            assertIs<ToolOutcome.Error>(tool.invoke(ctx, JsonObject(emptyMap())))
+            assertEquals(5, callAttempts)
+            assertEquals(300_000L, svc.circuitCooldownRemainingMillis(srv.id))
+            assertEquals(1L, store.mcp.getServer(srv.id)!!.enabled)
+
+            // After 300s cooldown, healthy probe closes the circuit and resets DB failure count!
+            nowMillis += 300_000L
+            callOutcome = Outcome.Success(McpCallResult("healthy"))
+            val recovered = assertIs<ToolOutcome.Result>(tool.invoke(ctx, JsonObject(emptyMap())))
+            assertEquals("healthy", recovered.displayText)
+            assertEquals(0L, svc.circuitCooldownRemainingMillis(srv.id))
+            assertEquals(0L, store.mcp.getServer(srv.id)!!.consecutive_failures)
+            assertEquals(null, store.mcp.getServer(srv.id)!!.last_error)
+
+            // Explicit disableServer sets enabled=0 with last_error=null and releases client session.
+            releasedIds.clear()
+            assertIs<Outcome.Success<Unit>>(svc.disableServer(srv.id))
+            assertEquals(0L, store.mcp.getServer(srv.id)!!.enabled)
+            assertEquals(null, store.mcp.getServer(srv.id)!!.last_error)
+            assertTrue(srv.id in releasedIds)
+
+            // Manual syncTools on a disabled non-quarantined server re-enables + releases + refreshes cleanly!
+            releasedIds.clear()
+            assertIs<Outcome.Success<SyncToolsReport>>(svc.syncTools(srv.id))
+            assertEquals(1L, store.mcp.getServer(srv.id)!!.enabled)
+            assertTrue(srv.id in releasedIds)
+
+            // reEnableServer propagates syncTools failure cleanly instead of swallowing it.
+            listOutcome = Outcome.Failure(KiraError.ProviderUnavailable("MCP HTTP 530"))
+            store.mcp.setEnabled(srv.id, enabled = false, lastError = "MCP HTTP 530")
+            val failedReEnable = assertIs<Outcome.Failure>(svc.reEnableServer(srv.id))
+            assertIs<KiraError.ProviderUnavailable>(failedReEnable.error)
+            // Transient sync error during reEnable keeps server enabled=1 so it auto-recovers later!
+            assertEquals(1L, store.mcp.getServer(srv.id)!!.enabled)
+
+            // Auto-heal on startup (fresh McpServerService) rescues transiently disabled servers,
+            // while preserving user-disabled (last_error=null), auth-disabled, and quarantined servers!
+            val userOff = assertIs<Outcome.Success<dev.kira.core.database.db.Mcp_server>>(
+                svc.addServer("UserOff", McpTransportKind.HTTP, "https://useroff.example.com/mcp"),
+            ).value
+            val authOff = assertIs<Outcome.Success<dev.kira.core.database.db.Mcp_server>>(
+                svc.addServer("AuthOff", McpTransportKind.HTTP, "https://authoff.example.com/mcp"),
+            ).value
+            val quarOff = assertIs<Outcome.Success<dev.kira.core.database.db.Mcp_server>>(
+                svc.addServer("QuarOff", McpTransportKind.HTTP, "https://quaroff.example.com/mcp"),
+            ).value
+            store.mcp.setEnabled(srv.id, enabled = false, lastError = "MCP HTTP 530")
+            svc.disableServer(userOff.id) // last_error = null
+            store.mcp.setEnabled(authOff.id, enabled = false, lastError = "HTTP 401 Unauthorized")
+            store.mcp.setEnabled(quarOff.id, enabled = false, lastError = "MCP HTTP 530")
+            store.mcp.setQuarantined(quarOff.id, quarantined = true)
+
+            val freshSvc = McpServerService(store, secrets, fakeClient, DestinationPolicy(), clock = fakeClock)
+            val freshRegistry = ToolRegistry()
+            freshSvc.registerToolsInto(freshRegistry)
+            assertEquals(1L, store.mcp.getServer(srv.id)!!.enabled, "transiently disabled server must auto-heal on startup")
+            assertEquals(null, store.mcp.getServer(srv.id)!!.last_error)
+            assertEquals(0L, store.mcp.getServer(userOff.id)!!.enabled, "explicitly user-disabled server must stay Off")
+            assertEquals(0L, store.mcp.getServer(authOff.id)!!.enabled, "auth-disabled server must stay Off")
+            assertEquals(0L, store.mcp.getServer(quarOff.id)!!.enabled, "quarantined server must stay Off")
+            assertTrue(freshRegistry.get(McpServerService.kiraToolName(srv.id, "status")) != null)
         } finally {
             store.close()
             dir.deleteRecursively()

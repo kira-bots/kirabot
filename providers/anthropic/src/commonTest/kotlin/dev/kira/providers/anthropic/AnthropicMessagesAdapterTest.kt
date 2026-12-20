@@ -234,4 +234,52 @@ class AnthropicMessagesAdapterTest {
         assertIs<KiraError.ProviderUnavailable>(failed.error)
         broker.close()
     }
+
+    @Test fun splitsVolatileSystemSuffixKeepingCachedSystemToolsAndHistoryPrefixIntact() = runTest {
+        val engine = MockEngine { respond("", HttpStatusCode.OK) }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = AnthropicMessagesAdapter(broker, creds)
+        val req = InferenceRequest(
+            route = route,
+            account = account,
+            systemPrompt = "You are Kira.\n\n## User Profile\n- Speaks Arabic\n\n## Retrieved Memories\n- [m:1] Vegetarian\n\n## Vision Extraction Hint\nExtract receipts.\n\n## Current Time\nSaturday 2026-12-05, 12:30 (timezone UTC).",
+            messages = listOf(
+                InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("First"))),
+                InferenceMessage(MessageRole.ASSISTANT, listOf(InferencePart.Text("Reply")), cacheBreakpoint = true),
+                InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Second"))),
+            ),
+            tools = listOf(ToolDefinition("search", "Search", buildJsonObject { put("type", "object") })),
+            cachePlan = setOf(CacheBreakpoint.SYSTEM, CacheBreakpoint.TOOLS, CacheBreakpoint.HISTORY_PREFIX),
+        )
+
+        val body = adapter.buildMessagesRequestBody(req)
+        val sysBlocks = body["system"]!!.jsonArray
+        assertEquals(1, sysBlocks.size)
+        val sysBlock = sysBlocks[0].jsonObject
+        assertEquals("You are Kira.\n\n## User Profile\n- Speaks Arabic", sysBlock["text"]!!.jsonPrimitive.content)
+        assertNotNull(sysBlock["cache_control"], "stable system block must remain cached")
+
+        val messages = body["messages"]!!.jsonArray
+        assertNotNull(
+            messages[1].jsonObject["content"]!!.jsonArray.last().jsonObject["cache_control"],
+            "HISTORY_PREFIX breakpoint must remain on the stable assistant message before the volatile turn",
+        )
+        val lastUserBlocks = messages[2].jsonObject["content"]!!.jsonArray
+        assertTrue("## Retrieved Memories" in lastUserBlocks[0].jsonObject["text"]!!.jsonPrimitive.content)
+        assertTrue("## Vision Extraction Hint" in lastUserBlocks[0].jsonObject["text"]!!.jsonPrimitive.content)
+        assertTrue("## Current Time" in lastUserBlocks[0].jsonObject["text"]!!.jsonPrimitive.content)
+        assertEquals(null, lastUserBlocks[0].jsonObject["cache_control"])
+        assertEquals("Second", lastUserBlocks[1].jsonObject["text"]!!.jsonPrimitive.content)
+
+        // When no user message is present, volatile suffix stays in a second uncached trailing system block.
+        val noUserBody = adapter.buildMessagesRequestBody(
+            req.copy(messages = listOf(InferenceMessage(MessageRole.ASSISTANT, listOf(InferencePart.Text("Hi"))))),
+        )
+        val noUserSys = noUserBody["system"]!!.jsonArray
+        assertEquals(2, noUserSys.size)
+        assertNotNull(noUserSys[0].jsonObject["cache_control"])
+        assertEquals(null, noUserSys[1].jsonObject["cache_control"])
+        assertTrue("## Current Time" in noUserSys[1].jsonObject["text"]!!.jsonPrimitive.content)
+        broker.close()
+    }
 }

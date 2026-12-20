@@ -23,7 +23,7 @@ object LogRedactor {
         // JWTs
         Regex("""\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b""") to "[REDACTED:JWT]",
         // Authorization Bearer / Basic headers
-        Regex("""(?i)\b(bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{8,}""") to "$1 [REDACTED:TOKEN]",
+        Regex("""(?i)\b(bearer|basic)[ \t]+(?!\[REDACTED\b)[A-Za-z0-9._~+/=-]{8,}""") to "$1 [REDACTED:TOKEN]",
         // Provider & platform API keys / OAuth tokens (Issue #31)
         Regex("""\bsk-(?:ant-|proj-|or-v1-)?[A-Za-z0-9_-]{12,}\b""") to "[REDACTED:API_KEY]",
         Regex("""\bAIza[0-9A-Za-z_-]{20,}\b""") to "[REDACTED:API_KEY]",
@@ -36,11 +36,16 @@ object LogRedactor {
         Regex("""\bAKIA[0-9A-Z]{16}\b""") to "[REDACTED:AWS_KEY]",
         Regex("""\bgh[pousr]_[A-Za-z0-9]{16,}\b""") to "[REDACTED:TOKEN]",
         Regex("""\bek_[A-Za-z0-9_-]{12,}\b""") to "[REDACTED:EPHEMERAL_KEY]",
-        // Query-string / key-value secrets
-        Regex("""(?i)([?&](?:api_?key|token|access_token|refresh_token|secret|password|code)=)[^&\s]+""") to "$1[REDACTED]",
-        Regex("""(?i)\b(x-api-key|x-goog-api-key|authorization|password|passphrase|secret_key|client_secret)[ \t]*[:=][ \t]*["']?[^\s,"';]+["']?""") to "$1=[REDACTED]",
+        // Cookie / Set-Cookie headers (quoted JSON/kv values and raw HTTP header values)
+        Regex("""(?i)\b(set-cookie|cookie)["']?[ \t]*[:=][ \t]*"(?!\[REDACTED\b)[^"\r\n]+"""") to "$1=[REDACTED:COOKIE]",
+        Regex("""(?i)\b(set-cookie|cookie)["']?[ \t]*[:=][ \t]*'(?!\[REDACTED\b)[^'\r\n]+'""") to "$1=[REDACTED:COOKIE]",
+        Regex("""(?i)\b(set-cookie|cookie)[ \t]*[:=][ \t]*(?!\[REDACTED\b)[^\r\n"']+""") to "$1=[REDACTED:COOKIE]",
+        // Query-string secrets (including kira://pair?nonce=...)
+        Regex("""(?i)([?&](?:api_?key|token|access_token|refresh_token|secret|password|code|nonce)=)(?!\[REDACTED\b)[^&\s"'`}\])]+""") to "$1[REDACTED]",
+        // Key-value / header secrets
+        Regex("""(?i)\b(x-api-key|x-goog-api-key|x-kira-signature|x-kira-debug-token|authorization|password|passphrase|secret_key|secret_key_hex|secretKeyHex|secret_value|client_secret|ssh_password|bearer_token|pairingNonce|pairing_nonce)["']?[ \t]*[:=][ \t]*["']?(?!\[REDACTED\b)[^\s,"';}\])]+["']?""") to "$1=[REDACTED]",
         // Pairing codes (6-12 alphanumeric grouped with hyphen, e.g. ABCD-1234 or 123-456)
-        Regex("""(?i)\b(pairing[_\s-]?code[ \t]*[:=][ \t]*)[A-Z0-9-]{6,16}\b""") to "$1[REDACTED:PAIRING_CODE]",
+        Regex("""(?i)\b(pairing[_\s-]?code[ \t]*[:=][ \t]*)(?!\[REDACTED\b)[A-Z0-9-]{6,16}\b""") to "$1[REDACTED:PAIRING_CODE]",
         // Email addresses
         Regex("""\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b""") to "[REDACTED:EMAIL]",
         // Phone numbers (international E.164 and formatted national numbers)
@@ -48,7 +53,39 @@ object LogRedactor {
         Regex("""(?<!\w)\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\w)""") to "[REDACTED:PHONE]",
     )
 
+    private val SENSITIVE_KEYS: Set<String> = setOf(
+        "x-api-key",
+        "x-goog-api-key",
+        "x-kira-signature",
+        "x-kira-debug-token",
+        "authorization",
+        "password",
+        "passphrase",
+        "secret",
+        "secret_key",
+        "secret_key_hex",
+        "secretkeyhex",
+        "secret_value",
+        "client_secret",
+        "ssh_password",
+        "bearer_token",
+        "access_token",
+        "refresh_token",
+        "api_key",
+        "apikey",
+        "token",
+        "nonce",
+        "pairingnonce",
+        "pairing_nonce",
+        "pairing_code",
+        "pairingcode",
+        "cookie",
+        "set-cookie",
+        "private_key",
+    )
+
     fun redact(input: String): String {
+        if (input.isEmpty()) return input
         var out = input
         for ((pattern, replacement) in RULES) {
             out = pattern.replace(out, replacement)
@@ -56,9 +93,17 @@ object LogRedactor {
         return out
     }
 
-    /** Returns true when [text] still matches any secret/PII pattern (used as a pre-export gate in diagnostics). */
+    /** Returns true when a structured log [key] names a secret/credential whose value must always be redacted. */
+    fun isSensitiveKey(key: String): Boolean = key.trim().lowercase() in SENSITIVE_KEYS
+
+    /**
+     * Returns true when [text] still matches any secret/PII pattern (used as a fail-closed gate
+     * before diagnostics export or debug sink transmission).
+     */
     fun containsSensitivePattern(text: String): Boolean {
-        val withoutMarkers = REDACTED_MARKER.replace(text, "")
+        if (text.isEmpty()) return false
+        // Replace redaction markers with '\n' rather than "" so adjacent tokens cannot slide into a key's value.
+        val withoutMarkers = REDACTED_MARKER.replace(text, "\n")
         return RULES.any { (pattern, _) -> pattern.containsMatchIn(withoutMarkers) }
     }
 
@@ -66,7 +111,7 @@ object LogRedactor {
 }
 
 /**
- * Bounded in-memory structured log ring buffer (10 MB cap by default, architecture §14).
+ * Bounded in-memory structured log ring buffer (1 MB cap by default; 10 MB full ring lives on disk).
  * Every appended entry passes through [LogRedactor] unconditionally.
  */
 class LogRingBuffer(
@@ -82,8 +127,20 @@ class LogRingBuffer(
         if (releaseMode && level == LogLevel.DEBUG) return
         val safeTag = LogRedactor.redact(tag).take(64)
         val safeMsg = LogRedactor.redact(message).take(MAX_ENTRY_CHARS)
-        val entry = LogEntry(clock.nowMillis(), level, safeTag, safeMsg)
-        val entryBytes = safeTag.length + safeMsg.length + 32
+        appendPreRedacted(clock.nowMillis(), level, safeTag, safeMsg)
+    }
+
+    internal fun appendPreRedacted(
+        timestampMillis: Long,
+        level: LogLevel,
+        safeTag: String,
+        safeMessage: String,
+    ) {
+        if (releaseMode && level == LogLevel.DEBUG) return
+        val tag = safeTag.take(64)
+        val msg = safeMessage.take(MAX_ENTRY_CHARS)
+        val entry = LogEntry(timestampMillis, level, tag, msg)
+        val entryBytes = tag.length + msg.length + 32
         lock.withLock {
             entries.addLast(entry)
             currentBytes += entryBytes
@@ -106,7 +163,7 @@ class LogRingBuffer(
     }
 
     companion object {
-        const val DEFAULT_MAX_BYTES: Int = 10 * 1024 * 1024
+        const val DEFAULT_MAX_BYTES: Int = 1 * 1024 * 1024
         private const val MAX_ENTRY_CHARS: Int = 4_096
     }
 }

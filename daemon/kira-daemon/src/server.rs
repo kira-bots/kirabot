@@ -27,6 +27,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
+const MAX_DEBUG_LOGS_BODY_BYTES: usize = 1024 * 1024; // 1 MiB
+const MAX_DEBUG_LOG_LINE_BYTES: usize = 8 * 1024; // 8 KiB
+const MAX_DEBUG_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024; // 10 MiB per file (2 x 10 MiB rotation)
 
 /// Shared daemon application state powering REST, WebSocket, scheduler, MCP supervisor, and Track D browser hook.
 pub struct AppState {
@@ -40,6 +43,7 @@ pub struct AppState {
     pub mcp: Arc<McpSupervisor>,
     pub scheduler: Arc<RoutineScheduler>,
     pub browser_handler: Arc<dyn DaemonBrowserHandler>,
+    pub debug_logs_lock: Arc<std::sync::Mutex<()>>,
 }
 
 impl AppState {
@@ -69,6 +73,7 @@ impl AppState {
             mcp,
             scheduler,
             browser_handler: browser_handler.unwrap_or_else(|| Arc::new(NoopBrowserHandler)),
+            debug_logs_lock: Arc::new(std::sync::Mutex::new(())),
         })
     }
 
@@ -243,6 +248,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/v1/vault/grants", get(handle_list_vault_grants).post(handle_create_vault_grant))
         .route("/v1/vault/grants/{id}", delete(handle_revoke_vault_grant))
         .route("/v1/ota/update", post(handle_ota_update))
+        .route("/v1/debug-logs", post(handle_debug_logs))
         .route("/v1/ws", get(handle_ws_upgrade))
         .with_state(state)
 }
@@ -964,6 +970,7 @@ fn validate_sync_segment(
 ) -> Result<String, (StatusCode, &'static str, String)> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
+        || trimmed == "."
         || trimmed.len() > 160
         || trimmed.contains("..")
         || trimmed.contains('/')
@@ -977,6 +984,168 @@ fn validate_sync_segment(
         ));
     }
     Ok(trimmed.to_string())
+}
+
+fn constant_time_token_eq(a: &str, b: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let ha = Sha256::digest(a.as_bytes());
+    let hb = Sha256::digest(b.as_bytes());
+    let mut diff: u8 = 0;
+    for (x, y) in ha.iter().zip(hb.iter()) {
+        diff |= x ^ y;
+    }
+    diff |= u8::from(a.len() != b.len());
+    diff == 0
+}
+
+fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let raw = header_str(headers, "authorization")?;
+    let (scheme, token) = raw.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let clean = token.trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+async fn handle_debug_logs(State(state): State<Arc<AppState>>, req: Request<Body>) -> Response {
+    let (parts, body) = req.into_parts();
+    let bytes = match to_bytes(body, MAX_DEBUG_LOGS_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(e) => return api_error(StatusCode::PAYLOAD_TOO_LARGE, &e.to_string()),
+    };
+
+    // Dual fail-closed auth: constant-time Bearer token OR paired-device Ed25519 signature.
+    let bearer_ok = match (
+        extract_bearer_token(&parts.headers),
+        state
+            .config
+            .debug_logs_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(provided), Some(expected)) => constant_time_token_eq(provided, expected),
+        _ => false,
+    };
+
+    let authed_device = if bearer_ok {
+        None
+    } else {
+        match authenticate_http(&state, &parts.method, &parts.uri, &parts.headers, &bytes).await {
+            Ok(device) => Some(device),
+            Err(_) => return api_error(StatusCode::UNAUTHORIZED, "unauthorized"),
+        }
+    };
+
+    let raw_device_id = header_str(&parts.headers, "x-kira-device-id")
+        .or_else(|| authed_device.as_ref().map(|d| d.device_id.as_str()));
+    let device_id = match raw_device_id {
+        Some(raw) => match validate_sync_segment(raw, "X-Kira-Device-Id") {
+            Ok(seg) => seg,
+            Err((status, _, msg)) => return api_error(status, &msg),
+        },
+        None => "unknown".to_string(),
+    };
+
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(s) => s,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "request body must be valid UTF-8"),
+    };
+
+    let mut validated_buf = String::new();
+    let mut accepted: usize = 0;
+    for raw_line in text.split('\n') {
+        let line = raw_line.trim_end_matches('\r').trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.len() > MAX_DEBUG_LOG_LINE_BYTES {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "debug log line exceeds 8 KiB limit",
+            );
+        }
+        if serde_json::from_str::<Value>(line).is_err() {
+            return api_error(StatusCode::BAD_REQUEST, "debug log line is not valid JSON");
+        }
+        validated_buf.push_str(line);
+        validated_buf.push('\n');
+        accepted += 1;
+    }
+
+    if accepted > 0 {
+        let log_dir = state.config.data_dir.join("debug-logs");
+        let lock = state.debug_logs_lock.clone();
+        let payload = validated_buf.into_bytes();
+        let dev = device_id.clone();
+        let write_res = tokio::task::spawn_blocking(move || {
+            append_rotating_debug_log(&log_dir, &dev, &payload, &lock)
+        })
+        .await;
+        match write_res {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("failed to write debug logs: {e}"),
+                );
+            }
+            Err(e) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("debug logs worker failed: {e}"),
+                );
+            }
+        }
+    }
+
+    (StatusCode::ACCEPTED, Json(json!({ "accepted": accepted }))).into_response()
+}
+
+fn append_rotating_debug_log(
+    log_dir: &std::path::Path,
+    device_id: &str,
+    payload: &[u8],
+    lock: &std::sync::Mutex<()>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::create_dir_all(log_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(log_dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let active_path = log_dir.join(format!("{device_id}.jsonl"));
+    let backup_path = log_dir.join(format!("{device_id}.jsonl.1"));
+
+    let current_size = std::fs::metadata(&active_path).map(|m| m.len()).unwrap_or(0);
+    if current_size > 0 && current_size.saturating_add(payload.len() as u64) > MAX_DEBUG_LOG_FILE_BYTES
+    {
+        let _ = std::fs::rename(&active_path, &backup_path);
+    }
+
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
+    }
+    let mut file = open_opts.open(&active_path)?;
+    file.write_all(payload)?;
+    file.flush()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&active_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 async fn handle_approval_decision(
@@ -1534,6 +1703,8 @@ mod tests {
             label: "test-host".into(),
             enable_mdns: false,
             extra_sans: vec![],
+            public_host: None,
+            debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
             release_pubkey_hex: None,
             db_encryption_key_hex: None,
@@ -1706,6 +1877,8 @@ mod tests {
             label: "browser-host".into(),
             enable_mdns: false,
             extra_sans: vec![],
+            public_host: None,
+            debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
             release_pubkey_hex: None,
             db_encryption_key_hex: None,
@@ -1722,5 +1895,154 @@ mod tests {
             .expect("browser hook");
         assert_eq!(res["handledBy"], json!("track-d"));
         assert_eq!(res["method"], json!("browser.open"));
+    }
+
+    #[tokio::test]
+    async fn debug_logs_dual_auth_ndjson_validation_and_traversal_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_path_buf();
+        let cfg = DaemonConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            data_dir: data_dir.clone(),
+            label: "logs-host".into(),
+            enable_mdns: false,
+            extra_sans: vec![],
+            public_host: None,
+            debug_logs_token: Some("s3cr3t-debug-token".into()),
+            ollama_base_url: "http://127.0.0.1:11434".into(),
+            release_pubkey_hex: None,
+            db_encryption_key_hex: None,
+        };
+        let id = HostIdentity::from_seed([21u8; 32]);
+        let tls = TlsMaterial::generate(&id.node_id, &["localhost".into()]).unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked(id.node_id.clone(), [22u8; 32]));
+        let db = DaemonDb::open_in_memory().unwrap();
+        let state = AppState::new(cfg, id, tls, vault, db, None);
+        let app = build_router(state.clone());
+
+        let ndjson = "{\"level\":\"INFO\",\"cat\":\"net\",\"msg\":\"hello\"}\n{\"level\":\"WARN\",\"cat\":\"tls\",\"msg\":\"retry\"}\n";
+
+        // 1. Unauthenticated -> 401
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/debug-logs")
+                    .body(Body::from(ndjson))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // Wrong bearer token -> 401
+        let wrong_bearer = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/debug-logs")
+                    .header("authorization", "Bearer wrong-token")
+                    .body(Body::from(ndjson))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wrong_bearer.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Valid bearer token -> 202 Accepted {"accepted": 2}
+        let bearer_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/debug-logs")
+                    .header("authorization", "Bearer s3cr3t-debug-token")
+                    .header("x-kira-device-id", "iphone-16-pro")
+                    .body(Body::from(ndjson))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_ok.status(), StatusCode::ACCEPTED);
+        let body_bytes = to_bytes(bearer_ok.into_body(), 64 * 1024).await.unwrap();
+        let parsed: Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(parsed["accepted"], json!(2));
+
+        let log_file = data_dir.join("debug-logs").join("iphone-16-pro.jsonl");
+        assert!(log_file.exists());
+        let saved = std::fs::read_to_string(&log_file).unwrap();
+        assert_eq!(saved.lines().count(), 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&log_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // 3. Path traversal in X-Kira-Device-Id -> 400 Bad Request
+        let traversal = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/debug-logs")
+                    .header("authorization", "Bearer s3cr3t-debug-token")
+                    .header("x-kira-device-id", "../escaped")
+                    .body(Body::from("{\"msg\":\"nope\"}\n"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(traversal.status(), StatusCode::BAD_REQUEST);
+        assert!(!data_dir.join("escaped.jsonl").exists());
+
+        // 4. Valid paired-device Ed25519 auth -> 202 Accepted {"accepted": 1}
+        let dev_key = SigningKey::from_bytes(&[33u8; 32]);
+        let dev_pk_hex = hex::encode(dev_key.verifying_key().to_bytes());
+        state
+            .db
+            .upsert_paired_device(PairedDevice {
+                device_id: "paired-pixel-1".into(),
+                label: "Pixel".into(),
+                pubkey_hex: dev_pk_hex,
+                paired_at: now_unix_millis(),
+                last_seen_at: None,
+                revoked: false,
+            })
+            .await
+            .unwrap();
+        let ed_body = "{\"level\":\"ERROR\",\"msg\":\"spki ok\"}\n";
+        let ts = now_unix_secs();
+        let nonce = "debug-log-nonce-0001";
+        let sign_in = canonical_http_signing_input(
+            "POST",
+            "/v1/debug-logs",
+            ts,
+            nonce,
+            ed_body.as_bytes(),
+        );
+        let sig = hex::encode(dev_key.sign(&sign_in).to_bytes());
+        let ed_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/debug-logs")
+                    .header("x-kira-device-id", "paired-pixel-1")
+                    .header("x-kira-timestamp", ts.to_string())
+                    .header("x-kira-nonce", nonce)
+                    .header("x-kira-signature", sig)
+                    .body(Body::from(ed_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ed_ok.status(), StatusCode::ACCEPTED);
+        let ed_bytes = to_bytes(ed_ok.into_body(), 64 * 1024).await.unwrap();
+        let ed_parsed: Value = serde_json::from_slice(&ed_bytes).unwrap();
+        assert_eq!(ed_parsed["accepted"], json!(1));
+        assert!(data_dir.join("debug-logs").join("paired-pixel-1.jsonl").exists());
     }
 }

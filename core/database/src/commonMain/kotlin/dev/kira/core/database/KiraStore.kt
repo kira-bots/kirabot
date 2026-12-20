@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonObject
+import kotlin.concurrent.Volatile
+import kotlin.time.TimeSource
 
 /** The authority identity stamped on every authoritative row. Constant in R1; R2 authority moves change it. */
 data class StoreIdentity(val lineageId: String, val epoch: Long)
@@ -28,7 +30,12 @@ class KiraStore internal constructor(
     internal val ids: UlidFactory,
     /** Diagnostics for the store that was opened. */
     val report: StoreReport?,
+    /** Optional hook invoked when a store read/write exceeds [SLOW_QUERY_THRESHOLD_MS]. */
+    onSlowQuery: ((operation: String, durationMs: Long) -> Unit)? = null,
 ) : AutoCloseable {
+    /** Optional hook invoked when a store read/write exceeds [SLOW_QUERY_THRESHOLD_MS]. */
+    @Volatile
+    var onSlowQuery: ((operation: String, durationMs: Long) -> Unit)? = onSlowQuery
     /** Signalled after a commit that enqueued outbox jobs, so the worker wakes without polling. */
     internal val outboxSignal = Channel<Unit>(Channel.CONFLATED)
 
@@ -77,23 +84,48 @@ class KiraStore internal constructor(
      * Runs one write transaction. Writes are serialized here, and on drivers with a connection per thread the
      * transaction also takes the database write lock when it begins ([WriteTransactions]).
      */
-    fun <T> write(block: WriteScope.() -> T): T = writer.withLock {
-        val transaction = {
-            db.transactionWithResult {
-                val scope = WriteScope(this@KiraStore, clock())
-                val result = scope.block()
-                afterCommit { commits.update { it + 1 } }
-                if (scope.embeddingsMutated) afterCommit { embeddingCommits.update { it + 1 } }
-                if (scope.enqueued) afterCommit { outboxSignal.trySend(Unit) }
-                result
+    fun <T> write(block: WriteScope.() -> T): T = writeInternal(operation = "write", notifyChanges = true, block = block)
+
+    /**
+     * Runs one write transaction WITHOUT incrementing [changes]. Use for background, audit, or internal
+     * metadata writes that must not trigger reactive UI refreshes during an active turn.
+     */
+    fun <T> writeQuiet(block: WriteScope.() -> T): T =
+        writeInternal(operation = "writeQuiet", notifyChanges = false, block = block)
+
+    private fun <T> writeInternal(operation: String, notifyChanges: Boolean, block: WriteScope.() -> T): T =
+        trackSlow(operation) {
+            writer.withLock {
+                val transaction = {
+                    db.transactionWithResult {
+                        val scope = WriteScope(this@KiraStore, clock())
+                        val result = scope.block()
+                        if (notifyChanges) afterCommit { commits.update { it + 1 } }
+                        if (scope.embeddingsMutated) afterCommit { embeddingCommits.update { it + 1 } }
+                        if (scope.enqueued) afterCommit { outboxSignal.trySend(Unit) }
+                        result
+                    }
+                }
+                val writes = driver as? WriteTransactions
+                if (writes != null) writes.asWriter(transaction) else transaction()
             }
         }
-        val writes = driver as? WriteTransactions
-        if (writes != null) writes.asWriter(transaction) else transaction()
-    }
 
     /** Reads in one transaction, so multi-query reads see one snapshot. */
-    fun <T> read(block: () -> T): T = db.transactionWithResult { block() }
+    fun <T> read(block: () -> T): T = trackSlow("read") { db.transactionWithResult { block() } }
+
+    private inline fun <T> trackSlow(operation: String, block: () -> T): T {
+        val callback = onSlowQuery ?: return block()
+        val started = TimeSource.Monotonic.markNow()
+        try {
+            return block()
+        } finally {
+            val elapsedMs = started.elapsedNow().inWholeMilliseconds
+            if (elapsedMs > SLOW_QUERY_THRESHOLD_MS) {
+                callback(operation, elapsedMs)
+            }
+        }
+    }
 
     /** Generates a monotonic ULID using the store's clock. */
     fun newId(): String = ids.next()
@@ -111,6 +143,9 @@ class KiraStore internal constructor(
     companion object {
         /** The schema version this build writes. */
         val SCHEMA_VERSION: Long get() = KiraSchema.version
+
+        /** Operations slower than this trigger [onSlowQuery] when configured. */
+        const val SLOW_QUERY_THRESHOLD_MS: Long = 50L
     }
 }
 

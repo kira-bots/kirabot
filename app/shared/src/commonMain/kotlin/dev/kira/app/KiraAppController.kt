@@ -12,6 +12,7 @@ import dev.kira.core.database.StoreSession
 import dev.kira.core.database.storeDispatcher
 import dev.kira.core.database.toModel
 import dev.kira.core.logging.KiraLog
+import dev.kira.core.logging.LogCategory
 import dev.kira.core.logging.LogLevel
 import dev.kira.core.logging.LogRingBuffer
 import dev.kira.core.model.ChatId
@@ -33,6 +34,8 @@ import dev.kira.domain.conversations.ConversationEngine
 import dev.kira.domain.conversations.OutgoingAttachment
 import dev.kira.domain.conversations.TitleService
 import dev.kira.domain.mcp.McpToolPolicyKind
+import dev.kira.domain.memory.CHAT_CONTEXT_SIZE_SETTING
+import dev.kira.domain.memory.ChatContextPreset
 import dev.kira.domain.memory.MemoryEdit
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.notifications.ReminderService
@@ -90,8 +93,10 @@ import dev.kira.ui.chat.VoiceComposerUi
 import dev.kira.ui.chat.VoiceDraftFailure
 import dev.kira.ui.chat.VoiceDraftUi
 import dev.kira.ui.chat.VoiceMessageActions
-import dev.kira.domain.backup.RestoreReport
 import dev.kira.domain.backup.BackupService
+import dev.kira.domain.backup.DebugLogSinkUploader
+import dev.kira.domain.backup.DiagnosticsService
+import dev.kira.domain.backup.RestoreReport
 import dev.kira.ui.designsystem.files.FileSaveOutcome
 import dev.kira.ui.designsystem.files.FileSaver
 import dev.kira.ui.designsystem.i18n.KiraLanguage
@@ -160,6 +165,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -291,8 +297,16 @@ class KiraAppController(
      * the store. Work left running would read a store that is closed, which the driver refuses.
      */
     suspend fun shutdown() {
+        runCatching { runtime?.debugLogSinkUploader?.close() }
+        runCatching { KiraLog.flush(1_000L) }
         work.cancelAndJoin()
         koin.get<StoreSession>().close()
+    }
+
+    /** Drains the lock-free structured logger and flushes queued live debug sink batches (used on app background/exit). */
+    suspend fun flushDebugLogs() {
+        runCatching { KiraLog.flush(1_500L) }
+        runCatching { runtime?.debugLogSinkUploader?.flushNow() }
     }
 
     private val _ui = MutableStateFlow(KiraUiSnapshot())
@@ -320,8 +334,24 @@ class KiraAppController(
     private val chatDrafts = mutableMapOf<String, String>()
     private val queuedFollowUps = mutableMapOf<String, String>()
     private val activeSendJobs = mutableMapOf<String, Job>()
+    private val refreshSignals = Channel<Unit>(Channel.CONFLATED)
+    private val mcpBusyServerIds = MutableStateFlow<Set<String>>(emptySet())
+    @Volatile
+    private var optimisticSeq: Long = 0L
     @Volatile
     private var cachedBackupAvailable: Boolean? = null
+    @Volatile
+    private var cachedAppLockEnabled: Boolean? = null
+    @Volatile
+    private var cachedAppLockSupport: AppLockSupport? = null
+    @Volatile
+    private var cachedWebSearchKeyConfigured: Boolean? = null
+    @Volatile
+    private var cachedDebugSinkTokenConfigured: Boolean? = null
+    @Volatile
+    private var cachedCalendarSummary: List<String>? = null
+    @Volatile
+    private var cachedCalendarAtMs: Long = 0L
     private var seedRequested = false
     private var appLock: AppLockController? = null
     private data class ConversationSelection(
@@ -461,14 +491,23 @@ class KiraAppController(
         if (runtime == null && _ui.value.storeIssue != null) retryStart()
     }
 
-    /** The app left the foreground: starts the app lock timer (T-R1-SEC-02). */
+    /** The app left the foreground: starts the app lock timer (T-R1-SEC-02) and flushes debug logs. */
     fun onAppBackgrounded() {
         appLock?.onBackground()
+        val rt = runtime ?: return
+        scope.launch {
+            runCatching { KiraLog.flush(1_500L) }
+            runCatching { rt.debugLogSinkUploader.flushNow() }
+        }
     }
 
     /** The app came back: locks again when it stayed in the background past the timeout, and reconciles work. */
     fun onAppForegrounded() {
         appLock?.onForeground()
+        // Invalidate slow OS caches (Keychain/LAContext/EventKit) on foreground so Settings & Today stay fresh.
+        cachedAppLockEnabled = null
+        cachedAppLockSupport = null
+        cachedCalendarAtMs = 0L
         val rt = runtime ?: return
         scope.launch {
             runCatching { rt.notificationReconciler.reconcile() }
@@ -561,7 +600,14 @@ class KiraAppController(
         rt.decisionBaseUrlLookup = { accId, modelId -> picker.service.decisionBaseUrlFor(accId, modelId) }
         scope.launch { picker.ui.collect { pickerUi -> _ui.update { it.copy(modelPicker = pickerUi) } } }
 
-        val lockEnabled = koin.get<StoreKeyLock>().isOn()
+        val keyLockInit = koin.get<StoreKeyLock>()
+        val lockEnabled = keyLockInit.isOn()
+        cachedAppLockEnabled = lockEnabled
+        cachedAppLockSupport = when (keyLockInit.availability()) {
+            UserAuthAvailability.AVAILABLE -> AppLockSupport.AVAILABLE
+            UserAuthAvailability.NO_DEVICE_CREDENTIAL -> AppLockSupport.NEEDS_SCREEN_LOCK
+            UserAuthAvailability.UNSUPPORTED -> AppLockSupport.UNSUPPORTED
+        }
         val dark = rt.store.settings.get("ui.theme.dark")?.toBooleanStrictOrNull() ?: true
         val lang = if (rt.store.settings.get("ui.language") == "ar") KiraLanguage.AR else KiraLanguage.EN
         val onboarding = rt.store.settings.get("ui.onboarding") ?: if (opened.created && !seedPopulated) {
@@ -605,14 +651,37 @@ class KiraAppController(
         }
 
         scope.launch {
-            rt.store.changes.drop(1).collectLatest {
-                // Let the initial streaming placeholder reach _ui immediately so token #1 has <5ms UI latency,
-                // then coalesce subsequent bursts of tool/egress/outbox commits during an active turn (#182).
-                val placeholderVisible = _ui.value.chat.messages.any { it.stateLabel == "streaming" }
-                if (placeholderVisible && rt.conversationEngine.streamingChats.value.isNotEmpty()) {
-                    delay(80L)
+            rt.store.changes.drop(1).collect {
+                refreshSignals.trySend(Unit)
+            }
+        }
+        scope.launch {
+            // Non-cancelling CONFLATED refresh loop: in-flight refreshes always complete while rapid bursts coalesce.
+            for (signal in refreshSignals) {
+                val streamingNow = rt.conversationEngine.streamingChats.value.isNotEmpty()
+                val realStreamingVisible = _ui.value.chat.messages.any {
+                    it.stateLabel == "streaming" && !it.id.startsWith("optimistic-")
+                }
+                if (streamingNow && realStreamingVisible) {
+                    delay(60L)
                 }
                 refreshAll()
+            }
+        }
+        scope.launch {
+            rt.debugLogSinkUploader.status.collect { sinkStatus ->
+                _ui.update { prev ->
+                    prev.copy(
+                        settings = prev.settings.copy(
+                            debugSinkEnabled = sinkStatus.enabled,
+                            debugSinkSentLines = sinkStatus.sentLines,
+                            debugSinkDroppedLines = sinkStatus.droppedLines,
+                            debugSinkLastError = sinkStatus.lastError,
+                            debugSinkUploading = sinkStatus.uploading,
+                            debugDiskBytes = KiraLog.diskLogBytes(),
+                        ),
+                    )
+                }
             }
         }
         // What other apps share into Kira reaches the open chat once one is selected: files as attachments, text in the
@@ -2467,11 +2536,51 @@ class KiraAppController(
     fun sendMessageAsync(text: String) {
         val rt = runtime ?: return
         val cid = conversationSelection.value.chatId
+        val sid = conversationSelection.value.spaceId
         if (cid != null && text.isNotBlank() && (cid in rt.conversationEngine.streamingChats.value || _ui.value.chat.streaming)) {
             val trimmed = text.trim()
             draftLock.withLock { queuedFollowUps[cid.value] = trimmed }
             _ui.update { it.copy(chat = it.chat.copy(queuedFollowUp = trimmed)) }
             return
+        }
+        val trimmed = text.trim()
+        val hasPendingAttachments = _ui.value.chat.pendingAttachments.isNotEmpty() && pendingSpace == sid
+        if (trimmed.isEmpty() && !hasPendingAttachments) return
+        // Optimistic frame-1 feedback: render user bubble + streaming indicator immediately before DB/network work.
+        if (cid != null) {
+            val seq = ++optimisticSeq
+            val pendingNames = if (pendingSpace == sid) {
+                _ui.value.chat.pendingAttachments.map { it.name }
+            } else {
+                emptyList()
+            }
+            KiraLog.trace(LogCategory.UI, "Chat", "send_optimistic") {
+                mapOf("chatId" to cid.value, "chars" to trimmed.length.toString(), "attachments" to pendingNames.size.toString())
+            }
+            _ui.update { prev ->
+                if (prev.chat.activeChatId != cid.value) return@update prev
+                val optimisticUser = ChatMessageUi(
+                    id = "optimistic-user-$seq",
+                    isUser = true,
+                    text = trimmed,
+                    stateLabel = "sending",
+                    attachments = pendingNames,
+                )
+                val optimisticReply = ChatMessageUi(
+                    id = "optimistic-assistant-$seq",
+                    isUser = false,
+                    text = "",
+                    stateLabel = "streaming",
+                )
+                prev.copy(
+                    chat = prev.chat.copy(
+                        messages = prev.chat.messages + optimisticUser + optimisticReply,
+                        streaming = true,
+                        issue = null,
+                        issueDetail = null,
+                    ),
+                )
+            }
         }
         val key = cid?.value
         val job = scope.launch { sendMessage(text) }
@@ -2908,6 +3017,28 @@ class KiraAppController(
             refreshAll()
             if (denied is Outcome.Success) {
                 continueChatAfterApprovedEffects(rt, denied.value)
+            }
+        }
+    }
+
+    /** Opens the interactive live browser directly (invoked from the `/browser` slash command). */
+    fun openLiveBrowser(url: String = "https://www.google.com") {
+        val rt = runtime ?: return
+        if (!rt.browser.supported) return
+        KiraLog.trace(LogCategory.BROWSER, "Browser", "slash_open") { mapOf("url" to url) }
+        scope.launch {
+            when (val opened = rt.browser.open(url)) {
+                is Outcome.Success -> {
+                    val session = rt.browser.session.value
+                    if (session?.target == BrowserTarget.DAEMON) {
+                        startRemoteBrowserTakeover(rt, session.url, session.title)
+                    } else {
+                        rt.browser.presentInteractive(userTakeControl = true)
+                    }
+                }
+                is Outcome.Failure -> {
+                    KiraLog.w(LogCategory.BROWSER, "Browser", "slash_open_failed: ${opened.error.detail ?: opened.error.messageKey}")
+                }
             }
         }
     }
@@ -3512,30 +3643,68 @@ class KiraAppController(
     fun refreshMcpTools(serverId: String) {
         val rt = runtime ?: return
         scope.launch {
-            val synced = rt.mcpService.syncTools(serverId)
-            if (synced is Outcome.Failure) rt.logs.log(LogLevel.INFO, "mcp", "tool refresh failed: ${synced.error}")
-            rt.mcpService.syncToolsInto(rt.toolRegistry)
+            mcpBusyServerIds.update { it + serverId }
             refreshAll()
+            try {
+                val synced = rt.mcpService.syncTools(serverId)
+                if (synced is Outcome.Failure) {
+                    KiraLog.w(LogCategory.MCP, "Mcp", "tool refresh failed: ${synced.error.detail ?: synced.error.messageKey}")
+                }
+                rt.mcpService.syncToolsInto(rt.toolRegistry)
+            } finally {
+                mcpBusyServerIds.update { it - serverId }
+                refreshAll()
+            }
+        }
+    }
+
+    fun disableMcpServer(serverId: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            mcpBusyServerIds.update { it + serverId }
+            try {
+                rt.mcpService.disableServer(serverId)
+                rt.mcpService.syncToolsInto(rt.toolRegistry)
+            } finally {
+                mcpBusyServerIds.update { it - serverId }
+                refreshAll()
+            }
         }
     }
 
     fun reEnableMcpServer(serverId: String) {
         val rt = runtime ?: return
         scope.launch {
-            rt.mcpService.reEnableServer(serverId)
-            rt.mcpService.syncTools(serverId)
-            rt.mcpService.syncToolsInto(rt.toolRegistry)
+            mcpBusyServerIds.update { it + serverId }
             refreshAll()
+            try {
+                val res = rt.mcpService.reEnableServer(serverId)
+                if (res is Outcome.Failure) {
+                    KiraLog.w(LogCategory.MCP, "Mcp", "reconnect failed: ${res.error.detail ?: res.error.messageKey}")
+                }
+                rt.mcpService.syncToolsInto(rt.toolRegistry)
+            } finally {
+                mcpBusyServerIds.update { it - serverId }
+                refreshAll()
+            }
         }
     }
 
     fun unquarantineMcpServer(serverId: String) {
         val rt = runtime ?: return
         scope.launch {
-            rt.mcpService.unquarantineServer(serverId)
-            rt.mcpService.syncTools(serverId)
-            rt.mcpService.syncToolsInto(rt.toolRegistry)
+            mcpBusyServerIds.update { it + serverId }
             refreshAll()
+            try {
+                val res = rt.mcpService.unquarantineServer(serverId)
+                if (res is Outcome.Failure) {
+                    KiraLog.w(LogCategory.MCP, "Mcp", "unquarantine failed: ${res.error.detail ?: res.error.messageKey}")
+                }
+                rt.mcpService.syncToolsInto(rt.toolRegistry)
+            } finally {
+                mcpBusyServerIds.update { it - serverId }
+                refreshAll()
+            }
         }
     }
 
@@ -3702,6 +3871,12 @@ class KiraAppController(
         }
         val lock = AppLockController(enabled = on, timeoutMillis = LOCK_TIMEOUT_MILLIS, nowMillis = rt.clock::nowMillis, startLocked = false)
         appLock = lock
+        cachedAppLockEnabled = on
+        cachedAppLockSupport = when (keyLock.availability()) {
+            UserAuthAvailability.AVAILABLE -> AppLockSupport.AVAILABLE
+            UserAuthAvailability.NO_DEVICE_CREDENTIAL -> AppLockSupport.NEEDS_SCREEN_LOCK
+            UserAuthAvailability.UNSUPPORTED -> AppLockSupport.UNSUPPORTED
+        }
         observeLock(lock)
         _ui.update { it.copy(settings = it.settings.copy(appLockEnabled = on, status = status)) }
     }
@@ -3832,6 +4007,7 @@ class KiraAppController(
                 rt.store.settings.delete(WebSearchTool.BYOK_BASE_URL_SETTING)
                 rt.store.settings.delete(WebSearchTool.BYOK_EXCLUSIVE_SETTING)
                 runCatching { rt.secrets.delete(secretRef) }
+                cachedWebSearchKeyConfigured = false
             } else {
                 rt.store.settings.put(WebSearchTool.BYOK_PROVIDER_SETTING, cleanProvider)
                 if (cleanProvider == "searxng") {
@@ -3859,6 +4035,7 @@ class KiraAppController(
                     val bytes = apiKey.trim().encodeToByteArray()
                     try {
                         rt.secrets.put(secretRef, bytes)
+                        cachedWebSearchKeyConfigured = true
                     } finally {
                         bytes.fill(0)
                     }
@@ -3866,6 +4043,102 @@ class KiraAppController(
             }
             rt.syncSearchDestinations()
             refreshAll()
+        }
+    }
+
+    /** Sets the multi-turn chat history context size preset (`compact`, `balanced`, `extended`, `full`). */
+    fun setChatContextSize(presetKey: String) {
+        val rt = runtime ?: return
+        val preset = ChatContextPreset.fromStorage(presetKey)
+        rt.store.settings.put(CHAT_CONTEXT_SIZE_SETTING, preset.storageKey)
+        _ui.update { prev -> prev.copy(settings = prev.settings.copy(chatContextSize = preset.storageKey)) }
+    }
+
+    /** Toggles structured Deep Debugging Mode (JSONL spans & slow-query/frame-stall tracing). */
+    fun setDeepDebugMode(enabled: Boolean) {
+        val rt = runtime ?: return
+        rt.store.settings.put(KiraRuntime.DEBUG_DEEP_MODE_SETTING, if (enabled) "1" else "0")
+        KiraLog.deepDebugEnabled = enabled
+        KiraLog.i(LogCategory.SYS, "Debug", "deep_debug_mode=${if (enabled) "enabled" else "disabled"}")
+        _ui.update { prev ->
+            prev.copy(
+                settings = prev.settings.copy(
+                    deepDebugMode = enabled,
+                    debugDiskBytes = KiraLog.diskLogBytes(),
+                ),
+            )
+        }
+    }
+
+    /** Saves real-time VPS debug log sink configuration; bearer token lives exclusively in [SecretStore]. */
+    fun saveDebugSinkConfig(enabled: Boolean, url: String, bearerToken: String?) {
+        val rt = runtime ?: return
+        scope.launch {
+            val cleanUrl = url.trim()
+            val parsedOrigin = Origin.parse(cleanUrl)
+            val safeUrl = if (parsedOrigin != null && (!parsedOrigin.isCleartext || isCleartextAllowedForSearchOrigin(parsedOrigin))) {
+                cleanUrl
+            } else {
+                ""
+            }
+            val effectiveEnabled = enabled && safeUrl.isNotEmpty()
+            rt.store.settings.put(KiraRuntime.DEBUG_SINK_ENABLED_SETTING, if (effectiveEnabled) "1" else "0")
+            if (safeUrl.isNotEmpty()) {
+                rt.store.settings.put(KiraRuntime.DEBUG_SINK_URL_SETTING, safeUrl)
+            } else {
+                rt.store.settings.delete(KiraRuntime.DEBUG_SINK_URL_SETTING)
+            }
+            if (bearerToken != null) {
+                val trimmed = bearerToken.trim()
+                if (trimmed.isEmpty()) {
+                    runCatching { rt.secrets.delete(DebugLogSinkUploader.TOKEN_SECRET_REF) }
+                    cachedDebugSinkTokenConfigured = false
+                } else {
+                    val bytes = trimmed.encodeToByteArray()
+                    try {
+                        rt.secrets.put(DebugLogSinkUploader.TOKEN_SECRET_REF, bytes)
+                        cachedDebugSinkTokenConfigured = true
+                    } finally {
+                        bytes.fill(0)
+                    }
+                }
+            }
+            rt.configureDebugLogging()
+            refreshAll()
+        }
+    }
+
+    /** Uploads the full rotated disk ring (or queued batches) to the configured VPS debug sink immediately. */
+    fun uploadDebugLogsNow() {
+        val rt = runtime ?: return
+        scope.launch {
+            val res = rt.debugLogSinkUploader.uploadFullRingNow()
+            if (res is Outcome.Success && res.value == 0L) {
+                rt.debugLogSinkUploader.flushNow()
+            }
+            _ui.update { prev ->
+                val st = rt.debugLogSinkUploader.status.value
+                prev.copy(
+                    settings = prev.settings.copy(
+                        debugSinkSentLines = st.sentLines,
+                        debugSinkDroppedLines = st.droppedLines,
+                        debugSinkLastError = st.lastError,
+                        debugSinkUploading = st.uploading,
+                        debugDiskBytes = KiraLog.diskLogBytes(),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Clears rotated structured debug log files on disk. */
+    fun clearDebugLogs() {
+        scope.launch(Dispatchers.Default) {
+            KiraLog.flush(1_000L)
+            KiraLog.clearDiskLogs()
+            _ui.update { prev ->
+                prev.copy(settings = prev.settings.copy(debugDiskBytes = KiraLog.diskLogBytes()))
+            }
         }
     }
 
@@ -4081,43 +4354,86 @@ class KiraAppController(
 
     fun exportDiagnosticsSummary() {
         val rt = runtime ?: return
-        when (val res = rt.diagnosticsService.exportRedactedBundle()) {
-            is Outcome.Success -> {
-                val bundle = res.value
-                val text = buildString {
-                    appendLine("=== KIRA DIAGNOSTICS MANIFEST ===")
-                    appendLine(bundle.manifestJson)
-                    appendLine()
-                    appendLine("=== REDACTED LOGS ===")
-                    appendLine(bundle.redactedLogs.ifBlank { "(none)" })
-                    appendLine()
-                    appendLine("=== RECENT EGRESS CSV ===")
-                    append(bundle.recentEgressCsv)
+        val hasDiskLogs = KiraLog.diskLogBytes() > 0L
+        if (!hasDiskLogs) {
+            when (val res = rt.diagnosticsService.exportRedactedBundle()) {
+                is Outcome.Success -> {
+                    val bundle = res.value
+                    val text = buildString {
+                        appendLine("=== KIRA DIAGNOSTICS MANIFEST ===")
+                        appendLine(bundle.manifestJson)
+                        appendLine()
+                        appendLine("=== REDACTED LOGS ===")
+                        appendLine(bundle.redactedLogs.ifBlank { "(none)" })
+                        appendLine()
+                        appendLine("=== RECENT EGRESS CSV ===")
+                        append(bundle.recentEgressCsv)
+                    }
+                    runCatching {
+                        val bytes = text.encodeToByteArray()
+                        val blobs = koin.get<PlatformServices>().blobs
+                        blobs.writeAtomic("diagnostics/kira-debug-logs.jsonl", bytes)
+                        blobs.writeAtomic("diagnostics/latest-diagnostics.txt", bytes)
+                    }
+                    _ui.update {
+                        it.copy(
+                            settings = it.settings.copy(
+                                status = SettingsStatus.DiagnosticsReady(bundle.characters),
+                                diagnosticsBundleText = text.take(DiagnosticsService.DEFAULT_PREVIEW_CHARS),
+                                debugDiskBytes = KiraLog.diskLogBytes(),
+                            ),
+                        )
+                    }
                 }
-                // Persist inside the app container blobs directory so both the Share Sheet and devicectl can access it.
-                runCatching {
-                    koin.get<PlatformServices>().blobs.writeAtomic("diagnostics/latest-diagnostics.txt", text.encodeToByteArray())
-                }
-                _ui.update {
-                    it.copy(
-                        settings = it.settings.copy(
-                            status = SettingsStatus.DiagnosticsReady(bundle.characters),
-                            diagnosticsBundleText = text,
-                        ),
-                    )
+                is Outcome.Failure -> {
+                    _ui.update { it.copy(settings = it.settings.copy(status = SettingsStatus.DiagnosticsFailed)) }
                 }
             }
-            is Outcome.Failure -> {
-                _ui.update { it.copy(settings = it.settings.copy(status = SettingsStatus.DiagnosticsFailed)) }
+            return
+        }
+        scope.launch(Dispatchers.Default) {
+            val fullBuffer = StringBuilder(65_536)
+            when (
+                val res = rt.diagnosticsService.exportFullDebugLogs(
+                    maxPreviewChars = DiagnosticsService.DEFAULT_PREVIEW_CHARS,
+                ) { chunk ->
+                    fullBuffer.append(chunk)
+                }
+            ) {
+                is Outcome.Success -> {
+                    val summary = res.value
+                    val fullBytes = fullBuffer.toString().encodeToByteArray()
+                    runCatching {
+                        val blobs = koin.get<PlatformServices>().blobs
+                        blobs.writeAtomic("diagnostics/kira-debug-logs.jsonl", fullBytes)
+                        blobs.writeAtomic("diagnostics/latest-diagnostics.txt", fullBytes)
+                    }
+                    _ui.update {
+                        it.copy(
+                            settings = it.settings.copy(
+                                status = SettingsStatus.DiagnosticsReady(summary.totalBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()),
+                                diagnosticsBundleText = summary.previewText,
+                                debugDiskBytes = KiraLog.diskLogBytes(),
+                            ),
+                        )
+                    }
+                }
+                is Outcome.Failure -> {
+                    _ui.update { it.copy(settings = it.settings.copy(status = SettingsStatus.DiagnosticsFailed)) }
+                }
             }
         }
     }
 
-    /** Saves or shares the latest redacted diagnostics report via the host OS file/share sheet. */
+    /** Saves or shares the latest redacted diagnostics report (full JSONL file when present) via the host OS share/save sheet. */
     fun saveDiagnosticsToFile(saver: FileSaver) {
-        val text = _ui.value.settings.diagnosticsBundleText ?: return
+        val preview = _ui.value.settings.diagnosticsBundleText
         scope.launch {
-            saver.save("kira-diagnostics.txt", "text/plain", text.encodeToByteArray())
+            val bytes = withContext(Dispatchers.Default) {
+                runCatching { koin.get<PlatformServices>().blobs.read("diagnostics/kira-debug-logs.jsonl") }.getOrNull()
+                    ?: preview?.encodeToByteArray()
+            } ?: return@launch
+            saver.save("kira-debug-logs.jsonl", "application/x-ndjson", bytes)
         }
     }
 
@@ -4440,6 +4756,7 @@ class KiraAppController(
             }
         }
 
+        val busyMcp = mcpBusyServerIds.value
         val mcpServers = rt.store.mcp.listServers().map { srv ->
             val tools = rt.store.mcp.listTools(srv.id).map { t ->
                 val pol = rt.mcpService.effectivePolicy(sid, t).wire
@@ -4454,6 +4771,9 @@ class KiraAppController(
                 quarantined = srv.quarantined != 0L,
                 tools = tools,
                 trusted = rt.mcpService.isServerTrusted(srv.id),
+                lastError = srv.last_error,
+                consecutiveFailures = srv.consecutive_failures.toInt(),
+                busy = srv.id in busyMcp,
             )
         }
 
@@ -4464,17 +4784,26 @@ class KiraAppController(
         val trashedChats = listItems("trashed")
 
         // One read of the reminders for both the list and Today's count, so a published state never shows a reminder
-        // as done while still counting it as upcoming.
+        // as done while still counting it as upcoming. Cache EventKit/Calendar reads for 60s off the chat path.
         val reminderRows = rt.store.notifications.listReminders(sid.value)
-        val today = rt.todayBuilder.build(sid, reminderRows = reminderRows)
+        val nowForCalendar = rt.clock.nowMillis()
+        val calendarStale = cachedCalendarSummary == null || (nowForCalendar - cachedCalendarAtMs) >= 60_000L
+        val today = rt.todayBuilder.build(sid, reminderRows = reminderRows, includeCalendar = calendarStale)
+        val todayCalendarSummary = if (calendarStale) {
+            today.calendarEvents.map { "${it.title} (${it.calendarName})" }.also {
+                cachedCalendarSummary = it
+                cachedCalendarAtMs = nowForCalendar
+            }
+        } else {
+            cachedCalendarSummary.orEmpty()
+        }
         val quietPolicy = QuietHoursPolicy.loadFrom(rt.store)
-        val keyLock = koin.get<StoreKeyLock>()
-        val appLockEnabled = keyLock.isOn()
-        val appLockSupport = when (keyLock.availability()) {
+        val appLockEnabled = cachedAppLockEnabled ?: koin.get<StoreKeyLock>().isOn().also { cachedAppLockEnabled = it }
+        val appLockSupport = cachedAppLockSupport ?: when (koin.get<StoreKeyLock>().availability()) {
             UserAuthAvailability.AVAILABLE -> AppLockSupport.AVAILABLE
             UserAuthAvailability.NO_DEVICE_CREDENTIAL -> AppLockSupport.NEEDS_SCREEN_LOCK
             UserAuthAvailability.UNSUPPORTED -> AppLockSupport.UNSUPPORTED
-        }
+        }.also { cachedAppLockSupport = it }
         val egressRows = rt.store.egressLog.listRecent(50).map {
             EgressRowUi(it.origin, it.purpose, it.result, it.status?.toInt())
         }
@@ -4520,6 +4849,7 @@ class KiraAppController(
                     parentChatId = c.parent_chat_id,
                     threadStatus = c.thread_status,
                     summaryReceipt = c.summary_receipt,
+                    isIncognito = c.incognito != 0L,
                 )
             }
         }
@@ -4626,12 +4956,26 @@ class KiraAppController(
         val webSearchProvider = rt.store.settings.get(WebSearchTool.BYOK_PROVIDER_SETTING)?.takeIf { it.isNotBlank() }
         val webSearchBaseUrl = rt.store.settings.get(WebSearchTool.BYOK_BASE_URL_SETTING)?.takeIf { it.isNotBlank() }
         val webSearchExclusiveMode = rt.store.settings.get(WebSearchTool.BYOK_EXCLUSIVE_SETTING) == "1"
-        val webSearchKeyConfigured = webSearchProvider != null && runCatching {
-            val bytes = rt.secrets.get(SecretRef(WebSearchTool.BYOK_KEY_SECRET_REF))
+        val webSearchKeyConfigured = webSearchProvider != null && (
+            cachedWebSearchKeyConfigured ?: runCatching {
+                val bytes = rt.secrets.get(SecretRef(WebSearchTool.BYOK_KEY_SECRET_REF))
+                val ok = bytes != null && bytes.isNotEmpty()
+                bytes?.fill(0)
+                ok
+            }.getOrDefault(false).also { cachedWebSearchKeyConfigured = it }
+            )
+        val chatContextSize = ChatContextPreset.fromStorage(rt.store.settings.get(CHAT_CONTEXT_SIZE_SETTING)).storageKey
+        val deepDebugMode = rt.store.settings.get(KiraRuntime.DEBUG_DEEP_MODE_SETTING) == "1"
+        val debugSinkUrl = rt.store.settings.get(KiraRuntime.DEBUG_SINK_URL_SETTING)?.trim().orEmpty()
+        val debugSinkEnabled = rt.store.settings.get(KiraRuntime.DEBUG_SINK_ENABLED_SETTING) == "1" && debugSinkUrl.isNotEmpty()
+        val debugSinkTokenConfigured = cachedDebugSinkTokenConfigured ?: runCatching {
+            val bytes = rt.secrets.get(DebugLogSinkUploader.TOKEN_SECRET_REF)
             val ok = bytes != null && bytes.isNotEmpty()
             bytes?.fill(0)
             ok
-        }.getOrDefault(false)
+        }.getOrDefault(false).also { cachedDebugSinkTokenConfigured = it }
+        val debugSinkStatus = rt.debugLogSinkUploader.status.value
+        val debugDiskBytes = KiraLog.diskLogBytes()
         val liveVoiceModelOptions = buildLiveVoiceModelOptions(enabledAccounts, allRoutes)
         val activeLiveRoute = rt.routeSelector.resolveAll()
             .filter { it.route.role == ModelRole.VOICE_LIVE && (it.account.dialect == Dialect.GEMINI || it.account.dialect == Dialect.OPENAI_RESPONSES) }
@@ -4711,7 +5055,7 @@ class KiraAppController(
                 machines = MachinesScreenState(machineUis, threadUis),
                 mcp = McpScreenState(servers = mcpServers, stdioSupported = rt.mcpService.stdioSupported),
                 inbox = InboxScreenState(
-                    todayCalendarSummary = today.calendarEvents.map { "${it.title} (${it.calendarName})" },
+                    todayCalendarSummary = todayCalendarSummary,
                     upcomingReminderCount = today.upcomingReminders.size,
                     reminders = reminders,
                     inboxItems = today.inboxItems.map {
@@ -4762,6 +5106,16 @@ class KiraAppController(
                     egressLog = egressRows,
                     backupAvailable = backupAvailable,
                     liveBrowserSupported = rt.browser.supported,
+                    chatContextSize = chatContextSize,
+                    deepDebugMode = deepDebugMode,
+                    debugDiskBytes = debugDiskBytes,
+                    debugSinkEnabled = debugSinkEnabled,
+                    debugSinkUrl = debugSinkUrl,
+                    debugSinkTokenConfigured = debugSinkTokenConfigured,
+                    debugSinkSentLines = debugSinkStatus.sentLines,
+                    debugSinkDroppedLines = debugSinkStatus.droppedLines,
+                    debugSinkLastError = debugSinkStatus.lastError,
+                    debugSinkUploading = debugSinkStatus.uploading,
                 ),
             )
         }

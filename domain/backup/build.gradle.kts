@@ -11,6 +11,7 @@ kotlin {
             api(projects.core.crypto)
             api(projects.core.logging)
             api(projects.core.net)
+            api(projects.core.secrets)
             api(projects.domain.tools)
             implementation(projects.core.database)
             implementation(libs.ktor.client.core)

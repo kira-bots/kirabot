@@ -18,6 +18,7 @@ mkdir -p "$WORK"
 case "$IOS_TARGET_MODE" in
   simulator)
     KONAN_TARGET="ios_simulator_arm64"
+    RUST_IOS_TARGET="aarch64-apple-ios-sim"
     PLATFORM_DIR="iPhoneSimulator.platform"
     SDK_GLOB="iPhoneSimulator[0-9]*.sdk"
     SWIFT_SUBDIR="iphonesimulator"
@@ -29,6 +30,7 @@ case "$IOS_TARGET_MODE" in
     ;;
   device)
     KONAN_TARGET="ios_arm64"
+    RUST_IOS_TARGET="aarch64-apple-ios"
     PLATFORM_DIR="iPhoneOS.platform"
     SDK_GLOB="iPhoneOS[0-9]*.sdk"
     SWIFT_SUBDIR="iphoneos"
@@ -61,6 +63,18 @@ export PATH="$PATH:$LLVM_HOME/bin"
 if ! command -v swiftc >/dev/null 2>&1; then
   GITHUB_WORKSPACE="$DARWINKIT" bash "$DARWINKIT/qualification/scripts/setup/swift-linux.sh"
   export PATH="$HOME/.local/share/swift/usr/bin:$PATH"
+fi
+
+# Ensure Cargo / Rustup and the Apple iOS target are available for libkira_ssh_bridge.a cinterop.
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+export PATH="$CARGO_HOME/bin:$PATH"
+if ! command -v cargo >/dev/null 2>&1 || ! command -v rustup >/dev/null 2>&1; then
+  echo "Error: cargo/rustup not found on PATH (required for libkira_ssh_bridge.a)" >&2
+  exit 1
+fi
+if ! rustup target list --installed | grep -qx "$RUST_IOS_TARGET"; then
+  rustup target add "$RUST_IOS_TARGET"
 fi
 
 # 2. Build Kotlin/Native 2.4.21 overlay and prepare Linux->Apple Konan toolchain.
@@ -358,6 +372,7 @@ frameworks:
     bundleID: "dev.kira.shared"
     gradleArgs:
       - ":core:database:cinteropSqlite3mc{GradleTarget}"
+      - ":integrations:daemon-client:cinteropKiraSsh{GradleTarget}"
     preLinkTasks:
       - ":app:shared:compileKotlin{GradleTarget}"
     preLinkGradleArgs:

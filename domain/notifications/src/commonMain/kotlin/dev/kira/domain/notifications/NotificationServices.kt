@@ -482,12 +482,17 @@ class TodayBuilder(
         spaceId: SpaceId,
         horizonMillis: Long = 24L * 60 * 60 * 1000,
         reminderRows: List<Reminder>? = null,
+        includeCalendar: Boolean = true,
     ): TodayCard {
         val now = clock.nowMillis()
         val end = now + horizonMillis
         val reminders = (reminderRows ?: store.notifications.listReminders(spaceId.value))
             .filter { it.state in setOf("scheduled", "snoozed") && it.due_at in now..end }
-        val calRes = if (calendar.isSupported) calendar.readEvents(now, end) else Outcome.Failure(KiraError.Policy("unavailable"))
+        val calRes = if (includeCalendar && calendar.isSupported) {
+            calendar.readEvents(now, end)
+        } else {
+            Outcome.Failure(KiraError.Policy("unavailable"))
+        }
         val events = (calRes as? Outcome.Success)?.value.orEmpty()
         val inbox = store.notifications.listActiveInbox(limit = 20)
         return TodayCard(

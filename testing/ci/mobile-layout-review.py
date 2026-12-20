@@ -19,7 +19,7 @@ from xml.etree import ElementTree
 
 APP = "dev.kira.app.uitest"
 STRINGS = Path(__file__).resolve().parents[2] / "ui/designsystem/src/commonMain/composeResources"
-MENU_INPUTS = {"starting_more": "more_options", "starting_settings": "settings_title"}
+MENU_INPUTS = {"starting_settings": "tab_settings"}
 
 
 def load_strings():
@@ -58,7 +58,7 @@ def prepare_ios(stem):
     nodes = ui.call("tree.snapshot", {"format": "full", "force_refresh": True})["nodes"]
     labels = {
         node["label"] for node in nodes
-        if node.get("role") == "button" and node.get("visible") and node.get("label")
+        if node.get("role") in ("button", "radio") and node.get("visible") and node.get("label")
     }
     matches = [(locale, strings) for locale, strings in load_strings().items() if strings["more_options"] in labels]
     if len(matches) != 1:
@@ -152,7 +152,7 @@ class LayoutReview:
 
     def native(self, key, resource):
         if self.ios_phone:
-            role = "radio" if resource in ("nav.chat", "nav.memory", "nav.machines", "nav.inbox") else "button"
+            role = "radio" if resource in ("nav.chat", "nav.threads", "nav.memory", "nav.machines", "nav.settings") else "button"
             return {"role": role, "label": self.strings[self.locale][key]}
         return tag(resource)
 
@@ -163,22 +163,30 @@ class LayoutReview:
         if self.sidebar:
             self.reveal(control)
             self.tap("Navigate to " + key.removeprefix("tab_"), self.native(key, control), tag(expected))
+        elif control == "nav.inbox":
+            more = self.native("more_options", "shell.more")
+            item = self.caption("tab_inbox") if self.target == "ios" else tag("nav.inbox")
+            self.tap("Open the application menu", more, item)
+            self.tap("Open Inbox", item, tag(expected))
         else:
-            self.tap("Open navigation drawer", tag("shell.drawer"), tag("shell.drawer.panel"))
-            self.tap("Navigate to " + key.removeprefix("tab_"), tag(control), tag(expected))
+            self.tap("Navigate to " + key.removeprefix("tab_"), self.native(key, control), tag(expected))
 
     def settings(self, bind_starting_labels=False):
         if self.sidebar:
             self.reveal("nav.settings")
-            self.tap("Open Settings from the sidebar", tag("nav.settings"), tag("settings.root"))
+            self.tap("Open Settings from the sidebar", tag("nav.settings"), tag("settings.group.models"))
         else:
-            more = self.native("more_options", "shell.more")
-            item = self.caption("settings_title") if self.target == "ios" else tag("nav.settings")
-            if bind_starting_labels:
-                more["label"] = {"input": "starting_more"}
-                item["label"] = {"input": "starting_settings"}
-            self.tap("Open the application menu", more, item)
-            self.tap("Open Settings", item, tag("settings.root"))
+            sel = self.native("tab_settings", "nav.settings")
+            if bind_starting_labels and self.ios_phone:
+                sel["label"] = {"input": "starting_settings"}
+            self.tap("Open Settings", sel, tag("settings.group.models"))
+
+    def open_settings_group(self, group_tag, expected_tag):
+        self.reveal(group_tag)
+        self.tap(f"Open {group_tag}", tag(group_tag), tag(expected_tag))
+
+    def leave_settings_group(self):
+        self.tap("Return to Settings root", self.native("back", "shell.back"), tag("settings.group.models"))
 
     def restart(self):
         self.command("Restart on Chat", "app.restart", {"id": APP, "wait_ready": True}, tag("chat.root"))
@@ -221,23 +229,25 @@ class LayoutReview:
         else:
             self.restart()
         self.settings(bind_starting_labels=self.ios_phone)
+        self.open_settings_group("settings.group.appearance", "settings.lang.0")
         self.language(locale)
         if self.target == "android":
             self.appearance(dark)
-        self.reveal("settings.applock")
-        self.scroll_to("Scroll back up to settings.models", tag("settings.models"), direction="up")
+        self.leave_settings_group()
+        self.open_settings_group("settings.group.models", "settings.models")
         self.open_and_cancel("model setup", "settings.models", "model.provider", "model.cancel", "settings.root", False)
-        if self.ios_phone and scale > 1.0:
-            # iOS can report the Backup row visible even when its center is below the settings viewport.
-            self.scroll_to("Scroll past the clipped Backup row", tag("settings.diagnostics"), step_distance=0.3)
+        self.leave_settings_group()
+        self.open_settings_group("settings.group.privacy", "settings.backup")
+        self.reveal("settings.applock")
         self.open_and_cancel("backup", "settings.backup", "settings.backup.passphrase", "settings.backup.close", "settings.root", True)
-        if self.ios_phone and scale > 1.0:
-            # Models precedes Setup Guide. Exposing it brings the entire guide row below the pinned bar.
-            self.scroll_to("Scroll back to model settings above Setup Guide", tag("settings.models"), direction="up", step_distance=0.3)
+        self.leave_settings_group()
+        self.open_settings_group("settings.group.diagnostics", "settings.diagnostics")
         self.reveal("settings.onboarding")
         self.tap("Resume the setup guide", tag("settings.onboarding"), tag("onboarding.root"))
         self.reveal("onboarding.skip")
-        self.tap("Leave the guide on Chat", tag("onboarding.skip"), tag("chat.root"))
+        self.tap("Leave the guide", tag("onboarding.skip"), tag("settings.root"))
+        self.leave_settings_group()
+        self.tab("tab_home" if not self.sidebar else "tab_chat", "nav.chat", "chat.root")
 
         self.open_and_cancel("chat options", "chat.actions", "chat.actions.title", "chat.actions.close", "chat.root")
         self.tap("Open the model picker", tag("chat.model"), tag("picker.search"))
@@ -294,6 +304,8 @@ class LayoutReview:
             self.tap("Open Search", self.native("tab_search", "nav.search"), tag("search.input"))
             self.tap("Return from Search", self.native("back", "shell.back"), tag("chat.root"))
 
+        if not self.sidebar:
+            self.tab("tab_chats", "nav.threads", "chats.directory.root")
         self.tab("tab_memory", "nav.memory", "memory.root")
         self.reveal("memory.filter.preferences")
         selected = tag("memory.filter.preferences")
@@ -309,8 +321,10 @@ class LayoutReview:
         self.command("Dismiss the reminder keyboard", "keyboard.dismiss", {}, tag("inbox.reminder.sheet"))
         self.reveal("inbox.reminder.cancel")
         self.tap("Discard the unscheduled reminder", tag("inbox.reminder.cancel"), tag("inbox.root"))
+        if not self.sidebar:
+            self.tap("Return from Inbox", self.native("back", "shell.back"), tag("memory.root"))
 
-        self.tab("tab_machines", "nav.machines", "agents.tab.0")
+        self.tab("tab_workspaces" if not self.sidebar else "tab_machines", "nav.machines", "agents.tab.0")
         self.tap("Select T3 Workspaces", tag("agents.tab.0"), tag("machines.root"))
         if self.ios_phone and scale > 1.0:
             # The floating bar can cover the raw activity button while AX still reports it visible.
@@ -341,10 +355,11 @@ class LayoutReview:
         self.tap("Select MCP Tools", tag("agents.tab.1"), tag("mcp.root"))
         self.open_and_cancel("MCP server setup", "mcp.add", "mcp.add.address", "mcp.add.cancel", "mcp.root", True)
         self.tap("Restore the Workspaces tab", tag("agents.tab.0"), tag("machines.root"))
-        self.tab("tab_chat", "nav.chat", "chat.root")
+        self.tab("tab_home" if not self.sidebar else "tab_chat", "nav.chat", "chat.root")
 
         if locale != "en" or (self.target == "android" and not dark):
             self.settings()
+            self.open_settings_group("settings.group.appearance", "settings.lang.0")
             if self.target == "android" and not dark:
                 self.appearance(True)
             if locale != "en":

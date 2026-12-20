@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Loopback relay from Kira's OpenAI-compatible provider to the real OpenAI and Gemini APIs, for live UI workflows.
+"""Loopback relay from Kira's OpenAI-compatible provider to the real OpenCode Go and Gemini APIs, for live UI workflows.
 
 The app under test is set up through its own UI with an OpenAI-compatible provider at
-http://127.0.0.1:8767/openai/v1 or /gemini/v1 and a placeholder key. This relay replaces that key with the real one
-from the job's environment (KIRA_RELAY_OPENAI_KEY, KIRA_RELAY_GEMINI_KEY) and forwards the request unchanged to
-api.openai.com or to Gemini's OpenAI-compatible endpoint, streaming the answer back as it arrives. So the app talks
-to real models, and the key never enters the app, the workflow files or the uploaded evidence.
+http://127.0.0.1:8767/opencode/v1 or /gemini/v1 and a placeholder key. This relay replaces that key with the real one
+from the job's environment (KIRA_RELAY_OPENCODE_KEY, KIRA_RELAY_GEMINI_KEY) and forwards the request to
+OpenCode Go (opencode.ai/inference/go/openai/v1) or Gemini's OpenAI-compatible endpoint, streaming the answer back as
+it arrives. So the app talks to real models, and the key never enters the app, the workflow files or the uploaded
+evidence.
 
 Only `GET .../models` and `POST .../chat/completions` are forwarded. One JSON line per call goes to KIRA_RELAY_LOG:
 provider, path, the model Kira asked for, the model the provider says answered, whether it streamed, status, time to
@@ -26,8 +27,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("KIRA_RELAY_PORT", "8767"))
 LOG = os.environ.get("KIRA_RELAY_LOG")
+OPENCODE_BASE_PATH = os.environ.get("KIRA_RELAY_OPENCODE_PATH", "/inference/go/openai/v1").rstrip("/")
 UPSTREAMS = {
-    "openai": ("api.openai.com", "/v1", "KIRA_RELAY_OPENAI_KEY"),
+    "opencode": ("opencode.ai", OPENCODE_BASE_PATH, "KIRA_RELAY_OPENCODE_KEY"),
     "gemini": ("generativelanguage.googleapis.com", "/v1beta/openai", "KIRA_RELAY_GEMINI_KEY"),
 }
 MAX_BODY = 32 * 1024 * 1024
@@ -150,7 +152,16 @@ class RelayHandler(BaseHTTPRequestHandler):
                "schema": schema_name(payload), "prompt": last_user_text(payload)}
         conn = http.client.HTTPSConnection(host, timeout=120, context=CONTEXT)
         try:
-            conn.request(method, upstream_path, body=body, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json", "Accept": self.headers.get("Accept", "*/*")})
+            req_headers = {
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+                "Accept": self.headers.get("Accept", "*/*"),
+            }
+            if provider == "opencode":
+                incoming_ua = self.headers.get("User-Agent", "")
+                req_headers["User-Agent"] = incoming_ua if incoming_ua.startswith("Kira/") else "Kira/1.0"
+                req_headers["x-opencode-session"] = self.headers.get("x-opencode-session") or "kira-live-relay"
+            conn.request(method, upstream_path, body=body, headers=req_headers)
             upstream = conn.getresponse()
             self.send_response(upstream.status)
             self.send_header("Content-Type", upstream.getheader("Content-Type", "application/json"))

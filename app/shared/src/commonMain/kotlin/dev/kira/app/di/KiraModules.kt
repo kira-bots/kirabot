@@ -23,6 +23,7 @@ import dev.kira.core.database.StoreKeyProvider
 import dev.kira.core.database.StoreKeySource
 import dev.kira.core.database.StoreSession
 import dev.kira.core.logging.KiraLog
+import dev.kira.core.logging.LogCategory
 import dev.kira.core.logging.LogLevel
 import dev.kira.core.logging.LogRingBuffer
 import dev.kira.core.model.KiraError
@@ -45,6 +46,8 @@ import dev.kira.core.secrets.SecretRef
 import dev.kira.core.secrets.SecretStore
 import dev.kira.core.secrets.UserPresenceVault
 import dev.kira.domain.backup.BackupService
+import dev.kira.domain.backup.DebugLogSinkUploader
+import dev.kira.domain.backup.DebugSinkConfig
 import dev.kira.domain.backup.DiagnosticsService
 import dev.kira.domain.conversations.ConversationEngine
 import dev.kira.domain.conversations.ConversationManagementService
@@ -230,6 +233,10 @@ class PlatformServices(
     val speech: SpeechPort? = null,
     /** On-device Tier 1 live browser (`WKWebView` / Android `WebView`); defaults to [BrowserSessionPort.Unsupported]. */
     val browser: BrowserSessionPort = BrowserSessionPort.Unsupported,
+    /** Private app-container directory for the rotating structured JSONL debug log ring (`2 x 5 MB`). */
+    val logsDir: String? = null,
+    /** Short platform identifier attached to debug sink batches (`"ios"`, `"android"`, `"desktop"`). */
+    val platformName: String = "unknown",
 )
 
 /**
@@ -299,6 +306,9 @@ class KiraRuntime(
     val todayBuilder: TodayBuilder,
     val backupService: BackupService,
     val diagnosticsService: DiagnosticsService,
+    val debugLogSinkUploader: DebugLogSinkUploader,
+    val logsDir: String?,
+    val platformName: String,
     val audio: AudioIOPort,
     val notifier: LocalNotifierPort,
     val backgroundScheduler: BackgroundSchedulerPort,
@@ -315,13 +325,66 @@ class KiraRuntime(
     /** Chat rename, pin, archive, trash, restore, permanent delete and export (C-04, C-11). */
     val conversationManagement: ConversationManagementService by lazy { ConversationManagementService(store, clock) }
 
-    /** Recomputes egress allowlist across enabled providers, MCP servers, T3 machines, paired daemons, and BYOK search backends. */
+    /** Recomputes egress allowlist across enabled providers, MCP servers, T3 machines, paired daemons, BYOK search, and debug log sink. */
     fun syncAllDestinations() {
         syncProviderDestinations(policy, accounts)
         mcpService.syncDestinations()
         t3Machines.syncDestinations()
         daemonClient.syncDestinations()
         syncSearchDestinations()
+        syncDebugSinkDestination()
+    }
+
+    /** Registers the user-configured real-time debug log sink origin under [EgressPurpose.DEBUG_SINK]. */
+    fun syncDebugSinkDestination() {
+        val enabled = store.settings.get(DEBUG_SINK_ENABLED_SETTING) == "1"
+        val url = store.settings.get(DEBUG_SINK_URL_SETTING)?.trim()
+        val entries = if (enabled && !url.isNullOrBlank()) {
+            Origin.parse(url)?.let { origin ->
+                val allowLocalCleartext = isCleartextAllowedForSearchOrigin(origin)
+                if (origin.isCleartext && !allowLocalCleartext) {
+                    emptyList()
+                } else {
+                    listOf(
+                        AllowedDestination(
+                            origin = origin,
+                            purposes = setOf(EgressPurpose.DEBUG_SINK),
+                            allowCleartext = allowLocalCleartext,
+                            label = "Debug Log Sink",
+                        ),
+                    )
+                }
+            }.orEmpty()
+        } else {
+            emptyList()
+        }
+        policy.replaceForPurposes(setOf(EgressPurpose.DEBUG_SINK), entries)
+    }
+
+    /** Configures rotating disk ring, Deep Debugging Mode flag, slow-query hook, and live sink uploader from settings. */
+    fun configureDebugLogging() {
+        logsDir?.takeIf { it.isNotBlank() }?.let { dir ->
+            runCatching { KiraLog.configureDiskRing(dir) }
+        }
+        KiraLog.deepDebugEnabled = store.settings.get(DEBUG_DEEP_MODE_SETTING) == "1"
+        val sinkEnabled = store.settings.get(DEBUG_SINK_ENABLED_SETTING) == "1"
+        val sinkUrl = store.settings.get(DEBUG_SINK_URL_SETTING)?.trim().orEmpty()
+        debugLogSinkUploader.updateConfig(
+            DebugSinkConfig(
+                enabled = sinkEnabled && sinkUrl.isNotBlank(),
+                url = sinkUrl,
+                deviceId = store.identity.lineageId,
+                appVersion = appVersion,
+                platform = platformName,
+            ),
+        )
+        KiraLog.setSinkListener(debugLogSinkUploader::enqueue)
+        store.onSlowQuery = { op, ms ->
+            KiraLog.trace(LogCategory.DB, "KiraStore", "slow_$op", durationMs = ms) {
+                mapOf("op" to op)
+            }
+        }
+        syncDebugSinkDestination()
     }
 
     /** Registers any user-configured SearXNG origin under [EgressPurpose.SEARCH] without weakening SSRF protection for `url_read`. */
@@ -383,8 +446,15 @@ class KiraRuntime(
 
     /** Runs startup recovery sweep, catalog restore, destination sync, and notification reconciliation. */
     suspend fun startup() {
+        startupStep("debug logging") { configureDebugLogging() }
         // Accounts whose key could not be deleted when they were removed are removed now (#113).
         startupStep("provider removals") { accounts.finishPendingRemovals() }
+        // Auto-heal MCP servers that were previously disabled in SQLite by transient 5xx/530/network outages.
+        startupStep("mcp heal") {
+            if (mcpService.healTransientlyDisabledServers() > 0) {
+                mcpService.syncToolsInto(toolRegistry)
+            }
+        }
         syncAllDestinations()
         // Memories saved before the multilingual search terms (schema v2, option 2) are re-indexed once.
         startupStep("memory reindex") {
@@ -498,6 +568,10 @@ class KiraRuntime(
         internal const val MEMORY_INDEX_VERSION_KEY = "memory.search.index_version"
         internal const val MEMORY_INDEX_VERSION = "3"
 
+        const val DEBUG_DEEP_MODE_SETTING = "local.debug.deep_mode"
+        const val DEBUG_SINK_ENABLED_SETTING = "local.debug.sink_enabled"
+        const val DEBUG_SINK_URL_SETTING = "local.debug.sink_url"
+
         @OptIn(ExperimentalEncodingApi::class)
         suspend fun create(
             koin: Koin,
@@ -559,7 +633,6 @@ class KiraRuntime(
                 daemonIdProvider = {
                     val activeDaemons = store.daemons.list().filter { it.enabled != 0L && it.status != "offline" }
                     activeDaemons.firstOrNull { it.capabilities_json.contains("browser.cdp") }?.id
-                        ?: activeDaemons.firstOrNull()?.id
                 },
             )
             val compositeBrowser = CompositeBrowserSessionPort(
@@ -1161,7 +1234,7 @@ class KiraRuntime(
                         )
                     val hasDecisionModel = decisionModelResolver.resolve() != null
                     val hasSkills = skillService.hasSkills(space)
-                    val browserSupported = platform.browser.supported
+                    val browserSupported = compositeBrowser.supported
                     defs.filter { def ->
                         when (def.name) {
                             "knowledge_search" -> hasDocs
@@ -1237,6 +1310,24 @@ class KiraRuntime(
 
             val backupService = BackupService(clock)
             val diagnosticsService = DiagnosticsService(store, logs, platform.appVersion, clock)
+            val debugLogSinkUploader = DebugLogSinkUploader(
+                broker = broker,
+                secretStore = secrets,
+                scope = scope,
+                initialConfig = DebugSinkConfig(
+                    enabled = false,
+                    url = "",
+                    deviceId = store.identity.lineageId,
+                    appVersion = platform.appVersion,
+                    platform = platform.platformName,
+                ),
+                clock = clock,
+                spkiPinProvider = { origin ->
+                    store.daemons.list()
+                        .firstOrNull { Origin.parse(it.endpoint_url) == origin }
+                        ?.spki_sha256
+                },
+            )
 
             runtimeRef = KiraRuntime(
                 store = store,
@@ -1293,6 +1384,9 @@ class KiraRuntime(
                 todayBuilder = todayBuilder,
                 backupService = backupService,
                 diagnosticsService = diagnosticsService,
+                debugLogSinkUploader = debugLogSinkUploader,
+                logsDir = platform.logsDir,
+                platformName = platform.platformName,
                 audio = platform.audio,
                 notifier = platform.notifier,
                 backgroundScheduler = platform.backgroundScheduler,
@@ -1342,6 +1436,16 @@ fun foundationModule(platform: PlatformServices): Module = module {
         val session = get<StoreSession>()
         EgressLogSink { entry: EgressLogEntry ->
             mem.record(entry)
+            if (entry.purpose != EgressPurpose.DEBUG_SINK) {
+                KiraLog.trace(LogCategory.NET, "Egress", "${entry.method} ${entry.origin}") {
+                    buildMap {
+                        put("purpose", entry.purpose.name)
+                        put("result", entry.result.name)
+                        entry.status?.let { put("status", it.toString()) }
+                        entry.denialReason?.let { put("denial", it.name) }
+                    }
+                }
+            }
             (session.state.value as? StoreSession.State.Ready)?.data?.let { data ->
                 runCatching {
                     data.recordEgress(

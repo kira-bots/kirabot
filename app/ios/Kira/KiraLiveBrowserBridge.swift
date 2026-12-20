@@ -469,12 +469,20 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
         sheetController?.updateChrome()
         emitStateEvent()
         failPendingNavigation(error: error.localizedDescription)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
         sheetController?.updateChrome()
         emitStateEvent()
         failPendingNavigation(error: error.localizedDescription)

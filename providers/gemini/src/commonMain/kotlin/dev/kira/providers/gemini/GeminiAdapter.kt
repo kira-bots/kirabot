@@ -741,7 +741,9 @@ class GeminiAdapter(
             "\n\n## Memory Note",
             "\n\n## Routing Hint",
             "\n\n## Life Hub Context",
+            "\n\n## Vision Extraction Hint",
             "\n\n## Current Time",
+            "\n\n## Approved External Web Results",
         )
         val splitAt = volatileMarkers.mapNotNull { marker ->
             systemPrompt.indexOf(marker).takeIf { it >= 0 }

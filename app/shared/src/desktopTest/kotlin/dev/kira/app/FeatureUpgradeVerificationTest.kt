@@ -3,10 +3,12 @@ package dev.kira.app
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.runComposeUiTest
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.model.SpaceId
@@ -32,6 +34,7 @@ import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
 import dev.kira.ui.settings.SettingsScreen
 import dev.kira.ui.settings.SettingsScreenState
+import dev.kira.ui.settings.SettingsSection
 import dev.kira.ui.settings.SettingsStatus
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -293,6 +296,7 @@ class FeatureUpgradeVerificationTest {
                         onOpenMcp = {},
                         onOpenGallery = {},
                         onSaveModel = { false },
+                        section = SettingsSection.MODELS,
                     )
                 }
             }
@@ -300,5 +304,7 @@ class FeatureUpgradeVerificationTest {
         onNodeWithTag("settings.thinking.unsupported").assertIsDisplayed()
         assertEquals(0, onAllNodesWithTag("settings.thinking.0").fetchSemanticsNodes().size)
         onNodeWithTag("settings.decision-model").assertIsDisplayed()
+        onNodeWithTag("settings.list").performScrollToNode(hasTestTag("settings.context-size.1"))
+        onNodeWithTag("settings.context-size.1").assertIsDisplayed()
     }
 }

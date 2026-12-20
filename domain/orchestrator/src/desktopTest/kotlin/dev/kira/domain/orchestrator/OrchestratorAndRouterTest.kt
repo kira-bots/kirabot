@@ -1258,4 +1258,65 @@ class OrchestratorAndRouterTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun orchestratorInsertsDecisionNoteBeforeRealVolatileMarkersAndMarksHistoryCacheBreakpoint() = runTest {
+        val prompt = "You are Kira.\n\n## User Profile\n- Speaks Arabic\n\n## Retrieved Memories\n- [m:1] Likes espresso\n\n## Vision Extraction Hint\nExtract receipts.\n\n## Current Time\nSaturday 2026-12-05, 12:30 (timezone UTC)."
+        val injected = Orchestrator.insertBeforeVolatileSections(prompt, ConsultDecisionModelTool.GUIDANCE_NOTE)
+        val noteIdx = injected.indexOf(ConsultDecisionModelTool.GUIDANCE_NOTE)
+        val retrievedIdx = injected.indexOf("## Retrieved Memories")
+        val visionIdx = injected.indexOf("## Vision Extraction Hint")
+        val timeIdx = injected.indexOf("## Current Time")
+        assertTrue(noteIdx in 1 until retrievedIdx, "Decision note must precede ## Retrieved Memories")
+        assertTrue(retrievedIdx < visionIdx && visionIdx < timeIdx)
+
+        val dir = Files.createTempDirectory("kira-orch-bp-test").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val clock = KiraClock.System
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+            routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
+            val resolved = (RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = clock)).select(ModelRole.MAIN) as Outcome.Success).value
+            val taint = TaintTracker(store)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "Breakpoint").id)
+            val port = StepScriptedPort(listOf(listOf(InferenceEvent.TextDelta("ok"), InferenceEvent.Completed(StopReason.END_TURN))))
+            val orchestrator = Orchestrator(
+                store = store,
+                dialects = DialectRegistry(listOf(port)),
+                registry = ToolRegistry(),
+                effectBroker = EffectBroker(store, clock, taint),
+                taintTracker = taint,
+                clock = clock,
+            )
+            fun msg(id: String, role: MessageRole, text: String) = Message(
+                id = MessageId(id), spaceId = spaceId, chatId = chatId, parentId = null, branchRootId = null,
+                versionOf = null, role = role, state = MessageState.COMPLETE, routeId = null,
+                clientMessageId = ClientMessageId("cm-$id"), errorCode = null,
+                parts = listOf(MessagePart(0, PartKind.TEXT, text, null)), createdAt = 1L, updatedAt = 1L,
+            )
+            val u1 = msg("u1", MessageRole.USER, "First question")
+            val a1 = msg("a1", MessageRole.ASSISTANT, "First answer")
+            val u2 = msg("u2", MessageRole.USER, "Second question")
+            orchestrator.executePrepared(
+                spaceId = spaceId,
+                chatId = chatId,
+                userMessage = u2,
+                assistantMessageId = MessageId("a2"),
+                route = resolved,
+                prepared = dev.kira.domain.conversations.PreparedTurnContext(prompt, listOf(u1, a1, u2)),
+            ).toList()
+
+            val sentMsgs = port.capturedRequests.single().messages
+            assertEquals(3, sentMsgs.size)
+            assertFalse(sentMsgs[0].cacheBreakpoint)
+            assertTrue(sentMsgs[1].cacheBreakpoint, "stable history boundary (last message before current user turn) must carry cacheBreakpoint=true")
+            assertFalse(sentMsgs[2].cacheBreakpoint)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

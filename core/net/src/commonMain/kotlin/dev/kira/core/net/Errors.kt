@@ -1,6 +1,8 @@
 package dev.kira.core.net
 
 import dev.kira.core.model.KiraError
+import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.network.sockets.SocketTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.statement.HttpResponse
 import io.ktor.http.HttpHeaders
@@ -14,18 +16,75 @@ class EgressDeniedException(val reason: DenialReason, val detail: String?) :
 
 /** Maps a failure from a broker client to a [KiraError]. */
 fun Throwable.toKiraError(): KiraError {
-    var t: Throwable? = this
-    while (t != null) {
+    val chain = generateSequence(this) { it.cause }.take(16).toList()
+    for (t in chain) {
         when (t) {
             is EgressDeniedException -> return KiraError.Policy("${t.reason}")
             is CancellationException -> return KiraError.Cancelled
-            is HttpRequestTimeoutException -> return KiraError.Network("timeout")
             else -> Unit
         }
-        t = t.cause
     }
-    return if (this is IOException) KiraError.Network(this::class.simpleName) else KiraError.Unknown(this::class.simpleName)
+    for (t in chain) {
+        if (isTlsOrSpkiFailure(t)) {
+            val reason = sanitizeErrorDetail(t.message) ?: t::class.simpleName ?: "certificate rejected"
+            return KiraError.Network("TLS certificate / SPKI pin verification failed: $reason")
+        }
+    }
+    for (t in chain) {
+        if (isTimeoutFailure(t)) {
+            return KiraError.Network("Connection timed out — host unreachable or port blocked")
+        }
+    }
+    val detail = chain.firstNotNullOfOrNull { sanitizeErrorDetail(it.message) } ?: this::class.simpleName
+    return if (chain.any { it is IOException }) KiraError.Network(detail) else KiraError.Unknown(detail)
 }
+
+private fun isTimeoutFailure(t: Throwable): Boolean {
+    if (t is HttpRequestTimeoutException || t is ConnectTimeoutException || t is SocketTimeoutException) {
+        return true
+    }
+    val simpleName = t::class.simpleName.orEmpty()
+    if (simpleName in TIMEOUT_EXCEPTION_NAMES) return true
+    val lower = t.message?.lowercase().orEmpty()
+    return "-1001" in lower || "timed out" in lower || "timeout" in lower
+}
+
+private fun isTlsOrSpkiFailure(t: Throwable): Boolean {
+    val simpleName = t::class.simpleName.orEmpty()
+    if (simpleName in TLS_EXCEPTION_NAMES) return true
+    val lower = t.message?.lowercase().orEmpty()
+    return "spki" in lower ||
+        "-1202" in lower ||
+        "untrusted" in lower ||
+        "servercertificate" in lower ||
+        ("certificate" in lower && ("pin" in lower || "verify" in lower || "trust" in lower || "handshake" in lower))
+}
+
+private fun sanitizeErrorDetail(raw: String?): String? {
+    if (raw.isNullOrBlank()) return null
+    val collapsed = raw.replace('\r', ' ').replace('\n', ' ').trim()
+    if (collapsed.isEmpty()) return null
+    // Strip query strings that might carry tokens or credentials in raw exception messages.
+    val scrubbed = QUERY_PARAM_REGEX.replace(collapsed, "?<redacted>")
+    return scrubbed.take(200)
+}
+
+private val TIMEOUT_EXCEPTION_NAMES = setOf(
+    "HttpRequestTimeoutException",
+    "ConnectTimeoutException",
+    "SocketTimeoutException",
+    "TimeoutCancellationException",
+)
+
+private val TLS_EXCEPTION_NAMES = setOf(
+    "SSLHandshakeException",
+    "SSLPeerUnverifiedException",
+    "SSLException",
+    "CertificateException",
+    "CertPathValidatorException",
+)
+
+private val QUERY_PARAM_REGEX = Regex("""\?[^\s)\]]+""")
 
 /** Maps an unsuccessful HTTP status to a [KiraError]; null for 1xx–3xx and 2xx responses. */
 fun HttpResponse.statusToKiraError(): KiraError? {

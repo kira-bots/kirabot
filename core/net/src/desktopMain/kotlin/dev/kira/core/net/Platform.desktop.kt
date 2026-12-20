@@ -7,7 +7,14 @@ import java.net.InetAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.UnknownHostException
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
 import javax.net.SocketFactory
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSession
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 actual object PlatformEngines : EngineFactory {
     actual override fun create(guard: SsrfGuard?): HttpClientEngine = OkHttp.create {
@@ -22,6 +29,55 @@ actual object PlatformEngines : EngineFactory {
                 proxy(Proxy.NO_PROXY)
             }
         }
+    }
+
+    actual override fun createSpkiPinned(expectedSpkiSha256: String, streaming: Boolean): HttpClientEngine {
+        val normalizedPin = expectedSpkiSha256.trim().lowercase()
+        require(isValidSpkiSha256Hex(normalizedPin)) { "expectedSpkiSha256 must be 64 hex chars" }
+        val trustManager = SpkiPinTrustManager(normalizedPin)
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(trustManager), null)
+        }
+        return OkHttp.create {
+            config {
+                followRedirects(false)
+                followSslRedirects(false)
+                socketFactory(NoDelaySocketFactory())
+                sslSocketFactory(sslContext.socketFactory, trustManager)
+                hostnameVerifier(SpkiPinHostnameVerifier(normalizedPin))
+            }
+        }
+    }
+}
+
+private class SpkiPinTrustManager(private val expectedPinHex: String) : X509TrustManager {
+    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        throw CertificateException("Client certificate authentication is not supported")
+    }
+
+    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        val leaf = chain?.firstOrNull()
+            ?: throw CertificateException("Server presented an empty certificate chain")
+        val spkiDer = leaf.publicKey?.encoded
+            ?: throw CertificateException("Server certificate missing SubjectPublicKeyInfo")
+        val actualHex = computeSpkiSha256Hex(spkiDer)
+        if (!matchesSpkiPin(actualHex, expectedPinHex)) {
+            throw CertificateException(
+                "SPKI pin mismatch: expected ${expectedPinHex.take(12)}..., got ${actualHex.take(12)}...",
+            )
+        }
+    }
+
+    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+}
+
+private class SpkiPinHostnameVerifier(private val expectedPinHex: String) : HostnameVerifier {
+    override fun verify(hostname: String, session: SSLSession): Boolean {
+        val leaf = runCatching { session.peerCertificates.firstOrNull() as? X509Certificate }
+            .getOrNull() ?: return false
+        val spkiDer = leaf.publicKey?.encoded ?: return false
+        val actualHex = computeSpkiSha256Hex(spkiDer)
+        return matchesSpkiPin(actualHex, expectedPinHex)
     }
 }
 

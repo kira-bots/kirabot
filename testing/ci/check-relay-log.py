@@ -27,11 +27,11 @@ def load(path):
 
 
 def answered_matches(model, answered):
-    """OpenAI answers with a dated snapshot (gpt-4o-mini-2024-07-18); Gemini may prefix models/."""
+    """Providers may answer with a dated snapshot, a provider prefix (e.g. deepseek/), or Gemini's models/."""
     if not answered:
         return False
     answered = answered.removeprefix("models/")
-    return answered == model or answered.startswith(model + "-")
+    return answered == model or answered.startswith(model + "-") or answered.endswith("/" + model)
 
 
 def check(rows, expectations, stopped=()):
@@ -72,17 +72,18 @@ def summary(rows):
 
 
 def self_test():
-    ok = {"provider": "openai", "requested": "gpt-4o-mini", "answered": "gpt-4o-mini-2024-07-18", "stream": True, "status": 200, "prompt": "What is 17 times 3? Reply"}
+    ok = {"provider": "opencode", "requested": "deepseek-v4.1-flash", "answered": "deepseek-v4.1-flash", "stream": True, "status": 200, "prompt": "What is 17 times 3? Reply"}
     planner = {**ok, "stream": False, "requested": "gemini-3.5-flash-lite", "provider": "gemini", "answered": "gemini-3.5-flash-lite"}
     gem = {"provider": "gemini", "requested": "gemini-3.5-flash-lite", "answered": "models/gemini-3.5-flash-lite", "stream": True, "status": 200, "prompt": "capital of Japan"}
-    planner_streamed = {**planner, "stream": True, "provider": "openai", "requested": "gpt-4o-mini", "schema": "retrieval_plan", "prompt": "capital of Japan"}
+    planner_streamed = {**planner, "stream": True, "provider": "opencode", "requested": "deepseek-v4.1-flash", "schema": "retrieval_plan", "prompt": "capital of Japan"}
     assert check([ok, planner_streamed, gem], ["gemini:gemini-3.5-flash-lite:1:Japan"]) == [], "planner calls are not chat turns"
-    assert check([ok, planner, gem], ["openai:gpt-4o-mini:1:17 times 3", "gemini:gemini-3.5-flash-lite:1:Japan"]) == []
-    assert check([ok], ["openai:gpt-4o-mini:2:17 times 3"]), "too few calls"
-    assert check([{**ok, "answered": "gpt-4o"}], ["openai:gpt-4o-mini:1:17 times 3"]), "answered by another model"
-    assert check([{**gem, "prompt": "17 times 3"}], ["openai:gpt-4o-mini:1:17 times 3"]), "wrong provider"
-    assert check([ok, {**ok, "status": 500}], ["openai:gpt-4o-mini:1:17 times 3"]), "failed call"
-    assert check([], ["openai:gpt-4o-mini:1:17 times 3"]), "missing"
+    assert check([ok, planner, gem], ["opencode:deepseek-v4.1-flash:1:17 times 3", "gemini:gemini-3.5-flash-lite:1:Japan"]) == []
+    assert check([{**ok, "answered": "deepseek/deepseek-v4.1-flash"}], ["opencode:deepseek-v4.1-flash:1:17 times 3"]) == []
+    assert check([ok], ["opencode:deepseek-v4.1-flash:2:17 times 3"]), "too few calls"
+    assert check([{**ok, "answered": "deepseek-v4-pro"}], ["opencode:deepseek-v4.1-flash:1:17 times 3"]), "answered by another model"
+    assert check([{**gem, "prompt": "17 times 3"}], ["opencode:deepseek-v4.1-flash:1:17 times 3"]), "wrong provider"
+    assert check([ok, {**ok, "status": 500}], ["opencode:deepseek-v4.1-flash:1:17 times 3"]), "failed call"
+    assert check([], ["opencode:deepseek-v4.1-flash:1:17 times 3"]), "missing"
     assert check([ok], [], stopped=["17 times"]), "not stopped"
     assert check([{**ok, "client_closed": True}], [], stopped=["17 times"]) == []
     print("self-test ok")

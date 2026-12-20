@@ -30,6 +30,12 @@ def ios_buttons(roots):
         yield from ios_buttons(node.get("children", []))
 
 
+def ios_all_nodes(roots):
+    for node in roots:
+        yield node
+        yield from ios_all_nodes(node.get("children", []))
+
+
 def native_geometry(target, client, evidence):
     if target == "ios":
         raw = json.loads(subprocess.check_output([
@@ -64,6 +70,29 @@ def overlaps(a, b):
             and min(a["y"] + a["height"], b["y"] + b["height"]) > max(a["y"], b["y"]))
 
 
+def check_text_column_bounds(nodes, scale, unit="dp"):
+    """Flag visible multi-character text/heading nodes crushed into 1-3 character vertical columns."""
+    violations = []
+    for node in nodes:
+        if not node.get("visible", True):
+            continue
+        role = str(node.get("role") or node.get("type") or "").lower()
+        if role not in ("text", "statictext", "heading", "label"):
+            continue
+        label = str(node.get("label") or node.get("AXLabel") or node.get("name") or "").strip()
+        if len(label) < 4:
+            continue
+        bounds = node.get("bounds") or node.get("frame") or {}
+        w = float(bounds.get("width") or 0) / max(scale, 0.01)
+        h = float(bounds.get("height") or 0) / max(scale, 0.01)
+        if w <= 0 or h <= 0:
+            continue
+        if (w < 36.0 and h > 48.0) or (w < 64.0 and h / w > 3.0 and len(label) >= 8):
+            snippet = label[:40].replace("\n", " ")
+            violations.append(f'crushed text column "{snippet}" measures {w:.1f} x {h:.1f} {unit}')
+    return violations
+
+
 def run(target, evidence):
     sys.path.insert(0, str(Path(".ui-harness").resolve()))
     from agent import Client  # runner checkout of the workflow's pinned ui-test-actions revision
@@ -80,7 +109,9 @@ def run(target, evidence):
     })
     client.command("ui.settle", {"mode": "normal"})
     frames, scale, minimum, unit = native_geometry(target, client, evidence)
-    errors = []
+    raw_shell = json.loads((evidence / "audit-shell.json").read_text(encoding="utf-8"))
+    shell_nodes = list(ios_all_nodes(raw_shell)) if target == "ios" else raw_shell.get("result", {}).get("nodes", [])
+    errors = check_text_column_bounds(shell_nodes, scale, unit)
     for name, frame in frames.items():
         # Android exports integer pixel bounds; allow the single-pixel rounding at its active density.
         rounding = 0.99 if target == "android" else 0.01

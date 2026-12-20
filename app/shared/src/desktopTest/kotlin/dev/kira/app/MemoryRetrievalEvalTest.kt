@@ -48,10 +48,10 @@ import kotlin.test.fail
  *   model-made search terms, and each question goes through [dev.kira.domain.memory.HybridRetriever] keyword search
  *   as conversation retrieval runs it. This measures the deterministic layer alone. The dev set runs in every
  *   `desktopTest`; the held-out set only with `KIRA_MEMORY_SET=heldout`.
- * - Live (`KIRA_MEMORY_LIVE=1` with `KIRA_LIVE_OPENAI_KEY`): every fact is said in a chat of its persona's isolated
+ * - Live (`KIRA_MEMORY_LIVE=1` with `KIRA_LIVE_GEMINI_KEY`): every fact is said in a chat of its persona's isolated
  *   Space, the app's own extraction saves it (with its multilingual search terms), "Search memories by meaning" is
  *   on, and each question is searched with its embedding (keyword plus vector, RRF). A sample is also asked in the
- *   chat, end to end. Suite `memory-retrieval-live` of `live-openai.yml`.
+ *   chat, end to end. Suite `memory-retrieval` of `live-openai.yml`.
  */
 class MemoryRetrievalEvalTest {
     private class Fact(val id: String, val concept: String, val space: String, val lang: String, val turn: String)
@@ -64,7 +64,7 @@ class MemoryRetrievalEvalTest {
 
     @Test fun multilingualMemoryRetrieval() {
         val live = System.getenv("KIRA_MEMORY_LIVE") == "1"
-        val key = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
+        val key = System.getenv("KIRA_LIVE_GEMINI_KEY")?.trim().orEmpty()
         if (live && key.isEmpty()) return
         val set = System.getenv("KIRA_MEMORY_SET")?.trim().takeUnless { it.isNullOrEmpty() } ?: "dev"
         // The frozen held-out set runs only when asked for by name, so no routine run shows its results.
@@ -79,7 +79,9 @@ class MemoryRetrievalEvalTest {
             Question(q.s("id"), q.s("concept"), q.s("space"), q.s("factLang"), q.s("variant"), q.s("query"), q["expect"]!!.jsonArray.map { it.jsonPrimitive.content })
         }
         val controls = data["controls"]!!.jsonArray.map { it.jsonObject }.map { Control(it.s("id"), it.s("space"), it.s("query")) }
-        val model = System.getenv("KIRA_LIVE_OPENAI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: "gpt-4o-mini"
+        val model = System.getenv("KIRA_LIVE_GEMINI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: System.getenv("KIRA_LIVE_MODEL")?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: "gemini-3.5-flash-lite"
 
         val scored = mutableListOf<Scored>()
         val controlHits = mutableListOf<String>()
@@ -102,7 +104,7 @@ class MemoryRetrievalEvalTest {
                 withTimeout(if (live) 100 * 60_000L else 10 * 60_000L) {
                     val rt = assertNotNull(controller.start())
                     if (live) {
-                        if (!controller.configureModel(ModelSetupInput(ModelProvider.OPENAI, "", key, model, ""))) fail("the OpenAI account could not be added")
+                        if (!controller.configureModel(ModelSetupInput(ModelProvider.GEMINI, "", key, model, ""))) fail("the Gemini account could not be added")
                         controller.setMemorySearchEnabled(true)
                         withTimeoutOrNull(20_000) { while (rt.memorySearchRoute() == null) delay(100) } ?: fail("memory search did not turn on")
                     }

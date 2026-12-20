@@ -749,7 +749,9 @@ class OpenAiCompatAdapter(
             "\n\n## Memory Note",
             "\n\n## Routing Hint",
             "\n\n## Life Hub Context",
+            "\n\n## Vision Extraction Hint",
             "\n\n## Current Time",
+            "\n\n## Approved External Web Results",
         )
         val splitIdx = markers.mapNotNull { m -> systemPrompt.indexOf(m).takeIf { it >= 0 } }.minOrNull()
             ?: return systemPrompt to null

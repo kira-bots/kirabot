@@ -72,7 +72,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "absent"

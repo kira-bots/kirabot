@@ -245,17 +245,19 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open the application menu to reach Inbox.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Close menu"
+            "label": "Inbox",
+            "visible": true
           },
           "state": "present"
         },
@@ -336,17 +338,19 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open the application menu to reach Inbox.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Close menu"
+            "label": "Inbox",
+            "visible": true
           },
           "state": "present"
         },

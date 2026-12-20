@@ -809,4 +809,105 @@ class ConversationEngineTest {
             assertEquals(2, homeMsgs.size, "Main Kira now holds both u_home and the inline reply")
         }
     }
+
+    @Test fun sendReleasesImmediatelyWhileRetrievalRunsInBackgroundAndPrefetchesEmbedding() = runTest {
+        val gateRelease = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val embedStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val embeddedQueries = mutableListOf<String>()
+        val capturedPrompts = mutableListOf<String>()
+        val gate = object : RetrievalGate {
+            override suspend fun maySpawnThread(spaceId: SpaceId, userText: String): Boolean = false
+            override suspend fun shouldPrefetchQueryEmbedding(spaceId: SpaceId, userText: String): Boolean = true
+            override suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision {
+                // Only completes once concurrent query embedding starts AND caller releases gateRelease.
+                embedStarted.await()
+                gateRelease.await()
+                return RetrievalDecision(memory = true, queries = listOf(userText))
+            }
+        }
+        withEnv(
+            gate = gate,
+            queryEmbedder = { query, _ ->
+                embeddedQueries += query
+                embedStarted.complete(Unit)
+                "emb-1" to floatArrayOf(1f, 0f)
+            },
+            onStream = { req ->
+                capturedPrompts += req.systemPrompt.orEmpty()
+                flow {
+                    emit(InferenceEvent.TextDelta("Espresso."))
+                    emit(InferenceEvent.Completed(StopReason.END_TURN))
+                }
+            },
+        ) { store, spaceId, chatId, engine, _ ->
+            assertTrue(ConversationEngine.RESCUE_BUDGET_MILLIS <= 1_200L, "rescue budget must stay <= 1200ms")
+
+            // Quiet writes must NOT bump store.changes, while normal writes do; slow query callback works.
+            val changesBefore = store.changes.value
+            store.settings.putQuiet("internal.test", "v1")
+            assertEquals(changesBefore, store.changes.value, "putQuiet must not bump store.changes")
+            assertEquals("v1", store.settings.get("internal.test"))
+            store.settings.deleteQuiet("internal.test")
+            assertEquals(changesBefore, store.changes.value, "deleteQuiet must not bump store.changes")
+
+            // send() returns IMMEDIATELY with user COMPLETE + assistant STREAMING before gate finishes!
+            val sent = assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "What coffee do I drink?")).value
+            assertEquals(MessageState.COMPLETE, sent.userMessage.state)
+            assertEquals(MessageState.STREAMING, sent.assistantMessage?.state)
+            assertTrue(!gateRelease.isCompleted, "send() must return before retrieval gate finishes")
+
+            // Now let the background job finish retrieval + streaming.
+            gateRelease.complete(Unit)
+            engine.awaitTurn(chatId)
+            assertTrue(embedStarted.isCompleted, "query embedding must prefetch concurrently alongside decision gate")
+            assertEquals(listOf("What coffee do I drink?"), embeddedQueries, "user query embedded exactly once")
+            assertEquals(MessageState.COMPLETE.wire, store.messages.get(sent.assistantMessage!!.id.value)!!.state)
+        }
+    }
+
+    @Test fun compactContextPresetUpdatesRollingSummaryOnlyOnAnchorRolloverAndKeepsStablePrefixByteIdentical() = runTest {
+        val capturedRequests = mutableListOf<InferenceRequest>()
+        withEnv(
+            onStream = { req ->
+                capturedRequests += req
+                flow {
+                    emit(InferenceEvent.TextDelta("Ack ${capturedRequests.size}"))
+                    emit(InferenceEvent.Completed(StopReason.END_TURN))
+                }
+            },
+        ) { store, spaceId, chatId, engine, _ ->
+            store.settings.put(dev.kira.domain.memory.CHAT_CONTEXT_SIZE_SETTING, dev.kira.domain.memory.ChatContextPreset.COMPACT.storageKey)
+            val anchorKey = ConversationEngine.contextAnchorKey(chatId)
+            val summaryKey = ConversationEngine.rollingSummaryKey(chatId)
+
+            // 12 turns = 24 messages (within COMPACT 8t + 4t slack = 24 msgs): no anchor rollover, no summary churn!
+            for (t in 1..12) {
+                assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Turn $t detail"))
+                engine.awaitTurn(chatId)
+            }
+            assertEquals(null, store.settings.get(anchorKey))
+            assertEquals(null, store.settings.get(summaryKey))
+            assertEquals(23, capturedRequests.last().messages.size) // 11 pairs + current user msg
+
+            // Turn 13 (25th message > 24): rolls anchor forward ONCE and summarizes strictly evicted messages!
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Turn 13 triggers rollover"))
+            engine.awaitTurn(chatId)
+            val anchorAfterRollover = store.settings.get(anchorKey)
+            val summaryAfterRollover = store.settings.get(summaryKey)
+            assertTrue(!anchorAfterRollover.isNullOrBlank(), "anchor must be persisted on rollover")
+            assertTrue(!summaryAfterRollover.isNullOrBlank(), "rolling summary must be persisted on rollover")
+            assertTrue("Turn 1 detail" in summaryAfterRollover!! || "Turn 2 detail" in summaryAfterRollover)
+            assertTrue("Turn 13 triggers rollover" !in summaryAfterRollover, "kept messages must not be duplicated in rolling summary")
+            val stablePrefixTurn13 = capturedRequests.last().systemPrompt!!.substringBefore("\n\n## Current Time")
+
+            // Turn 14: inside slack window after rollover -> anchor, summary, and stableSystem stay BYTE-IDENTICAL!
+            val changesBeforeTurn14SummaryCheck = store.settings.get(summaryKey)
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Turn 14 stays append-only"))
+            engine.awaitTurn(chatId)
+            assertEquals(anchorAfterRollover, store.settings.get(anchorKey))
+            assertEquals(changesBeforeTurn14SummaryCheck, store.settings.get(summaryKey))
+            val stablePrefixTurn14 = capturedRequests.last().systemPrompt!!.substringBefore("\n\n## Current Time")
+            assertEquals(stablePrefixTurn13, stablePrefixTurn14, "stableSystem must stay byte-identical across turns between rollovers")
+        }
+    }
 }

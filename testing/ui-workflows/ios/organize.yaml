@@ -55,7 +55,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -64,18 +65,18 @@
       }
     },
     {
-      "summary": "Open the navigation drawer to start a new chat.",
+      "summary": "Open the application menu to start a new chat.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "drawer.new-chat",
-            "visible": true
+            "label": "New chat"
           },
           "state": "present"
         },
@@ -83,22 +84,12 @@
       }
     },
     {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Start a new conversation.",
       "action": {
         "selector": {
-          "accessibility_id": "drawer.new-chat",
-          "visible": true
+          "role": "button",
+          "label": "New chat",
+          "index": 0
         }
       },
       "expect": {

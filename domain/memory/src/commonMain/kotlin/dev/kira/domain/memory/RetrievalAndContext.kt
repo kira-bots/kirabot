@@ -4,6 +4,7 @@ import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.common.KiraClock
 import dev.kira.core.database.KiraStore
 import dev.kira.core.model.Message
+import dev.kira.core.model.MessageRole
 import dev.kira.core.model.SpaceId
 import kotlin.math.pow
 
@@ -162,11 +163,52 @@ object ProfileBlockBuilder {
     }
 }
 
+/** Settings key storing the user's selected [ChatContextPreset.storageKey]. */
+const val CHAT_CONTEXT_SIZE_SETTING: String = "chat.context_size"
+
+/**
+ * User-configurable multi-turn conversation window preset balancing retention, token cost, and
+ * quantized anchor prompt-cache stability.
+ *
+ * Each "turn" is one user + assistant exchange (2 messages). Kept history stays strictly append-only
+ * from the chat's anchor message until it exceeds `(targetTurns + slackTurns) * 2` messages OR
+ * `effectiveTokenCap * 1.25` tokens, at which point the anchor rolls forward once to `targetTurns * 2`
+ * messages within `effectiveTokenCap`.
+ */
+enum class ChatContextPreset(
+    val storageKey: String,
+    val targetTurns: Int,
+    val tokenCap: Int,
+    val slackTurns: Int,
+) {
+    COMPACT("compact", targetTurns = 8, tokenCap = 12_000, slackTurns = 4),
+    BALANCED("balanced", targetTurns = 20, tokenCap = 32_000, slackTurns = 8),
+    EXTENDED("extended", targetTurns = 50, tokenCap = 96_000, slackTurns = 12),
+    FULL("full", targetTurns = Int.MAX_VALUE, tokenCap = Int.MAX_VALUE, slackTurns = 16);
+
+    val targetMessages: Int
+        get() = if (targetTurns >= Int.MAX_VALUE / 2) Int.MAX_VALUE else targetTurns * 2
+
+    val maxMessagesBeforeRollover: Int
+        get() = if (targetTurns >= Int.MAX_VALUE / 2) Int.MAX_VALUE else (targetTurns + slackTurns) * 2
+
+    companion object {
+        val DEFAULT: ChatContextPreset = BALANCED
+
+        fun fromStorage(value: String?): ChatContextPreset {
+            val norm = value?.trim()?.lowercase() ?: return DEFAULT
+            return entries.firstOrNull { it.storageKey == norm } ?: DEFAULT
+        }
+    }
+}
+
 data class AssembledContext(
     val systemPrompt: String,
     val historyMessages: List<Message>,
     val retrievedContextBlock: String?,
     val estimatedTokens: Int,
+    val newAnchorMessageId: String? = null,
+    val evictedMessages: List<Message> = emptyList(),
 )
 
 /**
@@ -185,20 +227,19 @@ object ContextAssembler {
             // a guessed product (700665 for 7006652) before the calculator answered.
             "When a tool needs another tool's result (a computed value or a date to save in a note, list or reminder), " +
             "call the first tool, wait for its result, and only then call the next; never write a value you have not " +
-            "received."
+            "received. " +
+            "When `browser_open` is in your tools, you have a real interactive live browser — use it instead of " +
+            "claiming browsing is unavailable (if the user asks to open the browser without specifying a URL, open " +
+            "https://www.google.com or ask/navigate as requested)."
 
-    fun assemble(
+    fun buildSystemPrompt(
         spaceInstructions: String?,
         profileBlock: String,
         rollingSummary: String?,
-        recentHistory: List<Message>,
-        retrievedMemories: List<RetrievedMemory>,
-        historySnippets: List<String> = emptyList(),
-        maxContextTokens: Int? = null,
-    ): AssembledContext {
+    ): String {
         val trimmedInstructions = spaceInstructions?.trim()
         val alreadyAssembled = trimmedInstructions != null && trimmedInstructions.startsWith(CORE_SYSTEM_PROMPT)
-        val system = buildString {
+        return buildString {
             if (alreadyAssembled) {
                 appendLine(trimmedInstructions)
             } else {
@@ -219,6 +260,20 @@ object ContextAssembler {
                 appendLine(rollingSummary.trim())
             }
         }.trimEnd()
+    }
+
+    fun assemble(
+        spaceInstructions: String?,
+        profileBlock: String,
+        rollingSummary: String?,
+        recentHistory: List<Message>,
+        retrievedMemories: List<RetrievedMemory>,
+        historySnippets: List<String> = emptyList(),
+        maxContextTokens: Int? = null,
+        contextPreset: ChatContextPreset = ChatContextPreset.BALANCED,
+        anchorMessageId: String? = null,
+    ): AssembledContext {
+        val system = buildSystemPrompt(spaceInstructions, profileBlock, rollingSummary)
 
         val retrieved = buildString {
             if (retrievedMemories.isNotEmpty()) {
@@ -236,24 +291,87 @@ object ContextAssembler {
             }
         }.trimEnd().takeIf { it.isNotEmpty() }
 
-        val trimmedHistory = if (maxContextTokens != null && maxContextTokens > 0 && recentHistory.isNotEmpty()) {
-            // Reserve 25% of context window for model output + tool schemas; keep newest turns within budget (Issue #18).
-            val inputTokenBudget = (maxContextTokens * 3) / 4
-            val fixedTokens = ((system.length + (retrieved?.length ?: 0)) / 4) + 64
-            val historyBudgetTokens = (inputTokenBudget - fixedTokens).coerceAtLeast(128)
-            val kept = ArrayDeque<Message>()
+        if (recentHistory.isEmpty()) {
+            val totalChars = system.length + (retrieved?.length ?: 0)
+            return AssembledContext(
+                systemPrompt = system,
+                historyMessages = emptyList(),
+                retrievedContextBlock = retrieved,
+                estimatedTokens = (totalChars / 4).coerceAtLeast(1),
+                newAnchorMessageId = null,
+                evictedMessages = emptyList(),
+            )
+        }
+
+        // Reserve 25% of model context window for model output + tool schemas (Issue #18).
+        val fixedTokens = ((system.length + (retrieved?.length ?: 0)) / 4) + 64
+        val modelHistoryBudget = if (maxContextTokens != null && maxContextTokens > 0) {
+            (((maxContextTokens * 3) / 4) - fixedTokens).coerceAtLeast(128)
+        } else {
+            null
+        }
+        val effectiveTokenCap = when {
+            modelHistoryBudget != null && contextPreset.tokenCap < Int.MAX_VALUE ->
+                minOf(modelHistoryBudget, contextPreset.tokenCap).coerceAtLeast(128)
+            modelHistoryBudget != null -> modelHistoryBudget
+            else -> contextPreset.tokenCap
+        }
+        val rolloverTokenThreshold = when {
+            effectiveTokenCap == Int.MAX_VALUE -> Int.MAX_VALUE
+            modelHistoryBudget != null && effectiveTokenCap >= modelHistoryBudget -> modelHistoryBudget
+            else -> {
+                val withSlack = (effectiveTokenCap.toLong() * 5L / 4L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                if (modelHistoryBudget != null) minOf(withSlack, modelHistoryBudget) else withSlack
+            }
+        }
+        val rolloverTargetTokens = when {
+            effectiveTokenCap == Int.MAX_VALUE -> Int.MAX_VALUE
+            modelHistoryBudget != null && effectiveTokenCap >= modelHistoryBudget ->
+                (effectiveTokenCap * 4 / 5).coerceAtLeast(128)
+            else -> effectiveTokenCap
+        }
+
+        val anchorIdx = if (!anchorMessageId.isNullOrBlank()) {
+            recentHistory.indexOfFirst { it.id.value == anchorMessageId }.takeIf { it >= 0 } ?: 0
+        } else {
+            0
+        }
+
+        val candidate = recentHistory.subList(anchorIdx, recentHistory.size)
+        val candidateTokens = candidate.sumOf(::estimateMessageTokens)
+        val needsRollover = candidate.size > 1 && (
+            candidate.size > contextPreset.maxMessagesBeforeRollover ||
+                candidateTokens > rolloverTokenThreshold
+            )
+
+        val resolvedStartIdx = if (!needsRollover) {
+            anchorIdx
+        } else {
+            var keptCount = 0
             var usedTokens = 0
+            var startIdx = recentHistory.lastIndex
             for (i in recentHistory.lastIndex downTo 0) {
-                val msg = recentHistory[i]
-                val msgTokens = (msg.text.length / 4).coerceAtLeast(1) + 8
-                if (kept.isNotEmpty() && usedTokens + msgTokens > historyBudgetTokens) break
-                kept.addFirst(msg)
+                val msgTokens = estimateMessageTokens(recentHistory[i])
+                if (keptCount > 0 && (keptCount >= contextPreset.targetMessages || usedTokens + msgTokens > rolloverTargetTokens)) {
+                    break
+                }
+                startIdx = i
+                keptCount++
                 usedTokens += msgTokens
             }
-            kept.toList()
-        } else {
-            recentHistory
+            // Prefer starting kept history on a USER message boundary so providers never see an orphan leading assistant turn.
+            if (startIdx < recentHistory.lastIndex &&
+                recentHistory[startIdx].role == MessageRole.ASSISTANT &&
+                recentHistory[startIdx + 1].role == MessageRole.USER
+            ) {
+                startIdx++
+            }
+            startIdx
         }
+
+        val trimmedHistory = recentHistory.subList(resolvedStartIdx, recentHistory.size).toList()
+        val evicted = if (resolvedStartIdx > 0) recentHistory.subList(0, resolvedStartIdx).toList() else emptyList()
+        val resolvedAnchorId = if (resolvedStartIdx > 0) recentHistory[resolvedStartIdx].id.value else null
 
         val totalChars = system.length + trimmedHistory.sumOf { it.text.length } + (retrieved?.length ?: 0)
         return AssembledContext(
@@ -261,8 +379,12 @@ object ContextAssembler {
             historyMessages = trimmedHistory,
             retrievedContextBlock = retrieved,
             estimatedTokens = (totalChars / 4).coerceAtLeast(1),
+            newAnchorMessageId = resolvedAnchorId,
+            evictedMessages = evicted,
         )
     }
+
+    private fun estimateMessageTokens(msg: Message): Int = (msg.text.length / 4).coerceAtLeast(1) + 8
 }
 
 /**

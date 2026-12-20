@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer"
+            "resource_id": "nav.chat"
           },
           "state": "present"
         },
@@ -192,34 +192,6 @@
       }
     },
     {
-      "summary": "Open the app menu (make a backup).",
-      "action": {
-        "selector": {
-          "resource_id": "shell.more",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.settings"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the menu finish opening before choosing an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
@@ -230,7 +202,36 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.privacy in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.privacy"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.privacy.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.privacy",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.backup"
           },
           "state": "present"
         },
@@ -384,7 +385,7 @@
       }
     },
     {
-      "summary": "Return to Chats.",
+      "summary": "Return to Settings root.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
@@ -394,7 +395,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "resource_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -402,17 +403,17 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Return to Home chat via the bottom tab bar.",
       "action": {
         "selector": {
-          "resource_id": "shell.drawer",
+          "resource_id": "nav.chat",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer.panel"
+            "resource_id": "chat.root"
           },
           "state": "present"
         },
@@ -540,29 +541,11 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer"
+            "resource_id": "nav.chat"
           },
           "state": "present"
         },
         "timeout_ms": 10000
-      }
-    },
-    {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
       }
     },
     {
@@ -648,21 +631,32 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open the application menu to reach Inbox.",
       "action": {
         "selector": {
-          "resource_id": "shell.drawer",
+          "resource_id": "shell.more",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer.panel"
+            "resource_id": "nav.inbox",
+            "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing Inbox.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
       }
     },
     {
@@ -852,7 +846,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer"
+            "resource_id": "nav.chat"
           },
           "state": "present"
         },
@@ -860,21 +854,32 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open the application menu to reach Inbox.",
       "action": {
         "selector": {
-          "resource_id": "shell.drawer",
+          "resource_id": "shell.more",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer.panel"
+            "resource_id": "nav.inbox",
+            "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing Inbox.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
       }
     },
     {
@@ -960,31 +965,22 @@
       }
     },
     {
-      "summary": "Open the app menu (wrong passphrase).",
+      "summary": "Return from Inbox to the bottom tab bar.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "resource_id": "shell.back",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.settings"
+            "resource_id": "nav.chat",
+            "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the menu finish opening before choosing an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
-        }
       }
     },
     {
@@ -998,7 +994,36 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.privacy in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.privacy"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.privacy.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.privacy",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.backup"
           },
           "state": "present"
         },
@@ -1154,7 +1179,7 @@
       }
     },
     {
-      "summary": "Back returns to Inbox after the refused restore.",
+      "summary": "Return to Settings root after the refused restore.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
@@ -1164,25 +1189,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.root"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
+            "resource_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -1241,34 +1248,6 @@
       }
     },
     {
-      "summary": "Open the app menu (restore).",
-      "action": {
-        "selector": {
-          "resource_id": "shell.more",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.settings"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the menu finish opening before choosing an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
@@ -1279,7 +1258,36 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.privacy in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.privacy"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.privacy.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.privacy",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.backup"
           },
           "state": "present"
         },
@@ -1423,10 +1431,28 @@
       }
     },
     {
-      "summary": "Back returns to Memory after the successful restore.",
+      "summary": "Return to Settings root after the successful restore.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Memory via the bottom tab bar after the successful restore.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.memory",
           "visible": true
         }
       },
@@ -1484,34 +1510,6 @@
       }
     },
     {
-      "summary": "Open the app menu (diagnostics).",
-      "action": {
-        "selector": {
-          "resource_id": "shell.more",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.settings"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the menu finish opening before choosing an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
@@ -1522,7 +1520,36 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.diagnostics in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.diagnostics"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.diagnostics.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.diagnostics",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.diagnostics"
           },
           "state": "present"
         },
@@ -1606,10 +1633,28 @@
       }
     },
     {
-      "summary": "Return to Memory after diagnostics.",
+      "summary": "Return to Settings root after diagnostics.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Memory via the bottom tab bar after diagnostics.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.memory",
           "visible": true
         }
       },
@@ -2225,29 +2270,11 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer"
+            "resource_id": "nav.chat"
           },
           "state": "present"
         },
         "timeout_ms": 10000
-      }
-    },
-    {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
       }
     },
     {

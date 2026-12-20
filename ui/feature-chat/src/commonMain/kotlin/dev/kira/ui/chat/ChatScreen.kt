@@ -129,6 +129,7 @@ import dev.kira.ui.designsystem.resources.confirm
 import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.resources.forget
 import dev.kira.ui.designsystem.resources.slash_assistants_desc
+import dev.kira.ui.designsystem.resources.slash_browser_desc
 import dev.kira.ui.designsystem.resources.slash_mcp_desc
 import dev.kira.ui.designsystem.resources.slash_memory_desc
 import dev.kira.ui.designsystem.resources.slash_new_desc
@@ -213,6 +214,7 @@ data class ChatListItemUi(
     val parentChatId: String? = null,
     val threadStatus: String = "idle",
     val summaryReceipt: String? = null,
+    val isIncognito: Boolean = false,
 )
 
 @Immutable
@@ -506,7 +508,8 @@ fun ChatScreen(
         val composerBottomPadding = if (imeBottom > 0.dp) {
             imeBottom + 4.dp
         } else {
-            (navBottom - 16.dp).coerceAtLeast(4.dp)
+            val tabBottom = overlayInsets.calculateBottomPadding()
+            if (tabBottom > navBottom) tabBottom + 4.dp else (navBottom - 16.dp).coerceAtLeast(4.dp)
         }
         val keepControlsVisible = noModelConfigured || state.issue != null || state.isIncognito || state.messages.isEmpty()
         val collapseControls = chromeHidden && !keepControlsVisible && !scrollControls
@@ -1094,6 +1097,7 @@ fun ChatScreen(
                 val builtInCommands = listOf(
                     Triple("/new", stringResource(Res.string.slash_new_desc), "new"),
                     Triple("/private", stringResource(Res.string.slash_private_desc), "private"),
+                    Triple("/browser", stringResource(Res.string.slash_browser_desc), "browser"),
                     Triple("/assistants", stringResource(Res.string.slash_assistants_desc), "assistants"),
                     Triple("/memory", stringResource(Res.string.slash_memory_desc), "memory"),
                     Triple("/t3 status", stringResource(Res.string.slash_t3_desc), "t3_status"),

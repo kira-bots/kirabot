@@ -98,6 +98,8 @@ class MainActivity : FragmentActivity() {
                     appContext = appCtx,
                     activityProvider = { current?.get()?.takeUnless { it.isFinishing || it.isDestroyed } },
                 ),
+                logsDir = File(appCtx.noBackupFilesDir, "logs").path,
+                platformName = "android",
             ),
         )
         // A recreated activity (rotation, process restore) gets its launch intent again: a share is taken once (#93).
@@ -233,13 +235,17 @@ class MainActivity : FragmentActivity() {
                     ),
                     openAppSettings = ::openAppSettings,
                     saveFile = { name, mimeType, bytes ->
-                        val uri = withContext(Dispatchers.Main) {
-                            suspendCancellableCoroutine { continuation ->
-                                createResult = { created -> if (continuation.isActive) continuation.resume(created) }
-                                create.launch(name to mimeType)
+                        if (name.endsWith(".jsonl", ignoreCase = true) || name.endsWith("diagnostics.txt", ignoreCase = true)) {
+                            shareDiagnosticsFile(name, mimeType, bytes)
+                        } else {
+                            val uri = withContext(Dispatchers.Main) {
+                                suspendCancellableCoroutine { continuation ->
+                                    createResult = { created -> if (continuation.isActive) continuation.resume(created) }
+                                    create.launch(name to mimeType)
+                                }
                             }
+                            if (uri == null) FileSaveResult.CANCELLED else withContext(Dispatchers.IO) { writeDocument(uri, bytes) }
                         }
-                        if (uri == null) FileSaveResult.CANCELLED else withContext(Dispatchers.IO) { writeDocument(uri, bytes) }
                     },
                     openBackupFile = {
                         val uri = withContext(Dispatchers.Main) {
@@ -320,6 +326,26 @@ class MainActivity : FragmentActivity() {
     /** Writes a document the user created with the system dialog, replacing any content it had. */
     private fun writeDocument(uri: Uri, bytes: ByteArray): FileSaveResult = runCatching {
         contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: return FileSaveResult.FAILED
+        FileSaveResult.SAVED
+    }.getOrElse { FileSaveResult.FAILED }
+
+    /** Opens Android's 1-tap Share Sheet for redacted diagnostics / JSONL debug logs via FileProvider. */
+    private suspend fun shareDiagnosticsFile(name: String, mimeType: String, bytes: ByteArray): FileSaveResult = runCatching {
+        val safeName = name.substringAfterLast('/').ifBlank { "kira-debug-logs.jsonl" }
+        val file = withContext(Dispatchers.IO) {
+            val dir = File(cacheDir, "diagnostics").apply { mkdirs() }
+            File(dir, safeName).apply { writeBytes(bytes) }
+        }
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType.ifBlank { "text/plain" }
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, safeName)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        withContext(Dispatchers.Main) {
+            startActivity(Intent.createChooser(shareIntent, safeName))
+        }
         FileSaveResult.SAVED
     }.getOrElse { FileSaveResult.FAILED }
 

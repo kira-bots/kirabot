@@ -154,7 +154,7 @@
       }
     },
     {
-      "summary": "Cancel provider setup and return to Settings.",
+      "summary": "Cancel provider setup and return to Models settings.",
       "action": {
         "selector": {
           "resource_id": "model.cancel",
@@ -164,15 +164,39 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.provider"
+            "resource_id": "settings.models"
           },
-          "state": "absent"
+          "state": "present"
         },
         "timeout_ms": 10000
       }
     },
     {
-      "summary": "Settings offers the setup guide again.",
+      "summary": "Return to Settings root.",
+      "action": {
+        "selector": {
+          "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.group.diagnostics"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open Diagnostics & Setup Guide group.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.diagnostics",
+          "visible": true
+        }
+      },
       "expect": {
         "element": {
           "selector": {

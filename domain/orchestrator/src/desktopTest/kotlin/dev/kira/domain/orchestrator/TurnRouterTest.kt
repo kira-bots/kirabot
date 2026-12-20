@@ -181,8 +181,8 @@ class TurnRouterTest {
         val route = router.recentRoutes().last()
         assertEquals(RouteTier.PLANNER_FALLBACK, route.tier)
         assertEquals(PlannerFallbackReason.TIMEOUT, route.fallbackReason)
-        // The fallback's tools are T0's: no T3 tools for a question that never mentioned them.
-        assertEquals(setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.WEB), router.scopesFor(space, chat, text))
+        // T3 stays stably available whenever a machine is paired (cache-stable + preserves follow-up tool calls).
+        assertEquals(setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.WEB, ToolScope.T3), router.scopesFor(space, chat, text))
         assertEquals(1, port.calls, "the orchestrator reuses the timed-out turn's plan")
     }
 
@@ -366,13 +366,14 @@ class TurnRouterTest {
         assertEquals(0, port.calls)
     }
 
-    @Test fun t3ToolsNeedAPairedMachineAndAMentionOrItsName() = runTest {
+    @Test fun t3ToolsStayAvailableStablyWhenAMachineIsPairedForFollowUpTurns() = runTest {
         val paired = TurnRouter(hasT3Machines = { true }, knownT3Names = { setOf("studio-mac") })
         val unpaired = TurnRouter(hasT3Machines = { false })
 
         assertTrue(ToolScope.T3 in paired.scopesFor(space, chat, "Which agent threads are still running?"))
         assertTrue(ToolScope.T3 in paired.scopesFor(space, chat, "how is studio-mac doing"))
-        assertFalse(ToolScope.T3 in paired.scopesFor(space, chat, "Write me a haiku about autumn"))
+        assertTrue(ToolScope.T3 in paired.scopesFor(space, chat, "check the diff"))
+        assertTrue(ToolScope.T3 in paired.scopesFor(space, chat, "try again"))
         assertFalse(ToolScope.T3 in unpaired.scopesFor(space, chat, "Which agent threads are still running?"))
     }
 

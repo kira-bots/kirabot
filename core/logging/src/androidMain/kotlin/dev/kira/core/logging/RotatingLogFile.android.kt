@@ -1,0 +1,350 @@
+package dev.kira.core.logging
+
+import dev.kira.core.common.SimpleLock
+import kotlinx.coroutines.CancellationException
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
+
+actual class RotatingLogFile actual constructor(
+    private val directory: String,
+    maxFileBytes: Long,
+) {
+    private val capBytes: Long = maxFileBytes.coerceAtLeast(1L)
+    private val lock = SimpleLock()
+    private val dirFile: File? = directory.takeIf { it.isNotBlank() }?.let(::File)
+    private val activeFile: File? = dirFile?.let { File(it, ROTATING_LOG_ACTIVE_FILE) }
+    private val rotatedFile: File? = dirFile?.let { File(it, ROTATING_LOG_ROTATED_FILE) }
+
+    private var out: BufferedOutputStream? = null
+    private var activeBytes: Long = 0L
+    private var dirReady: Boolean = false
+
+    actual fun appendLine(line: String) {
+        runCatching {
+            val clean = if ('\n' in line || '\r' in line) {
+                line.replace('\n', ' ').replace('\r', ' ')
+            } else {
+                line
+            }
+            val payload = (clean + "\n").encodeToByteArray()
+            lock.withLock {
+                var stream = ensureOpenLocked() ?: return@withLock
+                if (activeBytes >= capBytes || (activeBytes > 0L && activeBytes + payload.size > capBytes)) {
+                    rotateLocked()
+                    stream = ensureOpenLocked() ?: return@withLock
+                }
+                stream.write(payload)
+                activeBytes += payload.size.toLong()
+            }
+        }
+    }
+
+    actual fun flush() {
+        runCatching {
+            lock.withLock {
+                out?.flush()
+            }
+        }
+    }
+
+    actual fun readLinesChronological(
+        maxBytes: Long,
+        onChunk: (String) -> Unit,
+    ) {
+        if (maxBytes <= 0L) return
+        val rotated = rotatedFile ?: return
+        val active = activeFile ?: return
+        runCatching {
+            val plan = lock.withLock {
+                runCatching { out?.flush() }
+                buildReadPlanLocked(rotated, active, maxBytes)
+            }
+            for ((file, startOffset) in plan) {
+                readFileBlocking(file, startOffset, onChunk)
+            }
+        }
+    }
+
+    actual suspend fun readLinesChronologicalSuspending(
+        maxBytes: Long,
+        onChunk: suspend (String) -> Unit,
+    ) {
+        if (maxBytes <= 0L) return
+        val rotated = rotatedFile ?: return
+        val active = activeFile ?: return
+        val plan = runCatching {
+            lock.withLock {
+                runCatching { out?.flush() }
+                buildReadPlanLocked(rotated, active, maxBytes)
+            }
+        }.getOrElse { return }
+
+        for ((file, startOffset) in plan) {
+            readFileSuspending(file, startOffset, onChunk)
+        }
+    }
+
+    actual fun currentBytes(): Long = runCatching {
+        lock.withLock {
+            runCatching { out?.flush() }
+            val r = rotatedFile?.takeIf { it.exists() }?.length() ?: 0L
+            val a = activeFile?.takeIf { it.exists() }?.length() ?: 0L
+            r + a
+        }
+    }.getOrDefault(0L)
+
+    actual fun clear() {
+        runCatching {
+            lock.withLock {
+                closeStreamLocked()
+                runCatching { activeFile?.delete() }
+                runCatching { rotatedFile?.delete() }
+                activeBytes = 0L
+            }
+        }
+    }
+
+    actual fun close() {
+        runCatching {
+            lock.withLock {
+                closeStreamLocked()
+            }
+        }
+    }
+
+    private fun ensureOpenLocked(): BufferedOutputStream? {
+        val dir = dirFile ?: return null
+        val active = activeFile ?: return null
+        if (!dirReady) {
+            if (dir.exists()) {
+                if (!dir.isDirectory) return null
+            } else if (!dir.mkdirs() && !dir.isDirectory) {
+                return null
+            }
+            setPosixPermsBestEffort(dir, "rwx------")
+            activeBytes = if (active.exists() && active.isFile) active.length() else 0L
+            dirReady = true
+        }
+        val existing = out
+        if (existing != null) return existing
+
+        val fos = FileOutputStream(active, true)
+        setPosixPermsBestEffort(active, "rw-------")
+        activeBytes = if (active.exists() && active.isFile) active.length() else activeBytes
+        val buffered = BufferedOutputStream(fos, WRITE_BUFFER_BYTES)
+        out = buffered
+        return buffered
+    }
+
+    private fun rotateLocked() {
+        val active = activeFile ?: return
+        val rotated = rotatedFile ?: return
+        closeStreamLocked()
+        if (active.exists()) {
+            val moved = runCatching {
+                Files.move(
+                    active.toPath(),
+                    rotated.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+                true
+            }.getOrElse {
+                runCatching {
+                    Files.move(
+                        active.toPath(),
+                        rotated.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                    true
+                }.getOrElse {
+                    runCatching {
+                        if (rotated.exists()) rotated.delete()
+                        active.renameTo(rotated)
+                    }.getOrDefault(false)
+                }
+            }
+            if (!moved) {
+                runCatching { active.delete() }
+            } else {
+                setPosixPermsBestEffort(rotated, "rw-------")
+            }
+        }
+        activeBytes = 0L
+    }
+
+    private fun closeStreamLocked() {
+        val stream = out ?: return
+        out = null
+        runCatching { stream.flush() }
+        runCatching { stream.close() }
+    }
+
+    private fun buildReadPlanLocked(rotated: File, active: File, maxBytes: Long): List<Pair<File, Long>> {
+        val rLen = if (rotated.exists() && rotated.isFile) rotated.length() else 0L
+        val aLen = if (active.exists() && active.isFile) active.length() else 0L
+        val total = rLen + aLen
+        if (total <= 0L) return emptyList()
+        var skip = (total - maxBytes).coerceAtLeast(0L)
+        val plan = ArrayList<Pair<File, Long>>(2)
+        if (rLen > 0L) {
+            if (skip < rLen) {
+                plan += rotated to skip
+                skip = 0L
+            } else {
+                skip -= rLen
+            }
+        }
+        if (aLen > 0L && skip < aLen) {
+            plan += active to skip
+        }
+        return plan
+    }
+
+    private fun readFileBlocking(file: File, initialOffset: Long, onChunk: (String) -> Unit) {
+        var offset = initialOffset
+        var skipPartialLine = initialOffset > 0L
+        val pending = ByteArrayOutputStream()
+        while (true) {
+            val block = lock.withLock { readBlockLocked(file, offset, READ_CHUNK_BYTES) } ?: break
+            offset += block.size.toLong()
+            var start = 0
+            if (skipPartialLine) {
+                val nl = indexOfByte(block, 0, block.size, NEWLINE_BYTE)
+                if (nl < 0) continue
+                start = nl + 1
+                skipPartialLine = false
+                if (start >= block.size) continue
+            }
+            emitCompleteLines(block, start, block.size, pending, onChunk)
+        }
+        if (pending.size() > 0) {
+            val tail = pending.toByteArray().decodeToString()
+            if (tail.isNotEmpty()) onChunk(tail)
+        }
+    }
+
+    private suspend fun readFileSuspending(file: File, initialOffset: Long, onChunk: suspend (String) -> Unit) {
+        var offset = initialOffset
+        var skipPartialLine = initialOffset > 0L
+        val pending = ByteArrayOutputStream()
+        while (true) {
+            val block = runCatching {
+                lock.withLock { readBlockLocked(file, offset, READ_CHUNK_BYTES) }
+            }.getOrElse { t ->
+                if (t is CancellationException) throw t
+                break
+            } ?: break
+            offset += block.size.toLong()
+            var start = 0
+            if (skipPartialLine) {
+                val nl = indexOfByte(block, 0, block.size, NEWLINE_BYTE)
+                if (nl < 0) continue
+                start = nl + 1
+                skipPartialLine = false
+                if (start >= block.size) continue
+            }
+            val chunk = extractCompleteLines(block, start, block.size, pending)
+            if (chunk != null) {
+                onChunk(chunk)
+            }
+        }
+        if (pending.size() > 0) {
+            val tail = pending.toByteArray().decodeToString()
+            if (tail.isNotEmpty()) onChunk(tail)
+        }
+    }
+
+    private fun readBlockLocked(file: File, offset: Long, maxLen: Int): ByteArray? {
+        if (!file.exists() || !file.isFile) return null
+        val len = file.length()
+        if (offset >= len) return null
+        val toRead = minOf(maxLen.toLong(), len - offset).toInt()
+        if (toRead <= 0) return null
+        return RandomAccessFile(file, "r").use { raf ->
+            raf.seek(offset)
+            val buf = ByteArray(toRead)
+            val read = raf.read(buf)
+            when {
+                read <= 0 -> null
+                read == toRead -> buf
+                else -> buf.copyOf(read)
+            }
+        }
+    }
+
+    private fun emitCompleteLines(
+        block: ByteArray,
+        start: Int,
+        end: Int,
+        pending: ByteArrayOutputStream,
+        onChunk: (String) -> Unit,
+    ) {
+        val chunk = extractCompleteLines(block, start, end, pending)
+        if (chunk != null) onChunk(chunk)
+    }
+
+    private fun extractCompleteLines(
+        block: ByteArray,
+        start: Int,
+        end: Int,
+        pending: ByteArrayOutputStream,
+    ): String? {
+        val lastNl = lastIndexOfByte(block, start, end, NEWLINE_BYTE)
+        if (lastNl < 0) {
+            pending.write(block, start, end - start)
+            if (pending.size() >= READ_CHUNK_BYTES) {
+                val flushed = pending.toByteArray().decodeToString()
+                pending.reset()
+                return flushed.takeIf { it.isNotEmpty() }
+            }
+            return null
+        }
+        val completeLen = (lastNl - start) + 1
+        val chunkText = if (pending.size() == 0) {
+            block.decodeToString(start, start + completeLen)
+        } else {
+            pending.write(block, start, completeLen)
+            val combined = pending.toByteArray().decodeToString()
+            pending.reset()
+            combined
+        }
+        val remStart = lastNl + 1
+        if (remStart < end) {
+            pending.write(block, remStart, end - remStart)
+        }
+        return chunkText.takeIf { it.isNotEmpty() }
+    }
+
+    private fun setPosixPermsBestEffort(file: File, perms: String) {
+        runCatching {
+            Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString(perms))
+        }
+    }
+
+    private companion object {
+        private const val WRITE_BUFFER_BYTES = 8 * 1024
+        private const val READ_CHUNK_BYTES = 64 * 1024
+        private const val NEWLINE_BYTE: Byte = '\n'.code.toByte()
+
+        private fun indexOfByte(data: ByteArray, from: Int, to: Int, target: Byte): Int {
+            for (i in from until to) {
+                if (data[i] == target) return i
+            }
+            return -1
+        }
+
+        private fun lastIndexOfByte(data: ByteArray, from: Int, to: Int, target: Byte): Int {
+            for (i in (to - 1) downTo from) {
+                if (data[i] == target) return i
+            }
+            return -1
+        }
+    }
+}

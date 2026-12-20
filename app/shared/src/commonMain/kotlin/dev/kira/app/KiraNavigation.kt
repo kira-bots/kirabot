@@ -1,9 +1,13 @@
 package dev.kira.app
 
+import dev.kira.ui.settings.SettingsSection
+
 /** Typed navigation destinations for the Kira R1 app shell (T-R1-UI-03, UI plan §4). */
 sealed interface KiraRoute {
     /** [focusMessageId] is the message a search hit opened; the chat scrolls to it once. */
     data class Chat(val chatId: String? = null, val focusMessageId: String? = null) : KiraRoute
+    /** Dedicated full-screen Chats & Threads directory tab. */
+    data object Chats : KiraRoute
     data class Search(val initialQuery: String = "") : KiraRoute
     data object Memory : KiraRoute
     data class Machines(val machineId: String? = null, val threadId: String? = null) : KiraRoute
@@ -11,12 +15,15 @@ sealed interface KiraRoute {
     data object Mcp : KiraRoute
     data class Inbox(val reminderId: String? = null, val action: String? = null) : KiraRoute
     data object Settings : KiraRoute
+    /** Drill-down sub-screen inside grouped Settings. */
+    data class SettingsSectionRoute(val section: SettingsSection) : KiraRoute
     data object Onboarding : KiraRoute
     data object Gallery : KiraRoute
 }
 
 enum class KiraTopTab(val route: KiraRoute, val tag: String) {
     CHAT(KiraRoute.Chat(), "nav.chat"),
+    CHATS(KiraRoute.Chats, "nav.threads"),
     SEARCH(KiraRoute.Search(), "nav.search"),
     MEMORY(KiraRoute.Memory, "nav.memory"),
     MACHINES(KiraRoute.Machines(), "nav.machines"),
@@ -51,8 +58,14 @@ object DeepLinkRouter {
         val segments = path.substringBefore("?").split("/").filter { it.isNotBlank() }
         return when (segments.firstOrNull()?.lowercase()) {
             null, "", "home" -> ResolvedLink(KiraRoute.Chat(), action = "home")
-            "chat", "chats" -> when (val sub = segments.getOrNull(1)) {
+            "chat" -> when (val sub = segments.getOrNull(1)) {
                 null -> ResolvedLink(KiraRoute.Chat())
+                "new" -> ResolvedLink(KiraRoute.Chat(), action = "new")
+                "home" -> ResolvedLink(KiraRoute.Chat(), action = "home")
+                else -> ResolvedLink(KiraRoute.Chat(sub))
+            }
+            "chats" -> when (val sub = segments.getOrNull(1)) {
+                null -> ResolvedLink(KiraRoute.Chats)
                 "new" -> ResolvedLink(KiraRoute.Chat(), action = "new")
                 "home" -> ResolvedLink(KiraRoute.Chat(), action = "home")
                 else -> ResolvedLink(KiraRoute.Chat(sub))

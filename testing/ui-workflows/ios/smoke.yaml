@@ -8,7 +8,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -51,40 +52,12 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Memory using its accessible tab label.",
       "action": {
         "selector": {
-          "visible": true,
-          "accessibility_id": "nav.memory"
+          "role": "radio",
+          "label": "Memory",
+          "visible": true
         }
       },
       "expect": {
@@ -182,39 +155,11 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Return to Chats and verify the composer is reachable.",
       "action": {
         "selector": {
-          "label": "Chats",
+          "role": "radio",
+          "label": "Home",
           "visible": true
         }
       },

@@ -10,9 +10,11 @@ import androidx.compose.ui.uikit.LocalUIViewController
 import androidx.compose.ui.uikit.OnFocusBehavior
 import androidx.compose.ui.window.ComposeUIViewController
 import dev.kira.app.di.PlatformServices
+import dev.kira.app.di.processKiraControllerOrNull
 import dev.kira.app.di.startKiraOnce
 import dev.kira.core.database.FileBlobStorage
 import dev.kira.core.database.NativeEncryptedDriverFactory
+import dev.kira.core.logging.KiraLog
 import dev.kira.core.net.installNativePinnedHttpTransport
 import dev.kira.platform.audio.IosAudioIO
 import dev.kira.platform.audio.IosSpeechPort
@@ -26,19 +28,26 @@ import dev.kira.platform.notifications.IosLocalNotifier
 import dev.kira.platform.oauth.IosOAuthBrowser
 import kotlin.coroutines.resume
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import platform.AVFAudio.AVAudioSession
 import platform.Foundation.NSBundle
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
+import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 import platform.UIKit.UIApplicationProtectedDataDidBecomeAvailable
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
+import platform.UIKit.UIBackgroundTaskInvalid
 import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIViewController
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
 import platform.UserNotifications.UNAuthorizationOptionAlert
 import platform.UserNotifications.UNAuthorizationOptionBadge
 import platform.UserNotifications.UNAuthorizationOptionSound
@@ -66,6 +75,8 @@ fun MainViewController(
             appVersion = "1.0.0-rc.2",
             oauthBrowser = iosOAuthBrowser,
             browser = iosLiveBrowser,
+            logsDir = FileBlobStorage.defaultRootPath().substringBeforeLast("/blobs") + "/logs",
+            platformName = "ios",
         ),
     )
     registerResumeObservers()
@@ -119,7 +130,13 @@ fun MainViewController(
                 pickFiles = filePicker::pick,
             ),
             openAppSettings = ::openIosAppSettings,
-            saveFile = { name, _, bytes -> filePicker.save(name, bytes) },
+            saveFile = { name, _, bytes ->
+                if (name.endsWith(".jsonl", ignoreCase = true) || name.endsWith("diagnostics.txt", ignoreCase = true)) {
+                    filePicker.share(name, bytes)
+                } else {
+                    filePicker.save(name, bytes)
+                }
+            },
             openBackupFile = filePicker::pickBackup,
         )
     }
@@ -208,9 +225,30 @@ private fun registerResumeObservers() {
     listOf(UIApplicationDidBecomeActiveNotification, UIApplicationProtectedDataDidBecomeAvailable).forEach { name ->
         center.addObserverForName(name, null, NSOperationQueue.mainQueue) { _ -> KiraAppEvents.notifyResumed() }
     }
-    // App lock timer (T-R1-SEC-02).
+    // App lock timer (T-R1-SEC-02) + bounded iOS background task for flushing structured debug logs & live sink.
     center.addObserverForName(UIApplicationDidEnterBackgroundNotification, null, NSOperationQueue.mainQueue) { _ ->
+        var bgTaskId = UIBackgroundTaskInvalid
+        bgTaskId = UIApplication.sharedApplication.beginBackgroundTaskWithExpirationHandler {
+            if (bgTaskId != UIBackgroundTaskInvalid) {
+                UIApplication.sharedApplication.endBackgroundTask(bgTaskId)
+                bgTaskId = UIBackgroundTaskInvalid
+            }
+        }
         KiraAppEvents.notifyBackground()
+        CoroutineScope(Dispatchers.Default).launch {
+            try {
+                withTimeoutOrNull(3_000L) {
+                    processKiraControllerOrNull()?.flushDebugLogs() ?: KiraLog.flush(1_500L)
+                }
+            } finally {
+                dispatch_async(dispatch_get_main_queue()) {
+                    if (bgTaskId != UIBackgroundTaskInvalid) {
+                        UIApplication.sharedApplication.endBackgroundTask(bgTaskId)
+                        bgTaskId = UIBackgroundTaskInvalid
+                    }
+                }
+            }
+        }
     }
     center.addObserverForName(UIApplicationWillEnterForegroundNotification, null, NSOperationQueue.mainQueue) { _ ->
         KiraAppEvents.notifyForeground()

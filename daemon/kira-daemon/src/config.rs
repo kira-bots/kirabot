@@ -14,6 +14,8 @@ pub struct DaemonConfig {
     pub label: String,
     pub enable_mdns: bool,
     pub extra_sans: Vec<String>,
+    pub public_host: Option<String>,
+    pub debug_logs_token: Option<String>,
     pub ollama_base_url: String,
     pub release_pubkey_hex: Option<String>,
     pub db_encryption_key_hex: Option<String>,
@@ -93,6 +95,14 @@ impl DaemonConfig {
         }
         for ts in detect_tailscale_addresses() {
             sans.push(ts);
+        }
+        if let Some(public_host) = self
+            .public_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            sans.push(public_host.to_string());
         }
         for extra in &self.extra_sans {
             let trimmed = extra.trim();

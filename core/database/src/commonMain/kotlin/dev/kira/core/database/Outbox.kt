@@ -47,7 +47,7 @@ class OutboxWorker(
         val due = store.db.outboxQueries.dueJobs(now = store.clock(), limit = limit).executeAsList()
         var done = 0
         for (row in due) {
-            val claimed = store.write {
+            val claimed = store.writeQuiet {
                 db.outboxQueries.claimJob(now = now, id = row.id)
                 db.metaQueries.rowsChanged().executeAsOne() == 1L
             }
@@ -55,19 +55,19 @@ class OutboxWorker(
             val job = OutboxJob(row.id, row.kind, row.dedupe_key, row.payload, row.attempts + 1)
             val handler = handlers[row.kind]
             if (handler == null) {
-                store.write { db.outboxQueries.buryJob(last_error = "no handler for ${row.kind}", now = now, id = row.id) }
+                store.writeQuiet { db.outboxQueries.buryJob(last_error = "no handler for ${row.kind}", now = now, id = row.id) }
                 continue
             }
             try {
                 handler.handle(job)
-                store.write { db.outboxQueries.completeJob(now = now, id = row.id) }
+                store.writeQuiet { db.outboxQueries.completeJob(now = now, id = row.id) }
                 done++
             } catch (e: CancellationException) {
                 // Leave it for the next start: startup recovery returns running jobs to pending.
                 throw e
             } catch (e: Throwable) {
                 val error = e::class.simpleName ?: "error"
-                store.write {
+                store.writeQuiet {
                     if (job.attempt >= maxAttempts) {
                         db.outboxQueries.buryJob(last_error = error, now = now, id = row.id)
                     } else {

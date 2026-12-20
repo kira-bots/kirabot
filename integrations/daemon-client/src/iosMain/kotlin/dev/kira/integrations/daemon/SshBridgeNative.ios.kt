@@ -1,15 +1,184 @@
 package dev.kira.integrations.daemon
 
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.integrations.daemon.sshnative.kira_ssh_bootstrap_daemon
+import dev.kira.integrations.daemon.sshnative.kira_ssh_exec
+import dev.kira.integrations.daemon.sshnative.kira_ssh_free_string
+import dev.kira.integrations.daemon.sshnative.kira_ssh_probe_hostkey
+import dev.kira.integrations.daemon.sshnative.kira_ssh_upload
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.CPointerVar
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.UByteVar
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.convert
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.toKString
+import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
 /**
- * iOS `cinterop` hook for `libkira_ssh_bridge.a` (`daemon/kira-ssh-bridge/include/kira_ssh.h`).
- * The iOS shell binds its `cinterop` adapter into [nativeBridge] at launch; until bound, falls back
- * cleanly to [SshTransportPort.Unsupported] without blocking Linux-only cross-compilation.
+ * Optional override hook for tests or custom iOS SSH transport injection.
+ * By default, [PlatformSshTransport.defaultTransport] returns the statically linked [CinteropSshTransport].
  */
 object IosSshBridgeHook {
+    @kotlin.concurrent.Volatile
     var nativeBridge: SshTransportPort? = null
 }
 
+/**
+ * iOS `cinterop` binding to the statically linked Rust `libkira_ssh_bridge.a` (`kira_ssh.h`).
+ */
+@OptIn(ExperimentalForeignApi::class)
+class CinteropSshTransport : SshTransportPort {
+    private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+
+    override val supported: Boolean = true
+
+    override suspend fun probeHostKey(host: String, port: Int): Outcome<SshHostKeyInfo> =
+        withContext(Dispatchers.IO) {
+            try {
+                memScoped {
+                    val outJson = alloc<CPointerVar<ByteVar>>()
+                    val outErr = alloc<CPointerVar<ByteVar>>()
+                    val rc = kira_ssh_probe_hostkey(host, port.toUShort(), outJson.ptr, outErr.ptr)
+                    val errText = takeString(outErr)
+                    val okText = takeString(outJson)
+                    if (rc != 0) {
+                        return@withContext Outcome.Failure(KiraError.Network(errText ?: "SSH probe failed ($rc)"))
+                    }
+                    val raw = okText
+                        ?: return@withContext Outcome.Failure(KiraError.Unknown("empty SSH probe result"))
+                    Outcome.Success(json.decodeFromString<SshHostKeyInfo>(raw))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Outcome.Failure(KiraError.Network(t.message ?: "SSH probe exception"))
+            }
+        }
+
+    override suspend fun exec(spec: SshConnectionSpec, command: String): Outcome<SshExecOutput> =
+        withContext(Dispatchers.IO) {
+            try {
+                memScoped {
+                    val outJson = alloc<CPointerVar<ByteVar>>()
+                    val outErr = alloc<CPointerVar<ByteVar>>()
+                    val cfg = json.encodeToString(spec)
+                    val rc = kira_ssh_exec(cfg, command, outJson.ptr, outErr.ptr)
+                    val errText = takeString(outErr)
+                    val okText = takeString(outJson)
+                    if (rc != 0) {
+                        return@withContext Outcome.Failure(mapSshError(errText ?: "SSH exec failed ($rc)"))
+                    }
+                    val raw = okText
+                        ?: return@withContext Outcome.Failure(KiraError.Unknown("empty SSH exec output"))
+                    Outcome.Success(json.decodeFromString<SshExecOutput>(raw))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Outcome.Failure(KiraError.Network(t.message ?: "SSH exec exception"))
+            }
+        }
+
+    override suspend fun upload(
+        spec: SshConnectionSpec,
+        data: ByteArray,
+        remotePath: String,
+        mode: Int,
+    ): Outcome<Unit> = withContext(Dispatchers.IO) {
+        try {
+            memScoped {
+                val outErr = alloc<CPointerVar<ByteVar>>()
+                val cfg = json.encodeToString(spec)
+                val rc = if (data.isEmpty()) {
+                    kira_ssh_upload(cfg, null, 0.convert(), remotePath, mode.toUInt(), outErr.ptr)
+                } else {
+                    data.usePinned { pinned ->
+                        kira_ssh_upload(
+                            cfg,
+                            pinned.addressOf(0).reinterpret<UByteVar>(),
+                            data.size.convert(),
+                            remotePath,
+                            mode.toUInt(),
+                            outErr.ptr,
+                        )
+                    }
+                }
+                val errText = takeString(outErr)
+                if (rc != 0) {
+                    return@withContext Outcome.Failure(mapSshError(errText ?: "SSH upload failed ($rc)"))
+                }
+                Outcome.Success(Unit)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(KiraError.Network(t.message ?: "SSH upload exception"))
+        }
+    }
+
+    override suspend fun bootstrapDaemon(
+        spec: SshConnectionSpec,
+        options: SshBootstrapOptions,
+    ): Outcome<SshBootstrapBundle> = withContext(Dispatchers.IO) {
+        try {
+            memScoped {
+                val outBundle = alloc<CPointerVar<ByteVar>>()
+                val outErr = alloc<CPointerVar<ByteVar>>()
+                val cfg = json.encodeToString(spec)
+                val opts = json.encodeToString(options)
+                val rc = kira_ssh_bootstrap_daemon(cfg, opts, outBundle.ptr, outErr.ptr)
+                val errText = takeString(outErr)
+                val okText = takeString(outBundle)
+                if (rc != 0) {
+                    return@withContext Outcome.Failure(mapSshError(errText ?: "SSH bootstrap failed ($rc)"))
+                }
+                val raw = okText
+                    ?: return@withContext Outcome.Failure(KiraError.Unknown("empty bootstrap bundle"))
+                Outcome.Success(json.decodeFromString<SshBootstrapBundle>(raw))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(KiraError.Network(t.message ?: "SSH bootstrap exception"))
+        }
+    }
+
+    private fun takeString(slot: CPointerVar<ByteVar>): String? {
+        val ptr = slot.value ?: return null
+        slot.value = null
+        return try {
+            ptr.toKString()
+        } finally {
+            kira_ssh_free_string(ptr)
+        }
+    }
+
+    private fun mapSshError(msg: String): KiraError {
+        val lower = msg.lowercase()
+        return when {
+            "host key mismatch" in lower || "authentication failed" in lower -> KiraError.Auth(msg)
+            "invalid" in lower -> KiraError.InvalidRequest(msg)
+            else -> KiraError.Network(msg)
+        }
+    }
+}
+
 actual object PlatformSshTransport {
+    private val defaultCinterop by lazy { CinteropSshTransport() }
+
     actual fun defaultTransport(): SshTransportPort =
-        IosSshBridgeHook.nativeBridge ?: SshTransportPort.Unsupported
+        IosSshBridgeHook.nativeBridge ?: defaultCinterop
 }

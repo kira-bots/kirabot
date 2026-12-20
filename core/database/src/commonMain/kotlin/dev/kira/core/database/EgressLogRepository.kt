@@ -14,7 +14,7 @@ class EgressLogRepository internal constructor(private val store: KiraStore) {
         requestBytes: Long? = null,
         responseBytes: Long? = null,
         denialReason: String? = null,
-    ) = store.write {
+    ) = store.writeQuiet {
         db.egressLogQueries.insertEntry(
             at = at,
             purpose = purpose,
@@ -31,7 +31,7 @@ class EgressLogRepository internal constructor(private val store: KiraStore) {
     fun listRecent(limit: Long = 200): List<Egress_log> =
         store.db.egressLogQueries.listRecent(limit).executeAsList()
 
-    fun pruneOlderThan(retentionMillis: Long = DEFAULT_RETENTION_MILLIS) = store.write {
+    fun pruneOlderThan(retentionMillis: Long = DEFAULT_RETENTION_MILLIS) = store.writeQuiet {
         db.egressLogQueries.pruneBefore(now - retentionMillis)
     }
 

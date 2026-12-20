@@ -64,7 +64,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "absent"
@@ -94,27 +95,10 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "No prompt returns after the restart: the tab bar responds. The native menu is checked from the theme flow on, after the keyboard flow (issue #146).",
       "action": {
         "selector": {
+          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -141,7 +125,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"

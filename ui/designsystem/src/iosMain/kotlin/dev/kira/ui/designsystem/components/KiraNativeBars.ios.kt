@@ -10,6 +10,7 @@ import io.github.apdelrahman1911.kira.ui.navigation.UIKitUIBarButtonItem
 import kotlin.native.ref.WeakReference
 import kotlinx.cinterop.readValue
 import kotlinx.cinterop.useContents
+import kotlinx.coroutines.delay
 import platform.CoreGraphics.CGAffineTransformIdentity
 import platform.CoreGraphics.CGAffineTransformMakeTranslation
 import platform.CoreGraphics.CGPointMake
@@ -35,15 +36,51 @@ internal actual val nativeBarsAreUIKit: Boolean = true
 
 /**
  * NativeCmpKit attaches a UINavigationBar directly to the Compose host. Its compact system items
- * measure 36pt tall on iOS 26. Keep the library's items, targets, images and UIMenu, and give
- * each public UIBarButtonItem a native 44pt button for both physical and VoiceOver activation.
- * On iOS 26 the bar still lays each item out 36pt tall (#137), so the button reaches 44 × 44 pt
- * itself: see [KiraBarButton].
+ * measure 36pt tall on iOS 26. Keep the library's items, images and UIMenu, wire click handlers
+ * directly via UIAction (never weak target/action), and give each public UIBarButtonItem a native
+ * 44pt target for both physical and VoiceOver activation (#137).
  */
 @Composable
-internal actual fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, trailing: List<UIKitUIBarButtonItem>) {
+internal actual fun SizeNativeBarActions(
+    leading: List<UIKitUIBarButtonItem>,
+    trailing: List<UIKitUIBarButtonItem>,
+    barKey: Any,
+) {
     val host = LocalUIViewController.current
-    LaunchedEffect(host, leading, trailing) {
+    LaunchedEffect(host, barKey, leading, trailing) {
+        fun syncItem(
+            visible: KiraBarButton,
+            target: UIButton,
+            item: UIBarButtonItem,
+            model: UIKitUIBarButtonItem,
+            bar: UINavigationBar,
+        ) {
+            visible.setImage(item.image, forState = UIControlStateNormal)
+            visible.enabled = item.enabled
+            visible.tintColor = bar.tintColor
+            visible.userInteractionEnabled = true
+            visible.setIsAccessibilityElement(false)
+
+            target.setAccessibilityLabel(model.accessibilityLabel ?: model.title)
+            target.setIsAccessibilityElement(true)
+            target.enabled = item.enabled
+
+            val menu = item.menu
+            if (menu != null) {
+                visible.onPrimaryClick = {}
+                visible.menu = menu
+                visible.showsMenuAsPrimaryAction = true
+                target.menu = menu
+                target.showsMenuAsPrimaryAction = true
+            } else {
+                visible.menu = null
+                visible.showsMenuAsPrimaryAction = false
+                target.menu = null
+                target.showsMenuAsPrimaryAction = false
+                visible.onPrimaryClick = model.onClick
+            }
+        }
+
         fun installOverlays() {
             val bar = host.view.subviews.filterIsInstance<UINavigationBar>().lastOrNull() ?: return
             val current = bar.topItem ?: return
@@ -52,19 +89,26 @@ internal actual fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, tr
                 items.orEmpty().filterIsInstance<UIBarButtonItem>().zip(models).forEach { (item, model) ->
                     val existing = item.customView as? KiraBarButton
                     if (existing != null) {
-                        existing.overlay?.let { activeOverlays += it }
+                        val overlay = existing.overlay
+                        if (overlay != null) {
+                            existing.hostBar = WeakReference(bar)
+                            if (overlay.superview !== bar) {
+                                overlay.removeFromSuperview()
+                                bar.addSubview(overlay)
+                            }
+                            syncItem(existing, overlay, item, model, bar)
+                            activeOverlays += overlay
+                        }
+                        bar.layoutIfNeeded()
+                        existing.place()
                         return@forEach
                     }
                     if (item.customView == null) {
-                        // The visible glass button draws the item. The bar lays it out 36pt tall on iOS 26 and its item
-                        // container ignores touches outside that, so a transparent 44 × 44 pt target on the bar itself,
-                        // centred on it, takes the touches, the menu and the accessibility label (#137).
+                        // Wire UIAction directly onto BOTH the visible glass button and the 44x44pt
+                        // transparent hit-target on the bar: UIKit routes any single touch to at most
+                        // one responder, so it cannot double-fire and still responds if iOS 26 Liquid
+                        // Glass platters z-order above the overlay (#137).
                         val visible = KiraBarButton()
-                        visible.setImage(item.image, forState = UIControlStateNormal)
-                        visible.enabled = item.enabled
-                        visible.tintColor = bar.tintColor
-                        visible.userInteractionEnabled = false
-                        visible.setIsAccessibilityElement(false)
                         visible.translatesAutoresizingMaskIntoConstraints = false
                         NSLayoutConstraint.activateConstraints(listOf(
                             visible.widthAnchor.constraintEqualToConstant(MIN_TARGET_PT),
@@ -72,36 +116,34 @@ internal actual fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, tr
                         ))
                         val target = UIButton.buttonWithType(UIButtonTypeCustom)
                         target.tag = OVERLAY_TAG
-                        target.setAccessibilityLabel(model.accessibilityLabel)
-                        target.enabled = item.enabled
-                        if (item.menu != null) {
-                            target.menu = item.menu
-                            target.showsMenuAsPrimaryAction = true
-                        } else {
-                            val action = item.action
-                            val targetObj = item.target
-                            if (action != null && targetObj != null) {
-                                target.addTarget(targetObj, action, forControlEvents = UIControlEventTouchUpInside)
-                            } else {
-                                val click = model.onClick
-                                target.addAction(
-                                    UIAction.actionWithHandler { click() },
-                                    forControlEvents = UIControlEventTouchUpInside,
-                                )
-                            }
-                        }
+
                         // WeakReference breaks the visible -> overlay -> UIAction -> visible retain cycle.
                         val weakVisible = WeakReference(visible)
-                        target.addAction(UIAction.actionWithHandler { weakVisible.value?.highlighted = true }, forControlEvents = UIControlEventTouchDown)
+                        visible.addAction(
+                            UIAction.actionWithHandler { _ -> weakVisible.value?.onPrimaryClick?.invoke() },
+                            forControlEvents = UIControlEventTouchUpInside,
+                        )
                         target.addAction(
-                            UIAction.actionWithHandler { weakVisible.value?.highlighted = false },
+                            UIAction.actionWithHandler { _ -> weakVisible.value?.onPrimaryClick?.invoke() },
+                            forControlEvents = UIControlEventTouchUpInside,
+                        )
+                        target.addAction(
+                            UIAction.actionWithHandler { _ -> weakVisible.value?.highlighted = true },
+                            forControlEvents = UIControlEventTouchDown,
+                        )
+                        target.addAction(
+                            UIAction.actionWithHandler { _ -> weakVisible.value?.highlighted = false },
                             forControlEvents = UIControlEventTouchUpInside or UIControlEventTouchUpOutside or UIControlEventTouchCancel,
                         )
+
+                        syncItem(visible, target, item, model, bar)
                         bar.addSubview(target)
                         visible.hostBar = WeakReference(bar)
                         visible.overlay = target
                         activeOverlays += target
                         item.customView = visible
+                        bar.layoutIfNeeded()
+                        visible.place()
                     }
                 }
             }
@@ -113,10 +155,12 @@ internal actual fun SizeNativeBarActions(leading: List<UIKitUIBarButtonItem>, tr
                 .forEach { it.removeFromSuperview() }
         }
         // NativeCmpKit installs the bar and sets its UINavigationItem in separate composition effects;
-        // run across two frames so route transitions that swap drawer <-> back never miss an item.
+        // run across two frames plus a post-layout settle pass so transitions never leave stale targets.
         withFrameMillis { }
         installOverlays()
         withFrameMillis { }
+        installOverlays()
+        delay(150L)
         installOverlays()
     }
 }
@@ -156,7 +200,8 @@ internal actual fun SyncNativeBarHidden(hidden: Boolean) {
  */
 private class KiraBarButton : UIButton(frame = CGRectMake(0.0, 0.0, MIN_TARGET_PT, MIN_TARGET_PT)) {
     var hostBar: WeakReference<UINavigationBar>? = null
-    var overlay: UIView? = null
+    var onPrimaryClick: () -> Unit = {}
+    var overlay: UIButton? = null
         set(value) {
             field?.removeFromSuperview()
             field = value
@@ -182,7 +227,7 @@ private class KiraBarButton : UIButton(frame = CGRectMake(0.0, 0.0, MIN_TARGET_P
         }
     }
 
-    private fun place() {
+    fun place() {
         val view = overlay ?: return
         val host = view.superview ?: return
         if (window == null) return

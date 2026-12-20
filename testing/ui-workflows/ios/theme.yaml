@@ -15,7 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -52,14 +53,14 @@
       "summary": "Open the navigation drawer: its theme toggle offers Light mode, so the app is dark.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "drawer.theme",
             "label": "Light mode",
             "visible": true
           },
@@ -69,51 +70,19 @@
       }
     },
     {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Choose Light mode from the drawer.",
+      "summary": "Choose Light mode from the menu.",
       "action": {
         "selector": {
-          "accessibility_id": "drawer.theme",
+          "label": "Light mode",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "drawer.theme",
-            "label": "Dark mode",
-            "visible": true
+            "label": "Light mode"
           },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Close the drawer to inspect Chats in the light theme.",
-      "action": {
-        "selector": {
-          "accessibility_id": "shell.drawer.close",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Open menu",
-            "visible": true
-          },
-          "state": "present"
+          "state": "absent"
         },
         "timeout_ms": 8000
       }
@@ -140,7 +109,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -177,14 +147,14 @@
       "summary": "Open the drawer: its theme toggle offers Dark mode, so the light theme survived the restart.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "drawer.theme",
             "label": "Dark mode",
             "visible": true
           },
@@ -194,51 +164,19 @@
       }
     },
     {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Choose Dark mode from the drawer.",
+      "summary": "Choose Dark mode from the menu.",
       "action": {
         "selector": {
-          "accessibility_id": "drawer.theme",
+          "label": "Dark mode",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "drawer.theme",
-            "label": "Light mode",
-            "visible": true
+            "label": "Dark mode"
           },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Close the drawer to inspect Chats in the dark theme.",
-      "action": {
-        "selector": {
-          "accessibility_id": "shell.drawer.close",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Open menu",
-            "visible": true
-          },
-          "state": "present"
+          "state": "absent"
         },
         "timeout_ms": 8000
       }
@@ -265,7 +203,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -299,48 +238,18 @@
       }
     },
     {
-      "summary": "Open the drawer: it offers Light mode, so the dark theme survived the restart too.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "accessibility_id": "drawer.theme",
-            "label": "Light mode",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Leave the drawer through Settings.",
       "action": {
         "selector": {
-          "accessibility_id": "drawer.settings",
+          "role": "radio",
+          "label": "Settings",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.models"
+            "accessibility_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -348,11 +257,11 @@
       }
     },
     {
-      "summary": "Back to Chats.",
+      "summary": "Return to Home chat via the bottom tab bar.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "Back",
+          "role": "radio",
+          "label": "Home",
           "visible": true
         }
       },

@@ -44,17 +44,19 @@ import kotlin.test.fail
  * - Retrieval recall@5 per language on the raw question, the answer the app gives to it, and isolation between
  *   spaces.
  *
- * Runs only when `KIRA_LIVE_OPENAI_KEY` is set and `KIRA_LIVE_MEMORY=1` (the dispatch-only `memory-eval` suite of
- * `live-openai.yml`). Spend: about 80 turns and their extraction calls on a small model.
+ * Runs only when `KIRA_LIVE_GEMINI_KEY` is set and `KIRA_LIVE_MEMORY=1` (the dispatch-only `memory-eval` suite of
+ * `live-openai.yml`). Spend: about 80 turns and their extraction calls on a small Gemini model.
  */
 class LiveMemoryEvalTest {
     private class Case(val id: String, val space: String, val kind: String, val turns: List<String>, val expect: List<List<String>>, val final: List<String>, val stale: List<String>)
     private class CaseResult(val case: Case, val created: List<MemoryItem>, val outcomes: List<String>, val quoteProblems: List<String>)
 
     @Test fun memoryQualityOnALiveModel() {
-        val key = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
+        val key = System.getenv("KIRA_LIVE_GEMINI_KEY")?.trim().orEmpty()
         if (key.isEmpty() || System.getenv("KIRA_LIVE_MEMORY") != "1") return
-        val model = System.getenv("KIRA_LIVE_OPENAI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: "gpt-4o-mini"
+        val model = System.getenv("KIRA_LIVE_GEMINI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: System.getenv("KIRA_LIVE_MODEL")?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: "gemini-3.5-flash-lite"
         val data = Json.parseToJsonElement(assertNotNull(javaClass.getResource("/evals/memory-quality.json")).readText()).jsonObject
         fun JsonObject.strings(key: String) = this[key]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
         val cases = data["cases"]!!.jsonArray.map { it.jsonObject }.map { c ->
@@ -89,7 +91,7 @@ class LiveMemoryEvalTest {
                     val dir = Files.createTempDirectory("kira-live-memory").toFile().apply { deleteOnExit() }
                     val controller = KiraAppController(isolatedKira(testPlatform(dir, InMemorySecretStore())).koin, scope, memoryDebounceMillis = 1_000)
                     val rt = assertNotNull(controller.start())
-                    if (!controller.configureModel(ModelSetupInput(ModelProvider.OPENAI, "", key, model, ""))) fail("the OpenAI account could not be added")
+                    if (!controller.configureModel(ModelSetupInput(ModelProvider.GEMINI, "", key, model, ""))) fail("the Gemini account could not be added")
                     // Settings → "Search memories by meaning" (T-R1-MEM-04), on unless KIRA_LIVE_MEMORY_SEARCH=0.
                     if (memorySearch) {
                         controller.setMemorySearchEnabled(true)

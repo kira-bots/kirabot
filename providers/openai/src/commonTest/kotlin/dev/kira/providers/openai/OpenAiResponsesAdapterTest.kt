@@ -277,4 +277,33 @@ class OpenAiResponsesAdapterTest {
         assertEquals(mapOf("search" to false, "calculator" to true, "loose" to false), tools)
         broker.close()
     }
+
+    @Test fun splitsVolatileSystemSuffixOutOfInstructionsOntoLatestUserMessageForPrefixCaching() = runTest {
+        val engine = MockEngine { respond("", HttpStatusCode.OK) }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = OpenAiResponsesAdapter(broker, creds)
+        val req = InferenceRequest(
+            route = route,
+            account = account,
+            systemPrompt = "You are Kira.\n\n## User Profile\n- Likes espresso\n\n## Retrieved Memories\n- [m:1] Lives in Cairo\n\n## Vision Extraction Hint\nExtract receipts.\n\n## Current Time\nSaturday 2026-12-05, 12:30 (timezone UTC).",
+            messages = listOf(
+                InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("First"))),
+                InferenceMessage(MessageRole.ASSISTANT, listOf(InferencePart.Text("Reply"))),
+                InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Second"))),
+            ),
+            promptCacheKey = "chat-cache-1",
+        )
+        val body = adapter.buildResponsesRequestBody(req)
+        val instructions = body["instructions"]!!.jsonPrimitive.content
+        assertEquals("You are Kira.\n\n## User Profile\n- Likes espresso", instructions)
+        assertFalse("## Current Time" in instructions)
+        assertFalse("## Retrieved Memories" in instructions)
+        assertFalse("## Vision Extraction Hint" in instructions)
+        val input = body["input"]!!.jsonArray
+        val lastUserContent = input[2].jsonObject["content"]!!.jsonArray
+        val volatileBlock = lastUserContent[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue("## Retrieved Memories" in volatileBlock && "## Vision Extraction Hint" in volatileBlock && "## Current Time" in volatileBlock)
+        assertEquals("Second", lastUserContent[1].jsonObject["text"]!!.jsonPrimitive.content)
+        broker.close()
+    }
 }

@@ -186,7 +186,8 @@ class KiraDaemonClientTest {
             )
             assertIs<KiraError.Policy>(blocked.error)
 
-            // 7. SSH bootstrap orchestrator requires TOFU fingerprint before install
+            // 7. SSH bootstrap orchestrator requires TOFU fingerprint before install and defaults publicHost to spec.host
+            var seenPublicHost: String? = null
             val fakeSsh = object : SshTransportPort {
                 override val supported = true
                 override suspend fun probeHostKey(host: String, port: Int) =
@@ -195,8 +196,9 @@ class KiraDaemonClientTest {
                     Outcome.Success(SshExecOutput(0, "ok", ""))
                 override suspend fun upload(spec: SshConnectionSpec, data: ByteArray, remotePath: String, mode: Int) =
                     Outcome.Success(Unit)
-                override suspend fun bootstrapDaemon(spec: SshConnectionSpec, options: SshBootstrapOptions) =
-                    Outcome.Success(
+                override suspend fun bootstrapDaemon(spec: SshConnectionSpec, options: SshBootstrapOptions): Outcome<SshBootstrapBundle> {
+                    seenPublicHost = options.publicHost
+                    return Outcome.Success(
                         SshBootstrapBundle(
                             nodeId = nodeId,
                             label = "VPS Box",
@@ -209,6 +211,7 @@ class KiraDaemonClientTest {
                             pairingUrl = uri.toUriString(),
                         ),
                     )
+                }
             }
             val orchestrator = SshBootstrapOrchestrator(fakeSsh, client)
             val noTofu = orchestrator.installAndPair(
@@ -230,6 +233,7 @@ class KiraDaemonClientTest {
                 ),
             )
             assertEquals(nodeId, okSsh.value.daemon.id)
+            assertEquals("1.2.3.4", seenPublicHost)
             assertEquals(
                 listOf(SshBootstrapStage.INSTALLING_DAEMON, SshBootstrapStage.CLAIMING_PAIRING, SshBootstrapStage.COMPLETED),
                 stages,

@@ -1,19 +1,34 @@
 #!/usr/bin/env python3
 """Comprehensive Visual Screenshot Tour for Kira (Android KVM & iOS x86sim via ui-test-actions).
 
-Connects to an active ui-test-actions session, navigates through every major screen, sheet,
-drawer, popover, and theme state in Kira using verified ui-test-actions commands, and writes
-numbered high-resolution PNG screenshots plus a manifest.json report into `--output`.
+Connects to an active ui-test-actions session, navigates through every major native tab,
+grouped Settings section, sheet, popover, and theme/RTL state in Kira, validates that no
+rendered text column is crushed vertically (narrow-column bounds guard), and writes numbered
+high-resolution PNG screenshots plus a manifest.json report into `--output`.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import sys
 import time
 from pathlib import Path
+
+
+def _load_bounds_checker():
+    bounds_path = Path(__file__).resolve().with_name("ui-target-bounds.py")
+    spec = importlib.util.spec_from_file_location("ui_target_bounds", bounds_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return getattr(mod, "check_text_column_bounds", None)
+
+
+CHECK_TEXT_COLUMN_BOUNDS = _load_bounds_checker()
 
 
 def wait_for_connection(runner_temp: Path, timeout_s: int) -> Path:
@@ -38,6 +53,7 @@ class TourDriver:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.records: list[dict] = []
         self.warnings: list[str] = []
+        self.layout_violations: list[str] = []
 
     def warn(self, msg: str) -> None:
         self.warnings.append(msg)
@@ -91,7 +107,6 @@ class TourDriver:
         if text == "":
             self.dismiss_keyboard()
             return True
-        # ui-test-actions on iOS (x86sim) works reliably with clear_first + replace=False.
         res = self.cmd(
             "text.insert",
             {"text": text, "replace": False, "selector": chosen, "method": "native"},
@@ -126,8 +141,6 @@ class TourDriver:
                     break
             if ok_any:
                 return True
-        # On iOS x86sim, non-leaf scroll containers are omitted from the flat accessibility tree;
-        # fall back to a viewport swipe in the requested scroll direction.
         for _ in range(repeats):
             if direction == "down":
                 res = self.cmd("pointer.swipe", {"x": 200, "y": 620, "end_x": 200, "end_y": 240, "duration_ms": 380})
@@ -167,105 +180,125 @@ class TourDriver:
                 self.click({"label": "Allow", "visible": True}, timeout_ms=2000)
                 time.sleep(0.5)
 
-    def open_drawer(self) -> bool:
-        # If the slide-over drawer is already open (its top bar is hidden on iOS while open), reuse it directly.
-        if self.wait_for({"label": "Close menu", "visible": True}, timeout_ms=700):
-            return True
-        if self.wait_for({"label": "إغلاق القائمة", "visible": True}, timeout_ms=500):
-            return True
-        if self.wait_for({"accessibility_id": "shell.drawer.close", "visible": True}, timeout_ms=500):
-            return True
+    def go_back(self, expected_id: str | None = None, step: str = "go_back") -> bool:
         self.dismiss_keyboard()
-        drawer_selectors = [
-            {"accessibility_id": "shell.drawer", "visible": True},
-            {"label": "Open menu", "visible": True},
-            {"label": "فتح القائمة", "visible": True},
-        ]
-        ok = self.click_any(drawer_selectors, timeout_ms=3000)
-        if not ok:
-            # Top chrome collapses while scrolled down on primary tabs (Memory/Inbox/Machines/Chat);
-            # scroll up to reveal the top bar before retrying.
-            self.scroll_any(
-                [
-                    {"accessibility_id": "memory.list"},
-                    {"accessibility_id": "inbox.root"},
-                    {"accessibility_id": "machines.list"},
-                    {"accessibility_id": "settings.list"},
-                    {"accessibility_id": "chat.messages"},
-                ],
-                direction="up",
-                distance=0.65,
-                repeats=2,
-            )
-            self.settle(350)
-            ok = self.click_any(drawer_selectors, timeout_ms=3500)
-        if not ok:
-            # Chat uses reverseScrollCollapse (newest at bottom), so scrolling down reveals top chrome there.
-            self.scroll_any(
-                [{"accessibility_id": "chat.messages"}, {"accessibility_id": "chat.root"}],
-                direction="down",
-                distance=0.65,
-                repeats=2,
-            )
-            self.settle(350)
-            ok = self.click_any(drawer_selectors, timeout_ms=3500)
-        if not ok:
-            # If currently on a sub-screen (Settings / MCP Hub), step back once to expose the drawer button.
-            if self.click_any(
-                [
-                    {"accessibility_id": "shell.back", "visible": True},
-                    {"label": "Back", "visible": True},
-                ],
-                timeout_ms=2500,
-            ):
-                self.settle(400)
-                ok = self.click_any(drawer_selectors, timeout_ms=4000, step="open_drawer")
-            else:
-                self.warn(f"open_drawer: none of {len(drawer_selectors)} selectors matched ({drawer_selectors[0]})")
-        if ok:
-            if not self.wait_for({"accessibility_id": "shell.drawer.close"}, timeout_ms=2500):
-                if not self.wait_for({"label": "Close menu"}, timeout_ms=1500):
-                    self.wait_for({"label": "إغلاق القائمة"}, timeout_ms=1500)
-            self.settle(400)
-        return ok
-
-    def close_drawer(self) -> None:
-        self.click_any(
-            [
-                {"accessibility_id": "shell.drawer.close", "visible": True},
-                {"label": "Close menu", "visible": True},
-                {"label": "إغلاق القائمة", "visible": True},
-                {"accessibility_id": "shell.drawer.scrim", "visible": True},
-            ],
-            timeout_ms=3500,
-        )
-        if self.wait_for({"label": "Close menu", "visible": True}, timeout_ms=800) or self.wait_for(
-            {"label": "إغلاق القائمة", "visible": True}, timeout_ms=600
-        ):
-            self.cmd("pointer.click", {"x": 360, "y": 400})
-        self.settle(400)
-
-    def navigate_via_drawer(self, nav_id: str, label_contains: str, root_id: str) -> bool:
-        if not self.open_drawer():
-            return False
         ok = self.click_any(
             [
-                {"accessibility_id": nav_id, "visible": True},
-                {"label_contains": label_contains, "visible": True},
+                {"accessibility_id": "shell.back", "visible": True},
+                {"role": "button", "label": "Back", "visible": True},
+                {"role": "button", "label": "رجوع", "visible": True},
+                {"label": "Back", "visible": True},
+                {"label": "رجوع", "visible": True},
             ],
-            timeout_ms=6000,
-            step=f"drawer->{nav_id}",
+            timeout_ms=5000,
+            step=step,
         )
+        if ok and expected_id:
+            self.wait_for({"accessibility_id": expected_id}, timeout_ms=8000)
+        self.settle(400)
+        return ok
+
+    def tap_tab(self, nav_id: str, en_label: str, ar_label: str, root_id: str) -> bool:
+        self.dismiss_keyboard()
+        if self.target == "ios":
+            selectors = [
+                {"role": "radio", "label": en_label, "visible": True},
+                {"role": "radio", "label": ar_label, "visible": True},
+                {"accessibility_id": nav_id, "visible": True},
+            ]
+        else:
+            selectors = [
+                {"accessibility_id": nav_id, "visible": True},
+                {"label": en_label, "visible": True},
+                {"label": ar_label, "visible": True},
+            ]
+        ok = self.click_any(selectors, timeout_ms=4500)
+        if not ok:
+            # If on a secondary sub-screen (Settings group, Inbox, etc.), step back to expose the native bottom tab bar.
+            for _ in range(2):
+                if not self.go_back(step=f"unwind_for_{nav_id}"):
+                    break
+                if self.click_any(selectors, timeout_ms=3500):
+                    ok = True
+                    break
+        if not ok:
+            self.warn(f"tap_tab({nav_id}): none of tab selectors matched")
+            return False
+        self.wait_for({"accessibility_id": root_id}, timeout_ms=8000)
+        self.settle(400)
+        return True
+
+    def open_inbox(self, arabic: bool = False) -> bool:
+        self.dismiss_keyboard()
+        more_selectors = (
+            [
+                {"role": "button", "label": "المزيد" if arabic else "More options", "visible": True},
+                {"accessibility_id": "shell.more", "visible": True},
+            ]
+            if self.target == "ios"
+            else [{"accessibility_id": "shell.more", "visible": True}]
+        )
+        if not self.click_any(more_selectors, timeout_ms=5000, step="open_more_for_inbox"):
+            return False
+        self.settle(350)
+        item_selectors = (
+            [
+                {"label": "الوارد" if arabic else "Inbox", "visible": True},
+                {"accessibility_id": "nav.inbox", "visible": True},
+            ]
+            if self.target == "ios"
+            else [
+                {"accessibility_id": "nav.inbox", "visible": True},
+                {"label": "الوارد" if arabic else "Inbox", "visible": True},
+            ]
+        )
+        ok = self.click_any(item_selectors, timeout_ms=5000, step="open_inbox")
         if ok:
-            self.wait_for({"accessibility_id": root_id}, timeout_ms=8000)
+            self.wait_for({"accessibility_id": "inbox.root"}, timeout_ms=8000)
             self.settle(400)
         return ok
+
+    def open_settings_group(self, group_tag: str, expected_tag: str) -> bool:
+        self.scroll_into_view({"accessibility_id": group_tag}, direction="down")
+        if not self.wait_for({"accessibility_id": group_tag, "visible": True}, timeout_ms=2000):
+            self.scroll_into_view({"accessibility_id": group_tag}, direction="up")
+        ok = self.click_any([{"accessibility_id": group_tag, "visible": True}], timeout_ms=5000, step=f"open_{group_tag}")
+        if ok:
+            self.wait_for({"accessibility_id": expected_tag}, timeout_ms=8000)
+            self.settle(400)
+        return ok
+
+    def toggle_theme_via_settings(self, arabic: bool = False) -> bool:
+        if not self.tap_tab("nav.settings", "Settings", "الإعدادات", "settings.group.appearance"):
+            return False
+        if not self.open_settings_group("settings.group.appearance", "settings.dark"):
+            return False
+        ok = self.click_any([{"accessibility_id": "settings.dark", "visible": True}], timeout_ms=5000, step="toggle_theme")
+        self.settle(500)
+        self.go_back("settings.group.models", step="back_from_appearance")
+        return ok
+
+    def check_narrow_columns(self, filename: str) -> None:
+        if CHECK_TEXT_COLUMN_BOUNDS is None:
+            return
+        res = self.cmd("tree.snapshot", {"format": "full", "force_refresh": True})
+        nodes = res.get("nodes") or (res.get("result") or {}).get("nodes") or []
+        if not nodes:
+            return
+        scale = 1.0 if self.target == "ios" else 2.625
+        unit = "pt" if self.target == "ios" else "dp"
+        violations = CHECK_TEXT_COLUMN_BOUNDS(nodes, scale, unit)
+        for v in violations:
+            msg = f"{filename}: {v}"
+            self.layout_violations.append(msg)
+            self.warn(f"BOUNDS: {msg}")
 
     def capture(self, filename: str, title: str, note: str = "") -> None:
         self.settle(450)
         raw = self.client.fetch("/v1/screenshot")
         path = self.output_dir / filename
         path.write_bytes(raw)
+        self.check_narrow_columns(filename)
         entry = {
             "file": filename,
             "title": title,
@@ -291,8 +324,8 @@ def run_tour(tour: TourDriver) -> None:
     tour.dismiss_system_alerts()
     time.sleep(0.6)
 
-    # 1. Active Chat (Dark) + Inline HITL Approval Card
-    tour.capture("01-chat-active-hitl-approval-dark.png", "Active Chat (Dark) + Inline HITL Approval Card")
+    # 1. Active Chat (Dark) + Native 5-Tab Bottom Bar + Inline HITL Approval Card
+    tour.capture("01-chat-active-hitl-approval-dark.png", "Active Chat (Dark) + Native Tab Bar + HITL Approval")
 
     # 2. Dismiss HITL approval card to reveal inline Memory Confirmation card above composer
     if tour.click_any(
@@ -335,13 +368,6 @@ def run_tour(tour: TourDriver) -> None:
             distance=0.75,
             repeats=3,
         )
-    if not tour.wait_for({"label_contains": "Reasoning", "visible": True}, timeout_ms=1500):
-        tour.scroll_any(
-            [{"accessibility_id": "chat.messages"}, {"accessibility_id": "chat.root"}],
-            direction="down",
-            distance=0.75,
-            repeats=3,
-        )
     if tour.click_any(
         [
             {"label_contains": "2 tools", "visible": True},
@@ -351,7 +377,7 @@ def run_tour(tour: TourDriver) -> None:
         timeout_ms=4000,
         step="expand worklog accordion",
     ):
-        tour.capture("04-chat-worklog-markdown-table.png", "Expanded Work Log Accordion (2 Tools + Reasoning) & Markdown Table")
+        tour.capture("04-chat-worklog-markdown-table.png", "Expanded Work Log Accordion & Markdown Table")
     else:
         tour.capture("04-chat-worklog-markdown-table.png", "Rich Markdown & Work Log View", note="accordion fallback")
 
@@ -380,197 +406,110 @@ def run_tour(tour: TourDriver) -> None:
             ],
         )
 
-    # 6. Slide-Over Navigation Drawer (Dark) — leave open so Step 7 navigates straight to Memory
-    if tour.open_drawer():
-        tour.capture("06-navigation-drawer-dark.png", "Slide-Over Navigation Drawer (Dark)")
+    # 6. Dedicated Native Chats Directory Tab (Dark)
+    if tour.tap_tab("nav.threads", "Chats", "المحادثات", "chats.directory.root"):
+        tour.capture("06-chats-directory-dark.png", "Dedicated Chats Directory Tab (Dark)")
 
     # 7 & 8. Memory & Brain (Search, Filters, Pending & Active Memories + Notes & PDF RAG)
-    if tour.navigate_via_drawer("nav.memory", "Memory", "memory.filter.preferences"):
+    if tour.tap_tab("nav.memory", "Memory", "الذاكرة", "memory.filter.preferences"):
         tour.capture("07-memory-brain-list.png", "Memory & Brain (Search, Filters, Active & Pending)")
         if not tour.scroll_into_view({"label_contains": "Kira-Architecture-Spec.pdf"}, direction="down"):
             tour.scroll_any([{"accessibility_id": "memory.list"}, {"accessibility_id": "memory.root"}], direction="down", distance=0.75, repeats=2)
         tour.capture("08-memory-notes-pdf-rag.png", "Memory Notes & Lists + Space PDF/Document RAG")
 
-    # 9 & 10. Inbox / Activity Feed (Today, Reminders, Inbox Alerts, Recent Actions)
-    if tour.navigate_via_drawer("nav.inbox", "Inbox", "inbox.reminder.add"):
+    # 9 & 10. Inbox / Activity Feed (via More menu -> Inbox -> Back)
+    if tour.open_inbox(arabic=False):
         tour.capture("09-inbox-today-reminders.png", "Inbox (Today Schedule & Reminders)")
         if not tour.scroll_into_view({"label_contains": "t3.launch"}, direction="down"):
             tour.scroll_any([{"accessibility_id": "inbox.root"}], direction="down", distance=0.75, repeats=2)
         tour.capture("10-inbox-activity-feed.png", "Inbox Activity Feed & Recent Actions")
+        tour.go_back("memory.root", step="back_from_inbox")
 
-    # 11. Connections & T3 Code Bridge (MachinesScreen)
-    if tour.navigate_via_drawer("nav.machines", "Agents", "machines.add"):
-        tour.capture("11-machines-t3-bridge.png", "Connected T3 Code Machines & Threads")
+    # 11. Workspaces & T3 Code Bridge (header layout verified against crushed-column regression)
+    if tour.tap_tab("nav.machines", "Workspaces", "المساحات", "machines.add"):
+        tour.capture("11-workspaces-t3-bridge.png", "Workspaces Header & Connected T3 Machines")
 
-    # 12. Live Voice Screen (with captions), then exit back via voice.close
-    if tour.navigate_via_drawer("nav.voice", "Voice", "voice.start"):
-        tour.capture("12-live-voice-session.png", "Live Voice Session & Captions UI")
-        tour.click_any(
-            [
-                {"accessibility_id": "voice.close", "visible": True},
-                {"label": "Back", "visible": True},
-                {"label": "Close", "visible": True},
-            ],
-            timeout_ms=4000,
-            step="exit live voice",
-        )
-        time.sleep(0.45)
+    # 12. Live Voice Screen (from Home composer -> Voice -> Close)
+    if tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input"):
+        if tour.click_any([{"accessibility_id": "chat.composer.voice", "visible": True}], timeout_ms=5000, step="open_live_voice"):
+            tour.wait_for({"accessibility_id": "voice.start"}, timeout_ms=8000)
+            tour.capture("12-live-voice-session.png", "Live Voice Session & Captions UI")
+            tour.click_any(
+                [
+                    {"accessibility_id": "voice.close", "visible": True},
+                    {"label": "Back", "visible": True},
+                    {"label": "Close", "visible": True},
+                ],
+                timeout_ms=4000,
+                step="exit live voice",
+            )
+            tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=6000)
 
-    # 13, 14, 15, 16. Settings (Dark) + Onboarding + MCP Hub + Usage/Budget
-    if tour.open_drawer():
-        if tour.click_any(
-            [
-                {"accessibility_id": "drawer.settings", "visible": True},
-                {"label_contains": "Settings", "visible": True},
-            ],
-            timeout_ms=6000,
-            step="open settings",
-        ):
-            tour.wait_for({"accessibility_id": "settings.models"}, timeout_ms=8000)
-            tour.capture("13-settings-dark.png", "Settings (Dark Theme, Models, Security & Quiet Hours)")
+    # 13, 14, 15, 16, 17. Grouped Settings (Dark) + Models/Context + MCP Hub + Diagnostics/Debug + Onboarding
+    if tour.tap_tab("nav.settings", "Settings", "الإعدادات", "settings.group.models"):
+        tour.capture("13-settings-grouped-root-dark.png", "Grouped Settings Root (Dark)")
 
-            # 14. Onboarding & 1-Step Provider Quick Connect (Step 2)
+        # 14. Models & Context (Chat Context Size + Usage & Budget)
+        if tour.open_settings_group("settings.group.models", "settings.models"):
+            tour.scroll_into_view({"accessibility_id": "settings.usage.card"}, direction="down")
+            tour.capture("14-settings-models-context.png", "Settings -> Models, Context Size & Usage Budget")
+            tour.go_back("settings.group.models", step="back_from_models")
+
+        # 15. Servers, Daemon & MCP -> MCP Hub (Healthy & Quarantined Servers)
+        if tour.open_settings_group("settings.group.servers", "settings.mcp"):
+            if tour.click_any([{"accessibility_id": "settings.mcp", "visible": True}], timeout_ms=5000, step="open_mcp_hub"):
+                tour.wait_for({"accessibility_id": "mcp.add"}, timeout_ms=8000)
+                tour.capture("15-mcp-hub.png", "MCP Hub (Top-of-Card Controls & Collapsible Tools)")
+                tour.go_back("settings.mcp", step="back_from_mcp")
+            tour.go_back("settings.group.models", step="back_from_servers")
+
+        # 16 & 17. Diagnostics & About (Deep Debugging Mode + Live Log Sink) + Onboarding Quick Connect
+        if tour.open_settings_group("settings.group.diagnostics", "settings.diagnostics"):
+            tour.capture("16-settings-diagnostics-debug.png", "Settings -> Diagnostics, Deep Debug Mode & Live Log Sink")
+            tour.scroll_into_view({"accessibility_id": "settings.onboarding"}, direction="down")
             if tour.click_any(
                 [
                     {"accessibility_id": "settings.onboarding", "visible": True},
                     {"label_contains": "Setup guide", "visible": True},
                 ],
                 timeout_ms=5000,
-                step="open onboarding",
+                step="open_onboarding",
             ):
                 tour.wait_for({"accessibility_id": "onboarding.next"}, timeout_ms=6000)
-                tour.click_any(
-                    [
-                        {"accessibility_id": "onboarding.next", "visible": True},
-                        {"label": "Continue", "visible": True},
-                    ],
-                    timeout_ms=4000,
-                )
+                tour.click_any([{"accessibility_id": "onboarding.next", "visible": True}], timeout_ms=4000)
                 time.sleep(0.35)
-                tour.capture("14-onboarding-quick-connect.png", "Onboarding & Privacy / Quick Connect")
+                tour.capture("17-onboarding-quick-connect.png", "Onboarding & Privacy / Quick Connect")
                 tour.click_any(
                     [
                         {"accessibility_id": "onboarding.skip", "visible": True},
-                        {"label_contains": "Skip", "visible": True},
+                        {"accessibility_id": "onboarding.back", "visible": True},
                     ],
                     timeout_ms=4000,
-                    step="skip onboarding",
+                    step="leave_onboarding",
                 )
-                time.sleep(0.45)
-                if not tour.wait_for({"accessibility_id": "settings.models"}, timeout_ms=3000):
-                    if tour.open_drawer():
-                        tour.click_any(
-                            [
-                                {"accessibility_id": "drawer.settings", "visible": True},
-                                {"label_contains": "Settings", "visible": True},
-                            ],
-                            timeout_ms=5000,
-                        )
-                        tour.wait_for({"accessibility_id": "settings.models"}, timeout_ms=6000)
+            tour.go_back("settings.group.models", step="back_from_diagnostics")
 
-            # 15. MCP Hub (Healthy & Quarantined Servers)
-            tour.scroll_into_view({"accessibility_id": "settings.mcp"}, direction="down")
-            if not tour.wait_for({"accessibility_id": "settings.mcp", "visible": True}, timeout_ms=1500):
-                tour.scroll_any([{"accessibility_id": "settings.list"}], direction="down", distance=0.65, repeats=2)
-            if tour.click_any(
-                [
-                    {"accessibility_id": "settings.mcp", "visible": True},
-                    {"label_contains": "Tools", "visible": True},
-                    {"label_contains": "MCP", "visible": True},
-                ],
-                timeout_ms=5000,
-                step="open mcp hub",
-            ):
-                tour.wait_for({"accessibility_id": "mcp.add"}, timeout_ms=6000)
-                tour.capture("15-mcp-hub.png", "MCP Hub (Healthy & Quarantined Servers)")
-                tour.click_any(
-                    [
-                        {"accessibility_id": "shell.back", "visible": True},
-                        {"label": "Back", "visible": True},
-                    ],
-                    timeout_ms=4000,
-                )
-                if not (
-                    tour.wait_for({"accessibility_id": "settings.mcp"}, timeout_ms=3000)
-                    or tour.wait_for({"accessibility_id": "settings.models"}, timeout_ms=1500)
-                ):
-                    if tour.open_drawer():
-                        tour.click_any(
-                            [
-                                {"accessibility_id": "drawer.settings", "visible": True},
-                                {"label_contains": "Settings", "visible": True},
-                            ],
-                            timeout_ms=5000,
-                        )
-                        tour.wait_for({"accessibility_id": "settings.models"}, timeout_ms=6000)
+    # 18. Switch to Light Mode via Settings -> Appearance & Capture Active Chat (Light Theme)
+    if tour.toggle_theme_via_settings(arabic=False):
+        if tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input"):
+            tour.capture("18-chat-active-light.png", "Active Chat (Light Theme) + Native Tab Bar")
+        # Restore Dark Mode for composer popovers & Assistants Studio
+        tour.toggle_theme_via_settings(arabic=False)
+        tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input")
 
-            # 16. Usage & Spending + Monthly Budget Cap Dashboard
-            tour.scroll_into_view({"label_contains": "Monthly budget"}, direction="down")
-            tour.scroll_any([{"accessibility_id": "settings.list"}, {"accessibility_id": "settings.root"}], direction="down", distance=0.5, repeats=1)
-            tour.capture("16-settings-usage-budget.png", "Usage & Spending + Monthly Budget Cap Dashboard")
-
-            # Exit Settings back to main shell so drawer button is visible
-            tour.click_any(
-                [
-                    {"accessibility_id": "shell.back", "visible": True},
-                    {"label": "Back", "visible": True},
-                ],
-                timeout_ms=4000,
-                step="exit settings",
-            )
-            time.sleep(0.45)
-
-    # 17. Switch to Light Mode via Drawer Theme Toggle & Capture Active Chat (Light Theme)
-    if tour.open_drawer():
-        tour.click_any(
-            [
-                {"accessibility_id": "drawer.theme", "visible": True},
-                {"label_contains": "Light", "visible": True},
-                {"label_contains": "Theme", "visible": True},
-            ],
-            timeout_ms=4000,
-            step="toggle light theme",
-        )
-        time.sleep(0.45)
-        if not tour.click_any(
-            [
-                {"label_contains": "KMP Architecture Review", "visible": True},
-                {"accessibility_id": "nav.chat", "visible": True},
-                {"label_contains": "Chat", "visible": True},
-            ],
-            timeout_ms=5000,
-            step="return to chat in light theme",
-        ):
-            tour.close_drawer()
-        tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=6000)
-        tour.capture("17-chat-active-light.png", "Active Chat (Light Theme)")
-
-        # Switch back to Dark Mode for composer popovers & Assistants Studio
-        if tour.open_drawer():
-            tour.click_any(
-                [
-                    {"accessibility_id": "drawer.theme", "visible": True},
-                    {"label_contains": "Dark", "visible": True},
-                    {"label_contains": "Theme", "visible": True},
-                ],
-                timeout_ms=4000,
-            )
-            time.sleep(0.35)
-            tour.close_drawer()
-
-    # 18. Slash Command Popover (`/`)
+    # 19. Slash Command Popover (`/` showing `/browser`, `/assistants`, etc.)
     if tour.insert_text(COMPOSER_SELECTORS, "/", clear_first=True):
         tour.wait_for({"accessibility_id": "chat.slash.assistants"}, timeout_ms=5000)
         tour.dismiss_keyboard()
-        tour.capture("18-chat-slash-popover.png", "Slash Command Quick-Trigger Popover")
+        tour.capture("19-chat-slash-popover.png", "Slash Command Quick-Trigger Popover (with /browser)")
 
-    # 19. @assistant Mention Popover (`@`)
+    # 20. @assistant Mention Popover (`@`)
     if tour.insert_text(COMPOSER_SELECTORS, "@", clear_first=True):
         tour.wait_for({"label_contains": "Research"}, timeout_ms=5000)
         tour.dismiss_keyboard()
-        tour.capture("19-chat-mention-popover.png", "@assistant Mention Quick-Insert Popover")
+        tour.capture("20-chat-mention-popover.png", "@assistant Mention Quick-Insert Popover")
 
-    # 20 & 21. Assistants & Routines Studio via `/assistants`
+    # 21. Assistants & Routines Studio via `/assistants`
     if tour.insert_text(COMPOSER_SELECTORS, "/assist", clear_first=True):
         tour.dismiss_keyboard()
         if tour.click_any(
@@ -579,14 +518,11 @@ def run_tour(tour: TourDriver) -> None:
                 {"label_contains": "/assistants", "visible": True},
             ],
             timeout_ms=5000,
-            step="open assistants studio",
+            step="open_assistants_studio",
         ):
             tour.wait_for({"accessibility_id": "assistants.close"}, timeout_ms=6000)
             tour.dismiss_keyboard()
-            tour.capture("20-assistants-routines-studio.png", "Assistants & Routines Studio Sheet")
-            if not tour.scroll_into_view({"accessibility_id": "routine.save"}, direction="down"):
-                tour.scroll_any([{"accessibility_id": "assistants.sheet"}], direction="down", distance=0.75, repeats=2)
-            tour.capture("21-assistants-routines-builder.png", "Routines List & Multi-Step Builder")
+            tour.capture("21-assistants-routines-studio.png", "Assistants & Routines Studio Sheet")
             tour.dismiss_sheet(
                 "assistants.close",
                 [
@@ -606,7 +542,7 @@ def run_tour(tour: TourDriver) -> None:
                 {"label_contains": "/private", "visible": True},
             ],
             timeout_ms=5000,
-            step="open private chat",
+            step="open_private_chat",
         ):
             tour.dismiss_keyboard()
             tour.wait_for({"label_contains": "Private"}, timeout_ms=5000)
@@ -614,96 +550,77 @@ def run_tour(tour: TourDriver) -> None:
 
 
 def run_arabic_rtl_tour(tour: TourDriver) -> None:
-    """Switch Kira to Arabic RTL in Settings and capture every major surface in RTL layout."""
+    """Switch Kira to Arabic RTL in Settings -> Appearance and capture every major surface in RTL layout."""
     tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=25000)
     tour.dismiss_system_alerts()
     time.sleep(0.5)
 
-    # Open Settings and switch interface language to Arabic (settings.lang.1)
-    if tour.open_drawer():
-        tour.click_any(
-            [
-                {"accessibility_id": "drawer.settings", "visible": True},
-                {"label": "Settings", "visible": True},
-            ],
-            timeout_ms=6000,
-            step="rtl->settings",
-        )
-        tour.wait_for({"accessibility_id": "settings.root"}, timeout_ms=8000)
-        tour.settle(400)
-        tour.scroll_into_view({"accessibility_id": "settings.lang.1"}, direction="down")
-        tour.click_any(
-            [
-                {"accessibility_id": "settings.lang.1", "visible": True},
-                {"label": "العربية", "visible": True},
-            ],
-            timeout_ms=6000,
-            step="rtl->arabic",
-        )
-        tour.settle(600)
+    # Open Settings -> Appearance & Language -> Arabic
+    if tour.tap_tab("nav.settings", "Settings", "الإعدادات", "settings.group.appearance"):
+        if tour.open_settings_group("settings.group.appearance", "settings.lang.1"):
+            tour.click_any(
+                [
+                    {"accessibility_id": "settings.lang.1", "visible": True},
+                    {"label": "العربية", "visible": True},
+                ],
+                timeout_ms=6000,
+                step="rtl->arabic",
+            )
+            tour.settle(600)
+            tour.go_back("settings.group.models", step="rtl->back_settings_root")
 
-    # 1. Settings (Arabic RTL, Dark)
-    tour.capture("ar-01-settings-rtl-dark.png", "Settings (Arabic RTL, Dark)")
+    # 1. Grouped Settings Root (Arabic RTL, Dark)
+    tour.capture("ar-01-settings-grouped-rtl-dark.png", "Grouped Settings Root (Arabic RTL, Dark)")
 
-    # 2. Settings Usage & Monthly Spending Cap (Arabic RTL)
-    if not tour.scroll_into_view({"accessibility_id": "settings.usage.card"}, direction="down"):
-        tour.scroll_any([{"accessibility_id": "settings.list"}, {"accessibility_id": "settings.root"}], direction="down", distance=0.7, repeats=2)
-    tour.capture("ar-02-settings-usage-budget-rtl.png", "Settings Usage & Spending Cap (Arabic RTL)")
+    # 2. Settings Models & Context (Arabic RTL)
+    if tour.open_settings_group("settings.group.models", "settings.models"):
+        tour.scroll_into_view({"accessibility_id": "settings.usage.card"}, direction="down")
+        tour.capture("ar-02-settings-models-context-rtl.png", "Settings Models, Context & Budget (Arabic RTL)")
+        tour.go_back("settings.group.models", step="rtl->back_from_models")
 
     # 3. MCP Tools Hub (Arabic RTL)
-    tour.scroll_into_view({"accessibility_id": "settings.mcp"}, direction="up")
-    if tour.click_any([{"accessibility_id": "settings.mcp", "visible": True}], timeout_ms=5000, step="rtl->mcp"):
-        tour.wait_for({"accessibility_id": "mcp.root"}, timeout_ms=8000)
-        tour.capture("ar-03-mcp-hub-rtl.png", "MCP Hub (Arabic RTL)")
+    if tour.open_settings_group("settings.group.servers", "settings.mcp"):
+        if tour.click_any([{"accessibility_id": "settings.mcp", "visible": True}], timeout_ms=5000, step="rtl->mcp"):
+            tour.wait_for({"accessibility_id": "mcp.root"}, timeout_ms=8000)
+            tour.capture("ar-03-mcp-hub-rtl.png", "MCP Hub (Arabic RTL)")
+            tour.go_back("settings.mcp", step="rtl->back_from_mcp")
+        tour.go_back("settings.group.models", step="rtl->back_from_servers")
 
-    # 4. Navigation Drawer (Arabic RTL — right-aligned drawer & mirrored icons)
-    if tour.open_drawer():
-        tour.capture("ar-04-navigation-drawer-rtl-dark.png", "Slide-Over Navigation Drawer (Arabic RTL)")
-        tour.click_any(
-            [{"accessibility_id": "nav.chat", "visible": True}, {"label": "المحادثات", "visible": True}],
-            timeout_ms=6000,
-            step="rtl->chat",
-        )
-        tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=8000)
+    # 4. Dedicated Chats Directory Tab (Arabic RTL)
+    if tour.tap_tab("nav.threads", "Chats", "المحادثات", "chats.directory.root"):
+        tour.capture("ar-04-chats-directory-rtl-dark.png", "Chats Directory Tab (Arabic RTL)")
 
-    # 5. Active Chat + Inline HITL Approval Card (Arabic RTL, Dark)
-    tour.capture("ar-05-chat-hitl-rtl-dark.png", "Active Chat + Inline HITL Card (Arabic RTL, Dark)")
+    # 5. Active Chat + Native Mirrored Tab Bar + HITL Card (Arabic RTL, Dark)
+    if tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input"):
+        tour.capture("ar-05-chat-hitl-rtl-dark.png", "Active Chat + Native Tab Bar (Arabic RTL, Dark)")
 
     # 6. Memory Brain (Arabic RTL)
-    if tour.navigate_via_drawer("nav.memory", "الذاكرة", "memory.root"):
+    if tour.tap_tab("nav.memory", "Memory", "الذاكرة", "memory.root"):
         tour.capture("ar-06-memory-brain-rtl.png", "Memory Brain & Confirmations (Arabic RTL)")
 
-    # 7. Inbox & Reminders (Arabic RTL)
-    if tour.navigate_via_drawer("nav.inbox", "الوارد", "inbox.root"):
+    # 7. Inbox & Reminders (Arabic RTL via More menu)
+    if tour.open_inbox(arabic=True):
         tour.capture("ar-07-inbox-reminders-rtl.png", "Inbox & Reminders (Arabic RTL)")
+        tour.go_back("memory.root", step="rtl->back_from_inbox")
 
-    # 8. Workspaces / T3 Bridge (Arabic RTL)
-    if tour.navigate_via_drawer("nav.machines", "الوكلاء", "machines.root"):
+    # 8. Workspaces / T3 Bridge (Arabic RTL — verified zero crushed header column)
+    if tour.tap_tab("nav.machines", "Workspaces", "المساحات", "machines.root"):
         tour.capture("ar-08-workspaces-t3-rtl.png", "Workspaces & T3 Bridge (Arabic RTL)")
 
     # 9. Live Voice (Arabic RTL)
-    if tour.open_drawer():
-        if tour.click_any(
-            [{"accessibility_id": "nav.voice", "visible": True}, {"label": "الصوت", "visible": True}],
-            timeout_ms=5000,
-            step="rtl->voice",
-        ):
+    if tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input"):
+        if tour.click_any([{"accessibility_id": "chat.composer.voice", "visible": True}], timeout_ms=5000, step="rtl->voice"):
             tour.wait_for({"accessibility_id": "voice.root"}, timeout_ms=8000)
             tour.capture("ar-09-live-voice-rtl.png", "Live Voice Session (Arabic RTL)")
             tour.click_any([{"accessibility_id": "voice.close", "visible": True}], timeout_ms=4000)
+            tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=6000)
 
     # 10. Active Chat (Arabic RTL, Light Theme)
-    if tour.open_drawer():
-        tour.click_any([{"accessibility_id": "drawer.theme", "visible": True}], timeout_ms=4000, step="rtl->light")
-        time.sleep(0.45)
-        if not tour.click_any([{"accessibility_id": "nav.chat", "visible": True}, {"label": "المحادثات", "visible": True}], timeout_ms=5000):
-            tour.close_drawer()
-        tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=6000)
-        tour.capture("ar-10-chat-rtl-light.png", "Active Chat (Arabic RTL, Light Theme)")
-        if tour.open_drawer():
-            tour.click_any([{"accessibility_id": "drawer.theme", "visible": True}], timeout_ms=4000)
-            time.sleep(0.35)
-            tour.close_drawer()
+    if tour.toggle_theme_via_settings(arabic=True):
+        if tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input"):
+            tour.capture("ar-10-chat-rtl-light.png", "Active Chat (Arabic RTL, Light Theme)")
+        tour.toggle_theme_via_settings(arabic=True)
+        tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input")
 
     # 11. Assistants & Routines Studio (Arabic RTL)
     if tour.insert_text(COMPOSER_SELECTORS, "/assist", clear_first=True):
@@ -715,7 +632,7 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
             tour.dismiss_sheet("assistants.close", [{"accessibility_id": "assistants.close", "visible": True}])
     tour.clear_text(COMPOSER_SELECTORS)
 
-    # 12. Private Chat (Arabic RTL — verifying no pending memory confirm card leaks)
+    # 12. Private Chat (Arabic RTL)
     if tour.insert_text(COMPOSER_SELECTORS, "/priv", clear_first=True):
         tour.dismiss_keyboard()
         if tour.click_any([{"accessibility_id": "chat.slash.private", "visible": True}], timeout_ms=5000, step="rtl->private"):
@@ -756,6 +673,9 @@ def main() -> int:
         if len(tour.records) < min_shots:
             error_text = f"too few screenshots captured ({len(tour.records)}/{min_shots})"
             exit_code = 1
+        if tour.layout_violations:
+            error_text = f"{len(tour.layout_violations)} narrow-text-column layout violation(s)"
+            exit_code = 1
     except Exception as exc:
         error_text = f"{type(exc).__name__}: {exc}"
         exit_code = 1
@@ -768,6 +688,7 @@ def main() -> int:
         "target": args.target,
         "count": len(tour.records),
         "warnings": tour.warnings,
+        "layout_violations": tour.layout_violations,
         "error": error_text,
         "screenshots": tour.records,
     }

@@ -9,6 +9,7 @@ import dev.kira.core.database.StoreOpenResult
 import dev.kira.core.logging.LogLevel
 import dev.kira.core.logging.LogRedactor
 import dev.kira.core.logging.LogRingBuffer
+import dev.kira.core.logging.RotatingLogFile
 import dev.kira.core.model.Outcome
 import dev.kira.core.testing.InMemorySecretStore
 import kotlinx.coroutines.test.runTest
@@ -62,6 +63,8 @@ class BackupAndDiagnosticsTest {
             srcStore.notes.addChecklistItem(sp.id, note.id, "Renew passport")
             srcStore.settings.put("theme.mode", "dark")
             srcStore.settings.put("app_lock.enabled", "true")
+            srcStore.settings.put("local.debug.sink.url", "https://logs.example.test/ingest")
+            srcStore.settings.put("local.debug.enabled", "true")
             srcStore.mcp.addServer("s1", "Docs", "http", "https://mcp.example.com", "oauth", "mcp/s1")
             srcStore.effects.addStandingRule(sp.id, "mcp_s1_publish", "s1/publish", expiresAt = null)
             srcStore.t3.addMachine("tm1", "Mac", "https://mac.ts.net/mcp", "env-1", "cid-1", "supervised", "t3/tm1")
@@ -110,10 +113,13 @@ class BackupAndDiagnosticsTest {
             assertEquals(1, dstStore.memories.sources(sensMem.id).size)
             assertTrue(dstStore.memories.history(sensMem.id).isNotEmpty())
 
-            // Checklist item survived; portable setting restored; device-bound app_lock NOT copied!
+            // Checklist item survived; portable setting restored; device-bound settings NOT copied!
             assertEquals(1, dstStore.notes.listChecklist(note.id).size)
             assertEquals("dark", dstStore.settings.get("theme.mode"))
             assertEquals(null, dstStore.settings.get("app_lock.enabled"))
+            assertEquals(null, dstStore.settings.get("local.debug.sink.url"))
+            assertEquals(null, dstStore.settings.get("local.debug.enabled"))
+            assertTrue(BackupService.isDeviceBoundSetting("local.debug.sink.url"))
 
             // A standing approval in the backup is not granted again by restoring it (#104).
             assertTrue(dstStore.spaces.list().all { dstStore.effects.standingRules(it.id, "mcp_s1_publish", now = 0L).isEmpty() })
@@ -201,5 +207,57 @@ class BackupAndDiagnosticsTest {
         assertIs<Outcome.Failure>(
             ReleaseManifestVerifier.verify(tampered, Base64.encode(sig), Base64.encode(kp.publicKey)),
         )
+    }
+
+    @Test fun exportFullDebugLogsStreamsRotatedDiskRingRedactsAndCapsPreview() = runTest {
+        val dbDir = Files.createTempDirectory("kira-diag-db").toFile()
+        val logDir = Files.createTempDirectory("kira-diag-logs").toFile()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dbDir), StoreKeyProvider(InMemorySecretStore()), "0.2.0").open() as StoreOpenResult.Opened).store
+        val diskRing = RotatingLogFile(logDir.absolutePath, maxFileBytes = 1024L)
+        try {
+            // Write enough JSONL lines to trigger rotation (.1 and .0), including an unredacted secret on disk.
+            for (i in 1..40) {
+                diskRing.appendLine("""{"ts":${1000 + i},"seq":$i,"lvl":"I","cat":"orch","tag":"Turn","msg":"step-$i x-kira-debug-token: rawtok_$i ${"a".repeat(32)}"}""")
+            }
+            diskRing.flush()
+
+            var flushed = false
+            val service = DiagnosticsService(
+                store = store,
+                logs = LogRingBuffer(),
+                appVersion = "0.2.0",
+                streamDiskLogs = { onChunk -> diskRing.readLinesChronologicalSuspending(onChunk = onChunk) },
+                flushLogger = { flushed = true },
+            )
+            val streamed = StringBuilder()
+            val summary = assertIs<Outcome.Success<DiagnosticsSummary>>(
+                service.exportFullDebugLogs(maxPreviewChars = 512) { chunk ->
+                    streamed.append(chunk)
+                },
+            ).value
+
+            assertTrue(flushed, "exportFullDebugLogs must flush KiraLog before streaming")
+            val fullText = streamed.toString()
+            assertEquals(fullText.encodeToByteArray().size.toLong(), summary.totalBytes)
+            assertTrue(summary.totalLines in 10L..20L, "Expected rotated ring lines, got ${summary.totalLines}")
+            assertEquals(512, summary.previewText.length, "Preview text must stay capped at maxPreviewChars")
+            assertTrue(summary.previewTruncated)
+            assertTrue("=== KIRA DIAGNOSTICS MANIFEST ===" in fullText)
+            assertTrue("=== RECENT EGRESS CSV ===" in fullText)
+            assertTrue("=== REDACTED DEBUG LOGS (JSONL) ===" in fullText)
+            assertFalse("rawtok_" in fullText)
+            assertFalse(LogRedactor.containsSensitivePattern(fullText))
+            // Verify chronological order (.1 before .0) and rotation evicted oldest entries
+            val seqs = Regex(""""seq":(\d+)""").findAll(fullText).map { it.groupValues[1].toInt() }.toList()
+            assertEquals(summary.totalLines.toInt(), seqs.size)
+            assertEquals(seqs.sorted(), seqs)
+            assertTrue(seqs.first() > 1, "Expected oldest entries evicted across rotation")
+            assertEquals(40, seqs.last())
+        } finally {
+            diskRing.close()
+            store.close()
+            dbDir.deleteRecursively()
+            logDir.deleteRecursively()
+        }
     }
 }

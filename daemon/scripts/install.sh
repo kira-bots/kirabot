@@ -81,6 +81,8 @@ fi
 mv -f "$TMP_DIR/kira-daemon.new" "$BIN_PATH"
 
 TS_ARGS=""
+TS_IP=""
+TS_DNS=""
 if command -v tailscale >/dev/null 2>&1; then
   TS_IP="$(tailscale ip -4 2>/dev/null | head -n 1 || true)"
   [ -n "$TS_IP" ] && TS_ARGS="$TS_ARGS --san $TS_IP"
@@ -88,8 +90,40 @@ if command -v tailscale >/dev/null 2>&1; then
   [ -n "$TS_DNS" ] && TS_ARGS="$TS_ARGS --san $TS_DNS"
 fi
 
+is_valid_ipv4() {
+  printf '%s' "$1" | awk -F. '
+    NF != 4 { exit 1 }
+    {
+      for (i = 1; i <= 4; i++) {
+        if ($i !~ /^[0-9]+$/ || ($i + 0) < 0 || ($i + 0) > 255) exit 1
+      }
+    }
+    END { exit 0 }
+  '
+}
+
+PUBLIC_HOST="$(printf '%s' "${KIRA_PUBLIC_HOST:-}" | tr -d '[:space:]')"
+if [ -z "$PUBLIC_HOST" ] && [ -z "$TS_IP" ] && [ "${KIRA_DETECT_PUBLIC_IP:-1}" != "0" ]; then
+  if command -v curl >/dev/null 2>&1; then
+    DETECTED_IP="$(curl -4 -fsS --max-time 3 https://api.ipify.org 2>/dev/null || curl -4 -fsS --max-time 3 https://ifconfig.me 2>/dev/null || true)"
+    DETECTED_IP="$(printf '%s' "$DETECTED_IP" | tr -d '[:space:]')"
+    if [ -n "$DETECTED_IP" ] && is_valid_ipv4 "$DETECTED_IP"; then
+      PUBLIC_HOST="$DETECTED_IP"
+    fi
+  fi
+fi
+
+INIT_HOST_ARGS=""
+SERVE_SAN_ARGS=""
+PLIST_SAN_XML=""
+if [ -n "$PUBLIC_HOST" ]; then
+  INIT_HOST_ARGS="--public-host $PUBLIC_HOST --san $PUBLIC_HOST"
+  SERVE_SAN_ARGS="--san $PUBLIC_HOST"
+  PLIST_SAN_XML="    <string>--san</string><string>$PUBLIC_HOST</string>"
+fi
+
 # shellcheck disable=SC2086
-"$BIN_PATH" init --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" --label "$KIRA_LABEL" $TS_ARGS
+"$BIN_PATH" init --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" --label "$KIRA_LABEL" $TS_ARGS $INIT_HOST_ARGS
 
 if [ "$(uname -s)" = "Darwin" ]; then
   PLIST_DIR="$HOME/Library/LaunchAgents"
@@ -107,6 +141,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
     <string>serve</string>
     <string>--bind</string><string>$KIRA_BIND</string>
     <string>--data-dir</string><string>$KIRA_DATA_DIR</string>
+${PLIST_SAN_XML}
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -127,7 +162,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR
+ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR${SERVE_SAN_ARGS:+ $SERVE_SAN_ARGS}
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
@@ -152,7 +187,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR
+ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR${SERVE_SAN_ARGS:+ $SERVE_SAN_ARGS}
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
@@ -170,7 +205,12 @@ EOF
 else
   echo ""
   echo "systemd is not active here. Start kira-daemon with:"
-  echo "  $BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR"
+  echo "  $BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR${SERVE_SAN_ARGS:+ $SERVE_SAN_ARGS}"
   echo "Or run in the background:"
-  echo "  nohup $BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR > $KIRA_DATA_DIR/daemon.log 2>&1 &"
+  echo "  nohup $BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR${SERVE_SAN_ARGS:+ $SERVE_SAN_ARGS} > $KIRA_DATA_DIR/daemon.log 2>&1 &"
 fi
+
+ENDPOINT_HOST="${PUBLIC_HOST:-${TS_IP:-<server-ip>}}"
+echo ""
+echo "Endpoint: https://${ENDPOINT_HOST}:${KIRA_PORT}"
+echo "Firewall: ensure inbound TCP port ${KIRA_PORT} is allowed (or connect over Tailscale)."

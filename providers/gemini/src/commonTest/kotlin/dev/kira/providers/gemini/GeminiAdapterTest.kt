@@ -327,6 +327,23 @@ class GeminiAdapterTest {
         assertTrue("## Current Time" in lastUserParts[0].jsonObject["text"]!!.jsonPrimitive.content)
         assertEquals("Second", lastUserParts[1].jsonObject["text"]!!.jsonPrimitive.content)
 
+        // Vision Extraction Hint is also treated as volatile so systemInstruction stays cache-stable on image turns.
+        val visionTurnBody = adapter.buildGenerateRequestBody(
+            InferenceRequest(
+                route = route,
+                account = account,
+                systemPrompt = "You are Kira.\n\n## Vision Extraction Hint\nExtract receipt fields.\n\n## Current Time\nSaturday 2026-12-05, 12:30 (timezone UTC).",
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Save receipt")))),
+            ),
+        )
+        assertEquals(
+            "You are Kira.",
+            visionTurnBody["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content,
+        )
+        assertTrue(
+            "## Vision Extraction Hint" in visionTurnBody["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content,
+        )
+
         broker.close()
     }
 

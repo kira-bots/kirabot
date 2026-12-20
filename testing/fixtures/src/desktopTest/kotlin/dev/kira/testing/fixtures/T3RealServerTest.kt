@@ -238,7 +238,8 @@ class T3RealServerTest {
                     )
 
                     // 3b. A real agent run, in the dispatch-only live job that gives T3 an agent provider (the t3-agent suite
-                    // of live-openai.yml). KIRA_T3_AGENT_MODEL is "<provider instance>/<model>", e.g. opencode/openai/gpt-4o-mini.
+                    // of live-openai.yml). KIRA_T3_AGENT_MODEL is "<provider instance>/<model>", e.g.
+                    // opencode/google/gemini-3.5-flash-lite or opencode/opencode/deepseek-v4.1-flash.
                     val agentModel = System.getenv("KIRA_T3_AGENT_MODEL")?.trim().orEmpty()
                     if (agentModel.isNotEmpty()) {
                         val target = machines.targetFor(machineId)!!
@@ -251,10 +252,18 @@ class T3RealServerTest {
                         val listedIds = listed?.models?.map { it.id }.orEmpty()
                         // T3 lists at most 8 models per provider, the set changes between calls, and it refuses a model it
                         // does not list right now (model_unavailable). So each launch picks from the current list: the
-                        // requested model when listed, else a listed OpenAI model (the job's key).
+                        // requested model when listed, else a listed model from the requested provider prefix
+                        // (google/ or opencode/, matching GEMINI_API_KEY / OPENCODE_API_KEY).
+                        val requestedProviderPrefix = requested.substringBefore('/', "")
+                            .takeIf { '/' in requested }
+                            ?.let { "$it/" }
                         fun pick(ids: List<String>) = requested.takeIf { it in ids }
-                            ?: ids.firstOrNull { it.startsWith("openai/gpt-4o") }
-                            ?: ids.firstOrNull { it.startsWith("openai/") }
+                            ?: requestedProviderPrefix?.let { prefix ->
+                                ids.firstOrNull { it.startsWith(prefix) && ("flash" in it || "lite" in it || "mini" in it) }
+                                    ?: ids.firstOrNull { it.startsWith(prefix) }
+                            }
+                            ?: ids.firstOrNull { it.startsWith("opencode/") || it.startsWith("google/") }
+                            ?: ids.firstOrNull()
                             ?: requested
                         suspend fun currentModel(): String = pick(
                             (transport.listModels(target) as? Outcome.Success)?.value?.providers

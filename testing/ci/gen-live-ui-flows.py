@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Writes testing/ui-workflows/{android,ios}/live.yaml: real OpenAI and Gemini models through Kira's real UI, by way of
-the loopback key-injecting relay (testing/ci/live-relay.py). Run from the repository root: python3 testing/ci/gen-live-ui-flows.py"""
+"""Writes testing/ui-workflows/{android,ios}/live.yaml: real OpenCode Go and Gemini models through Kira's real UI,
+by way of the loopback key-injecting relay (testing/ci/live-relay.py). Run from the repository root:
+python3 testing/ci/gen-live-ui-flows.py"""
 import json
 import sys
 
 APP = "dev.kira.app.uitest"
 RELAY = "http://127.0.0.1:8767"
-OPENAI_MODEL = "gpt-4o-mini"
+OPENCODE_MODEL = "deepseek-v4.1-flash"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 # The long reply the live flows stop mid-stream; live-openai.yml's relay check names the same prompt.
 # It must outlast the Stop checks on a slow iOS simulator (a 700-word reply ended first in 46936143979), yet its
 # regenerated copy must finish within one 30 s element.wait (a 2,000-word reply took 33.5 s in 46952718075).
-# gpt-4o-mini streamed about 60 words/s there, so 1,200 words is about 20 s.
 STOP_PROMPT = "Write a 1,200-word story about a lighthouse keeper."
 
 
@@ -64,10 +64,10 @@ def flow(target):
         step(summary, {"command": "keyboard.dismiss", "params": {}}, expect)
 
     def open_settings():
-        tap("Open the app menu.", sel(resource_id="shell.more", visible=True),
-            present(sel(label="Settings") if ios else sel(resource_id="nav.settings")))
-        settle()
-        tap("Open Settings.", sel(label="Settings") if ios else sel(resource_id="nav.settings", visible=True),
+        tap("Open the Settings tab.",
+            sel(role="radio", label="Settings", visible=True) if ios else sel(resource_id="nav.settings", visible=True),
+            present(sel(resource_id="settings.group.models")))
+        tap("Open Models & Context.", sel(resource_id="settings.group.models", visible=True),
             present(sel(resource_id="settings.models")))
 
     def add_relay_provider(name, path, model):
@@ -131,17 +131,22 @@ def flow(target):
     tap("Skip the guide for now.", sel(resource_id="onboarding.skip", visible=True),
         present(sel(resource_id="shell.more", visible=True)), 10000)
     open_settings()
-    add_relay_provider("OpenAI", "openai", OPENAI_MODEL)
+    add_relay_provider("OpenCode Go", "opencode", OPENCODE_MODEL)
     add_relay_provider("Gemini", "gemini", GEMINI_MODEL)
     # Settings' model row names only the account saved last; the picker below shows both accounts' models.
     shot("Capture Settings with both live providers.")
-    tap("Return to Chats.", sel(resource_id="shell.back", visible=True), present(sel(resource_id="chat.root")))
+    tap("Return to Settings root.",
+        sel(role="button", label="Back", visible=True) if ios else sel(resource_id="shell.back", visible=True),
+        present(sel(resource_id="settings.group.models")))
+    tap("Return to Home chat.",
+        sel(role="radio", label="Home", visible=True) if ios else sel(resource_id="nav.chat", visible=True),
+        present(sel(resource_id="chat.root")))
 
-    # 2. A real OpenAI model chosen in the picker, then the same chat switched to a real Gemini model.
+    # 2. A real OpenCode Go model chosen in the picker, then the same chat switched to a real Gemini model.
     new_chat()
-    choose_model(OPENAI_MODEL)
-    ask("Ask the OpenAI model a question with a checkable answer.", "What is 17 times 3? Reply with only the number.", "51")
-    shot("Capture the OpenAI reply with its route label.")
+    choose_model(OPENCODE_MODEL)
+    ask("Ask the OpenCode Go model a question with a checkable answer.", "What is 17 times 3? Reply with only the number.", "51")
+    shot("Capture the OpenCode Go reply with its route label.")
     choose_model(GEMINI_MODEL)
     ask("Ask the Gemini model a question with a checkable answer.", "What is the capital of Japan? Reply with only the city name.", "Tokyo")
     if not ios:
@@ -172,7 +177,7 @@ def flow(target):
     # 5. Streaming, Stop and Regenerate on a real model, in a chat of its own so the long reply cannot satisfy
     # another step's text check.
     new_chat()
-    choose_model(OPENAI_MODEL)
+    choose_model(OPENCODE_MODEL)
     type_into("Ask for a long answer, so the reply is still streaming when Stop is pressed.", "chat.composer.input",
               STOP_PROMPT)
     tap("Send it.", sel(resource_id="chat.composer.send", visible=True))
@@ -206,7 +211,7 @@ def flow(target):
     wait("Nothing is left to confirm.", sel(label_contains="Save: "), 15000, state="absent")
     step("The confirmed fact is saved.", None, present(sel(text_contains="enicillin", within={"resource_id": "memory.list"})))
     shot("Capture both saved memories.")
-    tap("Go back to Chats.", sel(role="radio", label="Chats", visible=True) if ios else sel(resource_id="nav.chat", visible=True),
+    tap("Go back to Home.", sel(role="radio", label="Home", visible=True) if ios else sel(resource_id="nav.chat", visible=True),
         present(sel(resource_id="chat.root")))
     new_chat()
     ask("Ask about it in a new chat, which has no history: only the saved memory can answer.",

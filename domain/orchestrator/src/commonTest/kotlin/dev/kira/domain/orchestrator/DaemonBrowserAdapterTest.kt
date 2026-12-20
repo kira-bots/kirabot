@@ -252,6 +252,36 @@ class DaemonBrowserAdapterTest {
         assertTrue("https://news.example.com" in phone.openedUrls)
     }
 
+    @Test fun compositePortFallsBackOnDaemonInvalidRequestAndUnknownButBlocksSsrfFallback() = runTest {
+        val phone = FakePhoneBrowser(supported = true)
+        var nextError: KiraError = KiraError.InvalidRequest("unknown rpc method: browser.open")
+        val bridge = FakeDaemonBridge(supported = true) { _, _, _ -> Outcome.Failure(nextError) }
+        val daemon = DaemonBrowserAdapter(bridge, daemonIdProvider = { "daemon-unconfigured" })
+        val composite = CompositeBrowserSessionPort(phoneBrowser = phone, daemonBrowser = daemon)
+
+        // Unconfigured daemon returning InvalidRequest -> falls back seamlessly to phone WKWebView.
+        assertIs<Outcome.Success<BrowserPageSnapshot>>(
+            composite.open("https://www.google.com", incognito = false, target = BrowserTarget.AUTO),
+        )
+        assertEquals(BrowserTarget.PHONE, composite.activeTarget)
+
+        // Daemon returning Unknown (e.g. missing Chrome/CDP binary) -> falls back seamlessly to phone.
+        nextError = KiraError.Unknown("chromium binary not installed")
+        assertIs<Outcome.Success<BrowserPageSnapshot>>(
+            composite.open("https://example.org", incognito = false, target = BrowserTarget.AUTO),
+        )
+        assertEquals(BrowserTarget.PHONE, composite.activeTarget)
+
+        // Security / SSRF policy denial MUST NOT bypass guard by falling back to phone.
+        phone.openedUrls.clear()
+        nextError = KiraError.Policy("Blocked URL (SSRF private IP): https://192.168.1.1/")
+        val blocked = assertIs<Outcome.Failure>(
+            composite.open("https://192.168.1.1/", incognito = false, target = BrowserTarget.AUTO),
+        )
+        assertIs<KiraError.Policy>(blocked.error)
+        assertTrue(phone.openedUrls.isEmpty(), "SSRF policy denial must not fall back to phone browser")
+    }
+
     companion object {
         private fun sampleSnapshot(url: String) = BrowserPageSnapshot(
             snapshotId = "phone_1",

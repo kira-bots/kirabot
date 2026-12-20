@@ -376,12 +376,30 @@ pub async fn ssh_upload(
     Ok(())
 }
 
+fn resolve_bootstrap_options(cfg: &SshConfig, opts: &BootstrapOptions) -> BootstrapOptions {
+    let mut effective_opts = opts.clone();
+    if effective_opts
+        .public_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none()
+    {
+        let host = cfg.host.trim();
+        if !host.is_empty() {
+            effective_opts.public_host = Some(host.to_string());
+        }
+    }
+    effective_opts
+}
+
 /// Provisions `kira-daemon` on the remote host over SSH and returns the parsed pairing bundle.
 pub async fn ssh_bootstrap_daemon(
     cfg: &SshConfig,
     opts: &BootstrapOptions,
 ) -> Result<PairingBundle, SshBridgeError> {
-    let script = generate_bootstrap_script(opts)?;
+    let effective_opts = resolve_bootstrap_options(cfg, opts);
+    let script = generate_bootstrap_script(&effective_opts)?;
     let encoded_script = B64.encode(script.as_bytes());
     let cmd = format!("printf '%s' '{encoded_script}' | base64 -d | sh");
     let res = ssh_exec(cfg, &cmd).await?;
@@ -670,5 +688,30 @@ mod tests {
             kira_ssh_free_string(out_err);
             kira_ssh_free_string(std::ptr::null_mut());
         }
+    }
+
+    #[test]
+    fn resolve_bootstrap_options_defaults_public_host_to_ssh_host() {
+        let cfg = SshConfig {
+            host: "198.51.100.25".into(),
+            port: 22,
+            username: "ubuntu".into(),
+            expected_host_key_sha256: "SHA256:abc".into(),
+            password: None,
+            private_key_pem: None,
+            key_passphrase: None,
+            timeout_secs: 60,
+        };
+        let defaulted = resolve_bootstrap_options(&cfg, &BootstrapOptions::default());
+        assert_eq!(defaulted.public_host.as_deref(), Some("198.51.100.25"));
+
+        let explicit = resolve_bootstrap_options(
+            &cfg,
+            &BootstrapOptions {
+                public_host: Some("daemon.example.com".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(explicit.public_host.as_deref(), Some("daemon.example.com"));
     }
 }

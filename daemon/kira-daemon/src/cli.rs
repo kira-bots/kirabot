@@ -45,6 +45,10 @@ pub enum Commands {
         no_mdns: bool,
         #[arg(long = "san")]
         sans: Vec<String>,
+        #[arg(long, env = "KIRA_PUBLIC_HOST")]
+        public_host: Option<String>,
+        #[arg(long, env = "KIRA_DAEMON_DEBUG_LOGS_TOKEN")]
+        debug_logs_token: Option<String>,
         #[arg(long, default_value = DEFAULT_OLLAMA_URL, env = "KIRA_OLLAMA_URL")]
         ollama_url: String,
         #[arg(long, env = "KIRA_RELEASE_PUBKEY_HEX")]
@@ -66,6 +70,8 @@ pub enum Commands {
         label: Option<String>,
         #[arg(long = "san")]
         sans: Vec<String>,
+        #[arg(long, env = "KIRA_PUBLIC_HOST")]
+        public_host: Option<String>,
         #[arg(long, default_value = DEFAULT_OLLAMA_URL, env = "KIRA_OLLAMA_URL")]
         ollama_url: String,
         /// Optional passphrase env var name to initialize an Argon2id-wrapped vault (`vault.json`).
@@ -117,6 +123,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
             data_dir,
             label,
             sans,
+            public_host,
             ollama_url,
             passphrase_env,
         }) => {
@@ -126,6 +133,8 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
                 label: label.unwrap_or_else(DaemonConfig::default_label),
                 enable_mdns: false,
                 extra_sans: sans,
+                public_host: normalize_optional_string(public_host),
+                debug_logs_token: None,
                 ollama_base_url: ollama_url,
                 release_pubkey_hex: None,
                 db_encryption_key_hex: None,
@@ -176,6 +185,8 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
             label,
             no_mdns,
             sans,
+            public_host,
+            debug_logs_token,
             ollama_url,
             release_pubkey,
             db_key_hex,
@@ -186,24 +197,28 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
                 label: label.unwrap_or_else(DaemonConfig::default_label),
                 enable_mdns: !no_mdns,
                 extra_sans: sans,
+                public_host: normalize_optional_string(public_host),
+                debug_logs_token: normalize_optional_string(debug_logs_token),
                 ollama_base_url: ollama_url,
                 release_pubkey_hex: release_pubkey,
                 db_encryption_key_hex: db_key_hex,
             };
             std::fs::create_dir_all(&cfg.data_dir)?;
             let identity = HostIdentity::load_or_generate(&cfg.host_key_path())?;
+            let db = DaemonDb::open_file(&cfg.db_path(), cfg.db_encryption_key_hex.as_deref())?;
+            let allow_regenerate = db.list_paired_devices().await?.is_empty();
             let collected_sans = cfg.collect_sans();
             let tls = TlsMaterial::load_or_generate(
                 &cfg.tls_cert_path(),
                 &cfg.tls_key_path(),
                 &identity.node_id,
                 &collected_sans,
+                allow_regenerate,
             )?;
             let vault = Arc::new(DaemonVault::load_or_init_local(
                 &cfg.data_dir,
                 &identity.node_id,
             )?);
-            let db = DaemonDb::open_file(&cfg.db_path(), cfg.db_encryption_key_hex.as_deref())?;
             let browser_handler: Option<Arc<dyn crate::browser_hook::DaemonBrowserHandler>> =
                 match vault.derive_subkey("browser-profiles", "kira-cdp") {
                     Ok(subkey) => {
@@ -259,12 +274,15 @@ pub async fn init_daemon(
 ) -> Result<BootstrapBundle, Box<dyn std::error::Error + Send + Sync>> {
     std::fs::create_dir_all(&cfg.data_dir)?;
     let identity = HostIdentity::load_or_generate(&cfg.host_key_path())?;
+    let db = DaemonDb::open_file(&cfg.db_path(), cfg.db_encryption_key_hex.as_deref())?;
+    let allow_regenerate = db.list_paired_devices().await?.is_empty();
     let sans = cfg.collect_sans();
     let tls = TlsMaterial::load_or_generate(
         &cfg.tls_cert_path(),
         &cfg.tls_key_path(),
         &identity.node_id,
         &sans,
+        allow_regenerate,
     )?;
 
     if let Some(env_name) = passphrase_env {
@@ -276,7 +294,6 @@ pub async fn init_daemon(
         let _ = DaemonVault::load_or_init_local(&cfg.data_dir, &identity.node_id)?;
     }
 
-    let db = DaemonDb::open_file(&cfg.db_path(), cfg.db_encryption_key_hex.as_deref())?;
     let nonces = crate::crypto::PairingNonceStore::new();
     let minted = nonces.mint(now_unix_secs(), PAIRING_NONCE_TTL_SECS);
     db.upsert_meta(
@@ -291,13 +308,24 @@ pub async fn init_daemon(
 
     let port = cfg.bind_addr.port();
     let ts_addrs = detect_tailscale_addresses();
-    let tailscale_url = ts_addrs.first().map(|h| format!("https://{h}:{port}"));
-    let primary_host = ts_addrs
-        .first()
-        .cloned()
+    let tailscale_url = ts_addrs.first().map(|h| format_https_endpoint(h, port));
+    let explicit_public = cfg
+        .public_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let used_public_or_tailscale = explicit_public.is_some() || !ts_addrs.is_empty();
+    let primary_host = explicit_public
+        .or_else(|| ts_addrs.first().cloned())
         .or_else(detect_primary_lan_ip)
         .unwrap_or_else(|| "127.0.0.1".to_string());
-    let endpoint_url = format!("https://{primary_host}:{port}");
+    if !used_public_or_tailscale && is_rfc1918_or_loopback(&primary_host) {
+        eprintln!(
+            "WARNING: kira-daemon chose private/loopback host '{primary_host}'. Phones outside this LAN will time out unless you configure --public-host / KIRA_PUBLIC_HOST (with port {port} reachable) or Tailscale."
+        );
+    }
+    let endpoint_url = format_https_endpoint(&primary_host, port);
 
     let mut pairing_url = url::Url::parse("kira://pair")?;
     pairing_url
@@ -365,6 +393,33 @@ pub fn run_self_check() -> Result<(), Box<dyn std::error::Error + Send + Sync>> 
     Ok(())
 }
 
+fn normalize_optional_string(value: Option<String>) -> Option<String> {
+    value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn format_https_endpoint(host: &str, port: u16) -> String {
+    let clean = host.trim().trim_matches(|c| c == '[' || c == ']');
+    if clean.contains(':') {
+        format!("https://[{clean}]:{port}")
+    } else {
+        format!("https://{clean}:{port}")
+    }
+}
+
+pub(crate) fn is_rfc1918_or_loopback(host: &str) -> bool {
+    let clean = host.trim().trim_matches(|c| c == '[' || c == ']');
+    if clean.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match clean.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_private() || v4.is_loopback(),
+        Ok(std::net::IpAddr::V6(v6)) => v6.is_loopback(),
+        Err(_) => false,
+    }
+}
+
 fn read_passphrase(
     env_var: Option<&str>,
     from_stdin: bool,
@@ -393,16 +448,29 @@ mod tests {
             label: "unit-test-box".into(),
             enable_mdns: false,
             extra_sans: vec!["100.64.0.9".into()],
+            public_host: Some("203.0.113.42".into()),
+            debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
             release_pubkey_hex: None,
             db_encryption_key_hex: None,
         };
         let bundle = init_daemon(&cfg, None).await.expect("init");
         assert!(bundle.node_id.starts_with("node_"));
+        assert_eq!(bundle.endpoint_url, "https://203.0.113.42:8443");
         assert_eq!(bundle.spki_sha256.len(), 64);
         assert_eq!(bundle.host_pubkey_hex.len(), 64);
         assert_eq!(bundle.pairing_nonce.len(), 64);
         assert!(bundle.pairing_url.starts_with("kira://pair?"));
         assert!(bundle.pairing_url.contains(&bundle.spki_sha256));
+
+        assert!(is_rfc1918_or_loopback("10.0.0.1"));
+        assert!(is_rfc1918_or_loopback("172.16.0.5"));
+        assert!(is_rfc1918_or_loopback("172.31.255.1"));
+        assert!(is_rfc1918_or_loopback("192.168.1.10"));
+        assert!(is_rfc1918_or_loopback("127.0.0.1"));
+        assert!(is_rfc1918_or_loopback("::1"));
+        assert!(!is_rfc1918_or_loopback("172.32.0.1"));
+        assert!(!is_rfc1918_or_loopback("203.0.113.42"));
+        assert!(!is_rfc1918_or_loopback("100.64.0.9"));
     }
 }

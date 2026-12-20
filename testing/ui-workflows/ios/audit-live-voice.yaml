@@ -15,7 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -193,7 +194,7 @@
       }
     },
     {
-      "summary": "Open Settings from the setup action.",
+      "summary": "Open Models settings from the setup action.",
       "action": {
         "selector": {
           "resource_id": "voice.setup",
@@ -203,7 +204,98 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return from Models settings back to Live Voice.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.close",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Close Live Voice to return to the bottom tab bar.",
+      "action": {
+        "selector": {
+          "resource_id": "voice.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Settings",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Settings from the native bottom tab bar.",
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Settings",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll to Appearance & Language in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.appearance"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 8
+        }
+      }
+    },
+    {
+      "summary": "Open Appearance & Language.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.appearance",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.dark"
           },
           "state": "present"
         },
@@ -289,7 +381,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "فتح القائمة",
+            "role": "radio",
+            "label": "الرئيسية",
             "visible": true
           },
           "state": "present"
@@ -455,7 +548,7 @@
       }
     },
     {
-      "summary": "Return to Settings to restore the environment.",
+      "summary": "Verify voice.setup opens Models settings in Arabic too.",
       "action": {
         "selector": {
           "resource_id": "voice.setup",
@@ -465,7 +558,98 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return from Models settings back to Live Voice.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "رجوع",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "voice.close",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Close Live Voice to return to the Arabic bottom tab bar.",
+      "action": {
+        "selector": {
+          "resource_id": "voice.close",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "الإعدادات",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open Settings in Arabic to restore the environment.",
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "الإعدادات",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll to Appearance & Language in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.appearance"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 8
+        }
+      }
+    },
+    {
+      "summary": "Open Appearance & Language.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.appearance",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.dark"
           },
           "state": "present"
         },
@@ -541,7 +725,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"

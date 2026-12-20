@@ -46,6 +46,11 @@ internal data class KiraShellNavigation(
 }
 
 private fun KiraRoute.isSecondaryScreen(): Boolean =
-    this is KiraRoute.Search || this == KiraRoute.Settings || this == KiraRoute.Voice || this == KiraRoute.Gallery
+    this is KiraRoute.Search ||
+        this is KiraRoute.Inbox ||
+        this is KiraRoute.SettingsSectionRoute ||
+        this == KiraRoute.Voice ||
+        this == KiraRoute.Gallery ||
+        this == KiraRoute.Onboarding
 
 internal enum class ShellBackAction { None, HideKeyboard, Return }

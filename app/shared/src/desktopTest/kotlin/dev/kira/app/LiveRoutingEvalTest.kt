@@ -37,11 +37,12 @@ import kotlin.test.fail
  * - AT-ORCH-02: tool selection correct on ≥ 90% of turns, a tool outside the labels on ≤ 10% of turns, and
  *   retrieval with nothing needed on ≤ 15% of turns.
  *
- * The provider is `KIRA_LIVE_ROUTING_PROVIDER` (`openai`, the default, or `gemini`), so the same labeled turns
+ * The provider is `KIRA_LIVE_ROUTING_PROVIDER` (`gemini`, the default, or `opencode`), so the same labeled turns
  * check that routing decides the same way whichever provider the user set up.
  *
- * Runs only when `KIRA_LIVE_OPENAI_KEY` is set and `KIRA_LIVE_ROUTING=1`, which only the dispatch-only
- * `live-openai.yml` suite `routing-eval` does. Spend: about 250 short turns on a small model.
+ * Runs only when `KIRA_LIVE_GEMINI_KEY` (or `KIRA_LIVE_OPENCODE_KEY` for `opencode`) is set and
+ * `KIRA_LIVE_ROUTING=1`, which only the dispatch-only `live-openai.yml` suite `routing` does. Spend: about 250
+ * short turns on a small model.
  */
 class LiveRoutingEvalTest {
     private data class Result(
@@ -61,15 +62,21 @@ class LiveRoutingEvalTest {
     }
 
     @Test fun routingEvalOnALiveModel() {
-        val key = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
-        if (key.isEmpty() || System.getenv("KIRA_LIVE_ROUTING") != "1") return
+        if (System.getenv("KIRA_LIVE_ROUTING") != "1") return
         val provider = when (System.getenv("KIRA_LIVE_ROUTING_PROVIDER")?.trim()?.lowercase()) {
-            null, "", "openai" -> ModelProvider.OPENAI
-            "gemini" -> ModelProvider.GEMINI
-            else -> fail("KIRA_LIVE_ROUTING_PROVIDER must be openai or gemini")
+            null, "", "gemini" -> ModelProvider.GEMINI
+            "opencode", "opencode_go" -> ModelProvider.OPENCODE_GO
+            else -> fail("KIRA_LIVE_ROUTING_PROVIDER must be gemini or opencode")
         }
-        val defaultModel = if (provider == ModelProvider.GEMINI) "gemini-3.5-flash-lite" else "gpt-4o-mini"
-        val model = System.getenv("KIRA_LIVE_OPENAI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: defaultModel
+        val key = when (provider) {
+            ModelProvider.OPENCODE_GO -> System.getenv("KIRA_LIVE_OPENCODE_KEY")
+            else -> System.getenv("KIRA_LIVE_GEMINI_KEY")
+        }?.trim().orEmpty().ifEmpty { System.getenv("KIRA_LIVE_KEY")?.trim().orEmpty() }
+        if (key.isEmpty()) return
+        val defaultModel = if (provider == ModelProvider.OPENCODE_GO) DEFAULT_OPENCODE_CHAT_MODEL else "gemini-3.5-flash-lite"
+        val model = System.getenv("KIRA_LIVE_MODEL")?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: System.getenv("KIRA_LIVE_GEMINI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: defaultModel
         val (setName, set) = RoutingEvalSet.selected()
         val rows = set.filter { it.category !in RoutingEvalSet.NEEDS_SERVERS }
         val results = mutableListOf<Result>()

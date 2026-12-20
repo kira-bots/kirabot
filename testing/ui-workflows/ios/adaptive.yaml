@@ -24,7 +24,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -49,7 +50,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -115,17 +117,19 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open the application menu to reach Inbox.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Close menu"
+            "label": "Inbox",
+            "visible": true
           },
           "state": "present"
         },
@@ -151,17 +155,20 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Return from Inbox to the bottom tab bar.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Close menu"
+            "role": "radio",
+            "label": "Home",
+            "visible": true
           },
           "state": "present"
         },
@@ -172,7 +179,8 @@
       "summary": "Back to Chats.",
       "action": {
         "selector": {
-          "label": "Chats",
+          "role": "radio",
+          "label": "Home",
           "visible": true
         }
       },
@@ -187,18 +195,18 @@
       }
     },
     {
-      "summary": "Open the app menu. iOS shows it as a native menu, so items are matched by their labels.",
+      "summary": "Open Settings.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "More options",
+          "role": "radio",
+          "label": "Settings",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Settings"
+            "resource_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -206,16 +214,31 @@
       }
     },
     {
-      "summary": "Open Settings.",
+      "summary": "Scroll to settings.group.appearance in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.appearance"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 8
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.appearance.",
       "action": {
         "selector": {
-          "label": "Settings"
+          "resource_id": "settings.group.appearance",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.dark"
           },
           "state": "present"
         },
@@ -273,7 +296,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "فتح القائمة",
+            "role": "radio",
+            "label": "الرئيسية",
             "visible": true
           },
           "state": "present"
@@ -304,17 +328,19 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open the application menu to reach Inbox.",
       "action": {
         "selector": {
-          "label": "فتح القائمة",
+          "role": "button",
+          "label": "المزيد",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "إغلاق القائمة"
+            "label": "الوارد",
+            "visible": true
           },
           "state": "present"
         },
@@ -340,17 +366,20 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Return from Inbox to the bottom tab bar.",
       "action": {
         "selector": {
-          "label": "فتح القائمة",
+          "role": "button",
+          "label": "رجوع",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "إغلاق القائمة"
+            "role": "radio",
+            "label": "الرئيسية",
+            "visible": true
           },
           "state": "present"
         },
@@ -361,7 +390,8 @@
       "summary": "Back to Chats.",
       "action": {
         "selector": {
-          "label": "المحادثات",
+          "role": "radio",
+          "label": "الرئيسية",
           "visible": true
         }
       },
@@ -376,18 +406,18 @@
       }
     },
     {
-      "summary": "Open the app menu; its items are now in Arabic.",
+      "summary": "Open Settings from the Arabic bottom tab bar.",
       "action": {
         "selector": {
-          "role": "button",
-          "label": "المزيد",
+          "role": "radio",
+          "label": "الإعدادات",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "الإعدادات"
+            "resource_id": "settings.root"
           },
           "state": "present"
         },
@@ -395,16 +425,31 @@
       }
     },
     {
-      "summary": "Open Settings.",
+      "summary": "Scroll to settings.group.appearance in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.appearance"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 8
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.appearance.",
       "action": {
         "selector": {
-          "label": "الإعدادات"
+          "resource_id": "settings.group.appearance",
+          "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.dark"
           },
           "state": "present"
         },
@@ -471,7 +516,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"

@@ -9,10 +9,12 @@ import dev.kira.core.database.RestoredChecklistItem
 import dev.kira.core.database.RestoredMemoryHistory
 import dev.kira.core.database.RestoredMemorySource
 import dev.kira.core.database.RestoredMessagePart
+import dev.kira.core.logging.KiraLog
 import dev.kira.core.logging.LogRedactor
 import dev.kira.core.logging.LogRingBuffer
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -711,6 +713,14 @@ data class RedactedDiagnosticsBundle(
     val characters: Int get() = manifestJson.length + redactedLogs.length + recentEgressCsv.length
 }
 
+data class DiagnosticsSummary(
+    val totalBytes: Long,
+    val totalLines: Long,
+    val previewText: String,
+    val previewTruncated: Boolean,
+    val manifestJson: String,
+)
+
 /**
  * Diagnostics health checks & redacted support bundle exporter (T-R1-CORE-06, AT-DIAG-02).
  * Runs a mandatory post-redaction secret scan before returning bundle contents.
@@ -720,10 +730,155 @@ class DiagnosticsService(
     private val logs: LogRingBuffer,
     private val appVersion: String,
     private val clock: KiraClock = KiraClock.System,
+    private val streamDiskLogs: suspend (suspend (String) -> Unit) -> Unit = { onChunk ->
+        KiraLog.exportDiskLogsChunkedSuspending(onChunk = onChunk)
+    },
+    private val flushLogger: suspend () -> Unit = { KiraLog.flush() },
 ) {
     private val json = Json { prettyPrint = true; encodeDefaults = true }
 
     fun exportRedactedBundle(): Outcome<RedactedDiagnosticsBundle> {
+        val manifestJson = buildManifestJson()
+        val logText = LogRedactor.redact(logs.exportText())
+        val egressCsv = buildEgressCsv()
+        // Fail closed if any sensitive token pattern survives redaction (AT-DIAG-02)
+        if (LogRedactor.containsSensitivePattern(logText) || LogRedactor.containsSensitivePattern(egressCsv)) {
+            return Outcome.Failure(KiraError.Policy("diagnostics bundle failed redaction verification"))
+        }
+        return Outcome.Success(RedactedDiagnosticsBundle(manifestJson, logText, egressCsv))
+    }
+
+    /**
+     * Flushes [KiraLog], then streams the diagnostics manifest, recent egress CSV, and the full
+     * rotated JSONL disk ring (`.1` then `.0`) in bounded chunks through [writeChunk] with per-line
+     * redaction and fail-closed verification. Returns a bounded [DiagnosticsSummary] so UI state
+     * never retains a 10 MB log buffer in memory.
+     */
+    suspend fun exportFullDebugLogs(
+        maxPreviewChars: Int = DEFAULT_PREVIEW_CHARS,
+        writeChunk: suspend (String) -> Unit,
+    ): Outcome<DiagnosticsSummary> {
+        val previewCap = maxPreviewChars.coerceAtLeast(0)
+        runCatching { flushLogger() }.onFailure { if (it is CancellationException) throw it }
+
+        val manifestJson = buildManifestJson()
+        val egressCsv = LogRedactor.redact(buildEgressCsv())
+        if (LogRedactor.containsSensitivePattern(manifestJson) || LogRedactor.containsSensitivePattern(egressCsv)) {
+            return Outcome.Failure(KiraError.Policy("diagnostics bundle failed redaction verification"))
+        }
+
+        var totalBytes = 0L
+        var totalLines = 0L
+        val preview = StringBuilder(minOf(previewCap, 8_192))
+        var previewTruncated = false
+
+        suspend fun emitChunk(text: String) {
+            if (text.isEmpty()) return
+            writeChunk(text)
+            totalBytes += text.encodeToByteArray().size.toLong()
+            if (previewCap > 0) {
+                val remaining = previewCap - preview.length
+                if (remaining > 0) {
+                    if (text.length <= remaining) {
+                        preview.append(text)
+                    } else {
+                        preview.append(text, 0, remaining)
+                        previewTruncated = true
+                    }
+                } else {
+                    previewTruncated = true
+                }
+            } else {
+                previewTruncated = true
+            }
+        }
+
+        val header = buildString {
+            appendLine("=== KIRA DIAGNOSTICS MANIFEST ===")
+            appendLine(manifestJson)
+            appendLine()
+            appendLine("=== RECENT EGRESS CSV ===")
+            append(egressCsv)
+            if (!egressCsv.endsWith('\n')) appendLine()
+            appendLine()
+            appendLine("=== REDACTED DEBUG LOGS (JSONL) ===")
+        }
+        emitChunk(header)
+
+        val lineBatch = StringBuilder(EXPORT_CHUNK_CHARS)
+        var redactionFailure: Outcome.Failure? = null
+        var carry = ""
+
+        suspend fun flushBatch() {
+            if (lineBatch.isEmpty()) return
+            val chunk = lineBatch.toString()
+            lineBatch.setLength(0)
+            emitChunk(chunk)
+        }
+
+        suspend fun processLine(rawLine: String): Boolean {
+            val clean = rawLine.trimEnd('\r')
+            if (clean.isEmpty()) return true
+            val redacted = LogRedactor.redact(clean)
+            if (LogRedactor.containsSensitivePattern(redacted)) {
+                redactionFailure = Outcome.Failure(KiraError.Policy("diagnostics export failed redaction verification"))
+                return false
+            }
+            lineBatch.append(redacted)
+            lineBatch.append('\n')
+            totalLines++
+            if (lineBatch.length >= EXPORT_CHUNK_CHARS) {
+                flushBatch()
+            }
+            return true
+        }
+
+        streamDiskLogs { chunk ->
+            if (redactionFailure != null) return@streamDiskLogs
+            val combined = if (carry.isEmpty()) chunk else carry + chunk
+            var start = 0
+            while (start < combined.length) {
+                val nl = combined.indexOf('\n', start)
+                if (nl < 0) break
+                val line = combined.substring(start, nl)
+                start = nl + 1
+                if (!processLine(line)) {
+                    carry = ""
+                    return@streamDiskLogs
+                }
+            }
+            carry = if (start < combined.length) combined.substring(start) else ""
+        }
+        if (redactionFailure == null && carry.isNotEmpty()) {
+            processLine(carry)
+        }
+        redactionFailure?.let { return it }
+
+        // Fall back to in-memory ring buffer if disk ring is unconfigured or empty.
+        if (totalLines == 0L) {
+            val memText = logs.exportText()
+            if (memText.isNotEmpty()) {
+                for (rawLine in memText.lineSequence()) {
+                    if (!processLine(rawLine)) {
+                        return redactionFailure!!
+                    }
+                }
+            }
+        }
+        flushBatch()
+
+        return Outcome.Success(
+            DiagnosticsSummary(
+                totalBytes = totalBytes,
+                totalLines = totalLines,
+                previewText = preview.toString(),
+                previewTruncated = previewTruncated,
+                manifestJson = manifestJson,
+            ),
+        )
+    }
+
+    private fun buildManifestJson(): String {
         val manifest = DiagnosticsManifest(
             appVersion = appVersion,
             schemaVersion = KiraStore.SCHEMA_VERSION,
@@ -733,19 +888,19 @@ class DiagnosticsService(
             egressLogCount = store.egressLog.count(),
             generatedAt = clock.nowMillis(),
         )
-        val manifestJson = json.encodeToString(manifest)
-        val logText = LogRedactor.redact(logs.exportText())
-        val egressCsv = buildString {
-            appendLine("at,purpose,origin,method,result,status,req_bytes,resp_bytes,denial")
-            store.egressLog.listRecent(500).forEach { e ->
-                appendLine("${e.at},${e.purpose},${e.origin},${e.method},${e.result},${e.status ?: ""},${e.request_bytes ?: ""},${e.response_bytes ?: ""},${e.denial_reason ?: ""}")
-            }
+        return json.encodeToString(manifest)
+    }
+
+    private fun buildEgressCsv(): String = buildString {
+        appendLine("at,purpose,origin,method,result,status,req_bytes,resp_bytes,denial")
+        store.egressLog.listRecent(500).forEach { e ->
+            appendLine("${e.at},${e.purpose},${e.origin},${e.method},${e.result},${e.status ?: ""},${e.request_bytes ?: ""},${e.response_bytes ?: ""},${e.denial_reason ?: ""}")
         }
-        // Fail closed if any sensitive token pattern survives redaction (AT-DIAG-02)
-        if (LogRedactor.containsSensitivePattern(logText) || LogRedactor.containsSensitivePattern(egressCsv)) {
-            return Outcome.Failure(KiraError.Policy("diagnostics bundle failed redaction verification"))
-        }
-        return Outcome.Success(RedactedDiagnosticsBundle(manifestJson, logText, egressCsv))
+    }
+
+    companion object {
+        const val DEFAULT_PREVIEW_CHARS: Int = 65_536
+        private const val EXPORT_CHUNK_CHARS: Int = 64 * 1024
     }
 }
 

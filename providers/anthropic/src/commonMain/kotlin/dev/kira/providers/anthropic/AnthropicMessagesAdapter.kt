@@ -326,19 +326,38 @@ class AnthropicMessagesAdapter(
             request.temperature?.let { put("temperature", it) }
         }
 
-        request.systemPrompt?.takeIf { it.isNotBlank() }?.let { sys ->
-            val cacheSys = CacheBreakpoint.SYSTEM in request.cachePlan && remainingBreakpoints > 0
+        // Keep the cached `system` block byte-stable across turns so Anthropic prompt caching hits on
+        // TOOLS -> SYSTEM -> HISTORY_PREFIX. Volatile per-turn suffixes move onto the latest user message
+        // (after the HISTORY_PREFIX cache breakpoint), or into an uncached trailing system block if no user
+        // message is present.
+        val lastUserIdx = request.messages.indexOfLast { it.role == MessageRole.USER }
+        val (stableSystem, volatileSuffix) = splitVolatileSystemSuffix(request.systemPrompt)
+        val systemVolatileTail = if (lastUserIdx < 0) volatileSuffix else null
+        val userVolatilePrefix = if (lastUserIdx >= 0) volatileSuffix else null
+
+        if (!stableSystem.isNullOrBlank() || !systemVolatileTail.isNullOrBlank()) {
+            val cacheSys = !stableSystem.isNullOrBlank() && CacheBreakpoint.SYSTEM in request.cachePlan && remainingBreakpoints > 0
             if (cacheSys) remainingBreakpoints--
             put(
                 "system",
                 buildJsonArray {
-                    add(
-                        buildJsonObject {
-                            put("type", "text")
-                            put("text", sys)
-                            if (cacheSys) put("cache_control", EPHEMERAL_CACHE)
-                        },
-                    )
+                    stableSystem?.takeIf { it.isNotBlank() }?.let { sys ->
+                        add(
+                            buildJsonObject {
+                                put("type", "text")
+                                put("text", sys)
+                                if (cacheSys) put("cache_control", EPHEMERAL_CACHE)
+                            },
+                        )
+                    }
+                    systemVolatileTail?.takeIf { it.isNotBlank() }?.let { tail ->
+                        add(
+                            buildJsonObject {
+                                put("type", "text")
+                                put("text", tail)
+                            },
+                        )
+                    }
                 },
             )
         }
@@ -411,7 +430,12 @@ class AnthropicMessagesAdapter(
                         MessageRole.ASSISTANT -> "assistant"
                         MessageRole.USER, MessageRole.TOOL, MessageRole.SYSTEM -> "user"
                     }
-                    val blocks = buildContentBlocks(msg.parts, applyCacheControl = idx in breakpointIndices)
+                    val effectiveParts = if (idx == lastUserIdx && !userVolatilePrefix.isNullOrBlank()) {
+                        listOf(InferencePart.Text(userVolatilePrefix)) + msg.parts
+                    } else {
+                        msg.parts
+                    }
+                    val blocks = buildContentBlocks(effectiveParts, applyCacheControl = idx in breakpointIndices)
                     if (blocks.isNotEmpty()) {
                         val last = merged.lastOrNull()
                         if (last != null && last.first == role) {
@@ -490,10 +514,30 @@ class AnthropicMessagesAdapter(
         return raw
     }
 
+    private fun splitVolatileSystemSuffix(systemPrompt: String?): Pair<String?, String?> {
+        if (systemPrompt.isNullOrBlank()) return systemPrompt to null
+        val splitAt = VOLATILE_MARKERS.mapNotNull { marker ->
+            systemPrompt.indexOf(marker).takeIf { it >= 0 }
+        }.minOrNull() ?: return systemPrompt to null
+        val stable = systemPrompt.substring(0, splitAt).trimEnd()
+        val volatile = systemPrompt.substring(splitAt).trim()
+        return stable.takeIf { it.isNotBlank() } to volatile.takeIf { it.isNotBlank() }
+    }
+
     companion object {
         const val ANTHROPIC_VERSION: String = "2023-06-01"
         private const val DEFAULT_MAX_TOKENS: Int = 4_096
         private const val MAX_CACHE_BREAKPOINTS: Int = 4
         private val EPHEMERAL_CACHE: JsonElement = buildJsonObject { put("type", "ephemeral") }
+        private val VOLATILE_MARKERS = listOf(
+            "\n\n## Retrieved Memories",
+            "\n\n## Relevant Past Excerpts",
+            "\n\n## Memory Note",
+            "\n\n## Routing Hint",
+            "\n\n## Life Hub Context",
+            "\n\n## Vision Extraction Hint",
+            "\n\n## Current Time",
+            "\n\n## Approved External Web Results",
+        )
     }
 }

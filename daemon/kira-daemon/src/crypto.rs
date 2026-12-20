@@ -121,18 +121,28 @@ impl TlsMaterial {
         key_path: &Path,
         node_id: &str,
         sans: &[String],
+        allow_regenerate: bool,
     ) -> Result<Self, CryptoError> {
         if cert_path.exists() && key_path.exists() {
             let cert_pem = std::fs::read_to_string(cert_path)?;
             let key_pem = Zeroizing::new(std::fs::read_to_string(key_path)?);
             let cert_der = pem_to_der(&cert_pem)?;
-            let spki_sha256 = compute_spki_sha256(&cert_der)?;
-            return Ok(Self {
-                cert_pem,
-                key_pem,
-                cert_der,
-                spki_sha256,
-            });
+            let covers_all = cert_covers_sans(&cert_der, sans)?;
+            if covers_all || !allow_regenerate {
+                if !covers_all {
+                    tracing::warn!(
+                        "existing TLS certificate is missing requested SANs, keeping existing cert to preserve paired device SPKI pins"
+                    );
+                }
+                let spki_sha256 = compute_spki_sha256(&cert_der)?;
+                return Ok(Self {
+                    cert_pem,
+                    key_pem,
+                    cert_der,
+                    spki_sha256,
+                });
+            }
+            tracing::info!("regenerating TLS certificate to include updated SANs");
         }
 
         let generated = Self::generate(node_id, sans)?;
@@ -180,6 +190,60 @@ pub fn compute_spki_sha256(cert_der: &[u8]) -> Result<String, CryptoError> {
         .map_err(|e| CryptoError::TlsGen(format!("parse x509 DER: {e}")))?;
     let spki_raw = cert.tbs_certificate.subject_pki.raw;
     Ok(hex::encode(Sha256::digest(spki_raw)))
+}
+
+/// Checks whether the X.509 certificate's SAN extension contains every requested IP or DNS SAN.
+pub fn cert_covers_sans(cert_der: &[u8], requested_sans: &[String]) -> Result<bool, CryptoError> {
+    use std::collections::HashSet;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use x509_parser::extensions::GeneralName;
+
+    let (_, cert) = x509_parser::parse_x509_certificate(cert_der)
+        .map_err(|e| CryptoError::TlsGen(format!("parse x509 DER: {e}")))?;
+
+    let mut cert_dns: HashSet<String> = HashSet::new();
+    let mut cert_ips: HashSet<IpAddr> = HashSet::new();
+
+    if let Ok(Some(san_ext)) = cert.subject_alternative_name() {
+        for name in &san_ext.value.general_names {
+            match name {
+                GeneralName::DNSName(dns) => {
+                    cert_dns.insert(dns.trim_end_matches('.').to_ascii_lowercase());
+                }
+                GeneralName::IPAddress(bytes) => match bytes.len() {
+                    4 => {
+                        let arr: [u8; 4] = [bytes[0], bytes[1], bytes[2], bytes[3]];
+                        cert_ips.insert(IpAddr::V4(Ipv4Addr::from(arr)));
+                    }
+                    16 => {
+                        let mut arr = [0u8; 16];
+                        arr.copy_from_slice(bytes);
+                        cert_ips.insert(IpAddr::V6(Ipv6Addr::from(arr)));
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+
+    for raw in requested_sans {
+        let trimmed = raw.trim().trim_matches(|c| c == '[' || c == ']');
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(ip) = trimmed.parse::<IpAddr>() {
+            if !cert_ips.contains(&ip) {
+                return Ok(false);
+            }
+        } else {
+            let normalized = trimmed.trim_end_matches('.').to_ascii_lowercase();
+            if !cert_dns.contains(&normalized) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 fn pem_to_der(pem: &str) -> Result<Vec<u8>, CryptoError> {
@@ -817,5 +881,35 @@ mod tests {
             guard.check_and_record("dev-1", "nonce-99999999", 1_000, 2_006),
             Err(CryptoError::TimestampSkew)
         ));
+    }
+
+    #[test]
+    fn tls_load_or_generate_regenerates_only_when_sans_missing_and_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let cert_path = dir.path().join("tls_cert.pem");
+        let key_path = dir.path().join("tls_key.pem");
+        let initial_sans = vec!["localhost".into(), "127.0.0.1".into()];
+
+        let first = TlsMaterial::load_or_generate(&cert_path, &key_path, "node_abc", &initial_sans, true)
+            .expect("initial gen");
+        assert!(cert_covers_sans(&first.cert_der, &initial_sans).unwrap());
+
+        // Same SANs -> reuses existing cert unchanged.
+        let reused = TlsMaterial::load_or_generate(&cert_path, &key_path, "node_abc", &initial_sans, true)
+            .expect("reuse");
+        assert_eq!(first.spki_sha256, reused.spki_sha256);
+
+        // Missing public host SAN with allow_regenerate = false -> keeps existing cert.
+        let updated_sans = vec!["localhost".into(), "127.0.0.1".into(), "203.0.113.10".into()];
+        let kept = TlsMaterial::load_or_generate(&cert_path, &key_path, "node_abc", &updated_sans, false)
+            .expect("keep");
+        assert_eq!(first.spki_sha256, kept.spki_sha256);
+        assert!(!cert_covers_sans(&kept.cert_der, &updated_sans).unwrap());
+
+        // Missing public host SAN with allow_regenerate = true -> regenerates cert covering new SAN.
+        let regen = TlsMaterial::load_or_generate(&cert_path, &key_path, "node_abc", &updated_sans, true)
+            .expect("regen");
+        assert_ne!(first.spki_sha256, regen.spki_sha256);
+        assert!(cert_covers_sans(&regen.cert_der, &updated_sans).unwrap());
     }
 }

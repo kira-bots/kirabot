@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer"
+            "resource_id": "nav.chat"
           },
           "state": "present"
         },

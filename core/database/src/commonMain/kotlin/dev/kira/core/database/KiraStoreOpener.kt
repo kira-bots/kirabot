@@ -76,6 +76,7 @@ class KiraStoreOpener(
     private val name: String = DEFAULT_NAME,
     private val clock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     internal val schema: SqlSchema<QueryResult.Value<Unit>> = KiraSchema,
+    private val onSlowQuery: ((operation: String, durationMs: Long) -> Unit)? = null,
 ) {
     private val ids = UlidFactory(nowMillis = clock)
 
@@ -183,11 +184,11 @@ class KiraStoreOpener(
             }
             val db = KiraDatabase(open)
             val identity = recordMeta(db, migratedFrom != null || created)
-            val store = KiraStore(open, db, identity, clock, ids, report = null)
+            val store = KiraStore(open, db, identity, clock, ids, report = null, onSlowQuery = onSlowQuery)
             store.spaces.ensurePersonal()
             val recovery = StartupRecovery.run(store)
             store.events.compact()
-            store.write { db.outboxQueries.purgeDoneBefore(now - DONE_JOB_RETENTION_MILLIS) }
+            store.writeQuiet { db.outboxQueries.purgeDoneBefore(now - DONE_JOB_RETENTION_MILLIS) }
             snapshots.deleteAllExcept(keep = snapshotLabel)
             return StoreOpenResult.Opened(store, recovery, created, migratedFrom, StoreKey(key.bytes()))
         } catch (t: Throwable) {

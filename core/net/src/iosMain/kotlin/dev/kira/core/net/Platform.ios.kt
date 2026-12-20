@@ -19,6 +19,22 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.value
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.io.IOException
+import platform.CoreFoundation.CFArrayGetCount
+import platform.CoreFoundation.CFArrayGetValueAtIndex
+import platform.CoreFoundation.CFDataGetBytePtr
+import platform.CoreFoundation.CFDataGetLength
+import platform.CoreFoundation.CFRelease
+import platform.Foundation.NSURLAuthenticationMethodServerTrust
+import platform.Foundation.NSURLCredential
+import platform.Foundation.NSURLSessionAuthChallengeCancelAuthenticationChallenge
+import platform.Foundation.NSURLSessionAuthChallengePerformDefaultHandling
+import platform.Foundation.NSURLSessionAuthChallengeUseCredential
+import platform.Foundation.credentialForTrust
+import platform.Foundation.serverTrust
+import platform.Security.SecCertificateCopyData
+import platform.Security.SecCertificateRef
+import platform.Security.SecTrustCopyCertificateChain
+import platform.Security.SecTrustRef
 import platform.posix.AF_INET
 import platform.posix.AF_INET6
 import platform.posix.AF_UNSPEC
@@ -38,6 +54,58 @@ actual object PlatformEngines : EngineFactory {
     actual override fun create(guard: SsrfGuard?): HttpClientEngine {
         check(guard == null) { "untrusted URLs are read over the pinned transport on iOS (#122)" }
         return Darwin.create()
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    actual override fun createSpkiPinned(expectedSpkiSha256: String, streaming: Boolean): HttpClientEngine {
+        val normalizedPin = expectedSpkiSha256.trim().lowercase()
+        require(isValidSpkiSha256Hex(normalizedPin)) { "expectedSpkiSha256 must be 64 hex chars" }
+        return Darwin.create {
+            configureSession {
+                if (!streaming) {
+                    timeoutIntervalForRequest = 20.0
+                    timeoutIntervalForResource = 25.0
+                }
+            }
+            handleChallenge { _, _, challenge, completionHandler ->
+                if (challenge.protectionSpace.authenticationMethod != NSURLAuthenticationMethodServerTrust) {
+                    completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, null)
+                    return@handleChallenge
+                }
+                val serverTrust = challenge.protectionSpace.serverTrust
+                val actualHex = serverTrust?.let(::extractLeafSpkiSha256Hex)
+                if (serverTrust != null && actualHex != null && matchesSpkiPin(actualHex, normalizedPin)) {
+                    completionHandler(
+                        NSURLSessionAuthChallengeUseCredential,
+                        NSURLCredential.credentialForTrust(serverTrust),
+                    )
+                } else {
+                    completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, null)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun extractLeafSpkiSha256Hex(serverTrust: SecTrustRef): String? {
+    val chain = SecTrustCopyCertificateChain(serverTrust) ?: return null
+    return try {
+        if (CFArrayGetCount(chain) <= 0L) return null
+        val leafRaw = CFArrayGetValueAtIndex(chain, 0L) ?: return null
+        val leafCert: SecCertificateRef = leafRaw.reinterpret()
+        val certData = SecCertificateCopyData(leafCert) ?: return null
+        try {
+            val length = CFDataGetLength(certData).toInt()
+            if (length <= 0) return null
+            val bytesPtr = CFDataGetBytePtr(certData)?.reinterpret<ByteVar>() ?: return null
+            val certDer = bytesPtr.readBytes(length)
+            computeCertSpkiSha256Hex(certDer)
+        } finally {
+            CFRelease(certData)
+        }
+    } finally {
+        CFRelease(chain)
     }
 }
 

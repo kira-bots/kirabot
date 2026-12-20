@@ -241,9 +241,9 @@ class TrackCoreUxAndRoutingTest {
                 onAllNodes(hasTestTag("chat.thread-card.${spawned.id}")).fetchSemanticsNodes().isNotEmpty()
             }
 
-            // Attention dot must appear on top-bar nav.threads button because running/waiting threads exist.
+            // Attention dot must appear on the Chats bottom tab because running/waiting threads exist.
             onNodeWithTag("nav.threads").assertExists()
-            onNodeWithTag("nav.threads.badge").assertExists()
+            onNodeWithTag("nav.threads.badge", useUnmergedTree = true).assertExists()
 
             // 1-tap Open thread from inline Thread Card -> switches to spawned thread & shows `← Kira` return pill.
             onNodeWithTag("chat.thread-card.${spawned.id}.open").performClick()
@@ -258,32 +258,32 @@ class TrackCoreUxAndRoutingTest {
             waitForIdle()
             assertTrue(controller.ui.value.chat.isHomeChat)
 
-            // Instant 1-tap Thread Directory: open via top bar, filter by status & search, jump in 1 tap.
+            // Instant 1-tap Chats directory tab: open via bottom bar, filter by status & search, jump in 1 tap.
             onNodeWithTag("nav.threads").performClick()
             waitForIdle()
-            onNodeWithTag("threads.directory.sheet").assertExists()
-            onNodeWithTag("threads.directory.item.${spawned.id}").assertExists()
-            onNodeWithTag("threads.directory.item.${runningThread.id}").assertExists()
-            onNodeWithTag("threads.directory.item.${waitingThread.id}").assertExists()
+            onNodeWithTag("chats.directory.root").assertExists()
+            onNodeWithTag("chats.directory.item.${spawned.id}").assertExists()
+            onNodeWithTag("chats.directory.item.${runningThread.id}").assertExists()
+            onNodeWithTag("chats.directory.item.${waitingThread.id}").assertExists()
 
             // Filter Running -> only runningThread shown.
-            onNodeWithTag("threads.filter.running").performClick()
+            onNodeWithTag("chats.filter.running").performClick()
             waitForIdle()
-            onNodeWithTag("threads.directory.item.${runningThread.id}").assertExists()
-            onAllNodes(hasTestTag("threads.directory.item.${spawned.id}")).assertCountEquals(0)
+            onNodeWithTag("chats.directory.item.${runningThread.id}").assertExists()
+            onAllNodes(hasTestTag("chats.directory.item.${spawned.id}")).assertCountEquals(0)
 
             // Filter Needs Approval -> only waitingThread shown.
-            onNodeWithTag("threads.filter.waiting_approval").performClick()
+            onNodeWithTag("chats.filter.waiting_approval").performClick()
             waitForIdle()
-            onNodeWithTag("threads.directory.item.${waitingThread.id}").assertExists()
-            onAllNodes(hasTestTag("threads.directory.item.${runningThread.id}")).assertCountEquals(0)
+            onNodeWithTag("chats.directory.item.${waitingThread.id}").assertExists()
+            onAllNodes(hasTestTag("chats.directory.item.${runningThread.id}")).assertCountEquals(0)
 
             // Filter All + search "CI Triage" -> jump straight into runningThread!
-            onNodeWithTag("threads.filter.all").performClick()
+            onNodeWithTag("chats.filter.all").performClick()
             waitForIdle()
-            onNodeWithTag("threads.directory.search").performTextInput("CI Triage")
+            onNodeWithTag("chats.directory.search").performTextInput("CI Triage")
             waitForIdle()
-            onNodeWithTag("threads.directory.item.${runningThread.id}").performClick()
+            onNodeWithTag("chats.directory.item.${runningThread.id}").performClick()
             waitUntil(timeoutMillis = 10_000) { controller.ui.value.chat.activeChatId == runningThread.id }
         } finally {
             runBlocking {

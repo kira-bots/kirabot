@@ -14,6 +14,7 @@ import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.EgressPurpose
 import dev.kira.core.net.Origin
+import dev.kira.core.net.isValidSpkiSha256Hex
 import dev.kira.core.net.statusToKiraError
 import dev.kira.core.net.toKiraError
 import dev.kira.core.secrets.SecretRef
@@ -22,6 +23,7 @@ import dev.kira.domain.tools.daemon.DaemonBridgePort
 import dev.kira.domain.tools.daemon.DaemonEventRecord
 import dev.kira.domain.tools.daemon.DaemonHostInfo
 import dev.kira.domain.tools.daemon.DaemonOtaRequest
+import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -49,8 +51,8 @@ import kotlinx.serialization.json.put
 /**
  * SPKI-pinned TLS + Ed25519 signed RPC client for paired `kira-daemon` companion servers.
  *
- * Strictly honors `checkEgressChokePoint`: every network call obtains its client from
- * `broker.client(EgressPurpose.DAEMON, origin)` — never constructs an `HttpClient` directly.
+ * Strictly honors `checkEgressChokePoint`: every network call obtains its SPKI-pinned client from
+ * `broker.spkiPinnedClient(EgressPurpose.DAEMON, origin, spkiSha256)` — never constructs an `HttpClient` directly.
  */
 class KiraDaemonClient(
     private val store: KiraStore,
@@ -130,7 +132,11 @@ class KiraDaemonClient(
                 put("proofSignatureHex", proofSigHex)
             }.toString()
 
-            val resp = broker.client(EgressPurpose.DAEMON, origin)
+            val httpClient = when (val c = daemonHttpClient(origin, pairingUri.spkiSha256)) {
+                is Outcome.Failure -> return c
+                is Outcome.Success -> c.value
+            }
+            val resp = httpClient
                 .post("${pairingUri.endpointUrl.trimEnd('/')}/v1/pairing/claim") {
                     contentType(ContentType.Application.Json)
                     setBody(body)
@@ -202,8 +208,12 @@ class KiraDaemonClient(
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
         val origin = Origin.parse(daemon.endpoint_url)
             ?: return Outcome.Failure(KiraError.InvalidRequest("invalid daemon endpoint URL"))
+        val httpClient = when (val c = daemonHttpClient(origin, daemon.spki_sha256)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
         return try {
-            val resp = broker.client(EgressPurpose.DAEMON, origin)
+            val resp = httpClient
                 .get("${daemon.endpoint_url.trimEnd('/')}/v1/host")
             val text = resp.bodyAsText()
             resp.statusToKiraError()?.let { err ->
@@ -266,9 +276,13 @@ class KiraDaemonClient(
             put("params", params)
         }.toString()
 
+        val httpClient = when (val c = daemonHttpClient(origin, daemon.spki_sha256)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
         return try {
             val headers = signHttpRequest("POST", "/v1/rpc", bodyText.encodeToByteArray())
-            val resp = broker.client(EgressPurpose.DAEMON, origin)
+            val resp = httpClient
                 .post("${daemon.endpoint_url.trimEnd('/')}/v1/rpc") {
                     contentType(ContentType.Application.Json)
                     headers.forEach { (k, v) -> header(k, v) }
@@ -306,9 +320,13 @@ class KiraDaemonClient(
         val clamped = limit.coerceIn(1, 1000)
         val pathAndQuery = "/v1/events?after=$afterSeq&limit=$clamped"
 
+        val httpClient = when (val c = daemonHttpClient(origin, daemon.spki_sha256)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
         return try {
             val headers = signHttpRequest("GET", pathAndQuery, ByteArray(0))
-            val resp = broker.client(EgressPurpose.DAEMON, origin)
+            val resp = httpClient
                 .get("${daemon.endpoint_url.trimEnd('/')}$pathAndQuery") {
                     headers.forEach { (k, v) -> header(k, v) }
                 }
@@ -356,9 +374,13 @@ class KiraDaemonClient(
             put("releaseSignatureHex", request.releaseSignatureHex)
         }.toString()
 
+        val httpClient = when (val c = daemonHttpClient(origin, daemon.spki_sha256)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
         return try {
             val headers = signHttpRequest("POST", "/v1/ota/update", bodyText.encodeToByteArray())
-            val resp = broker.client(EgressPurpose.DAEMON, origin)
+            val resp = httpClient
                 .post("${daemon.endpoint_url.trimEnd('/')}/v1/ota/update") {
                     contentType(ContentType.Application.Json)
                     headers.forEach { (k, v) -> header(k, v) }
@@ -403,9 +425,13 @@ class KiraDaemonClient(
             if (expiresAtMillis != null) put("expiresAt", expiresAtMillis)
         }.toString()
 
+        val httpClient = when (val c = daemonHttpClient(origin, daemon.spki_sha256)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
         return try {
             val headers = signHttpRequest("POST", "/v1/vault/grants", bodyText.encodeToByteArray())
-            val resp = broker.client(EgressPurpose.DAEMON, origin)
+            val resp = httpClient
                 .post("${daemon.endpoint_url.trimEnd('/')}/v1/vault/grants") {
                     contentType(ContentType.Application.Json)
                     headers.forEach { (k, v) -> header(k, v) }
@@ -448,9 +474,13 @@ class KiraDaemonClient(
             put("decisionSignatureHex", decisionSigHex)
         }.toString()
 
+        val httpClient = when (val c = daemonHttpClient(origin, daemon.spki_sha256)) {
+            is Outcome.Failure -> return c
+            is Outcome.Success -> c.value
+        }
         return try {
             val headers = signHttpRequest("POST", path, bodyText.encodeToByteArray())
-            val resp = broker.client(EgressPurpose.DAEMON, origin)
+            val resp = httpClient
                 .post("${daemon.endpoint_url.trimEnd('/')}$path") {
                     contentType(ContentType.Application.Json)
                     headers.forEach { (k, v) -> header(k, v) }
@@ -487,6 +517,14 @@ class KiraDaemonClient(
             "X-Kira-Content-Digest" to "sha-256=$bodySha256",
             "X-Kira-Signature" to sigHex,
         )
+    }
+
+    private fun daemonHttpClient(origin: Origin, spkiSha256: String): Outcome<HttpClient> {
+        val pin = spkiSha256.trim().lowercase()
+        if (!isValidSpkiSha256Hex(pin)) {
+            return Outcome.Failure(KiraError.Auth("daemon SPKI pin is missing or malformed"))
+        }
+        return Outcome.Success(broker.spkiPinnedClient(EgressPurpose.DAEMON, origin, pin))
     }
 
     private suspend fun ensureDeviceIdentity(): StoredDeviceIdentity = keyMutex.withLock {

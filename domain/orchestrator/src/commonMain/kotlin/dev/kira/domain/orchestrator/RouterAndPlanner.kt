@@ -278,7 +278,8 @@ object DeterministicRouter {
         "السبت", "الاحد", "الاثنين", "الاتنين", "الثلاثاء", "التلات", "الاربعاء", "الاربع", "الخميس", "الجمعه",
     )
     private val BROWSER_WEB_SIGNALS = listOf(
-        "https://", "http://", "browse ", "open website", "open the website", "open the site",
+        "https://", "http://", "browse", "browser", "open the browser", "open browser",
+        "open website", "open the website", "open the site",
         "go to website", "live browser", "fill out the form", "fill the form",
         "تصفح", "افتح موقع", "افتح الموقع", "المتصفح",
     )
@@ -414,10 +415,10 @@ class TopicHashCache(private val maxTurnsValid: Int = 3) {
 
 /**
  * Computes the minimal tool-scope set for a turn to keep prompt schemas small & cacheable (T-R1-ORCH-02,
- * memory plan §6 "Tool subsetting"): the base and memory tools always; web tools when web is enabled; T3 tools
- * when T3 is mentioned or the chat is bound and a machine is paired; MCP tools when a server is in scope; calendar
- * tools when the plan asks for the calendar. R1 has no per-space server assignment, so every enabled MCP server is
- * in scope.
+ * memory plan §6 "Tool subsetting"): the base and memory tools always; web and live browser tools when web
+ * is enabled in the space; T3 tools stably whenever a machine is paired; MCP tools when a server is in scope;
+ * calendar tools when the plan asks for the calendar. Keeping T3 and browser scopes stable across turns
+ * prevents follow-up tool pruning and preserves prompt prefix caches.
  */
 object ToolSubsetter {
     fun scopesFor(
@@ -431,9 +432,9 @@ object ToolSubsetter {
         add(ToolScope.BASE)
         add(ToolScope.MEMORY)
         if (webEnabledInSpace) add(ToolScope.WEB)
-        if (browserSupported && (plan.enableWeb || activeBrowserSession)) add(ToolScope.BROWSER)
+        if (browserSupported && webEnabledInSpace) add(ToolScope.BROWSER)
         if (plan.enableCalendar) add(ToolScope.CALENDAR)
-        if (hasT3Machines && plan.t3Machines.isNotEmpty()) add(ToolScope.T3)
+        if (hasT3Machines) add(ToolScope.T3)
         if (hasMcpServers) add(ToolScope.MCP)
     }
 }

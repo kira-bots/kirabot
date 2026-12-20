@@ -52,7 +52,22 @@ class McpRepository internal constructor(private val store: KiraStore) {
         db.mcpQueries.setServerEnabled(if (enabled) 1L else 0L, lastError, now, id)
     }
 
-    fun recordSuccess(id: String) = store.write { db.mcpQueries.recordServerSuccess(now, id) }
+    fun enableServer(id: String) = store.write {
+        db.mcpQueries.enableServer(now, id)
+    }
+
+    fun recordSuccess(id: String) {
+        val existing = getServer(id)
+        if (existing != null && existing.consecutive_failures == 0L && existing.last_error == null) {
+            store.writeQuiet { db.mcpQueries.recordServerSuccess(now, id) }
+        } else {
+            store.write { db.mcpQueries.recordServerSuccess(now, id) }
+        }
+    }
+
+    fun recordTransientFailure(id: String, error: String) = store.write {
+        db.mcpQueries.recordServerTransientFailure(error, now, id)
+    }
 
     fun recordFailure(id: String, error: String, autoDisableThreshold: Long = 5L) = store.write {
         db.mcpQueries.recordServerFailure(error, autoDisableThreshold, now, id)
@@ -339,7 +354,7 @@ class NotificationRepository internal constructor(private val store: KiraStore) 
     fun markInboxRead(id: String) = store.write { db.notificationsQueries.markInboxRead(now, id) }
     fun dismissInboxItem(id: String) = store.write { db.notificationsQueries.dismissInboxItem(now, id) }
 
-    fun logNotification(category: String, dedupeKey: String, scheduledAt: Long, deliveredAt: Long?, redactedTitle: String, deepLink: String) = store.write {
+    fun logNotification(category: String, dedupeKey: String, scheduledAt: Long, deliveredAt: Long?, redactedTitle: String, deepLink: String) = store.writeQuiet {
         db.notificationsQueries.insertNotificationLog(newId(), category, dedupeKey, scheduledAt, deliveredAt, redactedTitle, deepLink)
     }
 
@@ -353,9 +368,20 @@ class SettingsRepository internal constructor(private val store: KiraStore) {
         db.settingsQueries.putSetting(key, value, now)
         event("global", "setting", key, "put")
     }
+
+    /** Writes internal setting metadata without bumping `store.changes` (e.g. rolling context anchors/summaries). */
+    fun putQuiet(key: String, value: String) = store.writeQuiet {
+        db.settingsQueries.putSetting(key, value, now)
+    }
+
     fun listAll(): List<App_setting> = store.db.settingsQueries.listSettings().executeAsList()
     fun delete(key: String) = store.write {
         db.settingsQueries.deleteSetting(key)
         event("global", "setting", key, "delete")
+    }
+
+    /** Deletes internal setting metadata without bumping `store.changes`. */
+    fun deleteQuiet(key: String) = store.writeQuiet {
+        db.settingsQueries.deleteSetting(key)
     }
 }

@@ -194,17 +194,18 @@
       }
     },
     {
-      "summary": "Let the menu finish opening before choosing an item.",
+      "summary": "Dismiss the app menu.",
       "action": {
-        "command": "screenshot.capture",
+        "command": "keyboard.press",
         "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
+          "keys": [
+            "back"
+          ]
         }
       }
     },
     {
-      "summary": "Leave the menu through Settings.",
+      "summary": "Open Settings from the native bottom tab bar.",
       "action": {
         "selector": {
           "resource_id": "nav.settings",
@@ -214,7 +215,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.models"
+            "resource_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -222,10 +223,10 @@
       }
     },
     {
-      "summary": "Back to Chats.",
+      "summary": "Return to Home chat via the bottom tab bar.",
       "action": {
         "selector": {
-          "resource_id": "shell.back",
+          "resource_id": "nav.chat",
           "visible": true
         }
       },

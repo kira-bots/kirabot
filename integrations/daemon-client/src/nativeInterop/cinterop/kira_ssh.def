@@ -1,0 +1,6 @@
+# Embeds the Rust kira-ssh-bridge static library in the integrations:daemon-client klib so iOS
+# targets perform real TOFU SSH host key probing and 1-tap kira-daemon bootstrapping.
+package = dev.kira.integrations.daemon.sshnative
+headers = kira_ssh.h
+staticLibraries = libkira_ssh_bridge.a
+linkerOpts.ios = -framework Security

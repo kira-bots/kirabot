@@ -139,7 +139,9 @@ class RoutingEvalTest {
         val trivial = decided.filter { it.row.isTrivial }
         // plannerInSpace, not planner: the live eval's space has memories, so T1 runs wherever it is useful, and a
         // chit-chat turn T1 sees is more than one model call (held-out 2, run 46893320013).
-        fun plain(d: Decided) = !d.plannerInSpace && !d.retrieves && ToolScope.T3 !in d.scopes && ToolScope.CALENDAR !in d.scopes
+        // ToolScope.T3 is kept stably included whenever a T3 machine is paired (matching ToolScope.MCP) so
+        // follow-up turns never lose t3_* tools and provider tool prefix caches stay warm.
+        fun plain(d: Decided) = !d.plannerInSpace && !d.retrieves && ToolScope.CALENDAR !in d.scopes
         val trivialOk = trivial.count(::plain)
         val needMemory = decided.filter { it.row.retrieval == "mem" }
         val needHistory = decided.filter { it.row.retrieval == "hist" }

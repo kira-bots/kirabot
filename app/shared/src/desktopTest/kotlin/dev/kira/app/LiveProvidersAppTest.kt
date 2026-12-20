@@ -2,13 +2,23 @@ package dev.kira.app
 
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.model.PartKind
+import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.EgressPurpose
+import dev.kira.core.net.Origin
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.voice.AudioIOPort
 import dev.kira.domain.voice.AudioRoute
 import dev.kira.domain.voice.PcmFrame
+import dev.kira.platform.audio.PcmResampler
 import dev.kira.ui.chat.ChatIssue
 import dev.kira.ui.settings.ModelProvider
 import dev.kira.ui.settings.ModelSetupInput
+import io.ktor.client.plugins.websocket.webSocketSession
+import io.ktor.client.request.header
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import io.ktor.websocket.readBytes
+import io.ktor.websocket.readText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,7 +31,16 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.awt.Color
 import java.awt.Font
@@ -29,33 +48,32 @@ import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 import java.util.Collections
 import javax.imageio.ImageIO
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
 import kotlin.test.assertNotNull
 import kotlin.test.fail
 
 /**
- * Real OpenAI and Gemini through the app controller, as a user drives them (R1 qualification, 2026-12-01):
+ * Real OpenCode Go and Gemini through the app controller, as a user drives them:
  * - chat: provider switching mid-chat with the history carried across, the model picker's choice reaching that
  *   provider (the usage ledger records the provider's own usage for the chat and model), streaming, Arabic, a bad
  *   key refused at setup, and everything still there after a restart;
  * - attachments: an image, a PDF, a text file and a recording reach the model and are answered from; an unsupported
  *   type, a file over the limit and a recording sent to a model that cannot hear are refused with the right message;
- * - voice messages: English and Egyptian Arabic speech recorded through the app's microphone port, transcribed by the
- *   configured provider, sent, stored encrypted and played back.
+ * - voice messages: English and Egyptian Arabic speech recorded through the app's microphone port, transcribed by
+ *   Gemini, sent, stored encrypted and played back.
  *
- * Hosted runners have no microphone, so the speech is synthesized with OpenAI speech and fed to the app's audio port
- * at 16 kHz. Gemini Live is covered by `GeminiLiveSmokeTest` (suite `gemini-voice`). It runs only when both keys are
- * set and `KIRA_LIVE_APP=1`, which only the dispatch-only `live-openai.yml` (suite `providers-app`) does. Times come
- * from a GitHub runner and are indicative.
+ * Hosted runners have no microphone, so the test inputs are synthesized directly via Gemini Live (zero OpenAI
+ * dependency), resampled from 24 kHz to 16 kHz, and fed to the app's audio port. Gemini Live is also covered by
+ * `GeminiLiveSmokeTest` (suite `gemini-voice`). Runs only when `KIRA_LIVE_GEMINI_KEY`, `KIRA_LIVE_OPENCODE_KEY`,
+ * and `KIRA_LIVE_APP=1` are set (`live-openai.yml` suite `providers-app`). Times come from a GitHub runner and
+ * are indicative.
  */
 class LiveProvidersAppTest {
     private class Check(val area: String, val name: String, val ok: Boolean, val detail: String)
@@ -98,11 +116,11 @@ class LiveProvidersAppTest {
     }
 
     @Test fun providersThroughTheApp() {
-        val openAiKey = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
+        val openCodeKey = System.getenv("KIRA_LIVE_OPENCODE_KEY")?.trim().orEmpty()
         val geminiKey = System.getenv("KIRA_LIVE_GEMINI_KEY")?.trim().orEmpty()
-        if (openAiKey.isEmpty() || geminiKey.isEmpty() || System.getenv("KIRA_LIVE_APP") != "1") return
+        if (openCodeKey.isEmpty() || geminiKey.isEmpty() || System.getenv("KIRA_LIVE_APP") != "1") return
         System.setProperty("java.awt.headless", "true")
-        val openAiModel = System.getenv("KIRA_LIVE_OPENAI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: "gpt-4o-mini"
+        val openCodeModel = System.getenv("KIRA_LIVE_OPENCODE_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: DEFAULT_OPENCODE_CHAT_MODEL
         val geminiModel = System.getenv("KIRA_LIVE_GEMINI_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: "gemini-3.5-flash-lite"
         val checks = mutableListOf<Check>()
         fun check(area: String, name: String, ok: Boolean, detail: String) {
@@ -112,13 +130,9 @@ class LiveProvidersAppTest {
         val directory = Files.createTempDirectory("kira-live-providers").toFile().apply { deleteOnExit() }
         val secrets = InMemorySecretStore()
         val audio = SpeechAudio()
-        // Synthesize the spoken inputs first, so a speech failure is reported before any app step runs.
         val english = "Please remind me to call the plumber on Thursday at five."
         val egyptian = "فكرني أشتري عيش وجبنة بكرة الصبح."
         val meeting = "The team meeting has moved to Thursday afternoon."
-        val englishPcm = speech(openAiKey, english)
-        val egyptianPcm = speech(openAiKey, egyptian)
-        val meetingPcm = speech(openAiKey, meeting)
 
         var chatId: String? = null
         runBlocking {
@@ -128,11 +142,20 @@ class LiveProvidersAppTest {
                 val controller = KiraAppController(koin, scope)
                 val rt = assertNotNull(controller.start())
 
-                // Setup: both providers through the same entry point as Settings.
-                val openAiOk = controller.configureModel(ModelSetupInput(ModelProvider.OPENAI, "", openAiKey, openAiModel, "", "gpt-4o-mini-transcribe"))
+                // Setup: both providers through the same entry point as Settings (zero OpenAI dependency).
+                val openCodeOk = controller.configureModel(ModelSetupInput(ModelProvider.OPENCODE_GO, "", openCodeKey, openCodeModel, ""))
                 val geminiOk = controller.configureModel(ModelSetupInput(ModelProvider.GEMINI, "", geminiKey, geminiModel, "", geminiModel))
-                check("Chat", "OpenAI and Gemini accounts added", openAiOk && geminiOk, "OpenAI $openAiOk, Gemini $geminiOk")
-                if (!openAiOk || !geminiOk) fail("setup failed: ${checks.joinToString { it.detail }}")
+                check("Chat", "OpenCode Go and Gemini accounts added", openCodeOk && geminiOk, "OpenCode Go $openCodeOk, Gemini $geminiOk")
+                if (!openCodeOk || !geminiOk) fail("setup failed: ${checks.joinToString { it.detail }}")
+
+                // Synthesize spoken test inputs via Gemini Live (24 kHz -> 16 kHz PCM16, zero OpenAI dependency).
+                val geminiBase = "https://generativelanguage.googleapis.com"
+                val englishPcm = speechViaGeminiLive16k(rt.broker, geminiBase, geminiKey, english)
+                val egyptianPcm = speechViaGeminiLive16k(rt.broker, geminiBase, geminiKey, egyptian)
+                val meetingPcm = speechViaGeminiLive16k(rt.broker, geminiBase, geminiKey, meeting)
+                if (englishPcm.isEmpty() || egyptianPcm.isEmpty() || meetingPcm.isEmpty()) {
+                    fail("Gemini Live speech synthesis returned empty audio (en=${englishPcm.size}, eg=${egyptianPcm.size}, mtg=${meetingPcm.size})")
+                }
 
                 suspend fun choose(modelId: String): Boolean {
                     val picker = controller.modelPicker ?: return false
@@ -165,13 +188,13 @@ class LiveProvidersAppTest {
                 val (r1, _, _) = turn("Remember this codeword for this chat: PELICAN-47. Reply with just OK.")
                 check("Chat", "first turn answered (Auto)", r1.isNotBlank(), "\"${r1.take(60)}\"")
                 chatId = controller.ui.value.chat.activeChatId
-                check("Chat", "OpenAI chosen in the picker", choose(openAiModel), openAiModel)
+                check("Chat", "OpenCode Go chosen in the picker", choose(openCodeModel), openCodeModel)
                 val (r2, label2, billed2) = turn("Reply with the single word: ready")
-                check("Chat", "the chosen OpenAI model answered", openAiModel in billed2 && r2.isNotBlank(), "billed $billed2; label $label2; \"${r2.take(40)}\"")
+                check("Chat", "the chosen OpenCode Go model answered", openCodeModel in billed2 && r2.isNotBlank(), "billed $billed2; label $label2; \"${r2.take(40)}\"")
                 check("Chat", "Gemini chosen in the picker", choose(geminiModel), geminiModel)
                 val (r3, label3, billed3) = turn("What codeword did I give you earlier in this chat? Reply with the codeword only.")
                 check("Chat", "the chosen Gemini model answered", geminiModel in billed3 && r3.isNotBlank(), "billed $billed3; label $label3")
-                check("Chat", "history carried from OpenAI turns to Gemini", "PELICAN-47" in r3.uppercase(), "\"${r3.take(60)}\"")
+                check("Chat", "history carried from OpenCode Go turns to Gemini", "PELICAN-47" in r3.uppercase(), "\"${r3.take(60)}\"")
                 check("Chat", "the reply shows which model answered", label3 != null && (geminiModel in label3 || "Gemini" in label3), "label $label3")
 
                 // Streaming: the reply grows on screen before it completes.
@@ -212,11 +235,11 @@ class LiveProvidersAppTest {
                 check("Attachments", "Gemini hears an audio file", "thursday" in a4.lowercase(), "\"${a4.take(40)}\"")
                 val attachmentChat = controller.ui.value.chat.activeChatId
 
-                // OpenAI reads the image too; a recording sent to a model that cannot hear is refused honestly.
-                check("Attachments", "OpenAI chosen", choose(openAiModel), openAiModel)
+                // OpenCode Go reads the image too; a recording sent to a model that cannot hear is refused honestly.
+                check("Attachments", "OpenCode Go chosen", choose(openCodeModel), openCodeModel)
                 attach("number.png", "image/png", png("508"))
                 val (a5, _, billed5) = turn("What number is written in the attached image? Reply with the number only.")
-                check("Attachments", "OpenAI reads an image", "508" in a5 && openAiModel in billed5, "\"${a5.take(40)}\"; billed $billed5")
+                check("Attachments", "OpenCode Go reads an image", "508" in a5 && openCodeModel in billed5, "\"${a5.take(40)}\"; billed $billed5")
                 attach("meeting.wav", "audio/wav", wav(meetingPcm))
                 withTimeoutOrNull(60_000) { controller.sendMessage("What day is the meeting?") }
                 val audioIssue = controller.ui.value.chat.issue
@@ -306,7 +329,7 @@ class LiveProvidersAppTest {
 
         val failed = checks.filter { !it.ok }
         val report = buildString {
-            append("## Providers through the app (OpenAI `$openAiModel`, Gemini `$geminiModel`)\n\n")
+            append("## Providers through the app (OpenCode Go `$openCodeModel`, Gemini `$geminiModel`)\n\n")
             append("| Area | Check | Result | Detail |\n| --- | --- | --- | --- |\n")
             checks.forEach { append("| ${it.area} | ${it.name} | ${if (it.ok) "PASS" else "FAIL"} | ${it.detail} |\n") }
             append("\n**Result: ${if (failed.isEmpty()) "PASSED" else "FAILED (${failed.size} of ${checks.size})"}**\n")
@@ -316,34 +339,98 @@ class LiveProvidersAppTest {
         if (failed.isNotEmpty()) fail(failed.joinToString("; ") { "${it.area}: ${it.name} (${it.detail})" })
     }
 
-    /** Test setup only: speech for [text] as 16 kHz PCM16, from OpenAI speech (24 kHz) resampled linearly. */
-    private fun speech(key: String, text: String): ByteArray {
-        val body = buildJsonObject {
-            put("model", "gpt-4o-mini-tts")
-            put("voice", "alloy")
-            put("input", text)
-            put("response_format", "pcm")
-        }.toString()
-        val response = HttpClient.newHttpClient().send(
-            HttpRequest.newBuilder(URI.create("https://api.openai.com/v1/audio/speech"))
-                .header("Authorization", "Bearer $key")
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body))
-                .build(),
-            HttpResponse.BodyHandlers.ofByteArray(),
-        )
-        if (response.statusCode() !in 200..299) fail("speech synthesis for the test input failed: HTTP ${response.statusCode()}")
-        val src = ByteBuffer.wrap(response.body()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-        val input = ShortArray(src.remaining()).also { src.get(it) }
-        val outCount = (input.size.toLong() * 16_000 / 24_000).toInt()
-        val out = ByteBuffer.allocate(outCount * 2).order(ByteOrder.LITTLE_ENDIAN)
-        for (i in 0 until outCount) {
-            val pos = i * 1.5
-            val a = input[minOf(pos.toInt(), input.size - 1)]
-            val b = input[minOf(pos.toInt() + 1, input.size - 1)]
-            out.putShort((a + (b - a) * (pos - pos.toInt())).toInt().toShort())
+    /** Test setup only: synthesize speech for [text] via Gemini Live (24 kHz -> 16 kHz PCM16, zero OpenAI dependency). */
+    private suspend fun speechViaGeminiLive16k(
+        broker: EgressBroker,
+        baseUrl: String,
+        apiKey: String,
+        text: String,
+    ): ByteArray {
+        val pcm24k = synthesizeSpeechViaGeminiLive(broker, baseUrl, apiKey, DEFAULT_GEMINI_LIVE_MODEL, text)
+        return if (pcm24k.size >= 4) PcmResampler.resampleMonoPcm16(pcm24k, 24_000, 16_000) else ByteArray(0)
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private suspend fun synthesizeSpeechViaGeminiLive(
+        broker: EgressBroker,
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+        phrase: String,
+    ): ByteArray {
+        val origin = Origin.parse(baseUrl) ?: return ByteArray(0)
+        val wsScheme = if (origin.scheme == "http") "ws" else "wss"
+        val wsUrl = "$wsScheme://${origin.host}:${origin.port}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        val client = broker.client(EgressPurpose.VOICE, origin)
+        val chunks = mutableListOf<ByteArray>()
+        withTimeoutOrNull(45_000) {
+            val ws = client.webSocketSession(wsUrl) { header("x-goog-api-key", apiKey) }
+            try {
+                ws.send(
+                    Frame.Text(
+                        buildJsonObject {
+                            put("setup", buildJsonObject {
+                                put("model", "models/$modelId")
+                                put("generationConfig", buildJsonObject {
+                                    put("responseModalities", JsonArray(listOf(JsonPrimitive("AUDIO"))))
+                                })
+                                put("systemInstruction", buildJsonObject {
+                                    put("parts", JsonArray(listOf(buildJsonObject {
+                                        put("text", "Say ONLY the exact words requested by the user, clearly and naturally.")
+                                    })))
+                                })
+                            })
+                        }.toString(),
+                    ),
+                )
+                var ready = false
+                for (frame in ws.incoming) {
+                    val text = when (frame) {
+                        is Frame.Text -> frame.readText()
+                        is Frame.Binary -> frame.readBytes().decodeToString()
+                        else -> continue
+                    }
+                    if ("setupComplete" in text) {
+                        ready = true
+                        break
+                    }
+                }
+                if (!ready) return@withTimeoutOrNull
+                ws.send(
+                    Frame.Text(
+                        buildJsonObject {
+                            put("clientContent", buildJsonObject {
+                                put("turns", JsonArray(listOf(buildJsonObject {
+                                    put("role", "user")
+                                    put("parts", JsonArray(listOf(buildJsonObject {
+                                        put("text", "Say these exact words: $phrase")
+                                    })))
+                                })))
+                                put("turnComplete", true)
+                            })
+                        }.toString(),
+                    ),
+                )
+                for (frame in ws.incoming) {
+                    val text = when (frame) {
+                        is Frame.Text -> frame.readText()
+                        is Frame.Binary -> frame.readBytes().decodeToString()
+                        else -> continue
+                    }
+                    val obj = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: continue
+                    val sc = obj["serverContent"] as? JsonObject ?: continue
+                    val modelTurn = sc["modelTurn"] as? JsonObject
+                    modelTurn?.get("parts")?.jsonArray.orEmpty().forEach { p ->
+                        val b64 = (p as? JsonObject)?.get("inlineData")?.jsonObject?.get("data")?.jsonPrimitive?.contentOrNull
+                        if (b64 != null) runCatching { Base64.decode(b64) }.getOrNull()?.let { chunks += it }
+                    }
+                    if (sc["turnComplete"]?.jsonPrimitive?.booleanOrNull == true) break
+                }
+            } finally {
+                runCatching { ws.close() }
+            }
         }
-        return out.array()
+        return chunks.fold(ByteArray(0)) { acc, b -> acc + b }
     }
 
     private fun wav(pcm: ByteArray, rate: Int = 16_000): ByteArray {

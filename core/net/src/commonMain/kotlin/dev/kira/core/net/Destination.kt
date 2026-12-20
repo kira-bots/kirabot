@@ -39,6 +39,9 @@ enum class EgressPurpose {
 
     /** Zero-knowledge stateless APNs/FCM push relay carrying opaque E2EE ciphertext envelopes. */
     PUSH_RELAY,
+
+    /** Optional developer-configured debug log sink endpoint. */
+    DEBUG_SINK,
 }
 
 /** Scheme, canonical host and effective port. Paths never matter for egress decisions. */

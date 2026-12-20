@@ -1,5 +1,7 @@
 package dev.kira.domain.mcp
 
+import dev.kira.core.common.KiraClock
+import dev.kira.core.common.SimpleLock
 import dev.kira.core.crypto.CanonicalJson
 import dev.kira.core.crypto.Sha256
 import dev.kira.core.database.KiraStore
@@ -24,6 +26,7 @@ import dev.kira.domain.tools.effects.DispatchResult
 import dev.kira.domain.tools.effects.EffectExecutor
 import dev.kira.domain.tools.effects.EffectRequest
 import dev.kira.domain.tools.effects.TaintSource
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -174,8 +177,19 @@ class McpServerService(
     private val secrets: SecretStore,
     private val client: McpClientPort,
     private val egressPolicy: DestinationPolicy,
+    private val clock: KiraClock = KiraClock.System,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val stateLock = SimpleLock()
+    private val circuits = mutableMapOf<String, CircuitState>()
+    private var healedOnStartup = false
+
+    private data class CircuitState(
+        var consecutiveTransientFailures: Int = 0,
+        var openCount: Int = 0,
+        var openUntilMillis: Long = 0L,
+        var halfOpenProbing: Boolean = false,
+    )
 
     suspend fun addServer(
         label: String,
@@ -225,6 +239,7 @@ class McpServerService(
             revokeStandingRulesForTool(serverId, tool.tool_name)
         }
         store.mcp.removeServer(serverId)
+        resetCircuitBreaker(serverId)
         client.release(serverId)
         syncDestinations()
     }
@@ -318,31 +333,96 @@ class McpServerService(
 
     fun listServers(): List<Mcp_server> = store.mcp.listServers()
 
-    /** Re-enables an auto-disabled or manually disabled server and resets its failure streak. */
-    fun reEnableServer(serverId: String): Outcome<Unit> {
+    /** Explicitly disables an MCP server (`last_error = null` marks a user-chosen Off state). */
+    suspend fun disableServer(serverId: String): Outcome<Unit> {
+        store.mcp.getServer(serverId)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("unknown MCP server $serverId"))
+        store.mcp.setEnabled(serverId, enabled = false, lastError = null)
+        resetCircuitBreaker(serverId)
+        client.release(serverId)
+        syncDestinations()
+        return Outcome.Success(Unit)
+    }
+
+    /**
+     * Re-enables an auto-disabled or manually disabled server, drops any stale session, resets its
+     * circuit breaker, syncs egress destinations, and refreshes tools — propagating any sync error.
+     */
+    suspend fun reEnableServer(serverId: String): Outcome<Unit> {
         val srv = store.mcp.getServer(serverId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown MCP server $serverId"))
         if (srv.quarantined != 0L) {
             return Outcome.Failure(KiraError.Policy("MCP server is quarantined; approve & reconnect first"))
         }
-        store.mcp.setEnabled(serverId, enabled = true, lastError = null)
-        store.mcp.recordSuccess(serverId)
+        store.mcp.enableServer(serverId)
+        resetCircuitBreaker(serverId)
+        client.release(serverId)
         syncDestinations()
-        return Outcome.Success(Unit)
+        return when (val synced = syncTools(serverId)) {
+            is Outcome.Success -> Outcome.Success(Unit)
+            is Outcome.Failure -> synced
+        }
     }
 
-    /** Clears backup-restore quarantine after explicit user approval and re-enables egress. */
-    fun unquarantineServer(serverId: String): Outcome<Unit> {
+    /** Clears backup-restore quarantine after explicit user approval, re-enables egress, and syncs tools. */
+    suspend fun unquarantineServer(serverId: String): Outcome<Unit> {
         if (store.mcp.getServer(serverId) == null) {
             return Outcome.Failure(KiraError.InvalidRequest("unknown MCP server $serverId"))
         }
         store.mcp.setQuarantined(serverId, quarantined = false)
-        store.mcp.setEnabled(serverId, enabled = true, lastError = null)
+        store.mcp.enableServer(serverId)
+        resetCircuitBreaker(serverId)
+        client.release(serverId)
         syncDestinations()
-        return Outcome.Success(Unit)
+        return when (val synced = syncTools(serverId)) {
+            is Outcome.Success -> Outcome.Success(Unit)
+            is Outcome.Failure -> synced
+        }
+    }
+
+    /**
+     * Auto-heals servers previously auto-disabled in SQLite by transient 5xx/530/network errors
+     * while leaving explicitly user-disabled (`last_error == null`), auth/policy-disabled, and
+     * quarantined servers untouched.
+     */
+    fun healTransientlyDisabledServers(): Int {
+        stateLock.withLock { healedOnStartup = true }
+        var healed = 0
+        for (server in store.mcp.listServers()) {
+            if (server.enabled == 0L && server.quarantined == 0L && isTransientDisabledError(server.last_error)) {
+                store.mcp.enableServer(server.id)
+                resetCircuitBreaker(server.id)
+                healed++
+            }
+        }
+        if (healed > 0) {
+            syncDestinationsInternal()
+        }
+        return healed
+    }
+
+    private fun ensureStartupHealed() {
+        val needsHeal = stateLock.withLock {
+            if (healedOnStartup) false else {
+                healedOnStartup = true
+                true
+            }
+        }
+        if (!needsHeal) return
+        for (server in store.mcp.listServers()) {
+            if (server.enabled == 0L && server.quarantined == 0L && isTransientDisabledError(server.last_error)) {
+                store.mcp.enableServer(server.id)
+                resetCircuitBreaker(server.id)
+            }
+        }
     }
 
     fun syncDestinations() {
+        ensureStartupHealed()
+        syncDestinationsInternal()
+    }
+
+    private fun syncDestinationsInternal() {
         val mcpEntries = store.mcp.listServers()
             .filter { it.enabled != 0L && it.quarantined == 0L && it.transport == McpTransportKind.HTTP.wire }
             .mapNotNull { srv ->
@@ -355,19 +435,33 @@ class McpServerService(
 
     /** Discovers tools, computes canonical SHA-256 digests, and flags/resets any changed tool to `ask` (AT-MCP-04). */
     suspend fun syncTools(serverId: String): Outcome<SyncToolsReport> {
-        val server = store.mcp.getServer(serverId)
+        val initial = store.mcp.getServer(serverId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown MCP server $serverId"))
-        if (server.quarantined != 0L) {
+        if (initial.quarantined != 0L) {
             return Outcome.Failure(KiraError.Policy("MCP server is quarantined after restore; re-approve before connecting"))
         }
+        if (initial.enabled == 0L) {
+            store.mcp.enableServer(serverId)
+            resetCircuitBreaker(serverId)
+            client.release(serverId)
+            syncDestinationsInternal()
+        } else if (isCircuitOpen(serverId)) {
+            // Manual Refresh always probes immediately with a fresh session.
+            resetCircuitBreaker(serverId)
+            client.release(serverId)
+            syncDestinationsInternal()
+        } else if (initial.consecutive_failures > 0L) {
+            client.release(serverId)
+        }
+        val server = store.mcp.getServer(serverId) ?: initial
         val endpoint = server.toEndpoint()
         return when (val listed = client.listTools(endpoint)) {
             is Outcome.Failure -> {
-                store.mcp.recordFailure(serverId, listed.error.detail ?: "listTools failed", AUTO_DISABLE_THRESHOLD)
+                recordCallFailure(serverId, listed.error)
                 listed
             }
             is Outcome.Success -> {
-                store.mcp.recordSuccess(serverId)
+                recordCallSuccess(serverId)
                 val changed = mutableListOf<String>()
                 for (spec in listed.value) {
                     val digest = ToolDigest.compute(spec)
@@ -479,6 +573,7 @@ class McpServerService(
 
     /** Registers all currently discovered tools from enabled, non-quarantined servers into [registry]. */
     fun registerToolsInto(registry: ToolDirectory) {
+        ensureStartupHealed()
         val seenNames = mutableSetOf<String>()
         for (server in store.mcp.listServers()) {
             if (server.enabled == 0L || server.quarantined != 0L) continue
@@ -528,10 +623,19 @@ class McpServerService(
         if (effectivePolicy(effect.spaceId, tool) == McpToolPolicyKind.DENY) {
             return@EffectExecutor DispatchResult.Failed("policy_denied")
         }
-        when (val res = client.callTool(server.toEndpoint(), toolName, toolArgs)) {
+        checkCircuitAllow(serverId)?.let { open ->
+            return@EffectExecutor DispatchResult.Failed(open.error.detail ?: "MCP server temporarily paused")
+        }
+        val res = try {
+            client.callTool(server.toEndpoint(), toolName, toolArgs)
+        } catch (e: CancellationException) {
+            clearHalfOpenProbe(serverId)
+            throw e
+        }
+        when (res) {
             is Outcome.Success -> {
                 // The server answered, so it is reachable; a tool-level error is not an outage.
-                store.mcp.recordSuccess(serverId)
+                recordCallSuccess(serverId)
                 if (res.value.isError) {
                     // The server itself reported the call as failed: a definite refusal, never a success (#53).
                     DispatchResult.Failed(toolErrorText(res.value).take(MAX_OUTPUT_CHARS))
@@ -540,7 +644,7 @@ class McpServerService(
                 }
             }
             is Outcome.Failure -> {
-                store.mcp.recordFailure(serverId, res.error.detail ?: "call failed", AUTO_DISABLE_THRESHOLD)
+                recordCallFailure(serverId, res.error)
                 when (res.error) {
                     is KiraError.InvalidRequest,
                     is KiraError.Policy,
@@ -609,13 +713,26 @@ class McpServerService(
                     displaySummary = "Call MCP tool ${toolRow.tool_name} on ${server.label}",
                 )
             }
-            return when (val res = client.callTool(latestServer.toEndpoint(), toolRow.tool_name, args)) {
+            checkCircuitAllow(server.id)?.let { open ->
+                return ToolOutcome.Error(
+                    code = "mcp_circuit_open",
+                    message = open.error.detail ?: "MCP server ${latestServer.label} is temporarily paused after transient errors",
+                    retryable = true,
+                )
+            }
+            val res = try {
+                client.callTool(latestServer.toEndpoint(), toolRow.tool_name, args)
+            } catch (e: CancellationException) {
+                clearHalfOpenProbe(server.id)
+                throw e
+            }
+            return when (res) {
                 is Outcome.Failure -> {
-                    store.mcp.recordFailure(server.id, res.error.detail ?: "tool failed", AUTO_DISABLE_THRESHOLD)
-                    ToolOutcome.Error("mcp_error", res.error.detail ?: "MCP call failed")
+                    recordCallFailure(server.id, res.error)
+                    ToolOutcome.Error("mcp_error", res.error.detail ?: "MCP call failed", retryable = res.error.retryable)
                 }
                 is Outcome.Success -> {
-                    store.mcp.recordSuccess(server.id)
+                    recordCallSuccess(server.id)
                     if (res.value.isError) {
                         // A tool result with isError=true is a failed call, not data (#53).
                         return ToolOutcome.Error("mcp_tool_error", toolErrorText(res.value).take(MAX_OUTPUT_CHARS))
@@ -642,6 +759,80 @@ class McpServerService(
         }
     }
 
+    private fun checkCircuitAllow(serverId: String): Outcome.Failure? {
+        val now = clock.nowMillis()
+        val blockedForMillis: Long? = stateLock.withLock {
+            val st = circuits[serverId] ?: return@withLock null
+            if (st.openUntilMillis == 0L) return@withLock null
+            if (now < st.openUntilMillis) return@withLock st.openUntilMillis - now
+            if (st.halfOpenProbing) return@withLock 1_000L
+            st.halfOpenProbing = true
+            null
+        }
+        return blockedForMillis?.let { waitMs ->
+            val waitSec = ((waitMs + 999L) / 1_000L).coerceAtLeast(1L)
+            Outcome.Failure(
+                KiraError.ProviderUnavailable("MCP server temporarily paused after transient errors; retrying in ${waitSec}s"),
+            )
+        }
+    }
+
+    private fun isCircuitOpen(serverId: String): Boolean = stateLock.withLock {
+        val st = circuits[serverId] ?: return@withLock false
+        st.openUntilMillis > 0L
+    }
+
+    /** Remaining cooldown milliseconds if [serverId]'s transient circuit breaker is currently open, else 0. */
+    fun circuitCooldownRemainingMillis(serverId: String): Long = stateLock.withLock {
+        val st = circuits[serverId] ?: return@withLock 0L
+        if (st.openUntilMillis == 0L) 0L else (st.openUntilMillis - clock.nowMillis()).coerceAtLeast(0L)
+    }
+
+    private fun resetCircuitBreaker(serverId: String) {
+        stateLock.withLock { circuits.remove(serverId) }
+    }
+
+    private fun clearHalfOpenProbe(serverId: String) {
+        stateLock.withLock { circuits[serverId]?.halfOpenProbing = false }
+    }
+
+    private fun recordCallSuccess(serverId: String) {
+        resetCircuitBreaker(serverId)
+        store.mcp.recordSuccess(serverId)
+    }
+
+    private fun recordCallFailure(serverId: String, error: KiraError) {
+        if (error is KiraError.Cancelled) {
+            clearHalfOpenProbe(serverId)
+            return
+        }
+        val detail = error.detail?.takeIf { it.isNotBlank() } ?: error.messageKey
+        if (error is KiraError.Auth || error is KiraError.Policy) {
+            clearHalfOpenProbe(serverId)
+            store.mcp.recordFailure(serverId, detail, AUTO_DISABLE_THRESHOLD)
+            if (store.mcp.getServer(serverId)?.enabled == 0L) {
+                syncDestinationsInternal()
+            }
+        } else {
+            store.mcp.recordTransientFailure(serverId, detail)
+            if (error is KiraError.ProviderUnavailable || error is KiraError.Network || error is KiraError.RateLimit || error is KiraError.Unknown) {
+                val now = clock.nowMillis()
+                stateLock.withLock {
+                    val st = circuits.getOrPut(serverId) { CircuitState() }
+                    st.consecutiveTransientFailures++
+                    if (st.halfOpenProbing || st.consecutiveTransientFailures >= CIRCUIT_BREAKER_THRESHOLD) {
+                        st.halfOpenProbing = false
+                        st.openCount++
+                        val backoff = CIRCUIT_BACKOFF_MILLIS[(st.openCount - 1).coerceIn(0, CIRCUIT_BACKOFF_MILLIS.lastIndex)]
+                        st.openUntilMillis = now + backoff
+                    }
+                }
+            } else {
+                clearHalfOpenProbe(serverId)
+            }
+        }
+    }
+
     private fun toolErrorText(result: McpCallResult): String =
         result.text.ifBlank { if (result.structured.isNotEmpty()) result.structured.toString() else "" }
             .ifBlank { "MCP tool reported an error" }
@@ -658,8 +849,26 @@ class McpServerService(
     companion object {
         const val MAX_OUTPUT_CHARS: Int = 32_000
         const val AUTO_DISABLE_THRESHOLD: Long = 5L
+        const val CIRCUIT_BREAKER_THRESHOLD: Int = 3
+        val CIRCUIT_BACKOFF_MILLIS: LongArray = longArrayOf(30_000L, 60_000L, 300_000L)
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")
+        private val HTTP_5XX_REGEX = Regex("""\b5\d\d\b""")
+        private val TRANSIENT_ERROR_TOKENS = listOf(
+            "timeout", "timed out", "network", "connection", "socket", "unreachable", "refused",
+            "reset", "eof", "closed", "temporarily", "unavailable", "rate limit", "429", "offline",
+            "dns", "unresolved", "broken pipe", "session expired", "down",
+        )
         private fun trustedSettingKey(serverId: String): String = "mcp.trusted.$serverId"
+
+        internal fun isTransientDisabledError(lastError: String?): Boolean {
+            val err = lastError?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+            if ("http 401" in err || "http 403" in err || "unauthorized" in err || "forbidden" in err ||
+                "policy" in err || "quarantined" in err
+            ) {
+                return false
+            }
+            return HTTP_5XX_REGEX.containsMatchIn(err) || TRANSIENT_ERROR_TOKENS.any { it in err }
+        }
 
         /**
          * Provider-safe MCP tool name (`^[a-z][a-z0-9_-]{1,63}$`, no dots) with a deterministic 8-char SHA-256

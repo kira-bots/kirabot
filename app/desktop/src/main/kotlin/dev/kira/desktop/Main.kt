@@ -19,10 +19,13 @@ import androidx.compose.ui.window.rememberWindowState
 import dev.kira.app.KiraApp
 import dev.kira.app.KiraAppEvents
 import dev.kira.app.di.PlatformServices
+import dev.kira.app.di.processKiraControllerOrNull
 import dev.kira.app.di.startKiraOnce
 import dev.kira.core.database.FileBlobStorage
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.ProfileLock
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import dev.kira.integrations.mcp.StdioMcpClient
 import dev.kira.platform.audio.DesktopAudioIO
 import dev.kira.platform.audio.DesktopSpeechPort
@@ -57,7 +60,16 @@ fun main() {
         System.err.println("Kira is already running for ${dataDirFile.path}")
         exitProcess(0)
     }
-    Runtime.getRuntime().addShutdownHook(Thread { profileLock.close() })
+    Runtime.getRuntime().addShutdownHook(Thread {
+        runCatching {
+            runBlocking {
+                withTimeoutOrNull(2_000L) {
+                    processKiraControllerOrNull()?.flushDebugLogs()
+                }
+            }
+        }
+        profileLock.close()
+    })
     val showGallery = System.getProperty("kira.debug")?.toBooleanStrictOrNull() == true
     val seedPopulated = System.getProperty("kira.seedPopulated")?.toBooleanStrictOrNull() == true ||
         System.getenv("KIRA_UITEST_SEED") == "1"
@@ -76,6 +88,8 @@ fun main() {
             appVersion = "1.0.0-rc.2",
             oauthBrowser = DesktopOAuthBrowser(),
             mcpStdio = StdioMcpClient(secrets),
+            logsDir = File(dataDirFile, "logs").path,
+            platformName = "desktop",
         ),
     )
 
@@ -103,7 +117,14 @@ fun main() {
             position = WindowPosition.Aligned(Alignment.Center),
         )
         Window(
-            onCloseRequest = { if (tray) visible = false else exitApplication() },
+            onCloseRequest = {
+                if (tray) {
+                    KiraAppEvents.notifyBackground()
+                    visible = false
+                } else {
+                    exitApplication()
+                }
+            },
             visible = visible,
             title = "Kira",
             icon = appIcon,
@@ -111,11 +132,17 @@ fun main() {
         ) {
             // Retry a store open that failed while the OS secret service was locked (Issue #37).
             DisposableEffect(window) {
-                val focus = object : WindowAdapter() {
+                val adapter = object : WindowAdapter() {
                     override fun windowGainedFocus(e: WindowEvent?) = KiraAppEvents.notifyResumed()
+                    override fun windowIconified(e: WindowEvent?) = KiraAppEvents.notifyBackground()
+                    override fun windowDeiconified(e: WindowEvent?) = KiraAppEvents.notifyForeground()
                 }
-                window.addWindowFocusListener(focus)
-                onDispose { window.removeWindowFocusListener(focus) }
+                window.addWindowFocusListener(adapter)
+                window.addWindowListener(adapter)
+                onDispose {
+                    window.removeWindowFocusListener(adapter)
+                    window.removeWindowListener(adapter)
+                }
             }
             KiraApp(
                 showGallery = showGallery,

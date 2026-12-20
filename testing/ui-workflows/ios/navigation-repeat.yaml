@@ -4,38 +4,11 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      },
-      "before": {
-        "element": {
-          "selector": {
-            "label": "Open menu",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 10000
-      }
-    },
-    {
       "summary": "The compact shell shows the native tab bar, so the starting tab does not depend on which destination the previous flow left open. Select Chats explicitly to establish the originating screen for the repeated tab round trips.",
       "action": {
         "selector": {
-          "label": "Chats",
+          "role": "radio",
+          "label": "Home",
           "visible": true
         }
       },
@@ -43,7 +16,7 @@
         "element": {
           "selector": {
             "role": "radio",
-            "label": "Chats",
+            "label": "Home",
             "properties": {
               "checked": true
             },
@@ -97,38 +70,10 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      },
-      "before": {
-        "element": {
-          "selector": {
-            "role": "button",
-            "label": "Personal",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Record the active Space that must survive both tab round trips. Open Memory from the native tab bar.",
       "action": {
         "selector": {
+          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -148,7 +93,8 @@
       "before": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -166,17 +112,19 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open the application menu to reach Inbox.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Close menu"
+            "label": "Inbox",
+            "visible": true
           },
           "state": "present"
         },
@@ -202,17 +150,7 @@
       }
     },
     {
-      "summary": "Inbox is the selected native tab. Memory left the screen.",
-      "before": {
-        "element": {
-          "selector": {
-            "label": "Open menu",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      },
+      "summary": "Inbox replaced Memory on screen.",
       "expect": {
         "element": {
           "selector": {
@@ -224,17 +162,20 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Return from Inbox to the bottom tab bar.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Close menu"
+            "role": "radio",
+            "label": "Home",
+            "visible": true
           },
           "state": "present"
         },
@@ -245,7 +186,8 @@
       "summary": "Open Agents from the native tab bar.",
       "action": {
         "selector": {
-          "label": "Agents",
+          "role": "radio",
+          "label": "Workspaces",
           "visible": true
         }
       },
@@ -283,7 +225,8 @@
       "before": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -301,28 +244,11 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Return to the originating Chats tab after the first round trip.",
       "action": {
         "selector": {
-          "label": "Chats",
+          "role": "radio",
+          "label": "Home",
           "visible": true
         }
       },
@@ -341,7 +267,8 @@
       "before": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -403,17 +330,19 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open the application menu to reach Inbox.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Close menu"
+            "label": "Inbox",
+            "visible": true
           },
           "state": "present"
         },
@@ -439,17 +368,7 @@
       }
     },
     {
-      "summary": "Inbox is the selected native tab on the second pass. Chats left the screen on the second pass.",
-      "before": {
-        "element": {
-          "selector": {
-            "label": "Open menu",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      },
+      "summary": "Inbox replaced Home on the second pass.",
       "expect": {
         "element": {
           "selector": {
@@ -461,52 +380,7 @@
       }
     },
     {
-      "summary": "Open the app menu from Inbox to reach a secondary screen.",
-      "action": {
-        "selector": {
-          "role": "button",
-          "label": "More options",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Settings"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Open Settings from Inbox.",
-      "action": {
-        "selector": {
-          "label": "Settings"
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "settings.root"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Inbox left the screen behind Settings. Back returns to Inbox, the screen that opened Settings, not to Chats.",
-      "before": {
-        "element": {
-          "selector": {
-            "resource_id": "inbox.root"
-          },
-          "state": "absent"
-        },
-        "timeout_ms": 8000
-      },
+      "summary": "Return from Inbox to the bottom tab bar.",
       "action": {
         "selector": {
           "role": "button",
@@ -517,58 +391,67 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "inbox.root"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Inbox is still the selected native tab after Settings closes. Settings closed.",
-      "before": {
-        "element": {
-          "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "settings.root"
-          },
-          "state": "absent"
-        },
-        "timeout_ms": 8000
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open Settings from the native bottom tab bar.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "radio",
+          "label": "Settings",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Close menu"
+            "resource_id": "settings.group.models"
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Drill into Models settings.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.models",
+          "visible": true
+        }
       },
-      "before": {
+      "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "resource_id": "settings.models"
           },
-          "state": "absent"
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Back returns from Models to Settings root.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
         },
         "timeout_ms": 8000
       }
@@ -577,7 +460,8 @@
       "summary": "Chats did not take over when Settings closed. Open Agents on the second pass.",
       "action": {
         "selector": {
-          "label": "Agents",
+          "role": "radio",
+          "label": "Workspaces",
           "visible": true
         }
       },
@@ -596,7 +480,8 @@
       "before": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -614,27 +499,10 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Open Memory on the second pass.",
       "action": {
         "selector": {
+          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -654,7 +522,8 @@
       "before": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -672,28 +541,11 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Return to the originating Chats tab after the second round trip.",
       "action": {
         "selector": {
-          "label": "Chats",
+          "role": "radio",
+          "label": "Home",
           "visible": true
         }
       },
@@ -712,7 +564,8 @@
       "before": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"

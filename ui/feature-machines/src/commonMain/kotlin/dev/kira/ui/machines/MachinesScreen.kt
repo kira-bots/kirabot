@@ -181,7 +181,7 @@ fun MachinesScreen(
                 ) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (onAddDaemon != null) {
                             KiraButton(

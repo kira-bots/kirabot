@@ -15,7 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -49,47 +50,18 @@
       }
     },
     {
-      "summary": "Open the navigation drawer to reach Settings.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "accessibility_id": "drawer.settings",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the drawer finish sliding in.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "accessibility_id": "drawer.settings",
+          "role": "radio",
+          "label": "Settings",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.models"
+            "accessibility_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -105,6 +77,24 @@
           "timeout_ms": 5000,
           "bind_snapshot": false
         }
+      }
+    },
+    {
+      "summary": "Open settings.group.models.",
+      "action": {
+        "selector": {
+          "accessibility_id": "settings.group.models",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -266,6 +256,43 @@
           "timeout_ms": 6000,
           "bind_snapshot": false
         }
+      }
+    },
+    {
+      "summary": "Return to Settings root.",
+      "action": {
+        "selector": {
+          "role": "button",
+          "label": "Back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Open settings.group.servers.",
+      "action": {
+        "selector": {
+          "accessibility_id": "settings.group.servers",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.mcp"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -446,7 +473,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.models"
+            "accessibility_id": "settings.mcp"
           },
           "state": "present"
         },
@@ -465,7 +492,7 @@
       }
     },
     {
-      "summary": "Return from Settings to Chat.",
+      "summary": "Return to Settings root.",
       "action": {
         "selector": {
           "role": "button",
@@ -476,7 +503,27 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "accessibility_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to Home chat via the bottom tab bar.",
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Home",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -485,7 +532,7 @@
       }
     },
     {
-      "summary": "Let Chat settle before opening the drawer.",
+      "summary": "Let Chat settle before opening the overflow menu.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -496,10 +543,11 @@
       }
     },
     {
-      "summary": "Open the navigation drawer to start a new chat.",
+      "summary": "Open the overflow menu to start a new chat.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -515,7 +563,7 @@
       }
     },
     {
-      "summary": "Let the drawer finish sliding in.",
+      "summary": "Let the menu finish opening.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -526,7 +574,7 @@
       }
     },
     {
-      "summary": "Start a new chat from the drawer.",
+      "summary": "Start a new chat from the menu.",
       "action": {
         "selector": {
           "label": "New chat",

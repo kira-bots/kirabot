@@ -33,6 +33,7 @@ import platform.PhotosUI.PHPickerFilter
 import platform.PhotosUI.PHPickerResult
 import platform.PhotosUI.PHPickerViewController
 import platform.PhotosUI.PHPickerViewControllerDelegateProtocol
+import platform.UIKit.UIActivityViewController
 import platform.UIKit.UIAdaptivePresentationControllerDelegateProtocol
 import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationOpenSettingsURLString
@@ -46,6 +47,7 @@ import platform.UIKit.UIImagePickerControllerSourceType
 import platform.UIKit.UINavigationControllerDelegateProtocol
 import platform.UIKit.UIPresentationController
 import platform.UIKit.UIViewController
+import platform.UIKit.popoverPresentationController
 import platform.UIKit.presentationController
 import platform.UniformTypeIdentifiers.UTType
 import platform.UniformTypeIdentifiers.UTTypeAudio
@@ -342,6 +344,42 @@ internal class IosFilePicker(private val host: () -> UIViewController) {
                         }
                     }
                     presenter.presentViewController(picker, animated = true, completion = null)
+                }
+            }
+        } finally {
+            NSFileManager.defaultManager.removeItemAtURL(url, null)
+        }
+    }
+
+    /** Presents the native iOS Share Sheet (`UIActivityViewController`) for 1-tap diagnostics/log sharing. */
+    suspend fun share(suggestedName: String, bytes: ByteArray): FileSaveResult {
+        val safeName = suggestedName.substringAfterLast('/').ifBlank { "kira-debug-logs.jsonl" }
+        val url = NSURL.fileURLWithPath(NSTemporaryDirectory().trimEnd('/') + "/" + safeName)
+        if (!withContext(Dispatchers.IO) { writeTemporary(url, bytes) }) return FileSaveResult.FAILED
+        try {
+            return withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine { continuation ->
+                    val presenter = topMostPresenter()
+                    if (presenter.presentedViewController != null) {
+                        if (continuation.isActive) continuation.resume(FileSaveResult.FAILED)
+                        return@suspendCancellableCoroutine
+                    }
+                    val sheet = UIActivityViewController(activityItems = listOf(url), applicationActivities = null)
+                    sheet.popoverPresentationController?.apply {
+                        sourceView = presenter.view
+                        sourceRect = presenter.view.bounds
+                    }
+                    sheet.completionWithItemsHandler = { _, completed, _, _ ->
+                        if (continuation.isActive) {
+                            continuation.resume(if (completed) FileSaveResult.SAVED else FileSaveResult.CANCELLED)
+                        }
+                    }
+                    continuation.invokeOnCancellation {
+                        dispatch_async(dispatch_get_main_queue()) {
+                            sheet.dismissViewControllerAnimated(true, null)
+                        }
+                    }
+                    presenter.presentViewController(sheet, animated = true, completion = null)
                 }
             }
         } finally {

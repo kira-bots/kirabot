@@ -24,7 +24,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer",
+            "resource_id": "nav.chat",
             "visible": true
           },
           "state": "present"
@@ -50,40 +50,12 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer",
+            "resource_id": "nav.chat",
             "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Open the app menu.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.more",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.settings"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the menu finish opening before choosing an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 8000
-        }
       }
     },
     {
@@ -97,7 +69,36 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.appearance in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.appearance"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.appearance.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.appearance",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.dark"
           },
           "state": "present"
         },
@@ -136,7 +137,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "الإعدادات"
+            "text": "اللغة"
           },
           "state": "present"
         },
@@ -155,7 +156,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer",
+            "resource_id": "nav.chat",
             "visible": true
           },
           "state": "present"
@@ -215,7 +216,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer",
+            "resource_id": "nav.chat",
             "visible": true
           },
           "state": "present"
@@ -300,7 +301,7 @@
       }
     },
     {
-      "summary": "Back to portrait: the drawer navigation returns.",
+      "summary": "Back to portrait: secondary Inbox screen shows Back.",
       "action": {
         "command": "device.orientation",
         "params": {
@@ -311,7 +312,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer"
+            "resource_id": "shell.back",
+            "visible": true
           },
           "state": "present"
         },
@@ -319,28 +321,10 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Return from Inbox back to Chats.",
       "action": {
         "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Back to Chats.",
-      "action": {
-        "selector": {
-          "resource_id": "nav.chat",
+          "resource_id": "shell.back",
           "visible": true
         }
       },
@@ -355,34 +339,6 @@
       }
     },
     {
-      "summary": "Open the app menu.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.more",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.settings"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the menu finish opening before choosing an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 8000
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
@@ -393,7 +349,36 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.appearance in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.appearance"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.appearance.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.appearance",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.dark"
           },
           "state": "present"
         },
@@ -432,7 +417,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text": "Settings"
+            "text": "Language"
           },
           "state": "present"
         },
@@ -460,7 +445,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer",
+            "resource_id": "nav.chat",
             "visible": true
           },
           "state": "present"

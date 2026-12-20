@@ -56,8 +56,14 @@ SELECT * FROM mcp_server ORDER BY created_at ASC;
 setServerEnabled:
 UPDATE mcp_server SET enabled = :enabled, last_error = :last_error, updated_at = :now WHERE id = :id;
 
+enableServer:
+UPDATE mcp_server SET enabled = 1, consecutive_failures = 0, last_error = NULL, updated_at = :now WHERE id = :id;
+
 recordServerSuccess:
 UPDATE mcp_server SET consecutive_failures = 0, last_error = NULL, last_connected_at = :now, updated_at = :now WHERE id = :id;
+
+recordServerTransientFailure:
+UPDATE mcp_server SET consecutive_failures = consecutive_failures + 1, last_error = :last_error, updated_at = :now WHERE id = :id;
 
 recordServerFailure:
 UPDATE mcp_server SET consecutive_failures = consecutive_failures + 1, last_error = :last_error, enabled = CASE WHEN consecutive_failures + 1 >= :auto_disable_threshold THEN 0 ELSE enabled END, updated_at = :now WHERE id = :id;

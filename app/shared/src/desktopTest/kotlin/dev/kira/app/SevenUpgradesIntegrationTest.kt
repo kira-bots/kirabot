@@ -58,6 +58,7 @@ import dev.kira.ui.settings.ModelSetupInput
 import dev.kira.ui.settings.SettingsModelOptionUi
 import dev.kira.ui.settings.SettingsScreen
 import dev.kira.ui.settings.SettingsScreenState
+import dev.kira.ui.settings.SettingsSection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -696,6 +697,7 @@ class SevenUpgradesIntegrationTest {
                         onSaveModel = { false },
                         onToggleDecisionModelEnabled = { toggledDecision = it },
                         onSaveWebSearchConfig = { _, _, _, _ -> },
+                        section = SettingsSection.MODELS,
                     )
                 }
             }
@@ -703,7 +705,6 @@ class SevenUpgradesIntegrationTest {
         onNodeWithTag("settings.fast-model").assertIsDisplayed()
         onNodeWithTag("settings.decision-model.enabled").assertIsDisplayed()
         onNodeWithTag("settings.decision-model").assertIsDisplayed()
-        onNodeWithTag("settings.web-search").assertIsDisplayed()
 
         onNodeWithTag("settings.fast-model").performClick()
         onNodeWithTag("settings.model-picker.sheet").assertIsDisplayed()

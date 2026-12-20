@@ -15,7 +15,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -174,47 +175,18 @@
       }
     },
     {
-      "summary": "Open the navigation drawer to reach Settings.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "accessibility_id": "drawer.settings",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "accessibility_id": "drawer.settings",
+          "role": "radio",
+          "label": "Settings",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.models"
+            "accessibility_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -230,6 +202,38 @@
           "timeout_ms": 6000,
           "bind_snapshot": false
         }
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.privacy in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "accessibility_id": "settings.group.privacy"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 8
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.privacy.",
+      "action": {
+        "selector": {
+          "accessibility_id": "settings.group.privacy",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.backup"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -412,11 +416,30 @@
       }
     },
     {
-      "summary": "Return to Chats.",
+      "summary": "Return to Settings root.",
       "action": {
         "selector": {
           "role": "button",
           "label": "Back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to Home chat via the bottom tab bar.",
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Home",
           "visible": true
         }
       },
@@ -442,40 +465,12 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Memory.",
       "action": {
         "selector": {
-          "visible": true,
-          "accessibility_id": "nav.memory"
+          "role": "radio",
+          "label": "Memory",
+          "visible": true
         }
       },
       "expect": {
@@ -618,7 +613,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -652,40 +648,12 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Memory after the restart.",
       "action": {
         "selector": {
-          "visible": true,
-          "accessibility_id": "nav.memory"
+          "role": "radio",
+          "label": "Memory",
+          "visible": true
         }
       },
       "expect": {
@@ -763,39 +731,11 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Agents to inspect the seeded T3 source.",
       "action": {
         "selector": {
-          "label": "Agents",
+          "role": "radio",
+          "label": "Workspaces",
           "visible": true
         }
       },
@@ -1030,7 +970,8 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "label": "Open menu",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "direction": "up",
@@ -1041,7 +982,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -1050,7 +992,7 @@
       }
     },
     {
-      "summary": "Let the revealed navigation bar settle before opening the drawer.",
+      "summary": "Let the revealed navigation bar settle before opening the overflow menu.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -1061,17 +1003,19 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open the application menu to reach Inbox.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Close menu"
+            "label": "Inbox",
+            "visible": true
           },
           "state": "present"
         },
@@ -1079,22 +1023,11 @@
       }
     },
     {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Inbox.",
       "action": {
         "selector": {
-          "visible": true,
-          "accessibility_id": "nav.inbox"
+          "label": "Inbox",
+          "visible": true
         }
       },
       "expect": {
@@ -1310,7 +1243,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -1344,17 +1278,19 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open the application menu to reach Inbox.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "label": "Close menu"
+            "label": "Inbox",
+            "visible": true
           },
           "state": "present"
         },
@@ -1362,22 +1298,11 @@
       }
     },
     {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Inbox after the restart.",
       "action": {
         "selector": {
-          "visible": true,
-          "accessibility_id": "nav.inbox"
+          "label": "Inbox",
+          "visible": true
         }
       },
       "expect": {
@@ -1444,12 +1369,13 @@
       }
     },
     {
-      "summary": "Scroll back toward the top of Inbox so the navigation bar and header remain visible.",
+      "summary": "Scroll back toward the top of Inbox so the Back button remains visible.",
       "action": {
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "label": "Open menu",
+            "role": "button",
+            "label": "Back",
             "visible": true
           },
           "direction": "up",
@@ -1460,7 +1386,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "button",
+            "label": "Back",
             "visible": true
           },
           "state": "present"
@@ -1469,7 +1396,7 @@
       }
     },
     {
-      "summary": "Let the revealed navigation bar settle before opening the drawer.",
+      "summary": "Let the revealed navigation bar settle before tapping Back.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -1480,47 +1407,39 @@
       }
     },
     {
-      "summary": "Open the navigation drawer to reach Settings.",
+      "summary": "Return from Inbox to the bottom tab bar.",
       "action": {
         "selector": {
-          "label": "Open menu",
+          "role": "button",
+          "label": "Back",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "drawer.settings",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
       }
     },
     {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "accessibility_id": "drawer.settings",
+          "role": "radio",
+          "label": "Settings",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.models"
+            "accessibility_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -1536,6 +1455,38 @@
           "timeout_ms": 6000,
           "bind_snapshot": false
         }
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.privacy in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "accessibility_id": "settings.group.privacy"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 8
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.privacy.",
+      "action": {
+        "selector": {
+          "accessibility_id": "settings.group.privacy",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.backup"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -1720,7 +1671,7 @@
       }
     },
     {
-      "summary": "Back returns to Inbox, which opened Settings (secondary screens return to the route that opened them).",
+      "summary": "Return to Settings root after the refused restore.",
       "action": {
         "selector": {
           "role": "button",
@@ -1731,7 +1682,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "inbox.reminder.add"
+            "accessibility_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -1739,36 +1690,7 @@
       }
     },
     {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "summary": "Let the UI transition settle before tapping Memory.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -1782,8 +1704,9 @@
       "summary": "Open Memory after the refused restore.",
       "action": {
         "selector": {
-          "visible": true,
-          "accessibility_id": "nav.memory"
+          "role": "radio",
+          "label": "Memory",
+          "visible": true
         }
       },
       "expect": {
@@ -1830,47 +1753,18 @@
       }
     },
     {
-      "summary": "Open the navigation drawer to reach Settings.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "accessibility_id": "drawer.settings",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "accessibility_id": "drawer.settings",
+          "role": "radio",
+          "label": "Settings",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.models"
+            "accessibility_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -1886,6 +1780,38 @@
           "timeout_ms": 6000,
           "bind_snapshot": false
         }
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.privacy in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "accessibility_id": "settings.group.privacy"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 8
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.privacy.",
+      "action": {
+        "selector": {
+          "accessibility_id": "settings.group.privacy",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.backup"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -2058,7 +1984,7 @@
       }
     },
     {
-      "summary": "Back returns to Memory, which opened Settings.",
+      "summary": "Return to Settings root after the successful restore.",
       "action": {
         "selector": {
           "role": "button",
@@ -2069,7 +1995,7 @@
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "memory.filter.preferences"
+            "accessibility_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -2077,36 +2003,7 @@
       }
     },
     {
-      "summary": "Let the UI transition settle before the next interaction.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
+      "summary": "Let the UI transition settle before tapping Memory.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -2120,8 +2017,9 @@
       "summary": "Open Memory after the restore.",
       "action": {
         "selector": {
-          "visible": true,
-          "accessibility_id": "nav.memory"
+          "role": "radio",
+          "label": "Memory",
+          "visible": true
         }
       },
       "expect": {
@@ -2178,47 +2076,18 @@
       }
     },
     {
-      "summary": "Open the navigation drawer to reach Settings.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "accessibility_id": "drawer.settings",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Settings.",
       "action": {
         "selector": {
-          "accessibility_id": "drawer.settings",
+          "role": "radio",
+          "label": "Settings",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "accessibility_id": "settings.models"
+            "accessibility_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -2234,6 +2103,38 @@
           "timeout_ms": 6000,
           "bind_snapshot": false
         }
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.diagnostics in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "accessibility_id": "settings.group.diagnostics"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 8
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.diagnostics.",
+      "action": {
+        "selector": {
+          "accessibility_id": "settings.group.diagnostics",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.diagnostics"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -2318,11 +2219,41 @@
       }
     },
     {
-      "summary": "Return to Memory after diagnostics.",
+      "summary": "Return to Settings root after diagnostics.",
       "action": {
         "selector": {
           "role": "button",
           "label": "Back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the UI transition settle before tapping Memory.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Open Memory via the bottom tab bar after diagnostics.",
+      "action": {
+        "selector": {
+          "role": "radio",
+          "label": "Memory",
           "visible": true
         }
       },
@@ -3256,7 +3187,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "Open menu",
+            "role": "radio",
+            "label": "Home",
             "visible": true
           },
           "state": "present"
@@ -3290,40 +3222,12 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "label": "Open menu",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label": "Close menu"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the slide-over drawer finish its entry animation before tapping an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 6000,
-          "bind_snapshot": false
-        }
-      }
-    },
-    {
       "summary": "Open Memory after restarting.",
       "action": {
         "selector": {
-          "visible": true,
-          "accessibility_id": "nav.memory"
+          "role": "radio",
+          "label": "Memory",
+          "visible": true
         }
       },
       "expect": {

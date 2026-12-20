@@ -15,6 +15,25 @@
       "expect": {
         "element": {
           "selector": {
+            "label_contains": "Models & Context"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 10000
+      }
+    },
+    {
+      "summary": "Open the Models & Context settings group.",
+      "action": {
+        "selector": {
+          "label_contains": "Models & Context",
+          "visible": true,
+          "index": 0
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
             "label_contains": "Model setup"
           },
           "state": "present"

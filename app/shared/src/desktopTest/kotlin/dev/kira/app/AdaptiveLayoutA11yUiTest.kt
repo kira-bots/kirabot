@@ -100,19 +100,17 @@ class AdaptiveLayoutA11yUiTest {
 
     // Breakpoints (KiraApp: expanded at 720 dp, inspector at 900 dp).
 
-    @Test fun phoneUsesTheDrawerAndNoFloatingBarOrSidebar() = shell(Width.PHONE, KiraLanguage.EN) {
-        onNodeWithTag("shell.drawer").assertExists()
+    @Test fun phoneUsesNativeBottomTabsAndNoDrawerOrSidebar() = shell(Width.PHONE, KiraLanguage.EN) {
+        onNodeWithTag("shell.drawer").assertDoesNotExist()
         onNodeWithTag("shell.more").assertExists()
-        onNodeWithTag("nav.floating-bar").assertDoesNotExist()
+        onNodeWithTag("nav.floating-bar").assertExists()
         onNodeWithTag("sidebar.new-chat").assertDoesNotExist()
         onNodeWithTag("desktop.inspector.toggle").assertDoesNotExist()
-        onNodeWithTag("shell.drawer").performClick()
-        waitForIdle()
-        onNodeWithTag("shell.drawer.panel").assertExists()
         onNodeWithTag("nav.chat").assertExists()
+        onNodeWithTag("nav.threads").assertExists()
         onNodeWithTag("nav.memory").assertExists()
         onNodeWithTag("nav.machines").assertExists()
-        onNodeWithTag("nav.inbox").assertExists()
+        onNodeWithTag("nav.settings").assertExists()
     }
 
     @Test fun tabletUsesTheSidebarWithoutTheInspector() = shell(Width.TABLET, KiraLanguage.EN) {
@@ -136,18 +134,12 @@ class AdaptiveLayoutA11yUiTest {
         }
     }
 
-    @Test fun theDrawerIsMirroredInArabic() {
+    @Test fun theBottomTabsAreMirroredInArabic() {
         shell(Width.PHONE, KiraLanguage.EN) {
-            assertTrue(centerX("shell.drawer") < rootWidth() / 2, "English drawer button is on the left")
-            onNodeWithTag("shell.drawer").performClick()
-            waitForIdle()
-            assertTrue(centerX("shell.drawer.panel") < rootWidth() / 2, "English drawer opens on the left")
+            assertTrue(centerX("nav.chat") < centerX("nav.settings"), "English Home tab is to the left of Settings")
         }
         shell(Width.PHONE, KiraLanguage.AR) {
-            assertTrue(centerX("shell.drawer") > rootWidth() / 2, "Arabic drawer button is on the right")
-            onNodeWithTag("shell.drawer").performClick()
-            waitForIdle()
-            assertTrue(centerX("shell.drawer.panel") > rootWidth() / 2, "Arabic drawer opens on the right")
+            assertTrue(centerX("nav.chat") > centerX("nav.settings"), "Arabic Home tab is to the right of Settings")
             assertArabic("nav.chat")
         }
     }
@@ -183,10 +175,6 @@ class AdaptiveLayoutA11yUiTest {
             if (problems.isNotEmpty()) fail("${width.name} ${language.name} text x$fontScale: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
         }
         shell(width, language, fontScale) { app ->
-            if (width == Width.PHONE) {
-                onNodeWithTag("shell.drawer").performClick()
-                waitForIdle()
-            }
             onNodeWithTag("nav.memory").performClick()
             waitForIdle()
             val memory = app.controller.ui.value.memory.activeMemories.first()
@@ -233,31 +221,26 @@ class AdaptiveLayoutA11yUiTest {
         }
         checkPhoneTitle()
         problems += auditScreen("chat")
-        if (width == Width.PHONE) {
-            onNodeWithTag("shell.drawer").performClick()
-            waitForIdle()
-            problems += auditScreen("drawer")
-            onNodeWithTag("shell.drawer.close").performClick()
-            waitForIdle()
+        val tabDestinations = if (width == Width.PHONE) {
+            listOf("threads", "memory", "machines", "settings")
+        } else {
+            listOf("memory", "machines", "inbox", "settings")
         }
-        for (destination in listOf("memory", "machines", "inbox")) {
-            if (width == Width.PHONE) {
-                onNodeWithTag("shell.drawer").performClick()
-                waitForIdle()
-            }
+        for (destination in tabDestinations) {
             onNodeWithTag("nav.$destination").performClick()
             waitForIdle()
             if (destination == "memory") {
                 val heading = hasText(localizedText(Res.string.memory_title, language.tag)) and hasAnyAncestor(hasTestTag("memory.list"))
                 checkPhoneTitle(onNode(heading, useUnmergedTree = true))
             }
+            if (destination == "settings") {
+                checkPhoneTitle()
+            }
             problems += auditScreen(destination)
+            if (destination == "machines") {
+                problems += squeezedText("machines")
+            }
         }
-        if (width == Width.PHONE) onNodeWithTag("shell.more").performClick().also { waitForIdle() }
-        onNodeWithTag("nav.settings").performClick()
-        waitForIdle()
-        checkPhoneTitle()
-        problems += auditScreen("settings")
         if (problems.isNotEmpty()) fail("${width.name} ${language.name} text x$fontScale: ${problems.size} problem(s)\n" + problems.joinToString("\n"))
     }
 
@@ -315,33 +298,37 @@ class AdaptiveLayoutA11yUiTest {
 
     @Test
     fun settingsSubscreensReturnToSettingsOnPhone() = shell(Width.PHONE, KiraLanguage.EN) {
-        onNodeWithTag("shell.more").performClick()
-        waitForIdle()
         onNodeWithTag("nav.settings").performClick()
         waitForIdle()
         onNodeWithTag("settings.root").assertExists()
+        onNodeWithTag("settings.group.models").assertExists()
 
-        // Settings -> Setup Guide -> Back returns to Settings.
+        // Settings -> Diagnostics & About -> Setup Guide -> Back returns to Diagnostics -> Back returns to Settings root.
+        onNodeWithTag("settings.list").performScrollToNode(hasTestTag("settings.group.diagnostics"))
+        onNodeWithTag("settings.group.diagnostics").performClick()
+        waitForIdle()
+        onNodeWithTag("settings.list").performScrollToNode(hasTestTag("settings.onboarding"))
         onNodeWithTag("settings.onboarding").performClick()
         waitForIdle()
         onNodeWithTag("onboarding.root").assertExists()
         onNodeWithTag("onboarding.back").performClick()
         waitForIdle()
         onNodeWithTag("settings.root").assertExists()
+        onNodeWithTag("shell.back").performClick()
+        waitForIdle()
+        onNodeWithTag("settings.group.servers").assertExists()
 
-        // Settings -> MCP Servers -> Back returns to Settings.
-        onNodeWithTag("settings.list").performScrollToNode(hasTestTag("settings.mcp"))
+        // Settings -> Servers, Daemon & MCP -> MCP Tools -> Back returns to Servers -> Back returns to Settings root.
+        onNodeWithTag("settings.group.servers").performClick()
         waitForIdle()
         onNodeWithTag("settings.mcp").performClick()
         waitForIdle()
         onNodeWithTag("agents.tab.1").assertExists()
         onNodeWithTag("shell.back").performClick()
         waitForIdle()
-        onNodeWithTag("settings.root").assertExists()
-
-        // Settings -> Back returns to Chat.
+        onNodeWithTag("settings.mcp").assertExists()
         onNodeWithTag("shell.back").performClick()
         waitForIdle()
-        onNodeWithTag("chat.root").assertExists()
+        onNodeWithTag("settings.group.models").assertExists()
     }
 }

@@ -7,6 +7,7 @@ kotlin {
         commonMain.dependencies {
             api(projects.core.model)
             implementation(projects.core.common)
+            implementation(projects.core.crypto)
             api(libs.ktor.client.core)
             implementation(libs.kotlinx.coroutines.core)
         }

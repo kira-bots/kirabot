@@ -33,7 +33,7 @@ import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.TokenUsage
 import dev.kira.providers.gemini.GeminiAdapter
-import dev.kira.providers.openai.OpenAiResponsesAdapter
+import dev.kira.providers.openaicompat.OpenAiCompatAdapter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -87,8 +87,8 @@ class LivePlannerBenchTest {
 
     @Test fun plannerModelsOnALabeledSet() {
         if (System.getenv("KIRA_LIVE_PLANNER") != "1") return
-        val openAiKey = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
         val geminiKey = System.getenv("KIRA_LIVE_GEMINI_KEY")?.trim().orEmpty()
+        val openCodeKey = System.getenv("KIRA_LIVE_OPENCODE_KEY")?.trim().orEmpty()
         val candidates = (System.getenv("KIRA_LIVE_PLANNER_MODELS")?.takeIf { it.isNotBlank() } ?: DEFAULT_CANDIDATES)
             .split(',').map { it.trim() }.filter { it.isNotEmpty() }.map { spec ->
                 val provider = spec.substringBefore(':')
@@ -107,8 +107,8 @@ class LivePlannerBenchTest {
             val broker = EgressBroker(
                 DestinationPolicy(
                     listOf(
-                        AllowedDestination(Origin.parse(OPENAI_BASE)!!, setOf(EgressPurpose.PROVIDER), label = "OpenAI"),
                         AllowedDestination(Origin.parse(GEMINI_BASE)!!, setOf(EgressPurpose.PROVIDER), label = "Gemini"),
+                        AllowedDestination(Origin.parse(OPENCODE_GO_BASE_URL)!!, setOf(EgressPurpose.PROVIDER), label = "OpenCode Go"),
                     ),
                 ),
                 InMemoryEgressLog(),
@@ -116,15 +116,15 @@ class LivePlannerBenchTest {
             try {
                 withTimeout(60 * 60_000) {
                     val secrets = InMemorySecretStore().apply {
-                        if (openAiKey.isNotEmpty()) put(SecretRef.provider("openai"), openAiKey.encodeToByteArray())
                         if (geminiKey.isNotEmpty()) put(SecretRef.provider("gemini"), geminiKey.encodeToByteArray())
+                        if (openCodeKey.isNotEmpty()) put(SecretRef.provider("opencode"), openCodeKey.encodeToByteArray())
                     }
                     val credentials = CredentialResolver(secrets)
-                    val ports = mapOf("openai" to OpenAiResponsesAdapter(broker, credentials), "gemini" to GeminiAdapter(broker, credentials))
-                    val accounts = mapOf("openai" to account("openai", Dialect.OPENAI_RESPONSES, OPENAI_BASE), "gemini" to account("gemini", Dialect.GEMINI, GEMINI_BASE))
+                    val ports = mapOf("gemini" to GeminiAdapter(broker, credentials), "opencode" to OpenAiCompatAdapter(broker, credentials))
+                    val accounts = mapOf("gemini" to account("gemini", Dialect.GEMINI, GEMINI_BASE), "opencode" to account("opencode", Dialect.OPENAI_CHAT_COMPAT, OPENCODE_GO_BASE_URL))
                     for (c in candidates) {
-                        if (c.provider !in ports) fail("unknown provider in ${c.label} (expected openai or gemini)")
-                        val key = if (c.provider == "openai") openAiKey else geminiKey
+                        if (c.provider !in ports) fail("unknown provider in ${c.label} (expected gemini or opencode)")
+                        val key = if (c.provider == "opencode") openCodeKey else geminiKey
                         if (key.isEmpty()) fail("${c.label} needs the ${c.provider} key, which this job does not have")
                     }
                     for (provider in candidates.map { it.provider }.distinct()) {
@@ -247,7 +247,7 @@ class LivePlannerBenchTest {
     /** TurnRouter's rule in a space with memories: T0 asks for T1, or the turn is more than short small talk. */
     private fun sendsToT1(t0: T0Decision.ProceedToModel?): Boolean = t0 != null && (t0.needsPlanner || t0.plannerUseful)
 
-    /** Variant parts joined by `+`: think=<level|default>, budget=<tokens>, effort=<level>, tier=<service tier>. */
+    /** Variant parts joined by `+`: think=<level|default>, budget=<tokens>, effort=<level>, hedge=<N>. */
     private fun withVariant(request: InferenceRequest, variant: String?): InferenceRequest {
         if (variant == null) return request
         val options = request.options.toMutableMap()
@@ -263,9 +263,8 @@ class LivePlannerBenchTest {
                     options["reasoning_effort"] = JsonPrimitive(v)
                     options["skip_reasoning_summary"] = JsonPrimitive(true)
                 }
-                "tier" -> options[OpenAiResponsesAdapter.SERVICE_TIER] = JsonPrimitive(v)
                 "hedge" -> Unit
-                else -> fail("unknown variant $part (think=, budget=, effort=, tier= or hedge=)")
+                else -> fail("unknown variant $part (think=, budget=, effort= or hedge=)")
             }
         }
         return request.copy(options = JsonObject(options))
@@ -367,10 +366,9 @@ class LivePlannerBenchTest {
     }
 
     private companion object {
-        const val OPENAI_BASE = "https://api.openai.com/v1"
         const val GEMINI_BASE = "https://generativelanguage.googleapis.com"
         const val CALL_CAP_MILLIS = 10_000L
         const val DEFAULT_CANDIDATES =
-            "openai:gpt-4o-mini,openai:gpt-5.4-mini,openai:gpt-5.4-mini#hedge=2,gemini:gemini-3.5-flash-lite,gemini:gemini-3.5-flash-lite#hedge=2"
+            "gemini:gemini-3.5-flash-lite,gemini:gemini-3.5-flash-lite#hedge=2"
     }
 }

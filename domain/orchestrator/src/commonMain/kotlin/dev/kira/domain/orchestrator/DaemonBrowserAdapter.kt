@@ -721,8 +721,24 @@ class CompositeBrowserSessionPort(
     }
 
     private fun shouldFallbackToPhone(error: KiraError): Boolean = when (error) {
-        is KiraError.Network, is KiraError.ProviderUnavailable, is KiraError.Policy -> true
+        is KiraError.Network,
+        is KiraError.ProviderUnavailable,
+        is KiraError.Policy,
+        is KiraError.InvalidRequest,
+        is KiraError.Unknown,
+        -> !isUrlSecurityDenial(error)
         else -> false
+    }
+
+    private fun isUrlSecurityDenial(error: KiraError): Boolean {
+        val d = error.detail?.lowercase().orEmpty()
+        return "ssrf" in d ||
+            "blocked url" in d ||
+            "blocked host" in d ||
+            "blocked non-https" in d ||
+            "non-public ip" in d ||
+            "private ip" in d ||
+            "browser_url_blocked" in d
     }
 
     private fun mirrorActiveSession() {

@@ -415,4 +415,49 @@ class McpClientTest {
         assertTrue("resource=https%3A%2F%2Fmcp.example.com%2Fmcp" in lastTokenBody, lastTokenBody)
         broker.close()
     }
+
+    @Test fun releaseClearsCachedSessionAndProtocolVersionSoNextRequestReInitializes() = runTest {
+        var initCount = 0
+        val seenSessionHeaders = mutableListOf<String?>()
+        val mockEngine = MockEngine { req ->
+            val body = (req.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+            val method = Regex("\"method\":\"([^\"]+)\"").find(body)?.groupValues?.get(1).orEmpty()
+            val json = headersOf(HttpHeaders.ContentType, "application/json")
+            when (method) {
+                "initialize" -> {
+                    initCount++
+                    seenSessionHeaders += req.headers["Mcp-Session-Id"]
+                    respond(
+                        """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}""",
+                        HttpStatusCode.OK,
+                        headersOf(
+                            HttpHeaders.ContentType to listOf("application/json"),
+                            "Mcp-Session-Id" to listOf("sess-$initCount"),
+                        ),
+                    )
+                }
+                "notifications/initialized" -> respond("", HttpStatusCode.Accepted)
+                else -> {
+                    seenSessionHeaders += req.headers["Mcp-Session-Id"]
+                    respond("""{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}""", HttpStatusCode.OK, json)
+                }
+            }
+        }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("https", "mcp.example.com", 443), setOf(EgressPurpose.MCP), label = "MCP Test")),
+        )
+        val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
+        val client = StreamableHttpMcpClient(broker, InMemorySecretStore())
+        val server = McpServerEndpoint("s1", McpTransportKind.HTTP, "https://mcp.example.com/mcp", McpAuthKind.NONE, null)
+
+        assertIs<Outcome.Success<List<McpToolSpec>>>(client.listTools(server))
+        assertEquals(1, initCount)
+
+        // release(serverId) clears cached session & negotiated protocolVersion -> next call re-initializes cleanly.
+        client.release(server.serverId)
+        assertIs<Outcome.Success<List<McpToolSpec>>>(client.listTools(server))
+        assertEquals(2, initCount)
+        assertEquals(listOf(null, "sess-1", null, "sess-2"), seenSessionHeaders)
+        broker.close()
+    }
 }

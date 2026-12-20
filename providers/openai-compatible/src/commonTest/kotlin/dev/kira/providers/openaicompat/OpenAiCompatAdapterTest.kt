@@ -398,12 +398,12 @@ class OpenAiCompatAdapterTest {
         ).toList()
         assertEquals("chat-42", capturedHeaders.last()["x-opencode-session"])
 
-        // 3. Volatile Memory Note and Current Time suffixes move out of system onto the latest user message.
+        // 3. Volatile Memory Note, Vision Extraction Hint, and Current Time suffixes move out of system onto the latest user message.
         val body = adapter.buildChatCompletionsRequestBody(
             InferenceRequest(
                 ocRoute,
                 account,
-                systemPrompt = "You are Kira.\n\n## Memory Note\nNo stored memory matched.\n\n## Current Time\nSaturday 2026-12-19, 01:00 (timezone UTC).",
+                systemPrompt = "You are Kira.\n\n## Memory Note\nNo stored memory matched.\n\n## Vision Extraction Hint\nExtract receipt fields.\n\n## Current Time\nSaturday 2026-12-19, 01:00 (timezone UTC).",
                 messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("What is my favorite coffee?")))),
             ),
         )
@@ -411,7 +411,7 @@ class OpenAiCompatAdapterTest {
         assertEquals("system", messages[0].jsonObject["role"]!!.jsonPrimitive.content)
         assertEquals("You are Kira.", messages[0].jsonObject["content"]!!.jsonPrimitive.content)
         val userText = messages[1].jsonObject["content"]!!.jsonPrimitive.content
-        assertTrue("## Memory Note" in userText && "## Current Time" in userText && "favorite coffee" in userText, userText)
+        assertTrue("## Memory Note" in userText && "## Vision Extraction Hint" in userText && "## Current Time" in userText && "favorite coffee" in userText, userText)
         broker.close()
     }
 

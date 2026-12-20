@@ -65,6 +65,10 @@ class StreamableHttpMcpClient(
     override val supportsStdio: Boolean get() = stdioFallback?.supportsStdio == true
 
     override fun release(serverId: String) {
+        lock.withLock {
+            sessions.remove(serverId)
+            negotiatedVersions.remove(serverId)
+        }
         stdioFallback?.release(serverId)
     }
 

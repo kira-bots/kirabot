@@ -24,17 +24,17 @@
       }
     },
     {
-      "summary": "Open Settings from the Android app shell.",
+      "summary": "Open Kira's model setup controls.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "resource_id": "nav.settings",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.settings"
+            "resource_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -42,20 +42,10 @@
       }
     },
     {
-      "summary": "Let the menu finish opening before choosing an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
-        }
-      }
-    },
-    {
-      "summary": "Open Kira's model setup controls.",
+      "summary": "Open settings.group.models.",
       "action": {
         "selector": {
-          "resource_id": "nav.settings",
+          "resource_id": "settings.group.models",
           "visible": true
         }
       },
@@ -187,10 +177,28 @@
       }
     },
     {
-      "summary": "Return to Chats and open the new conversation action.",
+      "summary": "Return to Settings root.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to Home chat via the bottom tab bar.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.chat",
           "visible": true
         }
       },

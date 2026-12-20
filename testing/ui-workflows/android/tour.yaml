@@ -4,24 +4,6 @@
   "inputs": [],
   "steps": [
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Select Memory in the floating cobalt pill navigation bar.",
       "action": {
         "selector": {
@@ -47,24 +29,6 @@
           "wait_stable_ms": 500,
           "timeout_ms": 10000
         }
-      }
-    },
-    {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
       }
     },
     {
@@ -96,21 +60,32 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open the application menu to reach Inbox.",
       "action": {
         "selector": {
-          "resource_id": "shell.drawer",
+          "resource_id": "shell.more",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer.panel"
+            "resource_id": "nav.inbox",
+            "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing Inbox.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
       }
     },
     {
@@ -142,17 +117,18 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Return from Inbox to the bottom tab bar.",
       "action": {
         "selector": {
-          "resource_id": "shell.drawer",
+          "resource_id": "shell.back",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer.panel"
+            "resource_id": "nav.chat",
+            "visible": true
           },
           "state": "present"
         },
@@ -289,34 +265,6 @@
       }
     },
     {
-      "summary": "Open NativeCmpKit overflow menu to access Settings.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.more",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.settings"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the menu finish opening before choosing an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
-        }
-      }
-    },
-    {
       "summary": "Open Settings from the overflow menu.",
       "action": {
         "selector": {
@@ -327,7 +275,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -342,6 +290,35 @@
           "wait_stable_ms": 500,
           "timeout_ms": 10000
         }
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.appearance in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.appearance"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.appearance.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.appearance",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.dark"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -375,10 +352,28 @@
       }
     },
     {
-      "summary": "Return to Chat Home in Arabic RTL.",
+      "summary": "Return to Settings root.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to Home chat via the bottom tab bar.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.chat",
           "visible": true
         }
       },
@@ -400,24 +395,6 @@
           "wait_stable_ms": 500,
           "timeout_ms": 10000
         }
-      }
-    },
-    {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
       }
     },
     {
@@ -449,34 +426,6 @@
       }
     },
     {
-      "summary": "Open overflow menu in Arabic RTL to restore English.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.more",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "nav.settings"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Let the menu finish opening before choosing an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
-        }
-      }
-    },
-    {
       "summary": "Open Settings in Arabic RTL.",
       "action": {
         "selector": {
@@ -487,7 +436,36 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.root"
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Scroll to settings.group.appearance in grouped Settings.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "settings.group.appearance"
+          }
+        }
+      }
+    },
+    {
+      "summary": "Open settings.group.appearance.",
+      "action": {
+        "selector": {
+          "resource_id": "settings.group.appearance",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.dark"
           },
           "state": "present"
         },
@@ -525,7 +503,7 @@
       }
     },
     {
-      "summary": "Back returns to the Memory tab that opened Settings.",
+      "summary": "Return to Settings root.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
@@ -535,25 +513,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
+            "resource_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -652,7 +612,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer",
+            "resource_id": "nav.chat",
             "visible": true
           },
           "state": "present"
@@ -764,24 +724,6 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Open Populated Memory screen.",
       "action": {
         "selector": {
@@ -807,24 +749,6 @@
           "wait_stable_ms": 500,
           "timeout_ms": 10000
         }
-      }
-    },
-    {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
       }
     },
     {
@@ -1142,21 +1066,32 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open the application menu to reach Inbox.",
       "action": {
         "selector": {
-          "resource_id": "shell.drawer",
+          "resource_id": "shell.more",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer.panel"
+            "resource_id": "nav.inbox",
+            "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing Inbox.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
       }
     },
     {
@@ -1188,17 +1123,18 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Return from Inbox to the bottom tab bar.",
       "action": {
         "selector": {
-          "resource_id": "shell.drawer",
+          "resource_id": "shell.back",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer.panel"
+            "resource_id": "nav.chat",
+            "visible": true
           },
           "state": "present"
         },

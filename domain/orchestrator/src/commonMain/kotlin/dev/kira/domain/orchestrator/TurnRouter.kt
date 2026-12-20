@@ -59,6 +59,21 @@ class TurnRouter(
             (t0.needsPlanner || t0.plannerUseful)
     }
 
+    override suspend fun maySpawnThread(spaceId: SpaceId, userText: String): Boolean {
+        val classifier = decisionClassifier ?: return false
+        val t0 = DeterministicRouter.route(userText, knownEntities(spaceId), knownT3Names = knownT3Names())
+        if (t0 !is T0Decision.ProceedToModel || !t0.plannerUseful) return false
+        return classifier.hasConfiguredTarget()
+    }
+
+    override suspend fun shouldPrefetchQueryEmbedding(spaceId: SpaceId, userText: String): Boolean {
+        if (!hasMemories(spaceId)) return false
+        val classifier = decisionClassifier ?: return false
+        val t0 = DeterministicRouter.route(userText, knownEntities(spaceId), knownT3Names = knownT3Names())
+        if (t0 !is T0Decision.ProceedToModel || !t0.plannerUseful) return false
+        return classifier.hasConfiguredTarget()
+    }
+
     override suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision =
         decideForTurn(spaceId, chatId, userText, null)
 

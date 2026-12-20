@@ -1,57 +1,36 @@
-# Opt-in live tests against real provider APIs, through Kira's own adapters and egress broker.
+# Opt-in live tests against real Gemini and OpenCode Go APIs, through Kira's own adapters and egress broker.
 # Manual dispatch only: it never runs on push, pull_request, merge_group or a schedule, so it spends the owner's
-# credit only when someone runs it. Each suite reads only its own repository secret, and a suite whose secret is
-# missing fails at once with a clear message and makes no API call. Keys are never printed.
+# credit only when someone runs it. Each suite reads only its own repository secret (GEMINI_API_KEY and/or
+# OPENCODE_API_KEY — zero OpenAI key dependencies), and a suite whose secret is missing fails at once with a clear
+# message and makes no API call. Keys are never printed.
 #
 # Suites:
-# - openai: one free /models call plus three short generations on a cheap model (default gpt-4.1-nano).
-# - openai-bench: a 20-turn conversation through the app controller (default gpt-4o-mini): latency, tokens per
-#   call, prompt-cache hits, background calls and cost, against the R1 token targets.
-# - routing-eval: the model half of the routing eval (AT-ORCH-01/02): about 250 labeled turns through the app
-#   (default gpt-4o-mini), recording the tools called and the model calls per turn.
-# - routing-heldout: the same model half on the 74 held-out turns (routing-heldout.tsv), reported by slice. Their
-#   category results were read on 2026-12-02, so they are reported as seen.
-# - routing-dev2: development slice 2 (routing-dev2.tsv, 44 turns) for tuning the planner's memory decision.
-# - routing-heldout2: the second held-out set (routing-heldout2.tsv, 70 turns), run once after that tuning.
-# - routing-dev3: social turns for the AT-ORCH-01 change (routing-dev3.tsv); routing-heldout3: its frozen held-out
-#   set (routing-heldout3.tsv, 56 turns), run once on the final code of that change.
-#   Every routing-* suite takes provider=openai (default) or provider=gemini, so the same labeled turns show
-#   whether routing decides the same way on another provider.
-# - planner-bench / planner-heldout: T1 planner candidates (OpenAI and Gemini Fast-route models) on the planner
-#   development or held-out set: latency against the 600 ms budget, valid plans, tokens, cost and planning quality.
-#   The model input takes a comma-separated candidate list (provider:model[#variant]). Needs OPENAI_API_KEY and
-#   GEMINI_API_KEY.
-# - ui-live-android / ui-live-ios: Kira's real app on an emulator or simulator, driven through its UI by
-#   ui-test-actions (testing/ui-workflows/<target>/live.yaml) against real OpenAI and Gemini models: providers set up
-#   in the form, a model picked per chat, streaming, Stop and Regenerate, a restart, automatic memory with a health
-#   fact held for confirmation, recall in a new chat and an isolated space. The app's OpenAI-compatible provider
-#   points at a loopback relay (testing/ci/live-relay.py) that adds the key, so no key is typed into the app or
-#   captured in the uploaded screenshots. The relay log is then checked for the model that answered each prompt.
-#   Needs OPENAI_API_KEY and GEMINI_API_KEY.
-# - memory-eval: automatic memory extraction quality (AT-AMEM-01/03/04/06) on a labeled English, Arabic and
-#   Egyptian Arabic set through the app (default gpt-4o-mini): precision, recall, unconfirmed and sensitive facts,
-#   updates, retrieval and space isolation.
-# - memory-retrieval / memory-retrieval-heldout: multilingual memory retrieval (Arabic memory option 2) on the dev or
-#   the frozen held-out set, offline: the deterministic search layer only, no network and no key. The held-out set is
-#   run once on the final code of a change. memory-retrieval-live / memory-retrieval-live-heldout: the same sets through
-#   the app on OpenAI (extraction with its search terms, embeddings on) plus an end-to-end sample.
-#   memory-retrieval-live-final: the fresh final set (memory_retrieval_final.py), written after the held-out set was
-#   consumed; run once. memory-retrieval-live-final2: the second fresh set, written after the first final set was
-#   studied for the hard-case rewrite; run once. memory-retrieval-live-final3: the third fresh set, written before
-#   consonant-skeleton matching was measured, after final2 was studied; run once. memory-retrieval-live-final4: the
-#   fourth fresh set, written before the fallback memory search was measured on it; run once on main.
-#   memory-retrieval-live-final5: the fifth fresh set, written before the per-variety search terms were measured
-#   on it, after final4 was studied; run once.
-#   memory-retrieval-live-final6: the sixth fresh set, written before hybrid step 2 (concurrent fallback memory
-#   prefetch, late T1 plan caching, and per-profile measured-fast slow-route pause) is measured on it; run once.
-# - openai-voice: voice-message transcription, the ephemeral Realtime secret and one speech-to-speech turn over
-#   Kira's Realtime transport, using synthesized speech because runners have no microphone.
-# - gemini-voice: one speech-to-speech turn over Kira's Gemini Live transport (default gemini-3.8-live). It needs
-#   GEMINI_API_KEY and, for synthesizing the test speech only, OPENAI_API_KEY.
-# - anthropic, gemini, openrouter, or other-providers (all three): AT-PROV-01/02 smoke through each adapter.
-# - t3-agent: a real T3 Code server whose OpenCode agent provider runs on OPENAI_API_KEY (default model
-#   openai/gpt-4o-mini). Kira pairs, launches threads with a model selection, and checks completion, the Inbox, a
-#   denied launch, a refused runtime mode, an unknown model and cancelling a running agent.
+# - gemini: Google Gemini adapter smoke (ProviderLiveSmokeTest) + full-app E2E with all production tools, chat,
+#   voice-to-text, Gemini Live voice, open-web search, and Decisions API (LiveGeminiFullAppTest). Needs GEMINI_API_KEY.
+# - opencode: OpenCode Go full-app E2E (deepseek-v4.1-flash) with chat, custom MCP, reminders, notes, memory,
+#   open-web search, Life Hub, and Decision Models (LiveOpenCodeFullAppTest). Needs OPENCODE_API_KEY.
+# - gemini-voice: three speech-to-speech sessions (English, Egyptian Arabic, barge-in) over Kira's Gemini Live
+#   transport using Gemini Live speech synthesis (zero OpenAI dependency). Needs GEMINI_API_KEY.
+# - providers-app: Gemini + OpenCode Go through KiraAppController (chat, provider switching, streaming, Arabic,
+#   attachments, voice messages synthesized via Gemini Live, restart, bad-key handling). Needs GEMINI_API_KEY and
+#   OPENCODE_API_KEY.
+# - routing: model half of the routing eval (AT-ORCH-01/02) on Gemini (default gemini-3.5-flash-lite) or OpenCode Go
+#   (deepseek-v4.1-flash). Optional eval_set: development (default), heldout, dev2, heldout2, dev3, heldout3.
+# - planner: T1 planner candidates on Gemini (default) and optional OpenCode Go. Optional eval_set: development or
+#   heldout; model takes a comma-separated candidate list (provider:model[#variant]). Needs GEMINI_API_KEY.
+# - memory-eval: automatic memory extraction quality (AT-AMEM-01/03/04/06) on English, Arabic, and Egyptian Arabic
+#   through the app on Gemini (default gemini-3.5-flash-lite). Needs GEMINI_API_KEY.
+# - memory-retrieval: multilingual memory retrieval live eval through the app on Gemini (extraction with search terms,
+#   gemini-embedding-001 embeddings, end-to-end sample). Optional eval_set: dev (default), heldout, final..final6.
+#   Needs GEMINI_API_KEY.
+# - t3-agent: a real T3 Code server with OpenCode configured via OPENCODE_API_KEY / GEMINI_API_KEY. Kira pairs,
+#   launches threads with a model selection, and verifies completion, Inbox, denied launch, refused runtime mode,
+#   unknown model, and cancelling a running agent.
+# - ui-live-android / ui-live-ios: Kira's real app on an emulator or Linux x86sim simulator driven through its UI by
+#   ui-test-actions (testing/ui-workflows/<target>/live.yaml) against real OpenCode Go (deepseek-v4.1-flash) and
+#   Gemini (gemini-3.5-flash-lite) models via the loopback key-injecting relay (testing/ci/live-relay.py).
+#   Needs OPENCODE_API_KEY and GEMINI_API_KEY.
+# - all: runs all active Gemini / OpenCode suites above.
 #
 # The file keeps its original name because GitHub dispatches only workflows that exist on the default branch.
 name: live-openai
@@ -62,19 +41,24 @@ on:
       suite:
         description: "Which live suite to run"
         type: choice
-        options: [openai, openai-voice, openai-bench, routing-eval, routing-heldout, routing-dev2, routing-heldout2, routing-dev3, routing-heldout3, planner-bench, planner-heldout, ui-live-android, ui-live-ios, memory-eval, openai-qual, memory-retrieval, memory-retrieval-heldout, memory-retrieval-live, memory-retrieval-live-heldout, memory-retrieval-live-final, memory-retrieval-live-final2, memory-retrieval-live-final3, memory-retrieval-live-final4, memory-retrieval-live-final5, memory-retrieval-live-final6, gemini-voice, providers-app, t3-agent, anthropic, gemini, opencode, openrouter, other-providers]
-        default: openai
+        options: [gemini, opencode, gemini-voice, providers-app, routing, planner, memory-eval, memory-retrieval, t3-agent, ui-live-android, ui-live-ios, all]
+        default: gemini
       model:
-        description: "Optional model ID (each suite defaults to a cheap model)"
+        description: "Optional model ID (each suite defaults to a cheap Gemini or OpenCode Go model)"
         required: false
         default: ""
         type: string
       provider:
-        description: "Provider for the routing-* suites (the same labeled turns on another provider)"
+        description: "Provider for the routing suite (gemini or opencode)"
         required: false
-        default: openai
+        default: gemini
         type: choice
-        options: [openai, gemini]
+        options: [gemini, opencode]
+      eval_set:
+        description: "Optional eval dataset for routing/planner/memory-retrieval (e.g. development, heldout, dev, final6)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -89,18 +73,63 @@ env:
   DARWINKIT_REF: cfa7e602f811fa6ac20380a2e46a3b4559918b57 # ios-linux/darwinkit v1.1.5
 
 jobs:
-  smoke:
-    name: OpenAI live smoke (${{ inputs.model || 'gpt-4.1-nano' }})
-    if: ${{ inputs.suite == 'openai' || inputs.suite == '' }}
+  gemini:
+    name: Google Gemini live smoke & full-app E2E
+    if: ${{ inputs.suite == 'gemini' || inputs.suite == 'all' || inputs.suite == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Require GEMINI_API_KEY secret
+        env:
+          KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::No GEMINI_API_KEY repository secret is visible to this workflow. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Run the live Gemini adapter smoke test
+        env:
+          KIRA_LIVE_PROVIDER: gemini
+          KIRA_LIVE_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KIRA_LIVE_MODEL: ${{ inputs.model }}
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-gemini-report.md
+        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.ProviderLiveSmokeTest' --rerun --no-build-cache
+      - name: Run the full-app Gemini E2E test (all production tools + chat + Live voice)
+        env:
+          KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KIRA_LIVE_GEMINI_APP: "1"
+          KIRA_DIAG_LOG: "1"
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-gemini-report.md
+        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveGeminiFullAppTest' --rerun --no-build-cache
+      - name: Publish the report to the run summary
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/live-gemini-report.md
+        run: |
+          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+
+  opencode:
+    name: OpenCode Go full-app E2E (${{ inputs.model || 'deepseek-v4.1-flash' }})
+    if: ${{ inputs.suite == 'opencode' || inputs.suite == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Require the API key secret
+      - name: Require OPENCODE_API_KEY secret
         env:
-          KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
           if [ -z "$KEY" ]; then
-            echo "::error::No OPENAI_API_KEY (or OPEN_AI_API_KEY) repository secret is visible to this workflow. No API call was made."
+            echo "::error::No OPENCODE_API_KEY repository secret is visible to this workflow. No API call was made."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -113,33 +142,72 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
-      - name: Run the live smoke test
+      - name: Run full-app OpenCode Go E2E test (chat + custom MCP + reminders + notes + memory)
         env:
-          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-          KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || 'gpt-4.1-nano' }}
-          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-openai-report.md
-        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.OpenAiLiveSmokeTest' --rerun --no-build-cache
+          KIRA_LIVE_OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          KIRA_LIVE_OPENCODE_APP: "1"
+          KIRA_LIVE_OPENCODE_MODEL: ${{ inputs.model || 'deepseek-v4.1-flash' }}
+          KIRA_DIAG_LOG: "1"
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-opencode-report.md
+        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveOpenCodeFullAppTest' --rerun --no-build-cache
       - name: Publish the report to the run summary
         if: always()
         env:
-          REPORT: ${{ runner.temp }}/live-openai-report.md
+          REPORT: ${{ runner.temp }}/live-opencode-report.md
         run: |
-          # The report holds model output and token counts only (never the key). Print it to the log too,
-          # because run summaries are not readable through the API.
           if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
 
-  bench:
-    name: OpenAI live conversation benchmark (${{ inputs.model || 'gpt-4o-mini' }})
-    if: ${{ inputs.suite == 'openai-bench' }}
+  gemini-voice:
+    name: Gemini Live voice probe
+    if: ${{ inputs.suite == 'gemini-voice' || inputs.suite == 'all' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Require GEMINI_API_KEY secret
+        env:
+          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_KEY" ]; then
+            echo "::error::This suite needs the GEMINI_API_KEY repository secret. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Run the Gemini Live probe (Gemini Live speech synthesis, zero OpenAI key)
+        env:
+          KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KIRA_LIVE_VOICE: "1"
+          KIRA_LIVE_REALTIME_MODEL: ${{ inputs.model }}
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-gemini-voice-report.md
+        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.GeminiLiveSmokeTest' --rerun --no-build-cache
+      - name: Publish the report to the run summary
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/live-gemini-voice-report.md
+        run: |
+          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+
+  providers-app:
+    name: OpenCode Go and Gemini through the app (chat, attachments, voice messages)
+    if: ${{ inputs.suite == 'providers-app' || inputs.suite == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - name: Require the API key secret
+      - name: Require GEMINI_API_KEY and OPENCODE_API_KEY secrets
         env:
-          KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
-          if [ -z "$KEY" ]; then
-            echo "::error::No OPENAI_API_KEY (or OPEN_AI_API_KEY) repository secret is visible to this workflow. No API call was made."
+          if [ -z "$GEMINI_KEY" ] || [ -z "$OPENCODE_KEY" ]; then
+            echo "::error::This suite needs both GEMINI_API_KEY and OPENCODE_API_KEY repository secrets. No API call was made."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,31 +220,30 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
-      - name: Run the 20-turn conversation through the app
+      - name: Run chat, attachments and voice messages through the app
         env:
-          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-          KIRA_LIVE_BENCH: "1"
-          KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || 'gpt-4o-mini' }}
-          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-bench-report.md
-        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveOpenAiBenchmarkTest' --rerun --no-build-cache
+          KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KIRA_LIVE_OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          KIRA_LIVE_APP: "1"
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-providers-app-report.md
+        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveProvidersAppTest' --rerun --no-build-cache
       - name: Publish the report to the run summary
         if: always()
         env:
-          REPORT: ${{ runner.temp }}/live-bench-report.md
+          REPORT: ${{ runner.temp }}/live-providers-app-report.md
         run: |
-          # Token counts, timings and model output only; never the key.
           if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
 
   routing:
-    name: Routing eval (${{ inputs.suite }}) on a live model (${{ inputs.provider || 'openai' }} ${{ inputs.model || (inputs.provider == 'gemini' && 'gemini-3.5-flash-lite' || 'gpt-4o-mini') }})
-    if: ${{ contains(fromJSON('["routing-eval","routing-heldout","routing-dev2","routing-heldout2","routing-dev3","routing-heldout3"]'), inputs.suite) }}
+    name: Routing eval on a live model (${{ inputs.provider || 'gemini' }} ${{ inputs.model || (inputs.provider == 'opencode' && 'deepseek-v4.1-flash' || 'gemini-3.5-flash-lite') }})
+    if: ${{ inputs.suite == 'routing' || inputs.suite == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     steps:
       - name: Require the API key secret
         env:
-          KEY: ${{ inputs.provider == 'gemini' && secrets.GEMINI_API_KEY || (secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY) }}
-          PROVIDER: ${{ inputs.provider || 'openai' }}
+          KEY: ${{ inputs.provider == 'opencode' && secrets.OPENCODE_API_KEY || secrets.GEMINI_API_KEY }}
+          PROVIDER: ${{ inputs.provider || 'gemini' }}
         run: |
           if [ -z "$KEY" ]; then
             echo "::error::No API key secret for $PROVIDER is visible to this workflow. No API call was made."
@@ -194,11 +261,12 @@ jobs:
           cache-read-only: true
       - name: Run the labeled turns through the app
         env:
-          KIRA_LIVE_OPENAI_KEY: ${{ inputs.provider == 'gemini' && secrets.GEMINI_API_KEY || (secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY) }}
-          KIRA_LIVE_ROUTING_PROVIDER: ${{ inputs.provider || 'openai' }}
+          KIRA_LIVE_GEMINI_KEY: ${{ inputs.provider == 'opencode' && '' || secrets.GEMINI_API_KEY }}
+          KIRA_LIVE_OPENCODE_KEY: ${{ inputs.provider == 'opencode' && secrets.OPENCODE_API_KEY || '' }}
+          KIRA_LIVE_ROUTING_PROVIDER: ${{ inputs.provider || 'gemini' }}
           KIRA_LIVE_ROUTING: "1"
-          KIRA_LIVE_ROUTING_SET: ${{ inputs.suite == 'routing-heldout' && 'heldout' || inputs.suite == 'routing-heldout2' && 'heldout2' || inputs.suite == 'routing-heldout3' && 'heldout3' || inputs.suite == 'routing-dev2' && 'dev2' || inputs.suite == 'routing-dev3' && 'dev3' || 'development' }}
-          KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || (inputs.provider == 'gemini' && 'gemini-3.5-flash-lite' || 'gpt-4o-mini') }}
+          KIRA_LIVE_ROUTING_SET: ${{ inputs.eval_set || 'development' }}
+          KIRA_LIVE_MODEL: ${{ inputs.model || (inputs.provider == 'opencode' && 'deepseek-v4.1-flash' || 'gemini-3.5-flash-lite') }}
           KIRA_LIVE_REPORT: ${{ runner.temp }}/live-routing-report.md
         run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveRoutingEvalTest' --rerun --no-build-cache
       - name: Publish the report to the run summary
@@ -209,20 +277,18 @@ jobs:
           # Turn texts, tool names, call counts and cost only; never the key.
           if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
 
-
   planner:
-    name: T1 planner models (${{ inputs.suite }})
-    if: ${{ inputs.suite == 'planner-bench' || inputs.suite == 'planner-heldout' }}
+    name: T1 planner models (${{ inputs.eval_set || 'development' }})
+    if: ${{ inputs.suite == 'planner' || inputs.suite == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     steps:
-      - name: Require the API key secrets
+      - name: Require GEMINI_API_KEY secret
         env:
-          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
           GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          if [ -z "$OPENAI_KEY" ] || [ -z "$GEMINI_KEY" ]; then
-            echo "::error::The planner bench needs both OPENAI_API_KEY and GEMINI_API_KEY repository secrets. No API call was made."
+          if [ -z "$GEMINI_KEY" ]; then
+            echo "::error::The planner bench needs the GEMINI_API_KEY repository secret. No API call was made."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -237,10 +303,10 @@ jobs:
           cache-read-only: true
       - name: Run each candidate on the labeled planner turns
         env:
-          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
           KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KIRA_LIVE_OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
           KIRA_LIVE_PLANNER: "1"
-          KIRA_LIVE_PLANNER_SET: ${{ inputs.suite == 'planner-heldout' && 'heldout' || 'development' }}
+          KIRA_LIVE_PLANNER_SET: ${{ inputs.eval_set || 'development' }}
           KIRA_LIVE_PLANNER_MODELS: ${{ inputs.model }}
           KIRA_LIVE_REPORT: ${{ runner.temp }}/live-planner-report.md
         run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LivePlannerBenchTest' --rerun --no-build-cache
@@ -252,19 +318,209 @@ jobs:
           # Model ids, timings, token counts, cost and turn ids only; never a key.
           if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
 
-  ui-live-android:
-    name: Android app with real OpenAI and Gemini models (emulator, ui-test-actions)
-    if: ${{ inputs.suite == 'ui-live-android' }}
+  memory-eval:
+    name: Memory extraction eval on Gemini (${{ inputs.model || 'gemini-3.5-flash-lite' }})
+    if: ${{ inputs.suite == 'memory-eval' || inputs.suite == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - name: Require the API key secrets
+      - name: Require GEMINI_API_KEY secret
         env:
-          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::No GEMINI_API_KEY repository secret is visible to this workflow. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Run the labeled conversations through the app
+        env:
+          KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KIRA_LIVE_MEMORY: "1"
+          KIRA_LIVE_GEMINI_MODEL: ${{ inputs.model || 'gemini-3.5-flash-lite' }}
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-memory-report.md
+        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveMemoryEvalTest' --rerun --no-build-cache
+      - name: Publish the report to the run summary
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/live-memory-report.md
+        run: |
+          # Synthetic eval texts, counts and cost only; never the key.
+          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+
+  memory-retrieval:
+    name: Memory retrieval eval on Gemini (${{ inputs.eval_set || 'dev' }})
+    if: ${{ inputs.suite == 'memory-retrieval' || inputs.suite == 'all' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Require GEMINI_API_KEY secret
+        env:
+          KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::No GEMINI_API_KEY repository secret is visible to this workflow. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Run the live retrieval eval on Gemini
+        env:
+          KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KIRA_MEMORY_LIVE: "1"
+          KIRA_MEMORY_SET: ${{ inputs.eval_set || 'dev' }}
+          KIRA_LIVE_GEMINI_MODEL: ${{ inputs.model || 'gemini-3.5-flash-lite' }}
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/memory-retrieval-report.md
+        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.MemoryRetrievalEvalTest' --rerun --no-build-cache
+      - name: Publish the report to the run summary
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/memory-retrieval-report.md
+        run: |
+          # Synthetic eval texts, counts and cost only; never the key.
+          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
+
+  t3-agent:
+    name: T3 Code agent run (OpenCode on ${{ inputs.model || 'google/gemini-3.5-flash-lite' }})
+    if: ${{ inputs.suite == 't3-agent' || inputs.suite == 'all' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      T3_VERSION: "0.1.13"
+      OPENCODE_VERSION: "1.19.6"
+      T3CODE_PORT: "3773"
+      T3CODE_HOST: "127.0.0.1"
+      T3CODE_NO_BROWSER: "1"
+      T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "1"
+    steps:
+      - name: Require OPENCODE_API_KEY or GEMINI_API_KEY secret
+        env:
+          OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
           GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          if [ -z "$OPENAI_KEY" ] || [ -z "$GEMINI_KEY" ]; then
-            echo "::error::The live UI suite needs both OPENAI_API_KEY and GEMINI_API_KEY repository secrets. No API call was made."
+          if [ -z "$OPENCODE_KEY" ] && [ -z "$GEMINI_KEY" ]; then
+            echo "::error::No OPENCODE_API_KEY or GEMINI_API_KEY repository secret is visible to this workflow. No API call was made."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Install T3 Code and OpenCode, and start T3 with OpenCode enabled
+        # Keys reach only the T3 process and the OpenCode server it spawns (zero OpenAI key). Sharing and auto-update
+        # are off. Logs are printed only through the token filter below.
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          INPUT_MODEL: ${{ inputs.model }}
+        run: |
+          echo "T3CODE_HOME=$RUNNER_TEMP/t3home" >> "$GITHUB_ENV"
+          export T3CODE_HOME="$RUNNER_TEMP/t3home"
+          npm install -g --no-audit --no-fund "t3@${T3_VERSION}" "opencode-ai@${OPENCODE_VERSION}" >/dev/null
+          opencode --version
+          mkdir -p "$HOME/.config/opencode" "$T3CODE_HOME/userdata"
+          printf '%s\n' '{"share":"disabled","autoupdate":false}' > "$HOME/.config/opencode/opencode.json"
+          printf '%s\n' '{"providerInstances":{"opencode":{"driver":"opencode","enabled":true,"config":{"enabled":true,"binaryPath":"opencode"}}}}' > "$T3CODE_HOME/userdata/settings.json"
+          ws="$RUNNER_TEMP/kira-ci-workspace"
+          mkdir -p "$ws" && cd "$ws"
+          git init -q && git -c user.name=ci -c user.email=ci@example.invalid commit -q --allow-empty -m init
+          echo "KIRA_T3_WORKSPACE_NAME=kira-ci-workspace" >> "$GITHUB_ENV"
+          if [ -n "$INPUT_MODEL" ]; then
+            AGENT_MODEL="$INPUT_MODEL"
+          elif [ -n "${GEMINI_API_KEY:-}" ]; then
+            AGENT_MODEL="google/gemini-3.5-flash-lite"
+          else
+            AGENT_MODEL="opencode/deepseek-v4.1-flash"
+          fi
+          echo "KIRA_T3_AGENT_MODEL=opencode/${AGENT_MODEL}" >> "$GITHUB_ENV"
+          echo "--- OpenCode alone ($AGENT_MODEL) ---"
+          opencode models google 2>&1 | head -n 15 || true
+          opencode models opencode 2>&1 | head -n 15 || true
+          timeout 120 opencode run -m "$AGENT_MODEL" "Reply with exactly the word ready and nothing else." 2>&1 | tail -n 20 || echo "OpenCode alone did not answer (exit $?)"
+          echo "--- end ---"
+          nohup t3 start > "$RUNNER_TEMP/t3.log" 2>&1 &
+          for _ in $(seq 1 180); do
+            if curl -fsS "http://127.0.0.1:${T3CODE_PORT}/.well-known/oauth-authorization-server" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS "http://127.0.0.1:${T3CODE_PORT}/.well-known/oauth-authorization-server" >/dev/null
+          t3 --version || true
+      - name: Owner mints pairing codes
+        run: |
+          owner="$(t3 auth session issue --scope access:write --scope orchestration:read --scope orchestration:operate --label 'CI owner' --token-only)"
+          echo "::add-mask::$owner"
+          mint() {
+            curl -fsS -X POST "http://127.0.0.1:${T3CODE_PORT}/api/auth/pairing-token" \
+              -H "authorization: Bearer $owner" -H 'content-type: application/json' \
+              -d "{\"access\":\"$1\",\"label\":\"Kira CI $1\"}" | jq -er .credential
+          }
+          supervised="$(mint approval-required)"; echo "::add-mask::$supervised"
+          readonly_code="$(mint read-only)"; echo "::add-mask::$readonly_code"
+          spare="$(mint approval-required)"; echo "::add-mask::$spare"
+          { echo "KIRA_T3_PAIRING_CODE=$supervised"
+            echo "KIRA_T3_READ_CODE=$readonly_code"
+            echo "KIRA_T3_SPARE_CODE=$spare"; } >> "$GITHUB_ENV"
+      - name: Kira launches and controls a real agent through T3 Code
+        env:
+          KIRA_T3_URL: http://127.0.0.1:${{ env.T3CODE_PORT }}
+          KIRA_T3_REPORT: ${{ runner.temp }}/t3-report.md
+        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.T3RealServerTest' --rerun --no-build-cache
+      - name: Publish the report
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/t3-report.md" ]; then cat "$RUNNER_TEMP/t3-report.md"; cat "$RUNNER_TEMP/t3-report.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "--- T3 server log (tail) ---"
+          tail -n 150 "$RUNNER_TEMP/t3.log" | sed -E 's/(token=|Bearer |sk-|AIza)[A-Za-z0-9_-]+/\1***/g' || true
+      - name: Upload the test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: t3-agent-evidence
+          path: |
+            ${{ runner.temp }}/t3-report.md
+            testing/fixtures/build/reports/tests/
+          retention-days: 14
+
+  ui-live-android:
+    name: Android app with real OpenCode Go and Gemini models (emulator, ui-test-actions)
+    if: ${{ inputs.suite == 'ui-live-android' || inputs.suite == 'all' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Require OPENCODE_API_KEY and GEMINI_API_KEY secrets
+        env:
+          OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$OPENCODE_KEY" ] || [ -z "$GEMINI_KEY" ]; then
+            echo "::error::The live UI suite needs both OPENCODE_API_KEY and GEMINI_API_KEY repository secrets. No API call was made."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -301,10 +557,10 @@ jobs:
           adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
           adb -s emulator-5554 shell svc power stayon true
           adb -s emulator-5554 shell settings put system screen_off_timeout 2147483647
-      - name: Start the key-injecting relay to OpenAI and Gemini
+      - name: Start the key-injecting relay to OpenCode Go and Gemini
         # Only this step's process gets the keys; the app, the session and the evidence never do.
         env:
-          KIRA_RELAY_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          KIRA_RELAY_OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
           KIRA_RELAY_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           KIRA_RELAY_LOG="$RUNNER_TEMP/kira-relay.jsonl" nohup python3 testing/ci/live-relay.py > "$RUNNER_TEMP/kira-relay.log" 2>&1 < /dev/null &
@@ -340,10 +596,10 @@ jobs:
         run: |
           python3 testing/ci/check-relay-log.py "$RUNNER_TEMP/kira-relay.jsonl" \
             "--stopped=Write a 1,200-word story about a lighthouse keeper" \
-            "openai:gpt-4o-mini:1:What is 17 times 3" \
+            "opencode:deepseek-v4.1-flash:1:What is 17 times 3" \
             "gemini:gemini-3.5-flash-lite:1:capital of Japan" \
             "gemini:gemini-3.5-flash-lite:1:ما عاصمة مصر" \
-            "openai:gpt-4o-mini:2:Write a 1,200-word story about a lighthouse keeper"
+            "opencode:deepseek-v4.1-flash:2:Write a 1,200-word story about a lighthouse keeper"
       - name: Capture Android crash diagnostics
         if: ${{ failure() }}
         run: |
@@ -365,8 +621,8 @@ jobs:
           retention-days: 14
 
   ui-live-ios:
-    name: iOS app with real OpenAI and Gemini models (Linux darwinkit x86sim, ui-test-actions)
-    if: ${{ inputs.suite == 'ui-live-ios' }}
+    name: iOS app with real OpenCode Go and Gemini models (Linux darwinkit x86sim, ui-test-actions)
+    if: ${{ inputs.suite == 'ui-live-ios' || inputs.suite == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -382,13 +638,13 @@ jobs:
     steps:
       - name: Require API key and Apple SDK secrets
         env:
-          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
           GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
           SDK_URL: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
           SYSRES_URL: ${{ secrets.XCODE_SYSTEM_RESOURCES_PKG_URL }}
         run: |
-          if [ -z "$OPENAI_KEY" ] || [ -z "$GEMINI_KEY" ] || [ -z "$SDK_URL" ] || [ -z "$SYSRES_URL" ]; then
-            echo "::error::ui-live-ios on Linux requires OPENAI_API_KEY, GEMINI_API_KEY, XCODE_SDK_TAR_ZST_URL, and XCODE_SYSTEM_RESOURCES_PKG_URL."
+          if [ -z "$OPENCODE_KEY" ] || [ -z "$GEMINI_KEY" ] || [ -z "$SDK_URL" ] || [ -z "$SYSRES_URL" ]; then
+            echo "::error::ui-live-ios on Linux requires OPENCODE_API_KEY, GEMINI_API_KEY, XCODE_SDK_TAR_ZST_URL, and XCODE_SYSTEM_RESOURCES_PKG_URL."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -447,9 +703,9 @@ jobs:
           x86sim --phone "$UI_DEVICE" fidelity 1x
           x86sim start "$UI_DEVICE" > "$RUNNER_TEMP/x86sim-boot.log" 2>&1
           x86sim --phone "$UI_DEVICE" wait home 600
-      - name: Start the key-injecting relay to OpenAI and Gemini
+      - name: Start the key-injecting relay to OpenCode Go and Gemini
         env:
-          KIRA_RELAY_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
+          KIRA_RELAY_OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
           KIRA_RELAY_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           KIRA_RELAY_LOG="$RUNNER_TEMP/kira-relay.jsonl" nohup python3 testing/ci/live-relay.py > "$RUNNER_TEMP/kira-relay.log" 2>&1 < /dev/null &
@@ -484,9 +740,9 @@ jobs:
         run: |
           python3 testing/ci/check-relay-log.py "$RUNNER_TEMP/kira-relay.jsonl" \
             "--stopped=Write a 1,200-word story about a lighthouse keeper" \
-            "openai:gpt-4o-mini:1:What is 17 times 3" \
+            "opencode:deepseek-v4.1-flash:1:What is 17 times 3" \
             "gemini:gemini-3.5-flash-lite:1:capital of Japan" \
-            "openai:gpt-4o-mini:2:Write a 1,200-word story about a lighthouse keeper"
+            "opencode:deepseek-v4.1-flash:2:Write a 1,200-word story about a lighthouse keeper"
       - name: Stop x86sim and scrub temporary Apple inputs
         if: always()
         run: |
@@ -507,430 +763,3 @@ jobs:
             ${{ runner.temp }}/kira-relay.jsonl
             ${{ runner.temp }}/kira-relay.log
           retention-days: 14
-
-  memory-eval:
-    name: Memory extraction eval on a live model (${{ inputs.model || 'gpt-4o-mini' }})
-    if: ${{ inputs.suite == 'memory-eval' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Require the API key secret
-        env:
-          KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-        run: |
-          if [ -z "$KEY" ]; then
-            echo "::error::No OPENAI_API_KEY (or OPEN_AI_API_KEY) repository secret is visible to this workflow. No API call was made."
-            exit 1
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: true
-      - name: Run the labeled conversations through the app
-        env:
-          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-          KIRA_LIVE_MEMORY: "1"
-          KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || 'gpt-4o-mini' }}
-          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-memory-report.md
-        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveMemoryEvalTest' --rerun --no-build-cache
-      - name: Publish the report to the run summary
-        if: always()
-        env:
-          REPORT: ${{ runner.temp }}/live-memory-report.md
-        run: |
-          # Synthetic eval texts, counts and cost only; never the key.
-          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
-  memory-retrieval:
-    name: Memory retrieval eval (${{ inputs.suite }})
-    if: ${{ startsWith(inputs.suite, 'memory-retrieval') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - name: Require the API key secret
-        if: ${{ contains(inputs.suite, '-live') }}
-        env:
-          KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-        run: |
-          if [ -z "$KEY" ]; then
-            echo "::error::No OPENAI_API_KEY (or OPEN_AI_API_KEY) repository secret is visible to this workflow. No API call was made."
-            exit 1
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: true
-      - name: Run the eval
-        env:
-          # Only the live suites receive the key.
-          KIRA_LIVE_OPENAI_KEY: ${{ contains(inputs.suite, '-live') && (secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY) || '' }}
-          KIRA_MEMORY_LIVE: ${{ contains(inputs.suite, '-live') && '1' || '0' }}
-          KIRA_MEMORY_SET: ${{ endsWith(inputs.suite, '-heldout') && 'heldout' || endsWith(inputs.suite, '-final') && 'final' || endsWith(inputs.suite, '-final2') && 'final2' || endsWith(inputs.suite, '-final3') && 'final3' || endsWith(inputs.suite, '-final4') && 'final4' || endsWith(inputs.suite, '-final5') && 'final5' || endsWith(inputs.suite, '-final6') && 'final6' || 'dev' }}
-          KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || 'gpt-4o-mini' }}
-          KIRA_LIVE_REPORT: ${{ runner.temp }}/memory-retrieval-report.md
-        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.MemoryRetrievalEvalTest' --rerun --no-build-cache
-      - name: Publish the report to the run summary
-        if: always()
-        env:
-          REPORT: ${{ runner.temp }}/memory-retrieval-report.md
-        run: |
-          # Synthetic eval texts, counts and cost only; never the key.
-          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
-  openai-qual:
-    name: OpenAI qualification through the app (${{ inputs.model || 'gpt-4o-mini' }})
-    if: ${{ inputs.suite == 'openai-qual' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    steps:
-      - name: Require the API key secret
-        env:
-          KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-        run: |
-          if [ -z "$KEY" ]; then
-            echo "::error::No OPENAI_API_KEY (or OPEN_AI_API_KEY) repository secret is visible to this workflow. No API call was made."
-            exit 1
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: true
-      - name: Run the qualification through the app
-        env:
-          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-          KIRA_LIVE_QUAL: "1"
-          # The run stops itself once Kira's usage ledger reaches this; the job's time limit bounds the rest.
-          KIRA_LIVE_BUDGET_USD: "8"
-          KIRA_LIVE_OPENAI_MODEL: ${{ inputs.model || 'gpt-4o-mini' }}
-          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-qual-report.md
-        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveOpenAiQualificationTest' --rerun --no-build-cache
-      - name: Publish the report to the run summary
-        if: always()
-        env:
-          REPORT: ${{ runner.temp }}/live-qual-report.md
-        run: |
-          # Model names, counts, timings, cost and short synthetic excerpts only; never the key.
-          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
-  voice:
-    name: OpenAI voice live probe
-    if: ${{ inputs.suite == 'openai-voice' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Require the API key secret
-        env:
-          KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-        run: |
-          if [ -z "$KEY" ]; then
-            echo "::error::No OPENAI_API_KEY (or OPEN_AI_API_KEY) repository secret is visible to this workflow. No API call was made."
-            exit 1
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: true
-      - name: Run the live voice probe
-        env:
-          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-          KIRA_LIVE_VOICE: "1"
-          KIRA_LIVE_REALTIME_MODEL: ${{ inputs.model }}
-          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-voice-report.md
-        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.VoiceLiveSmokeTest' --rerun --no-build-cache
-      - name: Publish the report to the run summary
-        if: always()
-        env:
-          REPORT: ${{ runner.temp }}/live-voice-report.md
-        run: |
-          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
-
-  gemini-voice:
-    name: Gemini Live voice probe
-    if: ${{ inputs.suite == 'gemini-voice' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Require the API key secrets
-        env:
-          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-        run: |
-          if [ -z "$GEMINI_KEY" ] || [ -z "$OPENAI_KEY" ]; then
-            echo "::error::This suite needs the GEMINI_API_KEY and OPENAI_API_KEY repository secrets. No API call was made."
-            exit 1
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: true
-      - name: Run the Gemini Live probe
-        env:
-          KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
-          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-          KIRA_LIVE_VOICE: "1"
-          KIRA_LIVE_REALTIME_MODEL: ${{ inputs.model }}
-          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-gemini-voice-report.md
-        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.GeminiLiveSmokeTest' --rerun --no-build-cache
-      - name: Publish the report to the run summary
-        if: always()
-        env:
-          REPORT: ${{ runner.temp }}/live-gemini-voice-report.md
-        run: |
-          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
-
-  providers-app:
-    name: OpenAI and Gemini through the app (chat, attachments, voice messages)
-    if: ${{ inputs.suite == 'providers-app' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - name: Require the API key secrets
-        env:
-          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-        run: |
-          if [ -z "$GEMINI_KEY" ] || [ -z "$OPENAI_KEY" ]; then
-            echo "::error::This suite needs the GEMINI_API_KEY and OPENAI_API_KEY repository secrets. No API call was made."
-            exit 1
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: true
-      - name: Run chat, attachments and voice messages through the app
-        env:
-          KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
-          KIRA_LIVE_OPENAI_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-          KIRA_LIVE_APP: "1"
-          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-providers-app-report.md
-        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveProvidersAppTest' --rerun --no-build-cache
-      - name: Publish the report to the run summary
-        if: always()
-        env:
-          REPORT: ${{ runner.temp }}/live-providers-app-report.md
-        run: |
-          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
-
-  t3-agent:
-    name: T3 Code agent run (OpenCode on ${{ inputs.model || 'openai/gpt-4o-mini' }})
-    if: ${{ inputs.suite == 't3-agent' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    env:
-      T3_VERSION: "0.1.13"
-      OPENCODE_VERSION: "1.19.6"
-      T3CODE_PORT: "3773"
-      T3CODE_HOST: "127.0.0.1"
-      T3CODE_NO_BROWSER: "1"
-      T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "1"
-    steps:
-      - name: Require the API key secret
-        env:
-          KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-        run: |
-          if [ -z "$KEY" ]; then
-            echo "::error::No OPENAI_API_KEY (or OPEN_AI_API_KEY) repository secret is visible to this workflow. No API call was made."
-            exit 1
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: true
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-      - name: Install T3 Code and OpenCode, and start T3 with OpenCode enabled
-        # The key reaches only the T3 process and the OpenCode server it spawns; OpenCode reads OPENAI_API_KEY for its
-        # openai provider. Sharing and auto-update are off. Logs are printed only through the token filter below.
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY || secrets.OPEN_AI_API_KEY }}
-        run: |
-          echo "T3CODE_HOME=$RUNNER_TEMP/t3home" >> "$GITHUB_ENV"
-          export T3CODE_HOME="$RUNNER_TEMP/t3home"
-          npm install -g --no-audit --no-fund "t3@${T3_VERSION}" "opencode-ai@${OPENCODE_VERSION}" >/dev/null
-          opencode --version
-          mkdir -p "$HOME/.config/opencode" "$T3CODE_HOME/userdata"
-          printf '%s\n' '{"share":"disabled","autoupdate":false}' > "$HOME/.config/opencode/opencode.json"
-          printf '%s\n' '{"providerInstances":{"opencode":{"driver":"opencode","enabled":true,"config":{"enabled":true,"binaryPath":"opencode"}}}}' > "$T3CODE_HOME/userdata/settings.json"
-          ws="$RUNNER_TEMP/kira-ci-workspace"
-          mkdir -p "$ws" && cd "$ws"
-          git init -q && git -c user.name=ci -c user.email=ci@example.invalid commit -q --allow-empty -m init
-          echo "KIRA_T3_WORKSPACE_NAME=kira-ci-workspace" >> "$GITHUB_ENV"
-          # Diagnostic only: whether OpenCode answers on the job's key by itself, outside T3, so a failed agent run
-          # can be placed on the right side. Its output is a model reply and OpenCode's own errors, never the key.
-          echo "--- OpenCode alone ---"
-          opencode models openai 2>&1 | head -n 15 || true
-          timeout 120 opencode run -m openai/gpt-4o-mini "Reply with exactly the word ready and nothing else." 2>&1 | tail -n 20 || echo "OpenCode alone did not answer (exit $?)"
-          echo "--- end ---"
-          nohup t3 start > "$RUNNER_TEMP/t3.log" 2>&1 &
-          for _ in $(seq 1 180); do
-            if curl -fsS "http://127.0.0.1:${T3CODE_PORT}/.well-known/oauth-authorization-server" >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
-          curl -fsS "http://127.0.0.1:${T3CODE_PORT}/.well-known/oauth-authorization-server" >/dev/null
-          t3 --version || true
-      - name: Owner mints pairing codes
-        run: |
-          owner="$(t3 auth session issue --scope access:write --scope orchestration:read --scope orchestration:operate --label 'CI owner' --token-only)"
-          echo "::add-mask::$owner"
-          mint() {
-            curl -fsS -X POST "http://127.0.0.1:${T3CODE_PORT}/api/auth/pairing-token" \
-              -H "authorization: Bearer $owner" -H 'content-type: application/json' \
-              -d "{\"access\":\"$1\",\"label\":\"Kira CI $1\"}" | jq -er .credential
-          }
-          supervised="$(mint approval-required)"; echo "::add-mask::$supervised"
-          readonly_code="$(mint read-only)"; echo "::add-mask::$readonly_code"
-          spare="$(mint approval-required)"; echo "::add-mask::$spare"
-          { echo "KIRA_T3_PAIRING_CODE=$supervised"
-            echo "KIRA_T3_READ_CODE=$readonly_code"
-            echo "KIRA_T3_SPARE_CODE=$spare"; } >> "$GITHUB_ENV"
-      - name: Kira launches and controls a real agent through T3 Code
-        env:
-          KIRA_T3_URL: http://127.0.0.1:${{ env.T3CODE_PORT }}
-          KIRA_T3_REPORT: ${{ runner.temp }}/t3-report.md
-          KIRA_T3_AGENT_MODEL: opencode/${{ inputs.model || 'openai/gpt-4o-mini' }}
-        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.T3RealServerTest' --rerun --no-build-cache
-      - name: Publish the report
-        if: always()
-        run: |
-          if [ -f "$RUNNER_TEMP/t3-report.md" ]; then cat "$RUNNER_TEMP/t3-report.md"; cat "$RUNNER_TEMP/t3-report.md" >> "$GITHUB_STEP_SUMMARY"; fi
-          echo "--- T3 server log (tail) ---"
-          tail -n 150 "$RUNNER_TEMP/t3.log" | sed -E 's/(token=|Bearer |sk-)[A-Za-z0-9_-]+/\1***/g' || true
-      - name: Upload the test reports
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: t3-agent-evidence
-          path: |
-            ${{ runner.temp }}/t3-report.md
-            testing/fixtures/build/reports/tests/
-          retention-days: 14
-
-  providers:
-    name: ${{ matrix.provider }} live smoke
-    if: ${{ contains(fromJSON('["anthropic","gemini","openrouter","other-providers"]'), inputs.suite) }}
-    strategy:
-      fail-fast: false
-      matrix:
-        provider: ${{ fromJSON(inputs.suite == 'other-providers' && '["anthropic","gemini","openrouter"]' || format('["{0}"]', inputs.suite)) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Require the provider secret
-        env:
-          KEY: ${{ secrets[fromJSON('{"anthropic":"ANTHROPIC_API_KEY","gemini":"GEMINI_API_KEY","openrouter":"OPENROUTER_API_KEY"}')[matrix.provider]] }}
-          SECRET_NAME: ${{ fromJSON('{"anthropic":"ANTHROPIC_API_KEY","gemini":"GEMINI_API_KEY","openrouter":"OPENROUTER_API_KEY"}')[matrix.provider] }}
-        run: |
-          if [ -z "$KEY" ]; then
-            echo "::error::No $SECRET_NAME repository secret is visible to this workflow. No API call was made."
-            exit 1
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: true
-      - name: Run the live smoke test
-        env:
-          KIRA_LIVE_PROVIDER: ${{ matrix.provider }}
-          KIRA_LIVE_KEY: ${{ secrets[fromJSON('{"anthropic":"ANTHROPIC_API_KEY","gemini":"GEMINI_API_KEY","openrouter":"OPENROUTER_API_KEY"}')[matrix.provider]] }}
-          KIRA_LIVE_MODEL: ${{ inputs.model }}
-          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-report.md
-        run: ./gradlew :testing:fixtures:desktopTest --tests 'dev.kira.testing.fixtures.ProviderLiveSmokeTest' --rerun --no-build-cache
-      - name: Run the full-app Gemini E2E test (all production tools + chat + Live voice)
-        if: ${{ matrix.provider == 'gemini' }}
-        env:
-          KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
-          KIRA_LIVE_GEMINI_APP: "1"
-          KIRA_DIAG_LOG: "1"
-          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-report.md
-        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveGeminiFullAppTest' --rerun --no-build-cache
-      - name: Publish the report to the run summary
-        if: always()
-        env:
-          REPORT: ${{ runner.temp }}/live-report.md
-        run: |
-          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi
-
-  opencode:
-    name: OpenCode Go full-app E2E (${{ inputs.model || 'deepseek-v4.1-flash' }})
-    if: ${{ inputs.suite == 'opencode' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Require OPENCODE_API_KEY secret
-        env:
-          KEY: ${{ secrets.OPENCODE_API_KEY }}
-        run: |
-          if [ -z "$KEY" ]; then
-            echo "::error::No OPENCODE_API_KEY repository secret is visible to this workflow. No API call was made."
-            exit 1
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: true
-      - name: Run full-app OpenCode Go E2E test (chat + custom MCP + reminders + notes + memory)
-        env:
-          KIRA_LIVE_OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          KIRA_LIVE_OPENCODE_APP: "1"
-          KIRA_LIVE_OPENCODE_MODEL: ${{ inputs.model || 'deepseek-v4.1-flash' }}
-          KIRA_DIAG_LOG: "1"
-          KIRA_LIVE_REPORT: ${{ runner.temp }}/live-opencode-report.md
-        run: ./gradlew :app:shared:desktopTest --tests 'dev.kira.app.LiveOpenCodeFullAppTest' --rerun --no-build-cache
-      - name: Publish the report to the run summary
-        if: always()
-        env:
-          REPORT: ${{ runner.temp }}/live-opencode-report.md
-        run: |
-          if [ -f "$REPORT" ]; then cat "$REPORT"; cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; else echo "No report was written." | tee -a "$GITHUB_STEP_SUMMARY"; fi

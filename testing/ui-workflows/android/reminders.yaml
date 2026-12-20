@@ -167,21 +167,32 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
+      "summary": "Open the application menu to reach Inbox.",
       "action": {
         "selector": {
-          "resource_id": "shell.drawer",
+          "resource_id": "shell.more",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.drawer.panel"
+            "resource_id": "nav.inbox",
+            "visible": true
           },
           "state": "present"
         },
         "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Let the menu finish opening before choosing Inbox.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 5000
+        }
       }
     },
     {

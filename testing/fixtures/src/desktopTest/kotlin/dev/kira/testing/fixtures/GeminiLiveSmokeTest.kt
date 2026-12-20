@@ -20,6 +20,12 @@ import dev.kira.domain.voice.GeminiLiveTransport
 import dev.kira.domain.voice.PcmFrame
 import dev.kira.domain.voice.VoiceEvent
 import dev.kira.domain.voice.VoiceSessionConfig
+import io.ktor.client.plugins.websocket.webSocketSession
+import io.ktor.client.request.header
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import io.ktor.websocket.readBytes
+import io.ktor.websocket.readText
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -27,27 +33,34 @@ import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.File
-import java.net.URI
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.time.Duration
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
 import kotlin.test.fail
 
 /**
  * Opt-in live probe of Kira's Gemini Live transport against the real Gemini API (AT-LIVE-01 protocol half for
- * Gemini, T-R1-VOICE-04). Hosted runners have no microphone, so the speech is synthesized (with OpenAI speech, as
- * test setup only) and streamed as 24 kHz PCM in real-time 100 ms frames, followed by silence as the app's
- * microphone would send. The model must take the setup, transcribe the user, and answer with audio and a
- * transcript. Three sessions: an English turn, an Egyptian Arabic turn, and a barge-in where the user talks over a
- * long answer and asks something new. Times from the end of speech to the first audio are indicative runner-network
- * numbers, never the device latency target.
+ * Gemini, T-R1-VOICE-04). Hosted runners have no microphone, so the test inputs are synthesized directly via
+ * Gemini Live (zero OpenAI dependency) and streamed as 24 kHz PCM in real-time 100 ms frames, followed by silence
+ * as the app's microphone would send. The model must take the setup, transcribe the user, and answer with audio
+ * and a transcript. Three sessions: an English turn, an Egyptian Arabic turn, and a barge-in where the user talks
+ * over a long answer and asks something new. Times from the end of speech to the first audio are indicative
+ * runner-network numbers, never the device latency target.
  *
- * Runs only when `KIRA_LIVE_GEMINI_KEY`, `KIRA_LIVE_OPENAI_KEY` and `KIRA_LIVE_VOICE=1` are set, which only the
- * `gemini-voice` suite of `live-openai.yml` does. Spend: a few seconds of audio.
+ * Runs only when `KIRA_LIVE_GEMINI_KEY` and `KIRA_LIVE_VOICE=1` are set, which only the `gemini-voice` suite of
+ * `live-openai.yml` does. Spend: a few seconds of audio.
  */
 class GeminiLiveSmokeTest {
     /** What one live session saw: events with their arrival time (ns), and when each utterance finished sending. */
@@ -161,8 +174,7 @@ class GeminiLiveSmokeTest {
 
     @Test fun liveGeminiVoice() {
         val key = System.getenv("KIRA_LIVE_GEMINI_KEY")?.trim().orEmpty()
-        val speechKey = System.getenv("KIRA_LIVE_OPENAI_KEY")?.trim().orEmpty()
-        if (key.isEmpty() || speechKey.isEmpty() || System.getenv("KIRA_LIVE_VOICE") != "1") return
+        if (key.isEmpty() || System.getenv("KIRA_LIVE_VOICE") != "1") return
         val model = System.getenv("KIRA_LIVE_REALTIME_MODEL")?.trim().takeUnless { it.isNullOrEmpty() } ?: DEFAULT_MODEL
         val report = StringBuilder("## Gemini Live voice probe (`$model`)\n\n| Scenario | Check | Result | Detail |\n| --- | --- | --- | --- |\n")
         val failures = mutableListOf<String>()
@@ -173,13 +185,28 @@ class GeminiLiveSmokeTest {
         fun info(scenario: String, name: String, detail: String) = report.append("| $scenario | $name | INFO | $detail |\n")
         fun ms(from: Long, to: Long?) = to?.let { (it - from) / 1_000_000 }
 
-        val english = speech(speechKey, "Kira, please remind me to water the plants at six this evening.")
-        val arabic = speech(speechKey, "يا كيرا، فكرني أسقي الزرع الساعة ستة بالليل.")
-        val longAsk = speech(speechKey, "Tell me a long story about a lighthouse keeper and his cat, with at least ten sentences.")
-        val interrupt = speech(speechKey, "Stop. Sorry to interrupt. What is two plus two?")
-
         runBlocking {
             withTimeout(480_000) {
+                val origin = Origin.parse(BASE_URL) ?: fail("bad base URL")
+                val synthBroker = EgressBroker(
+                    DestinationPolicy(listOf(AllowedDestination(origin, setOf(EgressPurpose.VOICE), label = "Gemini"))),
+                    InMemoryEgressLog(),
+                )
+                val english: ByteArray
+                val arabic: ByteArray
+                val longAsk: ByteArray
+                val interrupt: ByteArray
+                try {
+                    english = synthesizeSpeechViaGeminiLive(synthBroker, BASE_URL, key, model, "Kira, please remind me to water the plants at six this evening.")
+                    arabic = synthesizeSpeechViaGeminiLive(synthBroker, BASE_URL, key, model, "يا كيرا، فكرني أسقي الزرع الساعة ستة بالليل.")
+                    longAsk = synthesizeSpeechViaGeminiLive(synthBroker, BASE_URL, key, model, "Tell me a long story about a lighthouse keeper and his cat, with at least ten sentences.")
+                    interrupt = synthesizeSpeechViaGeminiLive(synthBroker, BASE_URL, key, model, "Stop. Sorry to interrupt. What is two plus two?")
+                } finally {
+                    synthBroker.close()
+                }
+                if (english.isEmpty() || arabic.isEmpty() || longAsk.isEmpty() || interrupt.isEmpty()) {
+                    fail("Gemini Live speech synthesis returned empty audio (en=${english.size}, ar=${arabic.size}, long=${longAsk.size}, int=${interrupt.size})")
+                }
                 // 1. One English turn: connect, transcribe, answer with audio and a transcript, report usage.
                 val en = session(key, model, "You are a test probe. Answer in one short English sentence.", listOf(english))
                 check("English turn", "setup completes and the session connects", en.connected, en.failed?.error?.toString() ?: "connected after setupComplete")
@@ -234,32 +261,94 @@ class GeminiLiveSmokeTest {
         if (failures.isNotEmpty()) fail(failures.joinToString("; "))
     }
 
-    /** Test setup only: synthesize the spoken input as raw 24 kHz PCM16 with OpenAI speech. */
-    private fun speech(key: String, text: String): ByteArray {
-        val body = buildJsonObject {
-            put("model", "gpt-4o-mini-tts")
-            put("voice", "alloy")
-            put("input", text)
-            put("response_format", "pcm")
-        }.toString()
-        val http = java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build()
-        val response = http.send(
-            HttpRequest.newBuilder(URI.create("https://api.openai.com/v1/audio/speech"))
-                .timeout(Duration.ofSeconds(60))
-                .header("Authorization", "Bearer $key")
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body))
-                .build(),
-            HttpResponse.BodyHandlers.ofByteArray(),
-        )
-        if (response.statusCode() !in 200..299) fail("speech synthesis for the test input failed: HTTP ${response.statusCode()}")
-        return response.body()
+    /** Test setup only: synthesize spoken 24 kHz mono PCM16 directly via Gemini Live (zero OpenAI dependency). */
+    @OptIn(ExperimentalEncodingApi::class)
+    private suspend fun synthesizeSpeechViaGeminiLive(
+        broker: EgressBroker,
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+        phrase: String,
+    ): ByteArray {
+        val origin = Origin.parse(baseUrl) ?: return ByteArray(0)
+        val wsScheme = if (origin.scheme == "http") "ws" else "wss"
+        val wsUrl = "$wsScheme://${origin.host}:${origin.port}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        val client = broker.client(EgressPurpose.VOICE, origin)
+        val chunks = mutableListOf<ByteArray>()
+        withTimeoutOrNull(45_000) {
+            val ws = client.webSocketSession(wsUrl) { header("x-goog-api-key", apiKey) }
+            try {
+                ws.send(
+                    Frame.Text(
+                        buildJsonObject {
+                            put("setup", buildJsonObject {
+                                put("model", "models/$modelId")
+                                put("generationConfig", buildJsonObject {
+                                    put("responseModalities", JsonArray(listOf(JsonPrimitive("AUDIO"))))
+                                })
+                                put("systemInstruction", buildJsonObject {
+                                    put("parts", JsonArray(listOf(buildJsonObject {
+                                        put("text", "Say ONLY the exact words requested by the user, clearly and naturally.")
+                                    })))
+                                })
+                            })
+                        }.toString(),
+                    ),
+                )
+                var ready = false
+                for (frame in ws.incoming) {
+                    val text = when (frame) {
+                        is Frame.Text -> frame.readText()
+                        is Frame.Binary -> frame.readBytes().decodeToString()
+                        else -> continue
+                    }
+                    if ("setupComplete" in text) {
+                        ready = true
+                        break
+                    }
+                }
+                if (!ready) return@withTimeoutOrNull
+                ws.send(
+                    Frame.Text(
+                        buildJsonObject {
+                            put("clientContent", buildJsonObject {
+                                put("turns", JsonArray(listOf(buildJsonObject {
+                                    put("role", "user")
+                                    put("parts", JsonArray(listOf(buildJsonObject {
+                                        put("text", "Say these exact words: $phrase")
+                                    })))
+                                })))
+                                put("turnComplete", true)
+                            })
+                        }.toString(),
+                    ),
+                )
+                for (frame in ws.incoming) {
+                    val text = when (frame) {
+                        is Frame.Text -> frame.readText()
+                        is Frame.Binary -> frame.readBytes().decodeToString()
+                        else -> continue
+                    }
+                    val obj = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: continue
+                    val sc = obj["serverContent"] as? JsonObject ?: continue
+                    val modelTurn = sc["modelTurn"] as? JsonObject
+                    modelTurn?.get("parts")?.jsonArray.orEmpty().forEach { p ->
+                        val b64 = (p as? JsonObject)?.get("inlineData")?.jsonObject?.get("data")?.jsonPrimitive?.contentOrNull
+                        if (b64 != null) runCatching { Base64.decode(b64) }.getOrNull()?.let { chunks += it }
+                    }
+                    if (sc["turnComplete"]?.jsonPrimitive?.booleanOrNull == true) break
+                }
+            } finally {
+                runCatching { ws.close() }
+            }
+        }
+        return chunks.fold(ByteArray(0)) { acc, b -> acc + b }
     }
 
     private companion object {
         const val BASE_URL = "https://generativelanguage.googleapis.com"
 
-        /** Google's default Live API model (models page, 2026-12-01). */
-        const val DEFAULT_MODEL = "gemini-3.8-live"
+        /** Google's default Live API model. */
+        const val DEFAULT_MODEL = "gemini-4-live"
     }
 }

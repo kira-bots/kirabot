@@ -42,17 +42,17 @@
       }
     },
     {
-      "summary": "Open the app menu.",
+      "summary": "Open the Settings tab.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "resource_id": "nav.settings",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "nav.settings"
+            "resource_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -60,20 +60,10 @@
       }
     },
     {
-      "summary": "Let the menu finish opening before choosing an item.",
-      "action": {
-        "command": "screenshot.capture",
-        "params": {
-          "wait_stable_ms": 400,
-          "timeout_ms": 5000
-        }
-      }
-    },
-    {
-      "summary": "Open Settings.",
+      "summary": "Open Models & Context.",
       "action": {
         "selector": {
-          "resource_id": "nav.settings",
+          "resource_id": "settings.group.models",
           "visible": true
         }
       },
@@ -88,7 +78,7 @@
       }
     },
     {
-      "summary": "Open the provider setup form for the OpenAI relay.",
+      "summary": "Open the provider setup form for the OpenCode Go relay.",
       "action": {
         "selector": {
           "resource_id": "settings.models",
@@ -142,11 +132,11 @@
       }
     },
     {
-      "summary": "Point it at the runner's OpenAI relay, which adds the real key outside the app.",
+      "summary": "Point it at the runner's OpenCode Go relay, which adds the real key outside the app.",
       "action": {
         "command": "text.insert",
         "params": {
-          "text": "http://127.0.0.1:8767/openai/v1",
+          "text": "http://127.0.0.1:8767/opencode/v1",
           "replace": true,
           "selector": {
             "resource_id": "model.endpoint"
@@ -157,7 +147,7 @@
         "element": {
           "selector": {
             "resource_id": "model.endpoint",
-            "text_contains": "http://127.0.0.1:8767/openai/v1"
+            "text_contains": "http://127.0.0.1:8767/opencode/v1"
           },
           "state": "present"
         },
@@ -165,11 +155,11 @@
       }
     },
     {
-      "summary": "Use gpt-4o-mini as the account's main model.",
+      "summary": "Use deepseek-v4.1-flash as the account's main model.",
       "action": {
         "command": "text.insert",
         "params": {
-          "text": "gpt-4o-mini",
+          "text": "deepseek-v4.1-flash",
           "replace": true,
           "selector": {
             "resource_id": "model.id"
@@ -180,7 +170,7 @@
         "element": {
           "selector": {
             "resource_id": "model.id",
-            "text_contains": "gpt-4o-mini"
+            "text_contains": "deepseek-v4.1-flash"
           },
           "state": "present"
         },
@@ -224,12 +214,12 @@
       }
     },
     {
-      "summary": "Settings lists gpt-4o-mini.",
+      "summary": "Settings lists deepseek-v4.1-flash.",
       "action": {
         "command": "element.wait",
         "params": {
           "selector": {
-            "text_contains": "gpt-4o-mini",
+            "text_contains": "deepseek-v4.1-flash",
             "visible": true
           },
           "state": "present",
@@ -239,7 +229,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "gpt-4o-mini",
+            "text_contains": "deepseek-v4.1-flash",
             "visible": true
           },
           "state": "present"
@@ -418,10 +408,28 @@
       }
     },
     {
-      "summary": "Return to Chats.",
+      "summary": "Return to Settings root.",
       "action": {
         "selector": {
           "resource_id": "shell.back",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "settings.group.models"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Return to Home chat.",
+      "action": {
+        "selector": {
+          "resource_id": "nav.chat",
           "visible": true
         }
       },
@@ -499,11 +507,11 @@
       }
     },
     {
-      "summary": "Search the picker for gpt-4o-mini.",
+      "summary": "Search the picker for deepseek-v4.1-flash.",
       "action": {
         "command": "text.insert",
         "params": {
-          "text": "gpt-4o-mini",
+          "text": "deepseek-v4.1-flash",
           "replace": true,
           "selector": {
             "resource_id": "picker.search"
@@ -512,12 +520,12 @@
       }
     },
     {
-      "summary": "The picker lists gpt-4o-mini.",
+      "summary": "The picker lists deepseek-v4.1-flash.",
       "action": {
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "picker.model.gpt-4o-mini",
+            "resource_id": "picker.model.deepseek-v4.1-flash",
             "within": {
               "resource_id": "picker.list"
             }
@@ -529,7 +537,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.gpt-4o-mini",
+            "resource_id": "picker.model.deepseek-v4.1-flash",
             "within": {
               "resource_id": "picker.list"
             }
@@ -548,7 +556,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.gpt-4o-mini",
+            "resource_id": "picker.model.deepseek-v4.1-flash",
             "within": {
               "resource_id": "picker.list"
             }
@@ -559,10 +567,10 @@
       }
     },
     {
-      "summary": "Choose gpt-4o-mini for this chat.",
+      "summary": "Choose deepseek-v4.1-flash for this chat.",
       "action": {
         "selector": {
-          "resource_id": "picker.model.gpt-4o-mini",
+          "resource_id": "picker.model.deepseek-v4.1-flash",
           "within": {
             "resource_id": "picker.list"
           }
@@ -583,7 +591,7 @@
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Model: gpt-4o-mini"
+            "label_contains": "Model: deepseek-v4.1-flash"
           },
           "state": "present"
         },
@@ -591,7 +599,7 @@
       }
     },
     {
-      "summary": "Ask the OpenAI model a question with a checkable answer.",
+      "summary": "Ask the OpenCode Go model a question with a checkable answer.",
       "action": {
         "command": "text.insert",
         "params": {
@@ -691,7 +699,7 @@
       }
     },
     {
-      "summary": "Capture the OpenAI reply with its route label.",
+      "summary": "Capture the OpenCode Go reply with its route label.",
       "action": {
         "command": "screenshot.capture",
         "params": {
@@ -1273,11 +1281,11 @@
       }
     },
     {
-      "summary": "Search the picker for gpt-4o-mini.",
+      "summary": "Search the picker for deepseek-v4.1-flash.",
       "action": {
         "command": "text.insert",
         "params": {
-          "text": "gpt-4o-mini",
+          "text": "deepseek-v4.1-flash",
           "replace": true,
           "selector": {
             "resource_id": "picker.search"
@@ -1286,12 +1294,12 @@
       }
     },
     {
-      "summary": "The picker lists gpt-4o-mini.",
+      "summary": "The picker lists deepseek-v4.1-flash.",
       "action": {
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "picker.model.gpt-4o-mini",
+            "resource_id": "picker.model.deepseek-v4.1-flash",
             "within": {
               "resource_id": "picker.list"
             }
@@ -1303,7 +1311,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.gpt-4o-mini",
+            "resource_id": "picker.model.deepseek-v4.1-flash",
             "within": {
               "resource_id": "picker.list"
             }
@@ -1322,7 +1330,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.gpt-4o-mini",
+            "resource_id": "picker.model.deepseek-v4.1-flash",
             "within": {
               "resource_id": "picker.list"
             }
@@ -1333,10 +1341,10 @@
       }
     },
     {
-      "summary": "Choose gpt-4o-mini for this chat.",
+      "summary": "Choose deepseek-v4.1-flash for this chat.",
       "action": {
         "selector": {
-          "resource_id": "picker.model.gpt-4o-mini",
+          "resource_id": "picker.model.deepseek-v4.1-flash",
           "within": {
             "resource_id": "picker.list"
           }
@@ -1357,7 +1365,7 @@
       "expect": {
         "element": {
           "selector": {
-            "label_contains": "Model: gpt-4o-mini"
+            "label_contains": "Model: deepseek-v4.1-flash"
           },
           "state": "present"
         },
@@ -1579,24 +1587,6 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Open Memory.",
       "action": {
         "selector": {
@@ -1752,25 +1742,7 @@
       }
     },
     {
-      "summary": "Open the navigation drawer.",
-      "action": {
-        "selector": {
-          "resource_id": "shell.drawer",
-          "visible": true
-        }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "shell.drawer.panel"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
-      "summary": "Go back to Chats.",
+      "summary": "Go back to Home.",
       "action": {
         "selector": {
           "resource_id": "nav.chat",

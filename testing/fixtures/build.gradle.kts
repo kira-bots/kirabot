@@ -38,6 +38,7 @@ kotlin {
             implementation(projects.providers.openaiCompatible)
             implementation(projects.integrations.mcpClient)
             implementation(projects.integrations.t3code)
+            implementation(projects.integrations.daemonClient)
             implementation(libs.ktor.client.mock)
         }
     }
@@ -46,4 +47,11 @@ kotlin {
 // libsodium Android host exclusion (desktopTest + iosSimulatorArm64Test execute all suites)
 tasks.matching { it.name == "testAndroidHostTest" }.configureEach {
     (this as Test).failOnNoDiscoveredTests.set(false)
+}
+
+// Forward native SSH bridge library path from Gradle CLI into the forked desktopTest JVM.
+tasks.withType<Test>().matching { it.name == "desktopTest" }.configureEach {
+    providers.systemProperty("kira.ssh.bridge.path").orNull
+        ?.takeIf { it.isNotBlank() }
+        ?.let { systemProperty("kira.ssh.bridge.path", it) }
 }

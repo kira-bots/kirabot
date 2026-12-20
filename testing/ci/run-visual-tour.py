@@ -142,7 +142,7 @@ class TourDriver:
         params: dict = {"selector": selector, "direction": direction}
         if self.target == "ios":
             params["step_distance"] = 0.35
-            params["max_scrolls"] = 12
+            params["max_scrolls"] = 14
         res = self.cmd("element.scroll_into_view", params)
         return bool(res.get("ok", False))
 
@@ -194,6 +194,16 @@ class TourDriver:
                     {"accessibility_id": "chat.messages"},
                 ],
                 direction="up",
+                distance=0.65,
+                repeats=2,
+            )
+            self.settle(350)
+            ok = self.click_any(drawer_selectors, timeout_ms=3500)
+        if not ok:
+            # Chat uses reverseScrollCollapse (newest at bottom), so scrolling down reveals top chrome there.
+            self.scroll_any(
+                [{"accessibility_id": "chat.messages"}, {"accessibility_id": "chat.root"}],
+                direction="down",
                 distance=0.65,
                 repeats=2,
             )
@@ -480,7 +490,10 @@ def run_tour(tour: TourDriver) -> None:
                     ],
                     timeout_ms=4000,
                 )
-                if not tour.wait_for({"accessibility_id": "settings.models"}, timeout_ms=4000):
+                if not (
+                    tour.wait_for({"accessibility_id": "settings.mcp"}, timeout_ms=3000)
+                    or tour.wait_for({"accessibility_id": "settings.models"}, timeout_ms=1500)
+                ):
                     if tour.open_drawer():
                         tour.click_any(
                             [

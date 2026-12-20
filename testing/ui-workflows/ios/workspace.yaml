@@ -2932,12 +2932,13 @@
     {
       "summary": "Scroll back to the Close action at the top of Details.",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "element.scroll",
         "params": {
           "selector": {
-            "accessibility_id": "memory.detail.close"
+            "accessibility_id": "memory.detail.scroll"
           },
-          "direction": "up"
+          "direction": "up",
+          "distance": 0.85
         }
       },
       "expect": {
@@ -2952,11 +2953,27 @@
       }
     },
     {
+      "summary": "Let the Details sheet settle before tapping Close.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Close Details to return to the saved preferences.",
       "action": {
-        "selector": {
-          "accessibility_id": "memory.detail.close",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "accessibility_id": "memory.detail.close",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {
@@ -3541,12 +3558,13 @@
     {
       "summary": "Scroll back to the Close action at the top of Details.",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "element.scroll",
         "params": {
           "selector": {
-            "accessibility_id": "memory.detail.close"
+            "accessibility_id": "memory.detail.scroll"
           },
-          "direction": "up"
+          "direction": "up",
+          "distance": 0.85
         }
       },
       "expect": {
@@ -3561,11 +3579,27 @@
       }
     },
     {
+      "summary": "Let the Details sheet settle before tapping Close.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Close the preference details.",
       "action": {
-        "selector": {
-          "accessibility_id": "memory.detail.close",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "accessibility_id": "memory.detail.close",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {

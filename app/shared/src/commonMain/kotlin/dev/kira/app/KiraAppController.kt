@@ -702,7 +702,12 @@ class KiraAppController(
                 _ui.update { ui ->
                     val activeStreaming = ui.chat.activeChatId?.let(::ChatId) in streamingChatIds
                     val messages = withLiveText(ui.chat.messages, live, allowSyntheticStreaming = activeStreaming)
-                    if (messages == ui.chat.messages) ui else ui.copy(chat = ui.chat.copy(messages = messages))
+                    val streaming = ui.chat.streaming || activeStreaming
+                    if (messages == ui.chat.messages && streaming == ui.chat.streaming) {
+                        ui
+                    } else {
+                        ui.copy(chat = ui.chat.copy(messages = messages, streaming = streaming))
+                    }
                 }
             }
         }
@@ -2630,7 +2635,8 @@ class KiraAppController(
             when (result) {
                 is Outcome.Success -> {
                     if (conversationSelection.compareAndSet(selection, selection.copy(branch = result.value.id))) {
-                        _ui.update { it.copy(chat = it.chat.copy(issue = null)) }
+                        val activeNow = cid in rt.conversationEngine.streamingChats.value
+                        _ui.update { it.copy(chat = it.chat.copy(issue = null, streaming = it.chat.streaming || activeNow)) }
                     }
                     rt.conversationEngine.awaitTurn(cid)
                     reportFailedReply(rt, cid)
@@ -2675,7 +2681,8 @@ class KiraAppController(
             val updated = selection.copy(branch = (result as? Outcome.Success)?.value)
             if (conversationSelection.compareAndSet(selection, updated)) {
                 val issue = (result as? Outcome.Failure)?.error?.let(::chatIssue)
-                _ui.update { it.copy(chat = it.chat.copy(issue = issue)) }
+                val activeNow = result is Outcome.Success && cid in rt.conversationEngine.streamingChats.value
+                _ui.update { it.copy(chat = it.chat.copy(issue = issue, streaming = it.chat.streaming || activeNow)) }
             }
             refreshAll()
             if (result is Outcome.Success) {

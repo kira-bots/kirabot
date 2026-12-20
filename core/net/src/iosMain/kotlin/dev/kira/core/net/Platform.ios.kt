@@ -11,6 +11,7 @@ import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
@@ -69,18 +70,18 @@ actual object PlatformEngines : EngineFactory {
             }
             handleChallenge { _, _, challenge, completionHandler ->
                 if (challenge.protectionSpace.authenticationMethod != NSURLAuthenticationMethodServerTrust) {
-                    completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, null)
+                    completionHandler(NSURLSessionAuthChallengePerformDefaultHandling.convert(), null)
                     return@handleChallenge
                 }
                 val serverTrust = challenge.protectionSpace.serverTrust
                 val actualHex = serverTrust?.let(::extractLeafSpkiSha256Hex)
                 if (serverTrust != null && actualHex != null && matchesSpkiPin(actualHex, normalizedPin)) {
                     completionHandler(
-                        NSURLSessionAuthChallengeUseCredential,
+                        NSURLSessionAuthChallengeUseCredential.convert(),
                         NSURLCredential.credentialForTrust(serverTrust),
                     )
                 } else {
-                    completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, null)
+                    completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge.convert(), null)
                 }
             }
         }

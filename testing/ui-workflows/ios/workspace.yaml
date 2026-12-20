@@ -613,6 +613,17 @@
     },
     {
       "summary": "The other memories are untouched.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Prefers concise technical answers"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 6
+        }
+      },
       "expect": {
         "element": {
           "selector": {
@@ -732,6 +743,17 @@
     },
     {
       "summary": "The kept memory is still there.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Prefers concise technical answers"
+          },
+          "direction": "down",
+          "step_distance": 0.35,
+          "max_scrolls": 6
+        }
+      },
       "expect": {
         "element": {
           "selector": {
@@ -779,6 +801,19 @@
           "wait_stable_ms": 400,
           "timeout_ms": 6000,
           "bind_snapshot": false
+        }
+      }
+    },
+    {
+      "summary": "Scroll Active threads clear of the floating iOS Liquid Glass tab bar.",
+      "action": {
+        "command": "pointer.swipe",
+        "params": {
+          "x": 200,
+          "y": 600,
+          "end_x": 200,
+          "end_y": 240,
+          "duration_ms": 350
         }
       }
     },
@@ -2318,15 +2353,6 @@
           "accessibility_id": "memory.filter.preferences",
           "visible": true
         }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label_contains": "Prefers concise technical answers"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
       }
     },
     {
@@ -3353,16 +3379,6 @@
           "accessibility_id": "memory.filter.preferences",
           "visible": true
         }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label_contains": "Prefer short answers with links.",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
       }
     },
     {

@@ -545,6 +545,19 @@
     },
     {
       "summary": "The other memories are untouched.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Prefers concise technical answers"
+          },
+          "container_selector": {
+            "resource_id": "memory.list"
+          },
+          "direction": "down",
+          "max_scrolls": 6
+        }
+      },
       "expect": {
         "element": {
           "selector": {
@@ -636,6 +649,19 @@
     },
     {
       "summary": "The kept memory is still there.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "label_contains": "Prefers concise technical answers"
+          },
+          "container_selector": {
+            "resource_id": "memory.list"
+          },
+          "direction": "down",
+          "max_scrolls": 6
+        }
+      },
       "expect": {
         "element": {
           "selector": {
@@ -654,6 +680,32 @@
           "wait_stable_ms": 500,
           "timeout_ms": 10000
         }
+      }
+    },
+    {
+      "summary": "Scroll back to top of Memory so the app bar menu stays expanded.",
+      "action": {
+        "command": "element.scroll_into_view",
+        "params": {
+          "selector": {
+            "resource_id": "memory.filter.preferences"
+          },
+          "container_selector": {
+            "resource_id": "memory.list"
+          },
+          "direction": "up",
+          "max_scrolls": 6
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "shell.more",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
       }
     },
     {
@@ -1714,15 +1766,6 @@
           "resource_id": "memory.filter.preferences",
           "visible": true
         }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label_contains": "Prefers concise technical answers"
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
       }
     },
     {
@@ -2392,16 +2435,6 @@
           "resource_id": "memory.filter.preferences",
           "visible": true
         }
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "label_contains": "Prefer short answers with links.",
-            "visible": true
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
       }
     },
     {

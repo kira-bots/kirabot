@@ -145,7 +145,7 @@ internal fun MemoryDetailSheet(
         detail = null
         onDismiss()
     }
-    KiraSheet(onDismiss = dismiss, modifier = Modifier.testTag("memory.detail.sheet")) {
+    KiraSheet(onDismiss = dismiss, modifier = Modifier.testTag("memory.detail.sheet"), preferHalfHeight = false) {
         if (!showingContent) return@KiraSheet
         key(editing) {
             Column(

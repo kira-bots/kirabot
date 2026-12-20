@@ -2501,12 +2501,13 @@
     {
       "summary": "Scroll back to the Edit action at the top of Details.",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "element.scroll",
         "params": {
           "selector": {
-            "accessibility_id": "memory.detail.edit"
+            "accessibility_id": "memory.detail.scroll"
           },
-          "direction": "up"
+          "direction": "up",
+          "distance": 0.45
         }
       },
       "expect": {
@@ -2521,11 +2522,27 @@
       }
     },
     {
+      "summary": "Let the Details sheet settle before tapping Edit.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Edit and verify it is prefilled with the sentence shown on the memory row. (open editor)",
       "action": {
-        "selector": {
-          "accessibility_id": "memory.detail.edit",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "accessibility_id": "memory.detail.edit",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {
@@ -2706,12 +2723,13 @@
     {
       "summary": "Scroll back to the Edit action at the top of Details.",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "element.scroll",
         "params": {
           "selector": {
-            "accessibility_id": "memory.detail.edit"
+            "accessibility_id": "memory.detail.scroll"
           },
-          "direction": "up"
+          "direction": "up",
+          "distance": 0.45
         }
       },
       "expect": {
@@ -2726,11 +2744,27 @@
       }
     },
     {
+      "summary": "Let the Details sheet settle before tapping Edit.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Reopen Edit and verify it starts with the stored display sentence. (open editor)",
       "action": {
-        "selector": {
-          "accessibility_id": "memory.detail.edit",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "accessibility_id": "memory.detail.edit",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {
@@ -2938,7 +2972,7 @@
             "accessibility_id": "memory.detail.scroll"
           },
           "direction": "up",
-          "distance": 0.85
+          "distance": 0.45
         }
       },
       "expect": {
@@ -3564,7 +3598,7 @@
             "accessibility_id": "memory.detail.scroll"
           },
           "direction": "up",
-          "distance": 0.85
+          "distance": 0.45
         }
       },
       "expect": {

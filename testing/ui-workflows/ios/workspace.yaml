@@ -2501,14 +2501,13 @@
     {
       "summary": "Scroll back to the Edit action at the top of Details.",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "pointer.swipe",
         "params": {
-          "selector": {
-            "label": "Memory details"
-          },
-          "direction": "up",
-          "step_distance": 0.35,
-          "max_scrolls": 6
+          "x": 200,
+          "y": 560,
+          "end_x": 200,
+          "end_y": 780,
+          "duration_ms": 350
         }
       },
       "expect": {
@@ -2724,14 +2723,13 @@
     {
       "summary": "Scroll back to the Edit action at the top of Details.",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "pointer.swipe",
         "params": {
-          "selector": {
-            "label": "Memory details"
-          },
-          "direction": "up",
-          "step_distance": 0.35,
-          "max_scrolls": 6
+          "x": 200,
+          "y": 560,
+          "end_x": 200,
+          "end_y": 780,
+          "duration_ms": 350
         }
       },
       "expect": {
@@ -2968,14 +2966,13 @@
     {
       "summary": "Scroll back to the Close action at the top of Details.",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "pointer.swipe",
         "params": {
-          "selector": {
-            "label": "Memory details"
-          },
-          "direction": "up",
-          "step_distance": 0.35,
-          "max_scrolls": 6
+          "x": 200,
+          "y": 560,
+          "end_x": 200,
+          "end_y": 780,
+          "duration_ms": 350
         }
       },
       "expect": {
@@ -3595,14 +3592,13 @@
     {
       "summary": "Scroll back to the Close action at the top of Details.",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "pointer.swipe",
         "params": {
-          "selector": {
-            "label": "Memory details"
-          },
-          "direction": "up",
-          "step_distance": 0.35,
-          "max_scrolls": 6
+          "x": 200,
+          "y": 560,
+          "end_x": 200,
+          "end_y": 780,
+          "duration_ms": 350
         }
       },
       "expect": {

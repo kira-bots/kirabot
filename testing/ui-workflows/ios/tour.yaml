@@ -276,6 +276,17 @@
       }
     },
     {
+      "summary": "Let the native top bar settle after closing Live Voice.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Open Search from the simplified 2-icon top bar.",
       "action": {
         "selector": {

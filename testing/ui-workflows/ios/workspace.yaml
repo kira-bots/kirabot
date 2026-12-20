@@ -2356,6 +2356,19 @@
       }
     },
     {
+      "summary": "Scroll the filtered preference card clear of the floating iOS tab bar.",
+      "action": {
+        "command": "pointer.swipe",
+        "params": {
+          "x": 200,
+          "y": 600,
+          "end_x": 200,
+          "end_y": 260,
+          "duration_ms": 350
+        }
+      }
+    },
+    {
       "summary": "Scroll the filtered preference row into view.",
       "action": {
         "command": "element.scroll_into_view",
@@ -2970,6 +2983,19 @@
       }
     },
     {
+      "summary": "Swipe back toward the top of Memory so the review card clears the top bar.",
+      "action": {
+        "command": "pointer.swipe",
+        "params": {
+          "x": 200,
+          "y": 260,
+          "end_x": 200,
+          "end_y": 620,
+          "duration_ms": 350
+        }
+      }
+    },
+    {
       "summary": "Scroll back to the Waiting for review card at the top of Memory.",
       "action": {
         "command": "element.scroll_into_view",
@@ -3378,6 +3404,19 @@
         "selector": {
           "accessibility_id": "memory.filter.preferences",
           "visible": true
+        }
+      }
+    },
+    {
+      "summary": "Scroll the revised preference card clear of the floating iOS tab bar.",
+      "action": {
+        "command": "pointer.swipe",
+        "params": {
+          "x": 200,
+          "y": 600,
+          "end_x": 200,
+          "end_y": 260,
+          "duration_ms": 350
         }
       }
     },

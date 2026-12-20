@@ -688,7 +688,8 @@
         "command": "element.scroll_into_view",
         "params": {
           "selector": {
-            "resource_id": "memory.filter.preferences"
+            "resource_id": "shell.more",
+            "visible": true
           },
           "container_selector": {
             "resource_id": "memory.list"

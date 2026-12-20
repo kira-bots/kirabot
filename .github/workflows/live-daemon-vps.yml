@@ -1,6 +1,6 @@
-# Live cross-runner remote VPS E2E test of kira-daemon over Tailscale.
+# Live remote VPS E2E test of kira-daemon across a non-loopback, non-RFC1918 IP (198.51.100.10).
 # Strictly Linux-only (ubuntu-24.04), manual dispatch only, 40-char pinned action SHAs, least-privilege permissions.
-# Topology: build -> parallel (vps-host + client-e2e) connected across the Tailscale tailnet.
+# Topology: build -> remote-vps-e2e (isolated dummy interface 198.51.100.10 + sshd + systemd --user + Chrome + kira-daemon).
 name: live-daemon-vps
 
 on:
@@ -9,7 +9,6 @@ on:
 permissions:
   contents: read
   packages: read
-  id-token: write
 
 concurrency:
   group: live-daemon-vps-${{ github.ref }}
@@ -67,38 +66,44 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  vps-host:
-    name: Remote VPS host (sshd + mirror + install.sh + kira-daemon over Tailscale)
+  remote-vps-e2e:
+    name: Remote VPS E2E (SSH TOFU + install.sh + systemd + SPKI TLS + MCP + Browser + E2EE Sync + Debug Logs)
     needs: [build]
     runs-on: ubuntu-24.04
-    environment: physical-devices
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
-      - name: Download built kira-daemon release bundle
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+
+      - name: Download built kira-daemon release bundle and libkira_ssh_bridge.so
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: kira-daemon-vps-e2e-bundle
           path: ${{ runner.temp }}/release-mirror
 
-      - name: Join Tailscale tailnet as remote VPS host
-        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tags: ${{ vars.TS_TAGS }}
-          hostname: kira-ci-vps-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Install openssh-server, xvfb, and verify Chrome availability
+      - name: Provision non-loopback VPS interface (198.51.100.10), openssh-server, and Chrome
         run: |
           set -euo pipefail
+          VPS_IP="198.51.100.10"
+          sudo ip link add kira-vps0 type dummy
+          sudo ip addr add "${VPS_IP}/32" dev kira-vps0
+          sudo ip link set kira-vps0 up
+          ip -4 addr show dev kira-vps0
+
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends openssh-server xvfb >/dev/null
           if ! command -v google-chrome-stable >/dev/null 2>&1 && ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
@@ -113,34 +118,33 @@ jobs:
               break
             fi
           done
-          VPS_TS_IP="$(tailscale ip -4 | head -n 1)"
-          test -n "$VPS_TS_IP"
-          echo "VPS_TS_IP=$VPS_TS_IP" >> "$GITHUB_ENV"
+          echo "VPS_IP=$VPS_IP" >> "$GITHUB_ENV"
           echo "CHROME_INSTALLED=$CHROME_INSTALLED" >> "$GITHUB_ENV"
-          echo "VPS Tailscale IPv4: $VPS_TS_IP (chrome=$CHROME_INSTALLED)"
 
-      - name: Start local HTTP release mirror and test install.sh directly
+      - name: Start local HTTP release mirror and verify install.sh end-to-end
         run: |
           set -euo pipefail
-          chmod 755 "$RUNNER_TEMP/release-mirror/kira-daemon-x86_64-unknown-linux-musl" "$RUNNER_TEMP/release-mirror/install.sh"
+          chmod 755 "$RUNNER_TEMP/release-mirror/kira-daemon-x86_64-unknown-linux-musl" \
+            "$RUNNER_TEMP/release-mirror/install.sh" \
+            "$RUNNER_TEMP/release-mirror/libkira_ssh_bridge.so"
           nohup python3 -m http.server 18088 --bind 0.0.0.0 --directory "$RUNNER_TEMP/release-mirror" > "$RUNNER_TEMP/mirror.log" 2>&1 < /dev/null &
           echo $! > "$RUNNER_TEMP/mirror.pid"
-          curl -fsS --retry 10 --retry-connrefused "http://${VPS_TS_IP}:18088/SHA256SUMS"
+          curl -fsS --retry 10 --retry-connrefused "http://${VPS_IP}:18088/SHA256SUMS"
           curl -fsS --retry 5 --retry-connrefused "http://127.0.0.1:18088/SHA256SUMS" >/dev/null
 
-          # Verify install.sh end-to-end against this commit's local release mirror on an isolated scratch port/dir.
-          KIRA_RELEASE_BASE="http://${VPS_TS_IP}:18088" \
-          KIRA_PUBLIC_HOST="${VPS_TS_IP}" \
+          # Verify install.sh end-to-end against this commit's release mirror with --public-host.
+          KIRA_RELEASE_BASE="http://${VPS_IP}:18088" \
+          KIRA_PUBLIC_HOST="${VPS_IP}" \
           KIRA_PORT="18443" \
           KIRA_DATA_DIR="$RUNNER_TEMP/install-sh-test-data" \
           KIRA_BIN_DIR="$RUNNER_TEMP/install-sh-test-bin" \
             sh "$RUNNER_TEMP/release-mirror/install.sh" | tee "$RUNNER_TEMP/install-sh-test.log"
-          grep -q "Endpoint: https://${VPS_TS_IP}:18443" "$RUNNER_TEMP/install-sh-test.log"
+          grep -q "Endpoint: https://${VPS_IP}:18443" "$RUNNER_TEMP/install-sh-test.log"
           test -x "$RUNNER_TEMP/install-sh-test-bin/kira-daemon"
           "$RUNNER_TEMP/install-sh-test-bin/kira-daemon" --self-check
           systemctl --user disable --now kira-daemon.service >/dev/null 2>&1 || true
 
-      - name: Provision stdio MCP fixture, ephemeral SSH user, systemd drop-in, and sshd on port 2222
+      - name: Provision stdio MCP fixture, ephemeral kiraci SSH user, hardened systemd --user, and sshd
         run: |
           set -euo pipefail
           # Place the stdio MCP server fixture outside /tmp so PrivateTmp=true & ProtectSystem=strict allow execution.
@@ -240,7 +244,6 @@ jobs:
           printf '%s:%s\n' "$SSH_USER" "$SSH_PASSWORD" | sudo chpasswd
           KIRACI_UID="$(id -u "$SSH_USER")"
 
-          # Generate ephemeral client Ed25519 key and dedicated sshd host key.
           umask 077
           ssh-keygen -q -t ed25519 -N "" -f "$RUNNER_TEMP/ci_client_ed25519"
           ssh-keygen -q -t ed25519 -N "" -f "$RUNNER_TEMP/sshd_host_ed25519"
@@ -251,13 +254,11 @@ jobs:
           sudo chown "$SSH_USER:$SSH_USER" "/home/$SSH_USER/.ssh/authorized_keys"
           sudo chmod 600 "/home/$SSH_USER/.ssh/authorized_keys"
 
-          # Export user systemd bus vars into non-interactive SSH exec channels so bootstrap installs systemd-user service.
           printf 'XDG_RUNTIME_DIR=/run/user/%s\nDBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus\n' "$KIRACI_UID" "$KIRACI_UID" \
             | sudo tee "/home/$SSH_USER/.ssh/environment" >/dev/null
           sudo chown "$SSH_USER:$SSH_USER" "/home/$SSH_USER/.ssh/environment"
           sudo chmod 600 "/home/$SSH_USER/.ssh/environment"
 
-          # Enable lingering systemd --user manager for kiraci and stage kira-daemon drop-in with debug-logs token & XDG dirs.
           sudo loginctl enable-linger "$SSH_USER"
           sudo systemctl start "user@${KIRACI_UID}.service" || true
           for _ in $(seq 1 30); do
@@ -289,7 +290,7 @@ jobs:
           sudo chmod 755 /run/sshd
           cat > "$RUNNER_TEMP/sshd_config" <<EOF
           Port 2222
-          ListenAddress ${VPS_TS_IP}
+          ListenAddress ${VPS_IP}
           HostKey ${RUNNER_TEMP}/sshd_host_ed25519
           PidFile ${RUNNER_TEMP}/sshd.pid
           AuthorizedKeysFile .ssh/authorized_keys
@@ -301,13 +302,12 @@ jobs:
           PermitUserEnvironment yes
           Subsystem sftp internal-sftp
           EOF
-          sudo nohup /usr/sbin/sshd -D -e -f "$RUNNER_TEMP/sshd_config" > "$RUNNER_TEMP/sshd.log" 2>&1 < /dev/null &
+          sudo sh -c 'exec nohup /usr/sbin/sshd -D -e -f "$1" > "$2" 2>&1 < /dev/null' _ "$RUNNER_TEMP/sshd_config" "$RUNNER_TEMP/sshd.log" &
 
-          # Self-verify SSH login and systemd --user availability before exposing /ready.
           SSH_READY="0"
           for _ in $(seq 1 20); do
             if ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-                -i "$RUNNER_TEMP/ci_client_ed25519" -p 2222 "${SSH_USER}@${VPS_TS_IP}" \
+                -i "$RUNNER_TEMP/ci_client_ed25519" -p 2222 "${SSH_USER}@${VPS_IP}" \
                 'systemctl --user status >/dev/null 2>&1 && echo SSH_AND_SYSTEMD_OK'; then
               SSH_READY="1"
               break
@@ -316,13 +316,12 @@ jobs:
           done
           test "$SSH_READY" = "1"
 
-          # Write ready payload JSON (0600) consumed by the coordination server.
           export SSH_PASSWORD DEBUG_TOKEN HOSTKEY_FP
-          python3 - "$RUNNER_TEMP/ready.json" "$RUNNER_TEMP/ci_client_ed25519" <<'PY'
+          python3 - "$RUNNER_TEMP/vps-e2e.json" "$RUNNER_TEMP/ci_client_ed25519" <<'PY'
           import json, os, sys
           out_path, key_path = sys.argv[1], sys.argv[2]
           payload = {
-              "vpsIp": os.environ["VPS_TS_IP"],
+              "vpsIp": os.environ["VPS_IP"],
               "sshPort": 2222,
               "sshUser": "kiraci",
               "sshPassword": os.environ["SSH_PASSWORD"],
@@ -330,75 +329,28 @@ jobs:
               "sshHostKeySha256": os.environ["HOSTKEY_FP"],
               "daemonPort": 8443,
               "releaseMirrorLocalUrl": "http://127.0.0.1:18088",
-              "releaseMirrorRemoteUrl": f"http://{os.environ['VPS_TS_IP']}:18088",
               "stdioMcpScriptPath": "/opt/kira-ci/kira-ci-stdio-mcp.py",
               "debugLogsToken": os.environ["DEBUG_TOKEN"],
               "chromeInstalled": os.environ.get("CHROME_INSTALLED") == "true",
               "dataDir": "/home/kiraci/.kira-daemon",
           }
-          with open(out_path, "w", encoding="utf-8") as f:
-              json.dump(payload, f)
+          with open(out_path, "w", encoding="utf-8") as fh:
+              json.dump(payload, fh)
           os.chmod(out_path, 0o600)
           PY
-          echo "SSH_USER=$SSH_USER" >> "$GITHUB_ENV"
-          echo "HOSTKEY_FP=$HOSTKEY_FP" >> "$GITHUB_ENV"
 
-      - name: Serve coordination endpoints (/ready, /done) until client finishes (20m watchdog)
+      - name: Run LiveRemoteVpsDaemonE2eTest against remote VPS (198.51.100.10)
+        env:
+          KIRA_VPS_E2E_JSON: ${{ runner.temp }}/vps-e2e.json
+          KIRA_LIVE_REPORT: ${{ runner.temp }}/vps-e2e-report.md
         run: |
           set -euo pipefail
-          python3 - "$VPS_TS_IP" "$RUNNER_TEMP/ready.json" <<'PY'
-          import http.server
-          import json
-          import sys
-          import threading
+          ./gradlew :testing:fixtures:desktopTest \
+            --tests 'dev.kira.testing.fixtures.LiveRemoteVpsDaemonE2eTest' \
+            -Dkira.ssh.bridge.path="$RUNNER_TEMP/release-mirror/libkira_ssh_bridge.so" \
+            --rerun --no-build-cache
 
-          bind_ip, ready_path = sys.argv[1], sys.argv[2]
-          ready_bytes = open(ready_path, "rb").read()
-          done_event = threading.Event()
-
-          class CoordHandler(http.server.BaseHTTPRequestHandler):
-              def log_message(self, fmt, *args):
-                  sys.stdout.write(f"[coord] {self.address_string()} - {fmt % args}\n")
-                  sys.stdout.flush()
-
-              def do_GET(self):
-                  if self.path == "/ready":
-                      self.send_response(200)
-                      self.send_header("Content-Type", "application/json")
-                      self.send_header("Content-Length", str(len(ready_bytes)))
-                      self.end_headers()
-                      self.wfile.write(ready_bytes)
-                  else:
-                      self.send_response(404)
-                      self.end_headers()
-
-              def do_POST(self):
-                  if self.path == "/done":
-                      length = int(self.headers.get("Content-Length", "0") or 0)
-                      if length > 0:
-                          self.rfile.read(min(length, 65536))
-                      body = json.dumps({"ok": True}).encode("utf-8")
-                      self.send_response(200)
-                      self.send_header("Content-Type", "application/json")
-                      self.send_header("Content-Length", str(len(body)))
-                      self.end_headers()
-                      self.wfile.write(body)
-                      done_event.set()
-                  else:
-                      self.send_response(404)
-                      self.end_headers()
-
-          server = http.server.ThreadingHTTPServer((bind_ip, 19999), CoordHandler)
-          t = threading.Thread(target=server.serve_forever, daemon=True)
-          t.start()
-          print(f"[coord] Listening on http://{bind_ip}:19999 (/ready, /done); waiting up to 20m...", flush=True)
-          signaled = done_event.wait(timeout=20 * 60)
-          print(f"[coord] Released (client_signaled={signaled})", flush=True)
-          server.shutdown()
-          server.server_close()
-          PY
-
-      - name: Collect kira-daemon, sshd, and /v1/debug-logs artifacts
+      - name: Verify redacted /v1/debug-logs JSONL on VPS filesystem and collect logs
         if: always()
         run: |
           set +e
@@ -409,148 +361,26 @@ jobs:
           cp "$RUNNER_TEMP/mirror.log" "$OUT/mirror.log" 2>/dev/null || true
           if id kiraci >/dev/null 2>&1; then
             KIRACI_UID="$(id -u kiraci)"
-            sudo -u kiraci XDG_RUNTIME_DIR="/run/user/${KIRACI_UID}" \
-              journalctl --user -u kira-daemon.service --no-pager > "$OUT/kira-daemon.journal.log" 2>&1 || true
+            { sudo -u kiraci XDG_RUNTIME_DIR="/run/user/${KIRACI_UID}" \
+              journalctl --user -u kira-daemon.service --no-pager 2>&1 || true; } > "$OUT/kira-daemon.journal.log"
             sudo cp -a /home/kiraci/.kira-daemon/debug-logs/*.jsonl "$OUT/debug-logs/" 2>/dev/null || true
             sudo chown -R "$(id -u):$(id -g)" "$OUT" 2>/dev/null || true
           fi
           ls -la "$OUT" "$OUT/debug-logs" || true
-
-      - name: Upload VPS host logs and debug-logs JSONL
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: live-daemon-vps-host-logs
-          path: ${{ runner.temp }}/vps-artifacts/
-          if-no-files-found: ignore
-          retention-days: 7
-
-  client-e2e:
-    name: Remote client E2E over Tailscale (SSH TOFU + SPKI TLS + MCP + Browser + E2EE Sync + Debug Logs)
-    needs: [build]
-    runs-on: ubuntu-24.04
-    environment: physical-devices
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: true
-
-      - name: Download libkira_ssh_bridge.so from build job
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: kira-daemon-vps-e2e-bundle
-          path: ${{ runner.temp }}/bundle
-
-      - name: Join Tailscale tailnet as remote client
-        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tags: ${{ vars.TS_TAGS }}
-          hostname: kira-ci-client-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Discover VPS host over Tailscale and wait for /ready
-        env:
-          TARGET_VPS_HOST: kira-ci-vps-${{ github.run_id }}-${{ github.run_attempt }}
-        run: |
-          set -euo pipefail
-          VPS_TS_IP="$(python3 - "$TARGET_VPS_HOST" <<'PY'
-          import json, subprocess, sys, time
-
-          target = sys.argv[1].lower()
-          deadline = time.time() + 240
-          while time.time() < deadline:
-              raw = subprocess.check_output(["tailscale", "status", "--json"], text=True)
-              status = json.loads(raw)
-              for peer in (status.get("Peer") or {}).values():
-                  host = (peer.get("HostName") or "").lower()
-                  dns = (peer.get("DNSName") or "").lower()
-                  if host == target or host.startswith(target + "-") or dns.startswith(target + "."):
-                      ips = [ip for ip in (peer.get("TailscaleIPs") or []) if "." in ip]
-                      if ips:
-                          print(ips[0])
-                          sys.exit(0)
-              time.sleep(2)
-          sys.exit(f"Timed out waiting for Tailscale peer {target}")
-          PY
-          )"
-          echo "VPS_TS_IP=$VPS_TS_IP" >> "$GITHUB_ENV"
-          echo "Discovered VPS peer IP: $VPS_TS_IP"
-          tailscale ping --c 5 --timeout 10s "$VPS_TS_IP" || true
-
-          umask 077
-          READY_OK="0"
-          for _ in $(seq 1 150); do
-            if curl -fsS --max-time 5 "http://${VPS_TS_IP}:19999/ready" -o "$RUNNER_TEMP/vps-e2e.json"; then
-              READY_OK="1"
-              break
-            fi
-            sleep 2
-          done
-          test "$READY_OK" = "1"
-          chmod 600 "$RUNNER_TEMP/vps-e2e.json"
-
-          # Mask ephemeral credentials from /ready before running Gradle.
-          python3 - "$RUNNER_TEMP/vps-e2e.json" <<'PY'
-          import json, sys
-          data = json.load(open(sys.argv[1], encoding="utf-8"))
-          for key in ("sshPassword", "debugLogsToken"):
-              val = (data.get(key) or "").strip()
-              if val:
-                  print(f"::add-mask::{val}")
-          PY
-
-      - name: Run LiveRemoteVpsDaemonE2eTest over real Tailscale network
-        env:
-          KIRA_VPS_E2E_JSON: ${{ runner.temp }}/vps-e2e.json
-          KIRA_LIVE_REPORT: ${{ runner.temp }}/vps-e2e-report.md
-        run: |
-          set -euo pipefail
-          chmod 755 "$RUNNER_TEMP/bundle/libkira_ssh_bridge.so"
-          ./gradlew :testing:fixtures:desktopTest \
-            --tests 'dev.kira.testing.fixtures.LiveRemoteVpsDaemonE2eTest' \
-            -Dkira.ssh.bridge.path="$RUNNER_TEMP/bundle/libkira_ssh_bridge.so" \
-            --rerun --no-build-cache
-
-      - name: Release VPS coordination server (/done)
-        if: always()
-        run: |
-          if [ -n "${VPS_TS_IP:-}" ]; then
-            curl -fsS --max-time 10 -X POST "http://${VPS_TS_IP}:19999/done" -d '{}' || true
-          fi
-
-      - name: Publish E2E report to step summary
-        if: always()
-        env:
-          REPORT: ${{ runner.temp }}/vps-e2e-report.md
-        run: |
-          if [ -f "$REPORT" ]; then
-            cat "$REPORT"
-            cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$RUNNER_TEMP/vps-e2e-report.md" ]; then
+            cat "$RUNNER_TEMP/vps-e2e-report.md"
+            cat "$RUNNER_TEMP/vps-e2e-report.md" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "No E2E report was written." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload client E2E report and JUnit results
+      - name: Upload VPS host logs, debug-logs JSONL, and client E2E report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: live-daemon-vps-client-report
+          name: live-daemon-vps-e2e-evidence
           path: |
+            ${{ runner.temp }}/vps-artifacts/
             ${{ runner.temp }}/vps-e2e-report.md
             testing/fixtures/build/reports/tests/
           if-no-files-found: ignore

@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.kira.ui.designsystem.theme.Kira
 import io.github.apdelrahman1911.kira.ui.ExperimentalKiraUiApi
 import io.github.apdelrahman1911.kira.ui.navigation.AdaptiveNavigationBar
@@ -393,7 +394,11 @@ private fun MobileTabs(destinations: List<KiraNavDestination>, compactLabels: Bo
                 label = {
                     Text(
                         text = tab.label,
-                        style = Kira.typography.caption,
+                        style = if (destinations.size >= 5) {
+                            Kira.typography.caption.copy(fontSize = 10.5.sp, letterSpacing = (-0.2).sp)
+                        } else {
+                            Kira.typography.caption
+                        },
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,

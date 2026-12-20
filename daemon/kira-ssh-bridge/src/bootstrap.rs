@@ -341,6 +341,14 @@ EOF
   systemctl daemon-reload
   systemctl enable kira-daemon.service
   systemctl restart kira-daemon.service
+else
+  INIT_SYSTEM="standalone"
+  if [ -f "$KIRA_DATA_DIR/daemon.pid" ]; then
+    OLD_PID="$(cat "$KIRA_DATA_DIR/daemon.pid" 2>/dev/null || true)"
+    if [ -n "$OLD_PID" ]; then kill "$OLD_PID" 2>/dev/null || true; fi
+  fi
+  nohup "$BIN_PATH" serve --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR"{release_pubkey_arg} >> "$KIRA_DATA_DIR/daemon.log" 2>&1 < /dev/null &
+  echo $! > "$KIRA_DATA_DIR/daemon.pid"
 fi
 
 echo "KIRA_INIT_SYSTEM=$INIT_SYSTEM"

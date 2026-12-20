@@ -300,7 +300,7 @@ fun KiraApp(
 
     LaunchedEffect(ui.offerOnboarding, guideFirstLaunch, seedPopulated) {
         if (guideFirstLaunch && ui.offerOnboarding && !seedPopulated && deepLinks?.value == null && route is KiraRoute.Chat) {
-            navigate(KiraRoute.Onboarding)
+            navigation = KiraShellNavigation(KiraRoute.Onboarding)
         }
     }
     LaunchedEffect(route) {
@@ -530,11 +530,11 @@ fun KiraApp(
                     onStepChanged = { controller?.setOnboardingStep(it) },
                     onBack = if (navigation.hasParent) goBack else null,
                     onSkip = {
+                        controller?.skipOnboarding()
                         if (navigation.hasParent) {
                             goBack()
                         } else {
-                            controller?.skipOnboarding()
-                            navigate(KiraRoute.Chat())
+                            navigation = KiraShellNavigation(KiraRoute.Chat())
                         }
                     },
                     onComplete = {

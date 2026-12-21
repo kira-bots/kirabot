@@ -728,7 +728,10 @@ class SevenUpgradesIntegrationTest {
                 ex.sendResponseHeaders(200, 0)
                 ex.responseBody.use { out ->
                     fun ev(j: String) = out.write("data: $j\n\n".encodeToByteArray())
-                    val reply = if ("Approved External Web Results" in body && "KiraPrice999" in body) {
+                    val reply = if (
+                        ("Approved Actions Already Executed" in body || "Approved External Web Results" in body) &&
+                        "KiraPrice999" in body
+                    ) {
                         "Approved web answer: KiraPrice999."
                     } else {
                         "Waiting for approval."

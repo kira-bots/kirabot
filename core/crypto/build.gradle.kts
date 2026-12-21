@@ -21,4 +21,5 @@ kotlin {
 tasks.matching { it.name == "testAndroidHostTest" }.configureEach {
     (this as Test).filter.excludeTestsMatching("dev.kira.core.crypto.Ed25519Test")
     (this as Test).filter.excludeTestsMatching("dev.kira.core.crypto.SymmetricCryptoTest")
+    (this as Test).filter.excludeTestsMatching("dev.kira.core.crypto.KiraLinkCryptoTest")
 }

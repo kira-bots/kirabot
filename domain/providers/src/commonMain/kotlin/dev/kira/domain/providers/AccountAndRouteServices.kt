@@ -187,6 +187,7 @@ class AccountRepository(
                 if (secretRef != null) runCatching { secrets.delete(secretRef) }
                 throw e
             }
+            invalidateCache()
             Outcome.Success(row.toDomain())
         } catch (e: CancellationException) {
             throw e
@@ -197,19 +198,28 @@ class AccountRepository(
         }
     }
 
+    private fun invalidateCache() = cacheLock.withLock { cachedCommit = -1L }
+
     suspend fun renameAccount(id: ProviderAccountId, label: String): Outcome<Unit> = withContext(dispatcher) {
         runCatchingOutcome {
             require(label.isNotBlank()) { "account label is blank" }
             store.providers.renameAccount(id.value, label.trim())
+            invalidateCache()
         }
     }
 
     suspend fun setEnabled(id: ProviderAccountId, enabled: Boolean): Outcome<Unit> = withContext(dispatcher) {
-        runCatchingOutcome { store.providers.setAccountEnabled(id.value, enabled) }
+        runCatchingOutcome {
+            store.providers.setAccountEnabled(id.value, enabled)
+            invalidateCache()
+        }
     }
 
     suspend fun markValidated(id: ProviderAccountId, validatedAt: Long): Outcome<Unit> = withContext(dispatcher) {
-        runCatchingOutcome { store.providers.markAccountValidated(id.value, validatedAt) }
+        runCatchingOutcome {
+            store.providers.markAccountValidated(id.value, validatedAt)
+            invalidateCache()
+        }
     }
 
     /**
@@ -231,7 +241,10 @@ class AccountRepository(
                 store.providers.setAccountEnabled(id.value, false)
                 secrets.delete(SecretRef(ref))
             }
-            store.providers.deleteAccount(id.value).also { setPendingRemovals(pendingRemovals() - id.value) }
+            store.providers.deleteAccount(id.value).also {
+                setPendingRemovals(pendingRemovals() - id.value)
+                invalidateCache()
+            }
         }
     }
 
@@ -302,6 +315,8 @@ class RouteRepository(
     fun routesForAccount(accountId: ProviderAccountId): List<ProviderRoute> =
         listCached().filter { it.accountId == accountId }
 
+    private fun invalidateCache() = cacheLock.withLock { cachedCommit = -1L }
+
     suspend fun addRoute(
         accountId: ProviderAccountId,
         modelId: String,
@@ -314,7 +329,7 @@ class RouteRepository(
         runCatchingOutcome {
             require(modelId.isNotBlank()) { "model id is blank" }
             val capJson = providerJson.encodeToString(CapabilityOverrides.serializer(), capabilityOverrides)
-            store.providers.createRoute(
+            val created = store.providers.createRoute(
                 accountId = accountId.value,
                 modelId = modelId.trim(),
                 displayName = displayName.trim().ifEmpty { modelId.trim() },
@@ -324,19 +339,29 @@ class RouteRepository(
                 capabilitiesJson = capJson,
                 optionsJson = options.toString(),
             ).toDomain()
+            invalidateCache()
+            created
         }
     }
 
     suspend fun setRoleAndPriority(id: RouteId, role: ModelRole?, priority: Int): Outcome<Unit> = withContext(dispatcher) {
-        runCatchingOutcome { store.providers.setRouteRoleAndPriority(id.value, role?.wire, priority.toLong()) }
+        runCatchingOutcome {
+            store.providers.setRouteRoleAndPriority(id.value, role?.wire, priority.toLong())
+            invalidateCache()
+        }
     }
 
     suspend fun setEnabled(id: RouteId, enabled: Boolean): Outcome<Unit> = withContext(dispatcher) {
-        runCatchingOutcome { store.providers.setRouteEnabled(id.value, enabled) }
+        runCatchingOutcome {
+            store.providers.setRouteEnabled(id.value, enabled)
+            invalidateCache()
+        }
     }
 
     suspend fun removeRoute(id: RouteId): Outcome<Boolean> = withContext(dispatcher) {
-        runCatchingOutcome { store.providers.deleteRoute(id.value) }
+        runCatchingOutcome {
+            store.providers.deleteRoute(id.value).also { invalidateCache() }
+        }
     }
 }
 

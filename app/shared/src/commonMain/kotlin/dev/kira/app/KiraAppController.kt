@@ -597,8 +597,10 @@ class KiraAppController(
         scope.launch { rt.syncMemoryEmbeddings() }
         scope.launch { reconcileGeminiRoutes(rt) }
         scope.launch {
-            runCatching { rt.daemonClient.reconnectTunnels() }
-            refreshAll()
+            if (withContext(storeDispatcher) { rt.store.daemons.list().isNotEmpty() }) {
+                runCatching { rt.daemonClient.reconnectTunnels() }
+                refreshAll()
+            }
         }
         memoryExtraction = PostTurnMemoryExtraction(rt, scope, debounceMillis = memoryDebounceMillis, onSaved = {
             scope.launch {
@@ -727,21 +729,22 @@ class KiraAppController(
         // Streamed text reaches the store only at its durability checkpoints; coalesce rapid token deltas
         // to ~30fps (~32ms) after emitting the very first non-blank token with 0ms delay to cut Compose churn.
         scope.launch {
-            var lastEmitMs = 0L
+            var lastEmitMark: kotlin.time.TimeSource.Monotonic.ValueTimeMark? = null
             var lastSeenLiveIds = emptySet<String>()
             rt.conversationEngine.liveReplies.collect { live ->
                 if (live.isEmpty()) {
                     lastSeenLiveIds = emptySet()
+                    lastEmitMark = null
                     return@collect
                 }
-                val now = rt.clock.nowMillis()
                 val isFirstForMessage = live.keys.any { it !in lastSeenLiveIds && !live[it].isNullOrBlank() }
-                if (!isFirstForMessage && now - lastEmitMs < 32L) {
-                    delay((32L - (now - lastEmitMs)).coerceAtLeast(1L))
+                val elapsedMs = lastEmitMark?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE
+                if (!isFirstForMessage && elapsedMs < 32L) {
+                    delay((32L - elapsedMs).coerceAtLeast(1L))
                 }
                 val latestLive = rt.conversationEngine.liveReplies.value
                 if (latestLive.isEmpty()) return@collect
-                lastEmitMs = rt.clock.nowMillis()
+                lastEmitMark = kotlin.time.TimeSource.Monotonic.markNow()
                 lastSeenLiveIds = latestLive.entries.filter { it.value.isNotBlank() }.map { it.key }.toSet()
                 val streamingChatIds = rt.conversationEngine.streamingChats.value
                 _ui.update { ui ->
@@ -5114,7 +5117,7 @@ class KiraAppController(
             // Read before the store: a reply that left the live map has its final text in the store by then.
             val live = rt.conversationEngine.liveReplies.value
             val isHomeActive = activeChat.is_home != 0L
-            val (msgSnapshot, runSnapshot, spawnedBySourceMsgPair) = rt.store.read {
+            val (msgSnapshot, costInputs, spawnedBySourceMsgPair) = rt.store.read {
                 val p = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
                 val a = rt.store.messages.attachmentsForChat(sid.value, cid.value).associate { it.sha256 to it.bytes }
                 val m = rt.store.messages.list(cid.value).map { it.toModel(p[it.id].orEmpty()) }
@@ -5141,7 +5144,6 @@ class KiraAppController(
                         if (items.isNotEmpty()) put(msgId, items)
                     }
                 }
-                val (costByMsgId, breakdownByMsgId) = buildTurnCostMapByMessage(rt, m, runs, runByAssistantMsgId, usageRows)
                 val spawned = if (isHomeActive) {
                     rt.store.chats.listChildThreads(sid.value, cid.value)
                         .filter { it.state == "active" && it.spawn_source_message_id != null }
@@ -5179,10 +5181,18 @@ class KiraAppController(
                         )
                     }
                 }
-                Triple(Triple(a, m, toolsByMsgId), costByMsgId to breakdownByMsgId, spawned to surfacedByTrigger)
+                Triple(Triple(a, m, toolsByMsgId), Triple(runs, runByAssistantMsgId, usageRows), spawned to surfacedByTrigger)
             }
             val (attachmentBytes, messages, toolCallsByMsgId) = msgSnapshot
-            val (costByMsgId, breakdownByMsgId) = runSnapshot
+            val (runsForCost, runByAssistantMsgId, usageRowsForCost) = costInputs
+            // Compute turn cost map outside `rt.store.read` so `routes/accounts.listCached()` never runs inside a WAL-pinned read snapshot.
+            val (costByMsgId, breakdownByMsgId) = buildTurnCostMapByMessage(
+                rt,
+                messages,
+                runsForCost,
+                runByAssistantMsgId,
+                usageRowsForCost,
+            )
             val (spawnedBySourceMsg, surfacedByTriggerMsg) = spawnedBySourceMsgPair
             val versions = ActiveBranchResolver.versions(messages)
             val visibleMessages = ActiveBranchResolver.visible(messages, resolved.branch)

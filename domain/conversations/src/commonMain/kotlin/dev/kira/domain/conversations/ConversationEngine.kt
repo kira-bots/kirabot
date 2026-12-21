@@ -2090,16 +2090,19 @@ class ConversationEngine(
 private val TIME_SENSITIVE_CUES = listOf(
     "remind", "reminder", "alarm", "schedule", "calendar", "meeting", "appointment",
     "today", "tomorrow", "tonight", "this morning", "this afternoon", "this evening",
-    "what time", "current time", "right now", "in 1 ", "in 2 ", "in 3 ", "in 5 ", "in 10 ", "in 15 ", "in 30 ",
-    "am", "pm", "o'clock", "deadline", "due ", "hour", "minute",
+    "what time", "current time", "right now", "o'clock", "deadline",
     "فكرني", "ذكرني", "تذكير", "موعد", "ميعاد", "اجتماع", "تقويم", "النهارده", "بكره", "بكرا", "غدا",
-    "الساعة", "الساعه", "الوقت", "كام الساعة", "كمان ", "دقيقه", "دقائق", "ساعة", "جدول", "سجدجوال",
+    "الساعة", "الساعه", "الوقت", "كام الساعة", "دقيقه", "دقائق", "ساعة", "جدول", "سجدجوال",
+)
+private val TIME_SENSITIVE_REGEX = Regex(
+    """(?:\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\bin\s+\d+\s*(?:sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours)\b|\b(?:at|by|before|after)\s+\d{1,2}(?::\d{2})?\b)""",
+    RegexOption.IGNORE_CASE,
 )
 
 internal fun isTimeSensitiveTurn(userText: String): Boolean {
     val lower = userText.trim().lowercase()
     if (lower.isEmpty()) return false
-    return TIME_SENSITIVE_CUES.any { cue -> cue in lower }
+    return TIME_SENSITIVE_CUES.any { cue -> cue in lower } || TIME_SENSITIVE_REGEX.containsMatchIn(lower)
 }
 
 /**

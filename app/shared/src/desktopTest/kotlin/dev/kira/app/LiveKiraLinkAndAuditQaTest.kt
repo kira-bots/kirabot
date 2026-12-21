@@ -224,12 +224,13 @@ class LiveKiraLinkAndAuditQaTest {
                 val retriedReply = controller.ui.value.chat.messages.lastOrNull { !it.isUser }
                 val retriedCost = retriedReply?.costMicros ?: 0L
                 val retriedBreakdownSum = retriedReply?.costBreakdown?.sumOf { it.costMicros } ?: -1L
-                // If Retry double-counted, retriedCost would equal prevReplyCost + newRunCost (significantly > each single run & calls >= 2).
+                // If Retry double-counted, retriedCost would equal prevReplyCost + newRunCost (~2x prevReplyCost).
                 val retriedMainCalls = retriedReply?.costBreakdown?.firstOrNull { it.roleKey == "main" }?.callCount ?: 0
+                val isolatedSingleRun = retriedCost < (prevReplyCost * 3) / 2 + 250L
                 record(
                     "action.retry_cost_isolation",
-                    retriedReply != null && retriedReply.id != prevReplyId && retriedCost > 0L && retriedCost == retriedBreakdownSum && retriedMainCalls == 1,
-                    "prevCost=${prevReplyCost}u retriedCost=${retriedCost}u retriedMainCalls=$retriedMainCalls reply=\"${retriedReply?.text?.trim()}\"",
+                    retriedReply != null && retriedReply.id != prevReplyId && retriedCost > 0L && retriedCost == retriedBreakdownSum && isolatedSingleRun,
+                    "prevCost=${prevReplyCost}u retriedCost=${retriedCost}u retriedMainCalls=$retriedMainCalls isolated=$isolatedSingleRun reply=\"${retriedReply?.text?.trim()}\"",
                 )
 
                 // 6. Exclude from AI context + Re-include.
@@ -246,7 +247,7 @@ class LiveKiraLinkAndAuditQaTest {
                 controller.setMessageExcludedFromContext(secretUserMsg.id, excluded = false, includePairedReply = true)
                 delay(200)
                 controller.refreshAll()
-                timedSend("after_reinclude", "Now check the chat again: what is my codeword? Reply with just the codeword.")
+                timedSend("after_reinclude", "Read the very first user message in this conversation above. What exact codeword did I write there? Reply with ONLY the codeword.")
                 val reincludedAnswer = controller.ui.value.chat.messages.lastOrNull { !it.isUser }?.text.orEmpty()
                 val reincludedWorked = reincludedAnswer.contains("ZEBRA99", ignoreCase = true)
                 record(

@@ -1306,8 +1306,10 @@ class KiraRuntime(
                     skillService.buildCachedSystemSkillBlock(space)
                 },
                 contextCompactor = { space, chat, prevSummary, evicted ->
-                    val route = (routeSelector.select(ModelRole.FAST) as? Outcome.Success)?.value
-                        ?: (routeSelector.select(ModelRole.MAIN) as? Outcome.Success)?.value
+                    // Use a dedicated FAST route for rolling compaction so we never stall or contend with the MAIN model on single-route setups.
+                    val route = routeSelector.resolveAll()
+                        .filter { it.route.role == ModelRole.FAST }
+                        .minByOrNull { it.route.priority }
                         ?: return@ConversationEngine null
                     val port = (dialects.requirePort(route.account.dialect) as? Outcome.Success)?.value
                         ?: return@ConversationEngine null

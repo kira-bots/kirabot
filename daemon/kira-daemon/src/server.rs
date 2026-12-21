@@ -44,6 +44,7 @@ pub struct AppState {
     pub scheduler: Arc<RoutineScheduler>,
     pub browser_handler: Arc<dyn DaemonBrowserHandler>,
     pub debug_logs_lock: Arc<std::sync::Mutex<()>>,
+    pub started_at_secs: i64,
 }
 
 impl AppState {
@@ -74,18 +75,22 @@ impl AppState {
             scheduler,
             browser_handler: browser_handler.unwrap_or_else(|| Arc::new(NoopBrowserHandler)),
             debug_logs_lock: Arc::new(std::sync::Mutex::new(())),
+            started_at_secs: now_unix_secs(),
         })
     }
 
     pub fn host_info(&self) -> HostInfoDto {
         let mut capabilities = vec![
             "routines.cron".to_string(),
+            "schedules.once".to_string(),
             "mcp.stdio".to_string(),
             "mcp.http".to_string(),
             "vault.xchacha20".to_string(),
             "ota.ed25519".to_string(),
             "sync.hub".to_string(),
             "ws.multiplex".to_string(),
+            "workspace.fs".to_string(),
+            "workspace.exec".to_string(),
         ];
         capabilities.extend(self.browser_handler.capabilities());
         capabilities.sort();
@@ -602,6 +607,176 @@ async fn dispatch_rpc(
 
     match method {
         "host.info" => Ok(serde_json::to_value(state.host_info()).unwrap_or(Value::Null)),
+        "host.status" => {
+            let info = state.host_info();
+            let routines = state.db.list_routines(false).await.unwrap_or_default();
+            let enabled_routines = routines.iter().filter(|r| r.enabled).count();
+            let mcp_servers = state.db.list_mcp_servers().await.unwrap_or_default();
+            let pending_approvals = state
+                .db
+                .list_effects(Some("pending_approval".to_string()))
+                .await
+                .unwrap_or_default()
+                .len();
+            let workspace_root = default_workspace_root();
+            Ok(json!({
+                "host": info,
+                "uptimeSecs": (now_unix_secs() - state.started_at_secs).max(0),
+                "serverTimeMs": now_unix_millis(),
+                "workspaceRoot": workspace_root.to_string_lossy(),
+                "routinesCount": routines.len(),
+                "enabledRoutinesCount": enabled_routines,
+                "mcpServersCount": mcp_servers.len(),
+                "pendingApprovalsCount": pending_approvals,
+            }))
+        }
+        "fs.list" => {
+            let requested = params.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let max_entries = params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(80)
+                .clamp(1, 200) as usize;
+            let resolved = resolve_workspace_path(requested)?;
+            let mut rd = tokio::fs::read_dir(&resolved).await.map_err(|e| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    "fs_error",
+                    format!("cannot read directory '{}': {e}", resolved.display()),
+                )
+            })?;
+            let mut entries = Vec::new();
+            let mut truncated = false;
+            while let Ok(Some(entry)) = rd.next_entry().await {
+                if entries.len() >= max_entries {
+                    truncated = true;
+                    break;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                let meta = entry.metadata().await.ok();
+                let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+                let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                entries.push(json!({
+                    "name": name,
+                    "isDir": is_dir,
+                    "size": size,
+                }));
+            }
+            entries.sort_by(|a, b| {
+                let ad = a["isDir"].as_bool().unwrap_or(false);
+                let bd = b["isDir"].as_bool().unwrap_or(false);
+                bd.cmp(&ad).then_with(|| {
+                    a["name"]
+                        .as_str()
+                        .unwrap_or("")
+                        .cmp(b["name"].as_str().unwrap_or(""))
+                })
+            });
+            Ok(json!({
+                "path": resolved.to_string_lossy(),
+                "entries": entries,
+                "truncated": truncated,
+            }))
+        }
+        "fs.read" => {
+            let requested = required_str(&params, "path", "path")?;
+            let max_bytes = params
+                .get("max_bytes")
+                .or_else(|| params.get("maxBytes"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(32_768)
+                .clamp(256, 131_072) as usize;
+            let resolved = resolve_workspace_path(requested)?;
+            if is_sensitive_daemon_file(&resolved) {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "forbidden_path",
+                    "reading private keys, vault material, or daemon state files is blocked".into(),
+                ));
+            }
+            let raw = tokio::fs::read(&resolved).await.map_err(|e| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    "fs_error",
+                    format!("cannot read '{}': {e}", resolved.display()),
+                )
+            })?;
+            let truncated = raw.len() > max_bytes;
+            let slice = &raw[..raw.len().min(max_bytes)];
+            let content = String::from_utf8_lossy(slice).to_string();
+            Ok(json!({
+                "path": resolved.to_string_lossy(),
+                "bytes": raw.len(),
+                "truncated": truncated,
+                "content": content,
+            }))
+        }
+        "workspace.exec" => {
+            let command = required_str(&params, "command", "command")?;
+            if command.trim().is_empty() || command.len() > 4_096 {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "command must be 1..4096 characters".into(),
+                ));
+            }
+            let cwd_raw = params.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
+            let cwd = resolve_workspace_path(cwd_raw)?;
+            let timeout_secs = params
+                .get("timeout_secs")
+                .or_else(|| params.get("timeoutSecs"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(30)
+                .clamp(1, 120);
+            let started = std::time::Instant::now();
+            let child = tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(command)
+                .current_dir(&cwd)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "exec_failed",
+                        format!("failed to spawn shell command: {e}"),
+                    )
+                })?;
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(timeout_secs),
+                child.wait_with_output(),
+            )
+            .await
+            {
+                Ok(Ok(out)) => {
+                    let stdout_full = String::from_utf8_lossy(&out.stdout);
+                    let stderr_full = String::from_utf8_lossy(&out.stderr);
+                    Ok(json!({
+                        "cwd": cwd.to_string_lossy(),
+                        "exitCode": out.status.code().unwrap_or(-1),
+                        "timedOut": false,
+                        "durationMs": started.elapsed().as_millis() as u64,
+                        "stdout": stdout_full.chars().take(16_384).collect::<String>(),
+                        "stderr": stderr_full.chars().take(8_192).collect::<String>(),
+                    }))
+                }
+                Ok(Err(e)) => Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "exec_failed",
+                    format!("command wait failed: {e}"),
+                )),
+                Err(_) => Ok(json!({
+                    "cwd": cwd.to_string_lossy(),
+                    "exitCode": -1,
+                    "timedOut": true,
+                    "durationMs": started.elapsed().as_millis() as u64,
+                    "stdout": "",
+                    "stderr": format!("command timed out after {timeout_secs}s"),
+                })),
+            }
+        }
 
         // --- Hosted MCP Management & Dispatch ---
         "mcp.list_servers" => {
@@ -972,6 +1147,87 @@ async fn dispatch_rpc(
             format!("unknown RPC method '{method}'"),
         )),
     }
+}
+
+fn default_workspace_root() -> std::path::PathBuf {
+    if let Ok(raw) = std::env::var("KIRA_WORKSPACE_ROOT") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let p = std::path::PathBuf::from(trimmed);
+            if p.exists() {
+                return p.canonicalize().unwrap_or(p);
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        return cwd.canonicalize().unwrap_or(cwd);
+    }
+    std::env::var("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+}
+
+fn resolve_workspace_path(
+    raw: &str,
+) -> Result<std::path::PathBuf, (StatusCode, &'static str, String)> {
+    let root = default_workspace_root();
+    let trimmed = raw.trim();
+    let candidate = if trimmed.is_empty() || trimmed == "." {
+        root.clone()
+    } else if let Some(stripped) = trimmed.strip_prefix("~/") {
+        let home = std::env::var("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| root.clone());
+        home.join(stripped)
+    } else {
+        let p = std::path::PathBuf::from(trimmed);
+        if p.is_absolute() {
+            p
+        } else {
+            root.join(p)
+        }
+    };
+    let canonical = candidate.canonicalize().map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            "invalid_path",
+            format!("path '{}' does not exist: {e}", candidate.display()),
+        )
+    })?;
+    let home_canonical = std::env::var("HOME")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .and_then(|p| p.canonicalize().ok());
+    let in_root = canonical.starts_with(&root);
+    let in_home = home_canonical
+        .as_ref()
+        .map(|h| canonical.starts_with(h))
+        .unwrap_or(false);
+    let in_tmp = canonical.starts_with("/tmp");
+    if !in_root && !in_home && !in_tmp {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "path_outside_workspace",
+            format!(
+                "path '{}' is outside workspace root '{}'",
+                canonical.display(),
+                root.display()
+            ),
+        ));
+    }
+    Ok(canonical)
+}
+
+fn is_sensitive_daemon_file(path: &std::path::Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    lower.contains("/.ssh/")
+        || lower.ends_with(".pem")
+        || lower.ends_with(".key")
+        || lower.ends_with("daemon.sqlite")
+        || lower.ends_with("daemon.sqlite-wal")
+        || lower.contains("vault.key")
+        || lower.contains("/.gnupg/")
+        || lower.ends_with("/.env")
 }
 
 fn validate_sync_segment(

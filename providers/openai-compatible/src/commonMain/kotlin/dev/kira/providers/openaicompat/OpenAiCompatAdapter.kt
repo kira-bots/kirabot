@@ -332,6 +332,7 @@ class OpenAiCompatAdapter(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
+            KiraLog.e("OpenAiCompat", "stream exception model=${request.route.modelId}", t)
             send(InferenceEvent.Failed(t.toKiraError()))
         }
     }

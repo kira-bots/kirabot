@@ -41,7 +41,7 @@ import kotlinx.serialization.json.put
 
 /** Deterministic blocker preventing credentials/secrets from ever entering personal memory (memory plan §4, Issue #14). */
 object CredentialFilter {
-    private val PATTERNS = listOf(
+    private val SECRET_PATTERNS = listOf(
         Regex("""\bsk-(?:ant-|proj-|or-v1-)?[A-Za-z0-9_-]{16,}\b"""),
         Regex("""\bAIza[0-9A-Za-z_-]{20,}\b"""),
         Regex("""\bya29\.[A-Za-z0-9._-]{16,}"""),
@@ -56,10 +56,64 @@ object CredentialFilter {
         Regex("""(?i)\bbearer\s+[A-Za-z0-9._-]{16,}\b"""),
         Regex("""-----BEGIN [A-Z ]*PRIVATE KEY-----"""),
         Regex("""(?i)(?:password|passphrase|secret|api[_\s-]?key|access[_\s-]?token|refresh[_\s-]?token)\s*[:=]\s*\S{6,}"""),
-        Regex("""\b(?:\d[ -]*?){13,19}\b"""),
     )
 
-    fun containsCredential(text: String): Boolean = PATTERNS.any { it.containsMatchIn(text) }
+    private val URL_REGEX = Regex("""https?://[^\s"'<>\]}]+""", RegexOption.IGNORE_CASE)
+    private val CARD_CANDIDATE_REGEX = Regex("""(?<![A-Za-z0-9_/.-])(?:\d[ -]?){12,18}\d(?![A-Za-z0-9_/.-])""")
+
+    fun containsCredential(text: String): Boolean {
+        if (SECRET_PATTERNS.any { it.containsMatchIn(text) }) return true
+        // Strip URLs before checking payment-card-shaped digit sequences so numeric/UUID/Snowflake IDs
+        // in URL paths or query strings across any website are never misclassified as credit cards.
+        val withoutUrls = URL_REGEX.replace(text, " ")
+        return containsValidPaymentCard(withoutUrls)
+    }
+
+    /**
+     * Strict Luhn + IIN/BIN prefix + length payment-card detector so ordinary numeric identifiers
+     * (order numbers, Snowflake IDs, timestamps, chat IDs) are never falsely blocked.
+     */
+    internal fun containsValidPaymentCard(text: String): Boolean {
+        for (match in CARD_CANDIDATE_REGEX.findAll(text)) {
+            val digits = match.value.filter { it.isDigit() }
+            if (isValidPaymentCardDigits(digits)) return true
+        }
+        return false
+    }
+
+    internal fun isValidPaymentCardDigits(digits: String): Boolean {
+        val len = digits.length
+        if (len !in 13..19) return false
+        val validIin = when {
+            digits.startsWith("4") -> len == 13 || len == 16 || len == 19 // Visa
+            len == 16 && (digits.substring(0, 2).toIntOrNull() in 51..55 || digits.substring(0, 4).toIntOrNull() in 2221..2720) -> true // Mastercard
+            len == 15 && (digits.startsWith("34") || digits.startsWith("37")) -> true // Amex
+            (len == 16 || len == 19) && (digits.startsWith("6011") || digits.startsWith("65") || digits.substring(0, 3).toIntOrNull() in 644..649) -> true // Discover
+            len in 16..19 && digits.substring(0, 4).toIntOrNull() in 3528..3589 -> true // JCB
+            (len == 14 || len == 16) && (digits.substring(0, 3).toIntOrNull() in 300..305 || digits.startsWith("36") || digits.startsWith("38")) -> true // Diners
+            len in 16..19 && digits.startsWith("62") -> true // UnionPay
+            len in 13..19 && (digits.startsWith("50") || digits.substring(0, 2).toIntOrNull() in 56..69) -> true // Maestro
+            else -> false
+        }
+        if (!validIin) return false
+        return passesLuhn(digits)
+    }
+
+    private fun passesLuhn(digits: String): Boolean {
+        var sum = 0
+        var doubleNext = false
+        for (i in digits.length - 1 downTo 0) {
+            var d = digits[i] - '0'
+            if (d !in 0..9) return false
+            if (doubleNext) {
+                d *= 2
+                if (d > 9) d -= 9
+            }
+            sum += d
+            doubleNext = !doubleNext
+        }
+        return sum % 10 == 0
+    }
 }
 
 /**

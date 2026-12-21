@@ -518,7 +518,9 @@ class KiraAppController(
         cachedCalendarAtMs = 0L
         val rt = runtime ?: return
         scope.launch {
+            runCatching { rt.broker.resetAllowlistedConnections() }
             runCatching { rt.daemonClient.reconnectTunnels() }
+            runCatching { pollDaemonEventsOnce(rt) }
             runCatching { rt.notificationReconciler.reconcile() }
             runCatching { rt.reminderService.sweepMissed() }
             val sel = conversationSelection.value
@@ -763,7 +765,104 @@ class KiraAppController(
         }
         observeLock(lock)
         watchT3Milestones(rt)
+        watchDaemonEvents(rt)
         return rt
+    }
+
+    /**
+     * Polls paired `kira-daemon` servers for completed/failed 24/7 scheduled routines so results
+     * land cleanly in Main Kira, Inbox, and immediate OS notifications.
+     */
+    private fun watchDaemonEvents(rt: KiraRuntime) {
+        scope.launch(Dispatchers.Default) {
+            runCatching { pollDaemonEventsOnce(rt) }
+            while (true) {
+                delay(15_000L)
+                try {
+                    if (pollDaemonEventsOnce(rt) > 0) refreshAll()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    rt.logs.log(LogLevel.WARN, "daemon", "event poll failed: ${e::class.simpleName}")
+                }
+            }
+        }
+    }
+
+    private suspend fun pollDaemonEventsOnce(rt: KiraRuntime): Int {
+        val daemons = withContext(storeDispatcher) {
+            rt.store.daemons.list().filter { it.enabled != 0L }
+        }
+        if (daemons.isEmpty()) return 0
+        var delivered = 0
+        for (daemon in daemons) {
+            val seqKey = "daemon.event_seq.${daemon.id}"
+            val afterSeq = withContext(storeDispatcher) {
+                rt.store.settings.get(seqKey)?.toLongOrNull() ?: 0L
+            }
+            val events = when (val res = rt.daemonBridge.pollEvents(daemon.id, afterSeq = afterSeq, limit = 50)) {
+                is Outcome.Success -> res.value
+                is Outcome.Failure -> continue
+            }
+            if (events.isEmpty()) continue
+            var maxSeq = afterSeq
+            for (ev in events) {
+                if (ev.seq > maxSeq) maxSeq = ev.seq
+                if (ev.kind != "routine.completed" && ev.kind != "routine.failed") continue
+                val payload = runCatching {
+                    kotlinx.serialization.json.Json.parseToJsonElement(ev.payloadJson).jsonObject
+                }.getOrNull() ?: continue
+                val routineId = payload["routine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val routineName = payload["routine_name"]?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { it.isNotBlank() } ?: routineId.ifBlank { "Scheduled Task" }
+                val spaceId = payload["space_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: withContext(storeDispatcher) { rt.store.spaces.list().firstOrNull()?.id }
+                    ?: continue
+                val preview = payload["output_preview"]?.jsonPrimitive?.contentOrNull
+                    ?: payload["error"]?.jsonPrimitive?.contentOrNull
+                    ?: ""
+                val title = if (ev.kind == "routine.completed") routineName else "$routineName (failed)"
+                val body = preview.trim().ifBlank { "Completed on ${daemon.label}." }
+                withContext(storeDispatcher) {
+                    val homeChat = rt.store.chats.ensureHomeChat(spaceId)
+                    val lastMsgId = rt.store.messages.list(homeChat.id).lastOrNull()?.id
+                    rt.store.messages.insertSpokenTurn(
+                        chatId = homeChat.id,
+                        clientMsgId = "daemon-event:${daemon.id}:${ev.seq}",
+                        role = "assistant",
+                        text = "**$title** (${daemon.label})\n\n$body",
+                        parentId = lastMsgId,
+                    )
+                    rt.store.notifications.postInboxItem(
+                        spaceId = spaceId,
+                        kind = "routine",
+                        title = title,
+                        body = body.take(240),
+                        deepLink = "kira://chat/${homeChat.id}",
+                        dedupeKey = "daemon:${daemon.id}:${ev.seq}",
+                        priority = "high",
+                    )
+                }
+                runCatching {
+                    rt.notifier.postImmediate(
+                        dev.kira.domain.notifications.ScheduledOsNotification(
+                            id = "daemon-event:${daemon.id}:${ev.seq}",
+                            category = "daemon_schedule",
+                            triggerAtMillis = rt.clock.nowMillis(),
+                            title = title,
+                            body = body.take(220),
+                            deepLink = "kira://home",
+                            highPriority = true,
+                        ),
+                    )
+                }
+                delivered++
+            }
+            withContext(storeDispatcher) {
+                rt.store.settings.put(seqKey, maxSeq.toString())
+            }
+        }
+        return delivered
     }
 
     /**
@@ -2331,11 +2430,12 @@ class KiraAppController(
                 memoryExtraction?.schedule(activeTurnChatId)
             }
             is Outcome.Failure -> {
+                val mappedIssue = chatIssue(res.error)
                 _ui.update {
                     it.copy(
                         chat = it.chat.copy(
-                            issue = chatIssue(res.error),
-                            issueDetail = res.error.detail?.trim()?.take(180),
+                            issue = mappedIssue,
+                            issueDetail = sanitizeBannerErrorDetail(mappedIssue, res.error.detail),
                         ),
                     )
                 }
@@ -2763,10 +2863,36 @@ class KiraAppController(
             "error.storage" -> ChatIssue.STORE_UNAVAILABLE
             else -> ChatIssue.SEND_FAILED
         }
-        val detail = rt.conversationEngine.lastErrorDetail(cid)
+        val rawDetail = rt.conversationEngine.lastErrorDetail(cid)
+        val detail = sanitizeBannerErrorDetail(issue, rawDetail)
         if (conversationSelection.value.chatId == cid) {
             _ui.update { it.copy(chat = it.chat.copy(issue = issue, issueDetail = detail)) }
         }
+    }
+
+    /** Keeps the red chat error banner clean and readable; raw Darwin/NSError hex dumps stay in Debug Logs. */
+    private fun sanitizeBannerErrorDetail(issue: ChatIssue?, raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val lower = trimmed.lowercase()
+        val isRawOsNetworkDump =
+            "nsurlerrordomain" in lower ||
+                "nsunderlyingerror=" in lower ||
+                "_kcfstreamerrorcodekey" in lower ||
+                "kcferrordomaincf" in lower ||
+                "exception in http request" in lower
+        if (issue == ChatIssue.NETWORK) {
+            // The localized ChatIssue.NETWORK banner already states "Couldn't connect. Check your connection and retry."
+            // Only show an extra detail line when it carries actionable non-OS-noise context (e.g. TLS/SPKI).
+            if (isRawOsNetworkDump ||
+                "network connection was reset" in lower ||
+                "network connection was lost" in lower ||
+                "connection timed out" in lower ||
+                "stream ended before completion" in lower
+            ) {
+                return null
+            }
+        }
+        return if (isRawOsNetworkDump) null else trimmed.take(180)
     }
 
     private fun chatIssue(error: KiraError): ChatIssue? = when {
@@ -3640,7 +3766,7 @@ class KiraAppController(
         }
     }
 
-    fun continueStepLimitMessage(assistantMessageId: String) {
+    fun continueStepLimitMessage(assistantMessageId: String, marathon: Boolean = false) {
         val rt = runtime ?: return
         val sel = conversationSelection.value
         val sid = sel.spaceId ?: return
@@ -3653,6 +3779,7 @@ class KiraAppController(
                     chatId = cid,
                     pausedAssistantMessageId = MessageId(assistantMessageId),
                     explicitRouteId = explicitRoute,
+                    marathon = marathon,
                 )
             }
             if (res is Outcome.Success) {

@@ -1,6 +1,8 @@
 package dev.kira.domain.orchestrator
 
 import dev.kira.core.common.SimpleLock
+import dev.kira.core.logging.KiraLog
+import dev.kira.core.logging.LogCategory
 import dev.kira.core.model.Outcome
 import dev.kira.domain.tools.effects.DispatchResult
 import dev.kira.domain.tools.effects.EffectExecutor
@@ -112,6 +114,8 @@ fun snapshotToJson(snapshot: BrowserPageSnapshot): JsonObject = buildJsonObject 
         put("batch_index", buildJsonArray { snapshot.batchIndex.forEach { add(JsonPrimitive(it)) } })
     }
     snapshot.activeModalTitle?.takeIf { it.isNotBlank() }?.let { put("active_modal", it) }
+    snapshot.selectorMatched?.let { put("selector_matched", it) }
+    snapshot.matchedRoots?.let { put("matched_roots", it) }
     put("has_password_field", snapshot.hasPasswordField)
     put("has_payment_field", snapshot.hasPaymentField)
     put("elements", buildJsonArray {
@@ -128,6 +132,8 @@ fun snapshotToJson(snapshot: BrowserPageSnapshot): JsonObject = buildJsonObject 
                 el.checked?.let { put("checked", it) }
                 el.expanded?.let { put("expanded", it) }
                 if (el.inModal) put("in_modal", true)
+                if (el.frameDepth > 0) put("frame_depth", el.frameDepth)
+                if (el.inShadowDom) put("in_shadow_dom", true)
                 if (el.sensitive) put("sensitive", true)
                 if (el.irreversibleHint) put("irreversible_hint", true)
             })
@@ -150,6 +156,11 @@ fun formatSnapshotForModel(snapshot: BrowserPageSnapshot): String = buildString 
     snapshot.activeModalTitle?.takeIf { it.isNotBlank() }?.let { modal ->
         appendLine("Active modal/dialog: \"$modal\" (prioritized first; occluded background excluded)")
     }
+    if (snapshot.selectorMatched == false) {
+        appendLine("Selector match: 0 matching roots found across main document, accessible iframes, and open shadow roots.")
+    } else if (snapshot.selectorMatched == true && snapshot.matchedRoots != null) {
+        appendLine("Selector match: ${snapshot.matchedRoots} root(s) matched.")
+    }
     if (snapshot.hasPasswordField || snapshot.hasPaymentField) {
         val flags = buildList {
             if (snapshot.hasPasswordField) add("password_field")
@@ -163,6 +174,8 @@ fun formatSnapshotForModel(snapshot: BrowserPageSnapshot): String = buildString 
             val ref = "@${normalizeBrowserRef(el.ref)}"
             val flags = buildList {
                 if (el.inModal) add("MODAL")
+                if (el.frameDepth > 0) add("iframe:${el.frameDepth}")
+                if (el.inShadowDom) add("shadow")
                 el.inputType?.takeIf { it.isNotBlank() }?.let { add("type=$it") }
                 el.testId?.takeIf { it.isNotBlank() }?.let { add("testid=$it") }
                 if (el.sensitive) add("SENSITIVE")
@@ -396,6 +409,24 @@ class BrowserSnapshotTool internal constructor(
             is Outcome.Failure -> ToolOutcome.Error("browser_snapshot_failed", res.error.detail ?: res.error.messageKey)
             is Outcome.Success -> {
                 val snap = cache.set(res.value, ctx.chatId.value)
+                snap.diagnostics?.let { diag ->
+                    KiraLog.trace(LogCategory.BROWSER, "BrowserSnapshot", "snapshot_telemetry") {
+                        mapOf(
+                            "domain" to snap.domain,
+                            "returned" to snap.elements.size.toString(),
+                            "total" to snap.totalElements.toString(),
+                            "raw_candidates" to diag.rawCandidates.toString(),
+                            "dropped_aria_hidden" to diag.droppedAriaHidden.toString(),
+                            "dropped_zero_rect" to diag.droppedZeroRect.toString(),
+                            "dropped_occluded" to diag.droppedOccluded.toString(),
+                            "iframes_traversed" to diag.iframesTraversed.toString(),
+                            "shadow_roots_traversed" to diag.shadowRootsTraversed.toString(),
+                            "cross_origin_iframes" to diag.crossOriginIframes.toString(),
+                            "aria_fallback" to diag.ariaHiddenFallbackUsed.toString(),
+                            "selector_matched" to (snap.selectorMatched?.toString() ?: "n/a"),
+                        )
+                    }
+                }
                 ToolOutcome.Result(
                     data = snapshotToJson(snap),
                     displayText = formatSnapshotForModel(snap),
@@ -792,6 +823,24 @@ class BrowserFillSecretTool internal constructor(
             is Outcome.Failure -> ToolOutcome.Error("browser_fill_secret_failed", res.error.detail ?: res.error.messageKey)
             is Outcome.Success -> {
                 val snap = cache.set(res.value, ctx.chatId.value)
+                snap.diagnostics?.let { diag ->
+                    KiraLog.trace(LogCategory.BROWSER, "BrowserSnapshot", "snapshot_telemetry") {
+                        mapOf(
+                            "domain" to snap.domain,
+                            "returned" to snap.elements.size.toString(),
+                            "total" to snap.totalElements.toString(),
+                            "raw_candidates" to diag.rawCandidates.toString(),
+                            "dropped_aria_hidden" to diag.droppedAriaHidden.toString(),
+                            "dropped_zero_rect" to diag.droppedZeroRect.toString(),
+                            "dropped_occluded" to diag.droppedOccluded.toString(),
+                            "iframes_traversed" to diag.iframesTraversed.toString(),
+                            "shadow_roots_traversed" to diag.shadowRootsTraversed.toString(),
+                            "cross_origin_iframes" to diag.crossOriginIframes.toString(),
+                            "aria_fallback" to diag.ariaHiddenFallbackUsed.toString(),
+                            "selector_matched" to (snap.selectorMatched?.toString() ?: "n/a"),
+                        )
+                    }
+                }
                 ToolOutcome.Result(
                     data = snapshotToJson(snap),
                     displayText = "Injected encrypted secret '$secretKey' into @$ref on $pageDomain (value redacted).\n" +

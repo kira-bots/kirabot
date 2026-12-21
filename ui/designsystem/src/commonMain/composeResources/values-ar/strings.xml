@@ -877,5 +877,6 @@
     <string name="browser_secrets_inline_hint">تُحفظ مباشرة في خزنة جهازك وتُحقن محلياً — لا تطلع Kira على النص الصريح أبداً.</string>
     <string name="browser_secrets_saved_count">%1$d محفوظ</string>
     <string name="chat_continue_action">متابعة</string>
+    <string name="chat_continue_until_finished">إكمال للنهاية بدون توقف</string>
     <string name="chat_continue_hint">توقف مؤقتاً بعد إكمال مجموعة من الخطوات</string>
 </resources>

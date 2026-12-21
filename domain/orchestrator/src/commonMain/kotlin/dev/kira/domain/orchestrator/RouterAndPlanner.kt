@@ -283,6 +283,14 @@ object DeterministicRouter {
         "go to website", "live browser", "fill out the form", "fill the form",
         "تصفح", "افتح موقع", "افتح الموقع", "المتصفح",
     )
+    private val DAEMON_SIGNALS = listOf(
+        "daemon", "vps", "server", "workspace", "schedule", "cron", "routine", "background",
+        "notify me", "notification", "terminal", "shell", "command", "ssh", "every day", "every hour",
+        "in 1 minute", "in 2 minutes", "in 3 minutes", "in 5 minutes", "in 10 minutes",
+        "ديمون", "سيرفر", "السيرفر", "ورك سبيس", "سجدجوال", "جدول", "جدوله", "جدولة",
+        "روتين", "خلفية", "خلفيه", "اشعار", "إشعار", "نتوفكيشن", "نوتفيكيشن", "تنبيه",
+        "ترمينال", "تيرمينال", "شغل امر", "شغل أمر", "كمان دقيقه", "كمان دقيقتين", "كمان تلت دقايق", "كمان ثلاث دقائق", "كل يوم",
+    )
 
     /** Whether [rawMessage] is a question: a question mark, or a question word at its start (as [route] reads it). */
     fun isQuestion(rawMessage: String): Boolean {
@@ -315,6 +323,7 @@ object DeterministicRouter {
         val wantsT3 = chatBoundToT3 || t3NameHit || T3_SIGNALS.any { it in norm }
         val wantsCalendar = CALENDAR_SIGNALS.any { it in norm }
         val wantsBrowserWeb = BROWSER_WEB_SIGNALS.any { it in norm }
+        val wantsDaemon = DAEMON_SIGNALS.any { it in norm }
         // Memory words, without the ones this turn uses for something else (routing eval, AT-ORCH-02: a search
         // that finds nothing the turn needs still costs prompt tokens and can mislead the model).
         val memoryText = " " + MY_APP_OBJECT.replace(norm, " ").replace("how do i ", " ") + " "
@@ -339,7 +348,7 @@ object DeterministicRouter {
 
         val wordCount = norm.split(' ').count { it.isNotBlank() }
         // A calendar word in a social turn ("good night", "long day today") is not a calendar request.
-        val isSocialTurn = !wantsMemory && !wantsHistory && !wantsT3 && !wantsBrowserWeb &&
+        val isSocialTurn = !wantsMemory && !wantsHistory && !wantsT3 && !wantsBrowserWeb && !wantsDaemon &&
             ((!isQuestion && (isSocial(norm) || hasNoLetters(trimmed))) || isSocialQuestion(norm))
         // A short question is not small talk: Arabic says "my" with a suffix T0 has no list for ("ما هي وظيفتي؟",
         // "أين يعيش أخي؟" are three words), so T1 must see it (memory eval 46876784713 sent both straight to the model).
@@ -348,9 +357,9 @@ object DeterministicRouter {
         val asksSomething = words.any { socialWords(it) in REQUEST_WORDS }
         val namesCalendar = CALENDAR_NOUNS.any { it in norm }
         val isShortChitChat = (
-            wordCount <= 4 && !isQuestion && !asksSomething && !wantsMemory && !wantsHistory && !wantsT3 && !namesCalendar && !wantsBrowserWeb
+            wordCount <= 4 && !isQuestion && !asksSomething && !wantsMemory && !wantsHistory && !wantsT3 && !namesCalendar && !wantsBrowserWeb && !wantsDaemon
             ) || isSocialTurn
-        val signalKinds = listOf(wantsMemory, wantsHistory, wantsT3, wantsCalendar, wantsBrowserWeb).count { it }
+        val signalKinds = listOf(wantsMemory, wantsHistory, wantsT3, wantsCalendar, wantsBrowserWeb, wantsDaemon).count { it }
         val simpleShortcut = isShortChitChat && signalKinds == 0
         val plan = RetrievalPlan(
             retrieveMemory = wantsMemory,
@@ -428,6 +437,7 @@ object ToolSubsetter {
         hasT3Machines: Boolean,
         browserSupported: Boolean = false,
         activeBrowserSession: Boolean = false,
+        hasDaemons: Boolean = false,
     ): Set<ToolScope> = buildSet {
         add(ToolScope.BASE)
         add(ToolScope.MEMORY)
@@ -436,6 +446,7 @@ object ToolSubsetter {
         if (plan.enableCalendar) add(ToolScope.CALENDAR)
         if (hasT3Machines) add(ToolScope.T3)
         if (hasMcpServers) add(ToolScope.MCP)
+        if (hasDaemons) add(ToolScope.DAEMON)
     }
 }
 

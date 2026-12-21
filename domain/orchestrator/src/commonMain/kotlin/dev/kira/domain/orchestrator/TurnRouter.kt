@@ -41,6 +41,8 @@ class TurnRouter(
     private val browserSupported: () -> Boolean = { false },
     /** Whether a live browser session is currently active. */
     private val activeBrowserSession: () -> Boolean = { false },
+    /** Whether at least one enabled `kira-daemon` workspace server is paired. */
+    private val hasDaemons: () -> Boolean = { false },
 ) : RetrievalGate {
     private class Planned(val text: String, val plan: RetrievalPlan, val route: TurnRoute)
 
@@ -134,6 +136,7 @@ class TurnRouter(
             hasT3Machines = hasT3Machines(),
             browserSupported = browserSupported(),
             activeBrowserSession = activeBrowserSession(),
+            hasDaemons = hasDaemons(),
         )
     }
 

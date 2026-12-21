@@ -3,7 +3,9 @@
 package dev.kira.ui.designsystem.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -43,9 +45,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -391,19 +398,47 @@ fun KiraSheet(
     }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val close: () -> Unit = { scope.launch { state.hide() }.invokeOnCompletion { dismissOnce() } }
+    val dismissSheetKeyboard: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        dismissPlatformKeyboard()
+    }
+    val sheetScrollDismiss = remember(focusManager, keyboardController) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 16f) {
+                    dismissSheetKeyboard()
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    val sheetKeyboardDismissModifier = Modifier
+        .nestedScroll(sheetScrollDismiss)
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                if (!down.isConsumed) {
+                    val up = waitForUpOrCancellation(pass = PointerEventPass.Final)
+                    if (up != null && !up.isConsumed) {
+                        dismissSheetKeyboard()
+                    }
+                }
+            }
+        }
+    val close: () -> Unit = {
+        dismissSheetKeyboard()
+        scope.launch { state.hide() }.invokeOnCompletion { dismissOnce() }
+    }
     AdaptiveBottomSheet(
-        onDismissRequest = dismissOnce,
+        onDismissRequest = {
+            dismissSheetKeyboard()
+            dismissOnce()
+        },
         // UIKit's page sheet is taller than the form; Material keeps wrapping short content (#150).
         modifier = modifier
             .kiraWindowSemantics()
-            .kiraSheetSurfaceSizing()
-            .pointerInput(Unit) {
-                detectTapGestures {
-                    focusManager.clearFocus()
-                    keyboardController?.hide()
-                }
-            },
+            .kiraSheetSurfaceSizing(),
         adaptiveSheetState = state,
         containerColor = Kira.colors.surfaceElevated,
     ) {
@@ -414,13 +449,20 @@ fun KiraSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .consumeWindowInsets(WindowInsets.ime),
+                    .consumeWindowInsets(WindowInsets.ime)
+                    .then(sheetKeyboardDismissModifier),
             ) {
                 Spacer(Modifier.height(16.dp))
                 content(close)
             }
         } else {
-            content(close)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(sheetKeyboardDismissModifier),
+            ) {
+                content(close)
+            }
         }
     }
 }

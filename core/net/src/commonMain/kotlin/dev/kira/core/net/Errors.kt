@@ -35,8 +35,58 @@ fun Throwable.toKiraError(): KiraError {
             return KiraError.Network("Connection timed out — host unreachable or port blocked")
         }
     }
+    for (t in chain) {
+        if (isTransientResetThrowable(t)) {
+            return KiraError.Network("Network connection was reset by peer")
+        }
+    }
     val detail = chain.firstNotNullOfOrNull { sanitizeErrorDetail(it.message) } ?: this::class.simpleName
     return if (chain.any { isTransportFailure(it) }) KiraError.Network(detail) else KiraError.Unknown(detail)
+}
+
+/**
+ * Returns true when [error] represents a transient stale-socket / connection-reset / timeout failure
+ * (e.g. iOS `NSURLErrorDomain Code=-1005`, `_kCFStreamErrorCodeKey=54` / `ECONNRESET`, `EPIPE`,
+ * `ClosedReceiveChannelException`, or pre-token idle timeout) that is safe to retry on a fresh socket
+ * before any streaming tokens have been emitted.
+ */
+fun isTransientNetworkFailure(error: KiraError): Boolean {
+    if (error !is KiraError.Network) return false
+    val lower = error.detail?.lowercase().orEmpty()
+    if (lower.isEmpty()) return true
+    if ("spki" in lower || "certificate" in lower || "tls" in lower || "-1202" in lower) return false
+    if ("connection refused" in lower || "econnrefused" in lower || "cannot find host" in lower || "-1003" in lower) return false
+    return "-1005" in lower ||
+        "-1001" in lower ||
+        "_kcfstreamerrorcodekey=54" in lower ||
+        "econnreset" in lower ||
+        "epipe" in lower ||
+        "broken pipe" in lower ||
+        "connection reset" in lower ||
+        "connection was reset" in lower ||
+        "network connection was lost" in lower ||
+        "socket is not connected" in lower ||
+        "timed out" in lower ||
+        "timeout" in lower ||
+        "stream ended before completion" in lower ||
+        "closedreceivechannel" in lower ||
+        "unexpected end of stream" in lower ||
+        "eof" in lower
+}
+
+private fun isTransientResetThrowable(t: Throwable): Boolean {
+    val simpleName = t::class.simpleName.orEmpty()
+    if (simpleName == "ClosedReceiveChannelException" || simpleName == "EOFException") return true
+    val lower = t.message?.lowercase().orEmpty()
+    return "-1005" in lower ||
+        "_kcfstreamerrorcodekey=54" in lower ||
+        "econnreset" in lower ||
+        "epipe" in lower ||
+        "broken pipe" in lower ||
+        "connection reset" in lower ||
+        "network connection was lost" in lower ||
+        "socket is not connected" in lower ||
+        "unexpected end of stream" in lower
 }
 
 private fun isTransportFailure(t: Throwable): Boolean {
@@ -83,6 +133,18 @@ private fun sanitizeErrorDetail(raw: String?): String? {
     if (raw.isNullOrBlank()) return null
     val collapsed = raw.replace('\r', ' ').replace('\n', ' ').trim()
     if (collapsed.isEmpty()) return null
+    val lower = collapsed.lowercase()
+    // Never leak raw Objective-C NSError UserInfo / hex pointer dumps into user-facing error details.
+    if ("nsurlerrordomain" in lower || "nsunderlyingerror=" in lower || "_kcfstreamerrorcodekey" in lower) {
+        return when {
+            "-1005" in lower || "_kcfstreamerrorcodekey=54" in lower -> "Network connection was reset by peer"
+            "-1001" in lower -> "Connection timed out"
+            "-1009" in lower -> "No internet connection"
+            "-1004" in lower -> "Could not connect to the server"
+            "-1003" in lower -> "Server hostname could not be resolved"
+            else -> "Network connection failed"
+        }
+    }
     // Strip query strings that might carry tokens or credentials in raw exception messages.
     val scrubbed = QUERY_PARAM_REGEX.replace(collapsed, "?<redacted>")
     return scrubbed.take(200)

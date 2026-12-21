@@ -27,6 +27,7 @@ enum class ToolScope {
     CALENDAR,
     T3,
     MCP,
+    DAEMON,
     VOICE,
 }
 

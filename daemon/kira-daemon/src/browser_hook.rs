@@ -90,6 +90,12 @@ impl DaemonBrowserHandler for KiraCdpBrowserHandler {
     }
 
     async fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, BrowserHookError> {
+        if method != "browser.close"
+            && method != "browser.clear_profile"
+            && discover_chrome_binary(None).is_none()
+        {
+            return Err(BrowserHookError::Unsupported);
+        }
         self.service
             .handle_rpc(method, params)
             .await

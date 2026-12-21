@@ -54,7 +54,14 @@ import platform.posix.sockaddr_in6
 actual object PlatformEngines : EngineFactory {
     actual override fun create(guard: SsrfGuard?): HttpClientEngine {
         check(guard == null) { "untrusted URLs are read over the pinned transport on iOS (#122)" }
-        return Darwin.create()
+        return Darwin.create {
+            configureSession {
+                timeoutIntervalForRequest = 60.0
+                waitsForConnectivity = true
+                HTTPMaximumConnectionsPerHost = 6
+                URLCache = null
+            }
+        }
     }
 
     @OptIn(ExperimentalForeignApi::class)

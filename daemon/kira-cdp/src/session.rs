@@ -27,8 +27,8 @@ use crate::screencast::{
     ScreencastFrame,
 };
 use crate::snapshot::{
-    parse_cdp_ax_tree, parse_cdp_dom_snapshot, BrowserPageSnapshot, SnapshotCompiler,
-    SnapshotError, ViewportMetrics, DEFAULT_SNAPSHOT_ELEMENTS,
+    parse_cdp_ax_tree, parse_cdp_dom_snapshot, BrowserPageSnapshot, SnapshotCompileOptions,
+    SnapshotCompiler, SnapshotError, ViewportMetrics, DEFAULT_SNAPSHOT_ELEMENTS,
 };
 use crate::ssrf_proxy::{HostResolver, SsrfError, SsrfGuard};
 
@@ -221,6 +221,18 @@ impl BrowserService {
                 .cdp
                 .send_with_session("Accessibility.enable", json!({}), page_session_id.as_deref())
                 .await;
+            let _ = browser
+                .cdp
+                .send_with_session(
+                    "Target.setAutoAttach",
+                    json!({
+                        "autoAttach": true,
+                        "waitForDebuggerOnStart": false,
+                        "flatten": true
+                    }),
+                    page_session_id.as_deref(),
+                )
+                .await;
 
             sessions.insert(
                 key.clone(),
@@ -289,12 +301,35 @@ impl BrowserService {
             .and_then(Value::as_u64)
             .map(|n| n as usize)
             .unwrap_or(DEFAULT_SNAPSHOT_ELEMENTS);
+        let batch = params.get("batch").and_then(Value::as_u64).map(|n| n.max(1) as usize);
+        let offset = batch
+            .map(|b| (b - 1) * max_elements.clamp(1, 100))
+            .unwrap_or_else(|| params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize);
+        let query = params
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let selector = params
+            .get("selector")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
 
         let mut sessions = self.sessions.lock().await;
         let session = self.ensure_session(&mut sessions, &key).await?;
         session.screencast.assert_llm_permitted()?;
 
-        let (snap, passkey_hint) = capture_compiled_snapshot(session, max_elements).await?;
+        let (snap, passkey_hint) = capture_compiled_snapshot_with_options(
+            session,
+            max_elements,
+            offset,
+            query,
+            selector,
+        )
+        .await?;
         Ok(json!({
             "status": "ok",
             "snapshot": snap,
@@ -950,6 +985,16 @@ async fn capture_compiled_snapshot(
     session: &mut ManagedSession,
     max_elements: usize,
 ) -> Result<(BrowserPageSnapshot, Option<PasskeyHint>), BrowserServiceError> {
+    capture_compiled_snapshot_with_options(session, max_elements, 0, None, None).await
+}
+
+async fn capture_compiled_snapshot_with_options(
+    session: &mut ManagedSession,
+    max_elements: usize,
+    offset: usize,
+    query: Option<String>,
+    selector: Option<String>,
+) -> Result<(BrowserPageSnapshot, Option<PasskeyHint>), BrowserServiceError> {
     refresh_page_location(session).await;
     let sid = session.page_session_id.as_deref();
     let metrics_val = session.browser.cdp.page_get_layout_metrics(sid).await.unwrap_or(Value::Null);
@@ -966,8 +1011,103 @@ async fn capture_compiled_snapshot(
         .dom_snapshot_capture_snapshot(&[], true, sid)
         .await?;
 
-    let ax_nodes = parse_cdp_ax_tree(&ax_val);
-    let dom_meta = parse_cdp_dom_snapshot(&dom_val);
+    let mut ax_nodes = parse_cdp_ax_tree(&ax_val);
+    let mut dom_meta = parse_cdp_dom_snapshot(&dom_val);
+
+    // Merge OOPIF child iframe AX & DOM trees so cross-process iframes are visible generically.
+    if let Ok(targets) = session.browser.cdp.send("Target.getTargets", json!({})).await {
+        if let Some(arr) = targets.get("targetInfos").and_then(Value::as_array) {
+            for t in arr.iter().take(6) {
+                if t.get("type").and_then(Value::as_str) != Some("iframe") {
+                    continue;
+                }
+                let Some(tid) = t.get("targetId").and_then(Value::as_str) else {
+                    continue;
+                };
+                if let Ok(att) = session
+                    .browser
+                    .cdp
+                    .send("Target.attachToTarget", json!({ "targetId": tid, "flatten": true }))
+                    .await
+                {
+                    if let Some(child_sid) = att.get("sessionId").and_then(Value::as_str) {
+                        let _ = session
+                            .browser
+                            .cdp
+                            .send_with_session("Accessibility.enable", json!({}), Some(child_sid))
+                            .await;
+                        if let Ok(child_ax) = session
+                            .browser
+                            .cdp
+                            .accessibility_get_full_ax_tree(None, Some(child_sid))
+                            .await
+                        {
+                            ax_nodes.extend(parse_cdp_ax_tree(&child_ax));
+                        }
+                        if let Ok(child_dom) = session
+                            .browser
+                            .cdp
+                            .dom_snapshot_capture_snapshot(&[], true, Some(child_sid))
+                            .await
+                        {
+                            dom_meta.extend(parse_cdp_dom_snapshot(&child_dom));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Optional selector scoping: evaluate DOM.querySelectorAll on the document root without silent fallback.
+    let (selector_matched, matched_roots, allowed_backend_ids) = if let Some(sel) = selector.as_deref() {
+        let mut matched_ids = std::collections::HashSet::new();
+        let mut root_matches = 0usize;
+        if let Ok(doc) = session
+            .browser
+            .cdp
+            .send_with_session("DOM.getDocument", json!({ "depth": -1, "pierce": true }), sid)
+            .await
+        {
+            if let Some(root_node_id) = doc
+                .get("root")
+                .and_then(|r| r.get("nodeId"))
+                .and_then(Value::as_i64)
+            {
+                if let Ok(qres) = session
+                    .browser
+                    .cdp
+                    .send_with_session(
+                        "DOM.querySelectorAll",
+                        json!({ "nodeId": root_node_id, "selector": sel }),
+                        sid,
+                    )
+                    .await
+                {
+                    if let Some(node_ids) = qres.get("nodeIds").and_then(Value::as_array) {
+                        root_matches = node_ids.len();
+                        for nid_val in node_ids.iter().take(40) {
+                            let Some(nid) = nid_val.as_i64() else { continue };
+                            if let Ok(desc) = session
+                                .browser
+                                .cdp
+                                .send_with_session(
+                                    "DOM.describeNode",
+                                    json!({ "nodeId": nid, "depth": -1, "pierce": true }),
+                                    sid,
+                                )
+                                .await
+                            {
+                                collect_backend_node_ids(desc.get("node"), &mut matched_ids);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (Some(root_matches > 0), Some(root_matches), Some(matched_ids))
+    } else {
+        (None, None, None)
+    };
 
     // Derive visible text excerpt from static text AX nodes without evaluating arbitrary JS.
     let visible_text: String = ax_nodes
@@ -987,16 +1127,46 @@ async fn capture_compiled_snapshot(
         false,
     );
 
-    let snap = session.compiler.compile(
+    let compile_opts = SnapshotCompileOptions {
+        max_elements,
+        offset,
+        query,
+        selector_matched,
+        matched_roots,
+        allowed_backend_ids,
+    };
+    let snap = session.compiler.compile_with_options(
         &session.current_url,
         &session.current_title,
         viewport,
         &ax_nodes,
         &dom_meta,
         &visible_text,
-        max_elements,
+        &compile_opts,
     );
     Ok((snap, passkey_hint))
+}
+
+fn collect_backend_node_ids(node: Option<&Value>, out: &mut std::collections::HashSet<i64>) {
+    let Some(n) = node else { return };
+    if let Some(bid) = n.get("backendNodeId").and_then(Value::as_i64) {
+        if bid > 0 {
+            out.insert(bid);
+        }
+    }
+    if let Some(children) = n.get("children").and_then(Value::as_array) {
+        for c in children {
+            collect_backend_node_ids(Some(c), out);
+        }
+    }
+    if let Some(shadows) = n.get("shadowRoots").and_then(Value::as_array) {
+        for s in shadows {
+            collect_backend_node_ids(Some(s), out);
+        }
+    }
+    if let Some(content_doc) = n.get("contentDocument") {
+        collect_backend_node_ids(Some(content_doc), out);
+    }
 }
 
 fn parse_viewport_metrics(val: &Value, fallback_w: u32, fallback_h: u32) -> ViewportMetrics {

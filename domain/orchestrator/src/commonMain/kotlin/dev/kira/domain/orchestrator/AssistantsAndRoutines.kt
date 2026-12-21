@@ -235,15 +235,48 @@ class AssistantAndRoutineService(
  * Blocks tainted runs from leaking credential-shaped tokens into outbound web/MCP/webhook tool arguments.
  */
 object ToolGuardrail {
-    private val OUTBOUND_SCOPES = setOf(ToolScope.WEB, ToolScope.BROWSER, ToolScope.MCP, ToolScope.T3)
+    private val OUTBOUND_SCOPES = setOf(ToolScope.WEB, ToolScope.BROWSER, ToolScope.MCP, ToolScope.T3, ToolScope.DAEMON)
 
-    fun checkArgs(toolName: String, scope: ToolScope, args: JsonObject, tainted: Boolean): String? {
+    fun checkArgs(
+        toolName: String,
+        scope: ToolScope,
+        args: JsonObject,
+        tainted: Boolean,
+        allowedWebUrls: Set<String> = emptySet(),
+    ): String? {
         if (!tainted || scope !in OUTBOUND_SCOPES) return null
-        val serialized = args.toString()
+        val normalizedAllowed = allowedWebUrls.mapTo(HashSet()) { normalizeAllowedWebUrl(it) }
+        val urlArg = args["url"]?.jsonPrimitive?.contentOrNull?.trim()
+        val remainingArgs = if (urlArg != null && isAllowedSessionUrl(urlArg, normalizedAllowed)) {
+            // User-provided URLs (or exact allowlisted URLs from this run) are never blocked as URL-taint
+            // leaks unless they carry actual secret tokens in other arguments.
+            JsonObject(args.filterKeys { it != "url" })
+        } else {
+            args
+        }
+        val serialized = remainingArgs.toString()
         if (CredentialFilter.containsCredential(serialized)) {
             return "Blocked $toolName: credential-like value detected in outbound arguments during a tainted run."
         }
         return null
+    }
+
+    private fun isAllowedSessionUrl(url: String, normalizedAllowed: Set<String>): Boolean {
+        val norm = normalizeAllowedWebUrl(url)
+        if (norm.isNotEmpty() && norm in normalizedAllowed) return true
+        val originPrefix = url.substringBefore('/', missingDelimiterValue = "").ifEmpty { return false }
+        val schemeHost = run {
+            val idx = url.indexOf("://")
+            if (idx < 0) return false
+            val after = url.substring(idx + 3)
+            val hostPart = after.substringBefore('/').substringBefore('?').substringBefore('#').lowercase()
+            if (hostPart.isEmpty()) return false
+            "${url.substring(0, idx).lowercase()}://$hostPart"
+        }
+        if (originPrefix.isEmpty()) return false
+        return normalizedAllowed.any { allowed ->
+            allowed.lowercase().startsWith("$schemeHost/") || allowed.lowercase() == schemeHost
+        }
     }
 }
 

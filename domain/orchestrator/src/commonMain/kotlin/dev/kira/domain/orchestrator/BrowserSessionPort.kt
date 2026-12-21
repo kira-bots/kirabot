@@ -53,6 +53,20 @@ data class BrowserRefElement(
     val testId: String? = null,
     val expanded: Boolean? = null,
     val inModal: Boolean = false,
+    val frameDepth: Int = 0,
+    val inShadowDom: Boolean = false,
+)
+
+@Serializable
+data class BrowserSnapshotDiagnostics(
+    val rawCandidates: Int = 0,
+    val droppedAriaHidden: Int = 0,
+    val droppedZeroRect: Int = 0,
+    val droppedOccluded: Int = 0,
+    val iframesTraversed: Int = 0,
+    val shadowRootsTraversed: Int = 0,
+    val crossOriginIframes: Int = 0,
+    val ariaHiddenFallbackUsed: Boolean = false,
 )
 
 @Serializable
@@ -82,6 +96,9 @@ data class BrowserPageSnapshot(
     val batch: Int = 1,
     val totalBatches: Int = 1,
     val batchIndex: List<String> = emptyList(),
+    val selectorMatched: Boolean? = null,
+    val matchedRoots: Int? = null,
+    val diagnostics: BrowserSnapshotDiagnostics? = null,
 )
 
 sealed interface BrowserAction {

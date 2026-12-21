@@ -179,6 +179,7 @@ import dev.kira.ui.designsystem.resources.browser_secrets_inline_title
 import dev.kira.ui.designsystem.resources.browser_secrets_save_and_continue
 import dev.kira.ui.designsystem.resources.browser_secrets_value_label
 import dev.kira.ui.designsystem.resources.chat_continue_action
+import dev.kira.ui.designsystem.resources.chat_continue_until_finished
 import dev.kira.ui.designsystem.resources.chat_continue_hint
 import dev.kira.ui.designsystem.resources.chat_issue_store_failed
 import dev.kira.ui.designsystem.resources.chat_issue_store_key_missing
@@ -471,6 +472,7 @@ fun ChatScreen(
     onSubmitBrowserSecret: (secretKey: String, value: String, domain: String, ref: String?, snapshotId: String?) -> Unit = { _, _, _, _, _ -> },
     onDismissBrowserSecret: () -> Unit = {},
     onContinueMessage: (String) -> Unit = {},
+    onContinueUntilFinished: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showChatActions by remember { mutableStateOf(false) }
@@ -605,6 +607,7 @@ fun ChatScreen(
                                     contentDescriptionText = stringResource(Res.string.chat_back_to_home),
                                     onClick = onBackToHome,
                                     sizeDp = 30,
+                                    compact = true,
                                     modifier = Modifier.testTag("chat.back-to-home"),
                                 )
                             }
@@ -659,6 +662,7 @@ fun ChatScreen(
                                 contentDescriptionText = stringResource(Res.string.hide_keyboard),
                                 onClick = dismissKeyboard,
                                 sizeDp = 30,
+                                compact = true,
                                 modifier = Modifier.testTag("chat.composer.dismiss-keyboard"),
                             )
                         }
@@ -668,6 +672,7 @@ fun ChatScreen(
                                 contentDescriptionText = stringResource(Res.string.chat_actions),
                                 onClick = { showChatActions = true },
                                 sizeDp = 30,
+                                compact = true,
                                 modifier = Modifier.testTag("chat.actions"),
                             )
                         }
@@ -677,6 +682,7 @@ fun ChatScreen(
                                 contentDescriptionText = strings.newChat,
                                 onClick = onNewChat,
                                 sizeDp = 30,
+                                compact = true,
                                 modifier = Modifier.testTag("chat.new"),
                             )
                         }
@@ -947,26 +953,35 @@ fun ChatScreen(
                                         )
                                     }
                                     if (msg.canContinue && !msg.isUser && !state.streaming) {
-                                        Row(
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(top = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                            KiraButton(
-                                                text = stringResource(Res.string.chat_continue_action),
-                                                icon = KiraIconKind.PLAY,
-                                                onClick = { onContinueMessage(msg.id) },
-                                                modifier = Modifier.testTag("chat.msg.${msg.id}.continue"),
-                                            )
+                                            FlowRow(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                KiraButton(
+                                                    text = stringResource(Res.string.chat_continue_action),
+                                                    icon = KiraIconKind.PLAY,
+                                                    onClick = { onContinueMessage(msg.id) },
+                                                    modifier = Modifier.testTag("chat.msg.${msg.id}.continue"),
+                                                )
+                                                KiraButton(
+                                                    text = stringResource(Res.string.chat_continue_until_finished),
+                                                    style = KiraButtonStyle.Secondary,
+                                                    icon = KiraIconKind.SPARKLES,
+                                                    onClick = { onContinueUntilFinished(msg.id) },
+                                                    modifier = Modifier.testTag("chat.msg.${msg.id}.continue-marathon"),
+                                                )
+                                            }
                                             Text(
                                                 text = stringResource(Res.string.chat_continue_hint),
                                                 style = Kira.typography.caption,
                                                 color = colors.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
                                             )
                                         }
                                     }

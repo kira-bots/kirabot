@@ -4,7 +4,9 @@ import dev.kira.core.common.KiraClock
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.RunUsage
+import dev.kira.core.logging.KiraLog
 import dev.kira.core.model.ChatId
+import dev.kira.core.net.isTransientNetworkFailure
 import dev.kira.core.model.EffectState
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Message
@@ -49,6 +51,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -107,6 +110,8 @@ class Orchestrator(
     private val toolFilter: suspend (SpaceId, ChatId, List<dev.kira.domain.providers.ToolDefinition>) -> List<dev.kira.domain.providers.ToolDefinition> = { _, _, defs -> defs },
     /** Optional `/slug` quick-invocation resolver for space-scoped Markdown skills (zero system-prompt mutation). */
     private val slashSkillMatcher: ((SpaceId, String) -> SlashSkillMatch?)? = null,
+    /** Invoked before retrying a pre-first-token stale-socket / connection-reset failure so platform pools flush. */
+    private val onTransientNetworkReset: (() -> Unit)? = null,
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -225,12 +230,18 @@ class Orchestrator(
         var finalStop = StopReason.END_TURN
         var waitingApproval = false
         var finalToollessPass: String? = null
-        // When Full Browser Autonomy is ON, grant one extra autonomous step batch within a safe ceiling (28)
-        // before pausing for manual Continue so multi-page browser tasks finish smoothly without runaway loops.
-        val effectiveMaxSteps = if (store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true") {
-            (limits.maxSteps + 10).coerceAtMost(28)
+        // When user tapped "Continue until finished", lift the per-batch step pause to a generous marathon
+        // safety ceiling (64 steps / 15 min) while retaining the duplicate-failed-call circuit-breaker.
+        val marathonMode = prepared.systemPrompt?.contains(STEP_LIMIT_MARATHON_MARKER) == true
+        val effectiveMaxSteps = when {
+            marathonMode -> maxOf(limits.maxSteps, MARATHON_MAX_STEPS)
+            store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true" -> (limits.maxSteps + 10).coerceAtMost(28)
+            else -> limits.maxSteps
+        }
+        val effectiveMaxWallClockMillis = if (marathonMode) {
+            maxOf(limits.maxWallClockMillis, MARATHON_MAX_WALL_CLOCK_MILLIS)
         } else {
-            limits.maxSteps
+            limits.maxWallClockMillis
         }
 
         fun persistPartialUsage() {
@@ -255,7 +266,7 @@ class Orchestrator(
 
         try {
             while (step < effectiveMaxSteps || finalToollessPass != null) {
-                if (clock.nowMillis() - startedAt > limits.maxWallClockMillis) {
+                if (clock.nowMillis() - startedAt > effectiveMaxWallClockMillis) {
                     emit(InferenceEvent.TextDelta("\n\nI reached the time limit for this step. Tap Continue if you want me to pick up from here."))
                     finalStop = StopReason.MAX_TOKENS
                     break
@@ -318,51 +329,85 @@ class Orchestrator(
                 var stepFailed: KiraError? = null
                 var stepStop: StopReason? = null
 
-                port.stream(request).failWhenIdle(limits.streamIdleMillis).collect { event ->
-                    when (event) {
-                        is InferenceEvent.TextDelta -> {
-                            stepText.append(event.text)
-                            emit(event)
+                var attempt = 0
+                while (true) {
+                    var emittedAnyContent = false
+                    stepFailed = null
+                    stepStop = null
+                    port.stream(request).failWhenIdle(limits.streamIdleMillis).collect { event ->
+                        when (event) {
+                            is InferenceEvent.TextDelta -> {
+                                emittedAnyContent = true
+                                stepText.append(event.text)
+                                emit(event)
+                            }
+                            is InferenceEvent.ReasoningSummaryDelta -> {
+                                emittedAnyContent = true
+                                emit(event)
+                            }
+                            is InferenceEvent.ThinkingBlock -> {
+                                emittedAnyContent = true
+                                thinkingBlocks += InferencePart.ThinkingBlock(event.thinking, event.signature)
+                                emit(event)
+                            }
+                            is InferenceEvent.OpaqueReasoning -> {
+                                emittedAnyContent = true
+                                opaqueReasoning += InferencePart.OpaqueReasoning(event.rawJson)
+                                emit(event)
+                            }
+                            is InferenceEvent.Citation -> {
+                                emittedAnyContent = true
+                                emit(event)
+                            }
+                            is InferenceEvent.ToolCallStart -> {
+                                emittedAnyContent = true
+                                pendingCalls[event.callId] = MutableToolCall(event.callId, event.name, thoughtSignature = event.thoughtSignature)
+                                emit(event)
+                            }
+                            is InferenceEvent.ToolCallArgsDelta -> {
+                                pendingCalls[event.callId]?.args?.append(event.argsDelta)
+                                emit(event)
+                            }
+                            is InferenceEvent.ToolCallEnd -> {
+                                event.thoughtSignature?.let { sig -> pendingCalls[event.callId]?.thoughtSignature = sig }
+                                emit(event)
+                            }
+                            is InferenceEvent.Usage -> {
+                                totalUsage = TokenUsage(
+                                    inputTokens = totalUsage.inputTokens + event.usage.inputTokens,
+                                    cachedInputTokens = totalUsage.cachedInputTokens + event.usage.cachedInputTokens,
+                                    cacheWriteTokens = totalUsage.cacheWriteTokens + event.usage.cacheWriteTokens,
+                                    outputTokens = totalUsage.outputTokens + event.usage.outputTokens,
+                                    reasoningTokens = totalUsage.reasoningTokens + event.usage.reasoningTokens,
+                                    audioInputSeconds = totalUsage.audioInputSeconds + event.usage.audioInputSeconds,
+                                    audioOutputSeconds = totalUsage.audioOutputSeconds + event.usage.audioOutputSeconds,
+                                )
+                            }
+                            is InferenceEvent.Completed -> {
+                                finalStop = event.stopReason
+                                stepStop = event.stopReason
+                            }
+                            is InferenceEvent.Failed -> stepFailed = event.error
                         }
-                        is InferenceEvent.ReasoningSummaryDelta -> emit(event)
-                        is InferenceEvent.ThinkingBlock -> {
-                            thinkingBlocks += InferencePart.ThinkingBlock(event.thinking, event.signature)
-                            emit(event)
-                        }
-                        is InferenceEvent.OpaqueReasoning -> {
-                            opaqueReasoning += InferencePart.OpaqueReasoning(event.rawJson)
-                            emit(event)
-                        }
-                        is InferenceEvent.Citation -> emit(event)
-                        is InferenceEvent.ToolCallStart -> {
-                            pendingCalls[event.callId] = MutableToolCall(event.callId, event.name, thoughtSignature = event.thoughtSignature)
-                            emit(event)
-                        }
-                        is InferenceEvent.ToolCallArgsDelta -> {
-                            pendingCalls[event.callId]?.args?.append(event.argsDelta)
-                            emit(event)
-                        }
-                        is InferenceEvent.ToolCallEnd -> {
-                            event.thoughtSignature?.let { sig -> pendingCalls[event.callId]?.thoughtSignature = sig }
-                            emit(event)
-                        }
-                        is InferenceEvent.Usage -> {
-                            totalUsage = TokenUsage(
-                                inputTokens = totalUsage.inputTokens + event.usage.inputTokens,
-                                cachedInputTokens = totalUsage.cachedInputTokens + event.usage.cachedInputTokens,
-                                cacheWriteTokens = totalUsage.cacheWriteTokens + event.usage.cacheWriteTokens,
-                                outputTokens = totalUsage.outputTokens + event.usage.outputTokens,
-                                reasoningTokens = totalUsage.reasoningTokens + event.usage.reasoningTokens,
-                                audioInputSeconds = totalUsage.audioInputSeconds + event.usage.audioInputSeconds,
-                                audioOutputSeconds = totalUsage.audioOutputSeconds + event.usage.audioOutputSeconds,
-                            )
-                        }
-                        is InferenceEvent.Completed -> {
-                            finalStop = event.stopReason
-                            stepStop = event.stopReason
-                        }
-                        is InferenceEvent.Failed -> stepFailed = event.error
                     }
+
+                    val failedErr = stepFailed
+                    if (
+                        failedErr != null &&
+                        !emittedAnyContent &&
+                        attempt < MAX_PRE_TOKEN_RETRIES &&
+                        isTransientNetworkFailure(failedErr)
+                    ) {
+                        attempt++
+                        KiraLog.w(
+                            "Orchestrator",
+                            "Transient pre-token network failure on step=$step (attempt $attempt/$MAX_PRE_TOKEN_RETRIES); resetting connection pool and retrying: ${failedErr.detail}",
+                        )
+                        runCatching { onTransientNetworkReset?.invoke() }
+                        delay(if (attempt == 1) 250L else 600L)
+                        continue
+                    }
+                    break
                 }
 
                 if (stepFailed != null) {
@@ -557,7 +602,13 @@ class Orchestrator(
             )
         val defaults = preconfiguredToolParams(spaceId, call.name)
         val parsedArgs = if (defaults.isEmpty()) rawParsedArgs else JsonObject(defaults + rawParsedArgs)
-        val guardrailReason = ToolGuardrail.checkArgs(call.name, tool.scope, parsedArgs, stepTainted)
+        val guardrailReason = ToolGuardrail.checkArgs(
+            toolName = call.name,
+            scope = tool.scope,
+            args = parsedArgs,
+            tainted = stepTainted,
+            allowedWebUrls = stepAllowedWebUrls,
+        )
         if (guardrailReason != null) {
             return ToolExecResult(
                 callId = call.callId,
@@ -634,7 +685,7 @@ class Orchestrator(
                             isError = true,
                         )
                     }
-                    if (tool.name == "web_search") {
+                    if (tool.name == "web_search" || tool.name == "browser_open" || tool.name == "browser_snapshot") {
                         val searchUrls = outcome.provenanceRefs.mapNotNull { ref ->
                             if (ref.startsWith("url:")) normalizeAllowedWebUrl(ref.removePrefix("url:")).takeIf(String::isNotEmpty)
                             else null
@@ -915,6 +966,10 @@ class Orchestrator(
     companion object {
         const val THINKING_EFFORT_SETTING: String = "chat.thinking_effort"
         const val DEFAULT_THINKING_EFFORT: String = "low"
+        const val MAX_PRE_TOKEN_RETRIES: Int = 2
+        const val MARATHON_MAX_STEPS: Int = 64
+        const val MARATHON_MAX_WALL_CLOCK_MILLIS: Long = 15L * 60 * 1000
+        const val STEP_LIMIT_MARATHON_MARKER: String = "[MARATHON_CONTINUE_UNTIL_FINISHED]"
         val VALID_THINKING_EFFORTS: Set<String> = ThinkingEffortSupport.VALID_EFFORTS
         private val PRIVATE_DATA_READ_TOOLS = setOf("memory_search", "history_search", "note_list", "calendar_read", "reminder_list", "query_life_items")
         private val WEB_SEARCH_SIGNALS = listOf(

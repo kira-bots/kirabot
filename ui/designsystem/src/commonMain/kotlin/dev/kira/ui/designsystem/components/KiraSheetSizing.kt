@@ -17,6 +17,13 @@ internal expect val sheetFillsPresentationSurface: Boolean
 internal expect fun ConfigureKiraSheetPresentation(preferHalfHeight: Boolean)
 
 /**
+ * Forces the native platform software keyboard to dismiss even inside modal presentation controllers
+ * (such as UIKit `UISheetPresentationController` on iOS where Compose's `LocalSoftwareKeyboardController`
+ * alone may not resign a first responder).
+ */
+internal expect fun dismissPlatformKeyboard()
+
+/**
  * Sizes the surface [KiraSheet] renders its content on.
  *
  * A UIKit page sheet is taller than a short form; wrapping the surface leaves the remainder of the

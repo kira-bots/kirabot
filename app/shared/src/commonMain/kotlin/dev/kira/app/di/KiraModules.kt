@@ -92,6 +92,11 @@ import dev.kira.domain.orchestrator.DecisionModelConfigResolver
 import dev.kira.domain.orchestrator.DecisionTurnClassifier
 import dev.kira.domain.orchestrator.KIND_BROWSER_COMMIT
 import dev.kira.domain.orchestrator.KIND_BROWSER_OPEN
+import dev.kira.domain.orchestrator.KIND_DAEMON_EXEC
+import dev.kira.domain.orchestrator.KIND_DAEMON_MCP_CALL
+import dev.kira.domain.orchestrator.KIND_DAEMON_ROUTINE_RUN
+import dev.kira.domain.orchestrator.KIND_DAEMON_SCHEDULE_CREATE
+import dev.kira.domain.orchestrator.KIND_DAEMON_SCHEDULE_DELETE
 import dev.kira.domain.orchestrator.KIND_WEBHOOK
 import dev.kira.domain.orchestrator.LifeHubContextBuilder
 import dev.kira.domain.orchestrator.Orchestrator
@@ -107,6 +112,12 @@ import dev.kira.domain.orchestrator.WebSearchResultItem
 import dev.kira.domain.orchestrator.WebSearchTool
 import dev.kira.domain.orchestrator.browserCommitEffectExecutor
 import dev.kira.domain.orchestrator.browserOpenEffectExecutor
+import dev.kira.domain.orchestrator.daemonExecEffectExecutor
+import dev.kira.domain.orchestrator.daemonMcpCallEffectExecutor
+import dev.kira.domain.orchestrator.daemonRoutineRunEffectExecutor
+import dev.kira.domain.orchestrator.daemonScheduleCreateEffectExecutor
+import dev.kira.domain.orchestrator.daemonScheduleDeleteEffectExecutor
+import dev.kira.domain.orchestrator.registerDaemonWorkspaceTools
 import dev.kira.domain.orchestrator.registerLifeHubTools
 import dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING
 import dev.kira.domain.orchestrator.SpawnedKiraThreadEvent
@@ -1141,6 +1152,27 @@ class KiraRuntime(
             })
             effectDispatcher.registerExecutor(KIND_BROWSER_OPEN, browserOpenEffectExecutor(compositeBrowser, browserSnapshotCache))
             effectDispatcher.registerExecutor(KIND_BROWSER_COMMIT, browserCommitEffectExecutor(compositeBrowser, browserSnapshotCache))
+            val scheduleLocalDaemonWake: suspend (String, String, Long) -> Unit = { routineId, title, triggerAtMs ->
+                // Trigger an on-time daemon event check when a short one-shot schedule matures (without
+                // clobbering existing reminder slots managed by NotificationReconciler).
+                val delayMs = (triggerAtMs - clock.nowMillis() + 3_000L).coerceIn(1_000L, 60L * 60L * 1_000L)
+                scope.launch(Dispatchers.Default) {
+                    kotlinx.coroutines.delay(delayMs)
+                    val daemons = store.daemons.list().filter { it.enabled != 0L }
+                    for (d in daemons) {
+                        runCatching { daemonClient.pollEvents(d.id, afterSeq = 0L, limit = 10) }
+                    }
+                    runCatching { notificationReconciler.reconcile() }
+                }
+            }
+            effectDispatcher.registerExecutor(KIND_DAEMON_EXEC, daemonExecEffectExecutor(daemonClient))
+            effectDispatcher.registerExecutor(KIND_DAEMON_ROUTINE_RUN, daemonRoutineRunEffectExecutor(daemonClient))
+            effectDispatcher.registerExecutor(KIND_DAEMON_MCP_CALL, daemonMcpCallEffectExecutor(daemonClient))
+            effectDispatcher.registerExecutor(
+                KIND_DAEMON_SCHEDULE_CREATE,
+                daemonScheduleCreateEffectExecutor(daemonClient, scheduleLocalDaemonWake),
+            )
+            effectDispatcher.registerExecutor(KIND_DAEMON_SCHEDULE_DELETE, daemonScheduleDeleteEffectExecutor(daemonClient))
 
             lateinit var runtimeRef: KiraRuntime
             val decisionModelResolver = DecisionModelConfigResolver(
@@ -1199,6 +1231,13 @@ class KiraRuntime(
                 secretsStore = browserSecrets,
             )
             registerSkillTools(toolRegistry, skillService)
+            registerDaemonWorkspaceTools(
+                registry = toolRegistry,
+                store = store,
+                bridge = daemonClient,
+                clock = clock,
+                onLocalWakeScheduled = scheduleLocalDaemonWake,
+            )
             mcpService.registerToolsInto(toolRegistry)
             registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
 
@@ -1210,6 +1249,7 @@ class KiraRuntime(
                 decisionClassifier = decisionTurnClassifier,
                 hasMcpServers = { store.mcp.listServers().any { it.enabled != 0L && it.quarantined == 0L } },
                 hasT3Machines = { t3Machines.listMachines().any { it.quarantined == 0L } },
+                hasDaemons = { store.daemons.list().any { it.enabled != 0L } },
                 knownEntities = { space ->
                     store.memories.listVisible(space.value, memoryService.isIsolated(space), MemoryStatus.ACTIVE.wire)
                         .mapTo(mutableSetOf()) { it.subject }
@@ -1271,6 +1311,7 @@ class KiraRuntime(
                     }
                 },
                 slashSkillMatcher = { space, text -> skillService.matchSlashInvocation(space, text) },
+                onTransientNetworkReset = { broker.resetAllowlistedConnections() },
                 // Files on user messages reach the model through the encrypted attachment store (T-R1-CORE-05).
                 // A PDF also carries its locally extracted text, which a model without native PDF input reads instead
                 // (Issue #134).

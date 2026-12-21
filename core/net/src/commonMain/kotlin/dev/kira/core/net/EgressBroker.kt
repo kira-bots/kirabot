@@ -62,13 +62,34 @@ class EgressBroker(
         val streaming: Boolean,
     )
 
-    private val allowlistedEngine by lazy { engines.create(guard = null) }
+    private var allowlistedEngineInstance: HttpClientEngine? = null
     private val guardedEngine by lazy { engines.create(guard = guard) }
     private val cachedClients = mutableMapOf<Pair<EgressPurpose, Origin>, HttpClient>()
     private val cachedSpkiClients = mutableMapOf<SpkiClientKey, Pair<HttpClient, HttpClientEngine>>()
     private var cachedUrlReaderClient: HttpClient? = null
     private var cachedWebhookClient: HttpClient? = null
     private val lock = SimpleLock()
+
+    private fun getOrCreateAllowlistedEngineLocked(): HttpClientEngine =
+        allowlistedEngineInstance ?: engines.create(guard = null).also { allowlistedEngineInstance = it }
+
+    /**
+     * Flushes cached allowlisted HTTP clients and recycles the underlying platform engine (e.g. Darwin
+     * `NSURLSession`) so stale idle/keep-alive sockets after iOS backgrounding or TCP `ECONNRESET` (`-1005`)
+     * are never reused. Safe to call on foreground resume and before pre-first-token stream retries.
+     */
+    fun resetAllowlistedConnections() {
+        if (engines !== PlatformEngines) return
+        val (clientsToClose, oldEngine) = lock.withLock {
+            val clients = cachedClients.values.toList()
+            cachedClients.clear()
+            val eng = allowlistedEngineInstance
+            allowlistedEngineInstance = null
+            clients to eng
+        }
+        clientsToClose.forEach { runCatching { it.close() } }
+        oldEngine?.let { runCatching { it.close() } }
+    }
 
     /**
      * Returns a cached client bound to [purpose] and [destination] (Issue #24: avoids leaking one
@@ -78,8 +99,9 @@ class EgressBroker(
         require(purpose != EgressPurpose.URL_READ) { "Use urlReader() for untrusted URLs" }
         val key = purpose to destination
         return lock.withLock {
+            val engine = getOrCreateAllowlistedEngineLocked()
             cachedClients.getOrPut(key) {
-                HttpClient(allowlistedEngine) {
+                HttpClient(engine) {
                     configureCommon(streaming = true)
                     install(
                         egressPlugin(purpose) { origin ->
@@ -210,14 +232,18 @@ class EgressBroker(
     }
 
     override fun close() {
-        val (toClose, pinnedEnginesToClose) = lock.withLock {
+        val (toClose, enginesToClose) = lock.withLock {
             val all = cachedClients.values.toMutableList()
             cachedClients.clear()
-            val pinnedEngines = mutableListOf<HttpClientEngine>()
+            val engs = mutableListOf<HttpClientEngine>()
+            if (engines === PlatformEngines) {
+                allowlistedEngineInstance?.let { engs += it }
+            }
+            allowlistedEngineInstance = null
             cachedSpkiClients.values.forEach { (client, engine) ->
                 all += client
                 if (engines === PlatformEngines) {
-                    pinnedEngines += engine
+                    engs += engine
                 }
             }
             cachedSpkiClients.clear()
@@ -225,10 +251,10 @@ class EgressBroker(
             cachedUrlReaderClient = null
             cachedWebhookClient?.let { all += it }
             cachedWebhookClient = null
-            all to pinnedEngines
+            all to engs
         }
         toClose.forEach { it.close() }
-        pinnedEnginesToClose.forEach { it.close() }
+        enginesToClose.forEach { it.close() }
     }
 
     private fun io.ktor.client.HttpClientConfig<*>.configureCommon(streaming: Boolean) {

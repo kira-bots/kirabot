@@ -72,6 +72,34 @@ pub struct BrowserPageSnapshot {
     pub has_password_field: bool,
     pub has_payment_field: bool,
     pub scroll_percent: i32,
+    #[serde(default)]
+    pub total_elements: usize,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default = "default_batch_one")]
+    pub batch: usize,
+    #[serde(default = "default_batch_one")]
+    pub total_batches: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selector_matched: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_roots: Option<usize>,
+}
+
+fn default_batch_one() -> usize {
+    1
+}
+
+/// Optional filtering/pagination/scoping controls for `SnapshotCompiler::compile_with_options`.
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotCompileOptions {
+    pub max_elements: usize,
+    pub offset: usize,
+    pub query: Option<String>,
+    pub selector_matched: Option<bool>,
+    pub matched_roots: Option<usize>,
+    /// When `Some`, only AX nodes whose `backend_node_id` is in this set are included (selector scoping).
+    pub allowed_backend_ids: Option<std::collections::HashSet<i64>>,
 }
 
 /// Server-side internal resolution record kept per `@eN` ref (never sent raw to LLM).
@@ -238,7 +266,38 @@ impl SnapshotCompiler {
         raw_visible_text: &str,
         max_elements: usize,
     ) -> BrowserPageSnapshot {
-        let cap = max_elements.clamp(1, MAX_SNAPSHOT_ELEMENTS);
+        self.compile_with_options(
+            url,
+            title,
+            viewport,
+            ax_nodes,
+            dom_meta,
+            raw_visible_text,
+            &SnapshotCompileOptions {
+                max_elements,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Compiles AXTree nodes + DOMSnapshot rects with optional query, pagination, selector scoping,
+    /// and automatic AX-tree fallback when `DOMSnapshot` misses `display: contents` / shadow / OOPIF rects.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_with_options(
+        &mut self,
+        url: &str,
+        title: &str,
+        viewport: ViewportMetrics,
+        ax_nodes: &[AxNodeInput],
+        dom_meta: &HashMap<i64, DomElementMeta>,
+        raw_visible_text: &str,
+        options: &SnapshotCompileOptions,
+    ) -> BrowserPageSnapshot {
+        let cap = if options.max_elements == 0 {
+            DEFAULT_SNAPSHOT_ELEMENTS
+        } else {
+            options.max_elements.clamp(1, MAX_SNAPSHOT_ELEMENTS)
+        };
         let seq = self.counter.fetch_add(1, Ordering::SeqCst);
         let snapshot_id = format!("snap_{seq}");
         let domain = Url::parse(url)
@@ -246,37 +305,176 @@ impl SnapshotCompiler {
             .and_then(|u| u.host_str().map(ToString::to_string))
             .unwrap_or_default();
 
-        let mut elements = Vec::with_capacity(cap.min(ax_nodes.len()));
-        let mut refs = HashMap::new();
-        let mut truncated = false;
+        // Explicit 0-match selector scope: NEVER silently fall back to full page.
+        if options.selector_matched == Some(false) {
+            let page = BrowserPageSnapshot {
+                snapshot_id,
+                url: url.to_string(),
+                title: truncate_chars(title.trim(), MAX_LABEL_CHARS),
+                domain,
+                elements: Vec::new(),
+                visible_text_excerpt: String::new(),
+                truncated: false,
+                has_password_field: false,
+                has_payment_field: false,
+                scroll_percent: compute_scroll_percent(viewport),
+                total_elements: 0,
+                offset: 0,
+                batch: 1,
+                total_batches: 1,
+                selector_matched: Some(false),
+                matched_roots: Some(0),
+            };
+            self.active = Some(CompiledSnapshot {
+                page: page.clone(),
+                refs: HashMap::new(),
+            });
+            return page;
+        }
+
+        let query_lower = options
+            .query
+            .as_deref()
+            .map(|q| q.trim().to_ascii_lowercase())
+            .filter(|q| !q.is_empty());
+
         let mut has_password_field = false;
         let mut has_payment_field = false;
-        let mut seen_backend_ids = std::collections::HashSet::new();
 
-        for node in ax_nodes {
-            if node.ignored || node.backend_node_id <= 0 {
-                continue;
-            }
-            if !seen_backend_ids.insert(node.backend_node_id) {
-                continue;
-            }
+        let collect_pass = |allow_ax_only_fallback: bool,
+                            has_pwd: &mut bool,
+                            has_pay: &mut bool|
+         -> Vec<(AxNodeInput, DomElementMeta)> {
+            let mut out = Vec::new();
+            let mut seen_backend_ids = std::collections::HashSet::new();
+            for node in ax_nodes {
+                if node.ignored || node.backend_node_id <= 0 {
+                    continue;
+                }
+                if !seen_backend_ids.insert(node.backend_node_id) {
+                    continue;
+                }
+                if let Some(allowed) = &options.allowed_backend_ids {
+                    if !allowed.contains(&node.backend_node_id) {
+                        continue;
+                    }
+                }
+                let role_lower = node.role.trim().to_ascii_lowercase();
+                let meta_opt = dom_meta.get(&node.backend_node_id).cloned();
+                let meta = match meta_opt {
+                    Some(m) => {
+                        if !m.visible || !m.rect.is_non_empty() {
+                            if !allow_ax_only_fallback
+                                || !INTERACTIVE_ROLES.contains(&role_lower.as_str())
+                                || node.name.trim().is_empty()
+                            {
+                                continue;
+                            }
+                            DomElementMeta {
+                                visible: true,
+                                rect: Rect {
+                                    x: viewport.scroll_x + 16.0,
+                                    y: viewport.scroll_y + 16.0,
+                                    width: 48.0,
+                                    height: 24.0,
+                                },
+                                ..m
+                            }
+                        } else {
+                            m
+                        }
+                    }
+                    None => {
+                        if !allow_ax_only_fallback
+                            || !INTERACTIVE_ROLES.contains(&role_lower.as_str())
+                            || node.name.trim().is_empty()
+                        {
+                            continue;
+                        }
+                        DomElementMeta {
+                            tag: inferred_tag_for_role(&role_lower).to_string(),
+                            input_type: None,
+                            autocomplete: None,
+                            form_method: None,
+                            rect: Rect {
+                                x: viewport.scroll_x + 16.0,
+                                y: viewport.scroll_y + 16.0,
+                                width: 48.0,
+                                height: 24.0,
+                            },
+                            visible: true,
+                        }
+                    }
+                };
 
-            let Some(meta) = dom_meta.get(&node.backend_node_id) else {
-                continue;
-            };
-            if !meta.visible || !meta.rect.is_non_empty() {
-                continue;
-            }
+                let tag_lower = meta.tag.trim().to_ascii_lowercase();
+                let is_interactive = INTERACTIVE_ROLES.contains(&role_lower.as_str())
+                    || INTERACTIVE_TAGS.contains(&tag_lower.as_str());
+                if !is_interactive {
+                    continue;
+                }
 
+                let is_pwd = is_password_target(
+                    meta.input_type.as_deref(),
+                    meta.autocomplete.as_deref(),
+                    &node.name,
+                );
+                let is_pay = is_payment_target(meta.autocomplete.as_deref(), &node.name);
+                if is_pwd {
+                    *has_pwd = true;
+                }
+                if is_pay {
+                    *has_pay = true;
+                }
+
+                // Viewport pruning (skip when caller explicitly scoped via selector or query).
+                if options.allowed_backend_ids.is_none()
+                    && query_lower.is_none()
+                    && !intersects_viewport(meta.rect, viewport)
+                {
+                    continue;
+                }
+
+                if let Some(ref q) = query_lower {
+                    let hay = format!(
+                        "{} {} {} {}",
+                        node.name,
+                        role_lower,
+                        tag_lower,
+                        node.value.as_deref().unwrap_or("")
+                    )
+                    .to_ascii_lowercase();
+                    if !hay.contains(q.as_str()) {
+                        continue;
+                    }
+                }
+
+                out.push((node.clone(), meta));
+            }
+            out
+        };
+
+        let mut matched = collect_pass(false, &mut has_password_field, &mut has_payment_field);
+        if matched.is_empty() && !ax_nodes.is_empty() {
+            // AX fallback: recover interactive Accessibility nodes whose DOMSnapshot layout rect was absent
+            // (e.g. `display: contents`, open Shadow DOM, or dynamic OOPIF content).
+            matched = collect_pass(true, &mut has_password_field, &mut has_payment_field);
+        }
+
+        let total_elements = matched.len();
+        let total_batches = total_elements.div_ceil(cap).max(1);
+        let effective_offset = options
+            .offset
+            .min(total_batches.saturating_sub(1).saturating_mul(cap));
+        let current_batch = ((effective_offset / cap) + 1).min(total_batches);
+        let truncated = effective_offset.saturating_add(cap) < total_elements;
+
+        let mut elements = Vec::with_capacity(cap.min(total_elements));
+        let mut refs = HashMap::new();
+
+        for (node, meta) in matched.into_iter().skip(effective_offset).take(cap) {
             let role_lower = node.role.trim().to_ascii_lowercase();
             let tag_lower = meta.tag.trim().to_ascii_lowercase();
-            let is_interactive = INTERACTIVE_ROLES.contains(&role_lower.as_str())
-                || INTERACTIVE_TAGS.contains(&tag_lower.as_str());
-            if !is_interactive {
-                continue;
-            }
-
-            // Detect password/payment across all visible controls before viewport pruning too.
             let is_pwd = is_password_target(
                 meta.input_type.as_deref(),
                 meta.autocomplete.as_deref(),
@@ -284,22 +482,6 @@ impl SnapshotCompiler {
             );
             let is_pay = is_payment_target(meta.autocomplete.as_deref(), &node.name);
             let is_otp = is_otp_target(meta.autocomplete.as_deref(), &node.name);
-            if is_pwd {
-                has_password_field = true;
-            }
-            if is_pay {
-                has_payment_field = true;
-            }
-
-            // Viewport pruning: keep only elements intersecting the visible viewport + small margin.
-            if !intersects_viewport(meta.rect, viewport) {
-                continue;
-            }
-
-            if elements.len() >= cap {
-                truncated = true;
-                break;
-            }
 
             let ref_id = format!("@e{}", elements.len() + 1);
             let label = truncate_chars(node.name.trim(), MAX_LABEL_CHARS);
@@ -372,6 +554,12 @@ impl SnapshotCompiler {
             has_password_field,
             has_payment_field,
             scroll_percent,
+            total_elements,
+            offset: effective_offset,
+            batch: current_batch,
+            total_batches,
+            selector_matched: options.selector_matched,
+            matched_roots: options.matched_roots,
         };
 
         self.active = Some(CompiledSnapshot {
@@ -379,6 +567,16 @@ impl SnapshotCompiler {
             refs,
         });
         page
+    }
+}
+
+fn inferred_tag_for_role(role: &str) -> &'static str {
+    match role {
+        "link" => "a",
+        "button" => "button",
+        "textbox" | "searchbox" => "input",
+        "combobox" | "listbox" => "select",
+        _ => "div",
     }
 }
 
@@ -886,5 +1084,59 @@ mod tests {
         );
         assert_eq!(snap.elements.len(), 1);
         assert!(snap.elements[0].irreversible_hint);
+    }
+
+    #[test]
+    fn selector_zero_match_never_falls_back_and_ax_fallback_recovers_missing_dom_rects() {
+        let ax_nodes = vec![
+            AxNodeInput {
+                backend_node_id: 501,
+                role: "button".into(),
+                name: "Send Message".into(),
+                value: None,
+                ignored: false,
+                disabled: false,
+                checked: None,
+            },
+        ];
+        // Simulate DOMSnapshot missing rect for display:contents / OOPIF / shadow node.
+        let empty_dom: HashMap<i64, DomElementMeta> = HashMap::new();
+        let mut compiler = SnapshotCompiler::new();
+
+        // Explicit 0-match selector scope MUST NOT silently fall back to full page.
+        let miss = compiler.compile_with_options(
+            "https://example.com/app",
+            "App",
+            ViewportMetrics::default(),
+            &ax_nodes,
+            &empty_dom,
+            "Body text",
+            &SnapshotCompileOptions {
+                max_elements: 80,
+                selector_matched: Some(false),
+                matched_roots: Some(0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(miss.selector_matched, Some(false));
+        assert_eq!(miss.matched_roots, Some(0));
+        assert!(miss.elements.is_empty());
+
+        // Without selector miss, AX fallback recovers interactive AX nodes when DOMSnapshot yields 0.
+        let recovered = compiler.compile_with_options(
+            "https://example.com/app",
+            "App",
+            ViewportMetrics::default(),
+            &ax_nodes,
+            &empty_dom,
+            "Body text",
+            &SnapshotCompileOptions {
+                max_elements: 80,
+                ..Default::default()
+            },
+        );
+        assert_eq!(recovered.elements.len(), 1);
+        assert_eq!(recovered.elements[0].label, "Send Message");
+        assert_eq!(recovered.total_elements, 1);
     }
 }

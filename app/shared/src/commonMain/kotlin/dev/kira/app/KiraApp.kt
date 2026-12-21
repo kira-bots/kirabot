@@ -659,7 +659,8 @@ fun KiraApp(
                                             controller?.submitInlineBrowserSecret(key, value, domain, ref, snapId)
                                         },
                                         onDismissBrowserSecret = { controller?.dismissInlineBrowserSecret() },
-                                        onContinueMessage = { controller?.continueStepLimitMessage(it) },
+                                        onContinueMessage = { controller?.continueStepLimitMessage(it, marathon = false) },
+                                        onContinueUntilFinished = { controller?.continueStepLimitMessage(it, marathon = true) },
                                     )
                                     KiraRoute.Chats -> ChatsDirectoryScreen(
                                         chats = ui.chat.chats,

@@ -7,3 +7,5 @@ internal actual val sheetFillsPresentationSurface: Boolean = false
 
 @Composable
 internal actual fun ConfigureKiraSheetPresentation(preferHalfHeight: Boolean) = Unit
+
+internal actual fun dismissPlatformKeyboard() = Unit

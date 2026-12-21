@@ -33,12 +33,14 @@ pub enum SchedulerError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoutineStep {
-    /// "llm" | "mcp_read" | "mcp_write" | "webhook" | "template"
+    /// "llm" | "mcp_read" | "mcp_write" | "webhook" | "template" | "http_fetch"
     pub kind: String,
     #[serde(default)]
     pub prompt: String,
     #[serde(default)]
-    pub provider: Option<String>, // "ollama" | "openai" | "anthropic" | "openai_compat"
+    pub url: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>, // "ollama" | "openai" | "anthropic" | "gemini" | "openai_compat"
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -86,7 +88,7 @@ pub fn deterministic_occurrence_id(routine_id: &str, scheduled_for_ms: i64) -> S
 }
 
 /// Computes due occurrences in `(since_ms, now_ms]` in the routine's IANA timezone (DST-safe via `croner` + `chrono-tz`)
-/// and applies reboot catch-up policy (`coalesce_latest` or `skip_stale`).
+/// or evaluates one-shot `once:<epoch_ms>` schedules, and applies reboot catch-up policy (`coalesce_latest` or `skip_stale`).
 pub fn plan_due_occurrences(
     routine_id: &str,
     cron_expr: &str,
@@ -99,9 +101,29 @@ pub fn plan_due_occurrences(
     if now_ms <= since_ms {
         return Ok(Vec::new());
     }
+    let trimmed_expr = cron_expr.trim();
+    if let Some(raw_ts) = trimmed_expr.strip_prefix("once:") {
+        let target_ms = raw_ts.trim().parse::<i64>().map_err(|_| {
+            SchedulerError::InvalidCron(cron_expr.to_string(), "invalid once:<epoch_ms> timestamp".into())
+        })?;
+        if target_ms <= since_ms || target_ms > now_ms {
+            return Ok(Vec::new());
+        }
+        let is_stale = (now_ms - target_ms) > stale_grace_ms;
+        let action = if missed_policy == "skip_stale" && is_stale {
+            OccurrencePlanAction::SkipStale
+        } else {
+            OccurrencePlanAction::Run
+        };
+        return Ok(vec![PlannedOccurrence {
+            occurrence_id: deterministic_occurrence_id(routine_id, target_ms),
+            scheduled_for_ms: target_ms,
+            action,
+        }]);
+    }
     let tz = Tz::from_str(timezone.trim())
         .map_err(|_| SchedulerError::InvalidTimezone(timezone.to_string()))?;
-    let cron = Cron::from_str(cron_expr.trim())
+    let cron = Cron::from_str(trimmed_expr)
         .map_err(|e| SchedulerError::InvalidCron(cron_expr.to_string(), e.to_string()))?;
 
     let start_utc = Utc
@@ -276,6 +298,12 @@ impl RoutineScheduler {
 
                 if inserted && item.action == OccurrencePlanAction::Run {
                     let _ = self.execute_occurrence(&routine, &item.occurrence_id).await;
+                    if routine.cron_expr.trim().starts_with("once:") {
+                        let mut disabled = routine.clone();
+                        disabled.enabled = false;
+                        disabled.updated_at = now_ms;
+                        let _ = self.db.upsert_routine(disabled).await;
+                    }
                     executed += 1;
                 }
             }
@@ -322,7 +350,7 @@ impl RoutineScheduler {
 
         for (idx, step) in steps.iter().enumerate().skip(start_step) {
             let is_write_kind = matches!(step.kind.as_str(), "mcp_write" | "webhook");
-            let requires_hitl = is_write_kind || step.consequential || (tainted && step.kind != "template" && step.kind != "llm");
+            let requires_hitl = is_write_kind || step.consequential || (tainted && step.kind != "template" && step.kind != "llm" && step.kind != "http_fetch");
 
             if requires_hitl {
                 let effect_id = format!("eff_{}", random_hex(12));
@@ -404,6 +432,19 @@ impl RoutineScheduler {
 
             let step_res = match step.kind.as_str() {
                 "template" => Ok((substitute_prev(&step.prompt, &prev_output), tainted)),
+                "http_fetch" => {
+                    let raw_url = step
+                        .url
+                        .as_deref()
+                        .or_else(|| step.arguments.get("url").and_then(Value::as_str))
+                        .ok_or_else(|| {
+                            SchedulerError::InvalidSteps("http_fetch requires url".into())
+                        })?;
+                    let target_url = substitute_prev(raw_url, &prev_output);
+                    self.run_http_fetch_step(&target_url)
+                        .await
+                        .map(|out| (out, true))
+                }
                 "mcp_read" => {
                     let server_id = step.server_id.as_deref().ok_or_else(|| {
                         SchedulerError::InvalidSteps("mcp_read requires server_id".into())
@@ -506,8 +547,10 @@ impl RoutineScheduler {
                 json!({
                     "routine_id": routine.routine_id,
                     "routine_name": routine.name,
+                    "space_id": routine.space_id,
                     "occurrence_id": occurrence_id,
-                    "output_preview": prev_output.chars().take(500).collect::<String>(),
+                    "notify": true,
+                    "output_preview": prev_output.chars().take(1_500).collect::<String>(),
                 })
                 .to_string(),
             )
@@ -516,6 +559,42 @@ impl RoutineScheduler {
         Ok(StepExecutionOutcome::Completed {
             final_output: prev_output,
         })
+    }
+
+    async fn run_http_fetch_step(&self, raw_url: &str) -> Result<String, SchedulerError> {
+        let parsed = reqwest::Url::parse(raw_url.trim())
+            .map_err(|e| SchedulerError::Execution(format!("invalid url: {e}")))?;
+        if parsed.scheme() != "https" {
+            return Err(SchedulerError::Execution("http_fetch only permits https:// URLs".into()));
+        }
+        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        if host.is_empty()
+            || host == "localhost"
+            || host.ends_with(".local")
+            || host.ends_with(".internal")
+            || host.starts_with("127.")
+            || host.starts_with("10.")
+            || host.starts_with("192.168.")
+            || host.starts_with("169.254.")
+            || host == "::1"
+        {
+            return Err(SchedulerError::Execution(format!("blocked private host '{host}'")));
+        }
+        let resp = self
+            .http
+            .get(parsed)
+            .header("user-agent", "kira-daemon/1.0")
+            .send()
+            .await
+            .map_err(|e| SchedulerError::Execution(format!("http_fetch failed: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(SchedulerError::Execution(format!("http_fetch HTTP {}", resp.status())));
+        }
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| SchedulerError::Execution(format!("http_fetch body: {e}")))?;
+        Ok(text.chars().take(8_192).collect())
     }
 
     async fn run_llm_step(&self, step: &RoutineStep, prompt: &str) -> Result<String, SchedulerError> {
@@ -574,6 +653,55 @@ impl RoutineScheduler {
             .open_grant(&grant.grant_id, &grant.scope, &grant.sealed())
             .map_err(|e| SchedulerError::Execution(format!("vault open failed: {e}")))?;
         let api_key = String::from_utf8_lossy(&key_bytes).trim().to_string();
+
+        if provider.eq_ignore_ascii_case("gemini") {
+            let base = step
+                .base_url
+                .as_deref()
+                .unwrap_or("https://generativelanguage.googleapis.com")
+                .trim_end_matches('/');
+            let model_path = if model.starts_with("models/") {
+                model.to_string()
+            } else {
+                format!("models/{model}")
+            };
+            let resp = self
+                .http
+                .post(format!("{base}/v1beta/{model_path}:generateContent"))
+                .header("x-goog-api-key", api_key)
+                .json(&json!({
+                    "contents": [{ "role": "user", "parts": [{ "text": prompt }] }]
+                }))
+                .send()
+                .await
+                .map_err(|e| SchedulerError::Execution(format!("gemini request failed: {e}")))?;
+            if !resp.status().is_success() {
+                return Err(SchedulerError::Execution(format!(
+                    "gemini HTTP {}",
+                    resp.status()
+                )));
+            }
+            let body: Value = resp
+                .json()
+                .await
+                .map_err(|e| SchedulerError::Execution(format!("gemini JSON: {e}")))?;
+            let text = body
+                .get("candidates")
+                .and_then(|c| c.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|c| c.get("content"))
+                .and_then(|c| c.get("parts"))
+                .and_then(|p| p.as_array())
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("")
+                })
+                .unwrap_or_default();
+            return Ok(text);
+        }
 
         if provider.eq_ignore_ascii_case("anthropic") {
             let base = step
@@ -806,5 +934,40 @@ mod tests {
         assert_eq!(eff.status, "pending_approval");
         let payload: Value = serde_json::from_str(&eff.payload_json).unwrap();
         assert_eq!(payload["arguments"]["text"], json!("Summary: Morning brief!"));
+    }
+
+    #[test]
+    fn one_shot_once_schedule_fires_when_due_and_ignores_future() {
+        let since = 1_700_000_000_000i64;
+        let target = since + 180_000;
+        let expr = format!("once:{target}");
+
+        // Before target -> nothing due yet.
+        let before = plan_due_occurrences(
+            "sched_btc",
+            &expr,
+            "UTC",
+            "coalesce_latest",
+            since,
+            target - 1,
+            DEFAULT_STALE_GRACE_MS,
+        )
+        .expect("before");
+        assert!(before.is_empty());
+
+        // At/after target -> fires once.
+        let due = plan_due_occurrences(
+            "sched_btc",
+            &expr,
+            "UTC",
+            "coalesce_latest",
+            since,
+            target + 1_000,
+            DEFAULT_STALE_GRACE_MS,
+        )
+        .expect("due");
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].scheduled_for_ms, target);
+        assert_eq!(due[0].action, OccurrencePlanAction::Run);
     }
 }

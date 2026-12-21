@@ -877,5 +877,6 @@
     <string name="browser_secrets_inline_hint">Stored directly in your device vault and injected natively — Kira never sees the plaintext.</string>
     <string name="browser_secrets_saved_count">%1$d saved</string>
     <string name="chat_continue_action">Continue</string>
+    <string name="chat_continue_until_finished">Continue until finished</string>
     <string name="chat_continue_hint">Paused after completing a batch of steps</string>
 </resources>

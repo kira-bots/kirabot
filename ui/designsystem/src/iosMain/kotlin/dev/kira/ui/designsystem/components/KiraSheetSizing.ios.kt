@@ -4,6 +4,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.uikit.LocalUIViewController
+import kotlinx.cinterop.ExperimentalForeignApi
+import platform.Foundation.NSSelectorFromString
+import platform.UIKit.UIApplication
 import platform.UIKit.UISheetPresentationControllerDetent
 import platform.UIKit.UISheetPresentationControllerDetentIdentifierLarge
 import platform.UIKit.UISheetPresentationControllerDetentIdentifierMedium
@@ -11,6 +14,16 @@ import platform.UIKit.sheetPresentationController
 
 /** UIKit hosts KiraSheet in a presentation controller whose surface must stay painted. */
 internal actual val sheetFillsPresentationSurface: Boolean = true
+
+@OptIn(ExperimentalForeignApi::class)
+internal actual fun dismissPlatformKeyboard() {
+    UIApplication.sharedApplication.sendAction(
+        NSSelectorFromString("resignFirstResponder"),
+        to = null,
+        from = null,
+        forEvent = null,
+    )
+}
 
 @Composable
 internal actual fun ConfigureKiraSheetPresentation(preferHalfHeight: Boolean) {

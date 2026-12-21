@@ -345,13 +345,13 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
                 role = Role.Button,
                 onClick = onClick,
             )
-            .heightIn(min = 48.dp)
-            .padding(vertical = 6.dp)
+            .heightIn(min = 34.dp)
+            .padding(vertical = 2.dp)
             .background(if (warn) Kira.colors.warning.copy(alpha = 0.14f) else Kira.colors.surfaceVariant, shape)
             .border(1.dp, if (warn) Kira.colors.warning else Kira.colors.borderSubtle, shape)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         KiraVectorIcon(kind = KiraIconKind.SPARKLES, tint = if (warn) Kira.colors.warning else Kira.colors.accent, size = 13.dp)
         Text(

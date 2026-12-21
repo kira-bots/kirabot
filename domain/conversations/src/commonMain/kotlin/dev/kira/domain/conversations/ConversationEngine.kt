@@ -997,6 +997,7 @@ class ConversationEngine(
         chatId: ChatId,
         pausedAssistantMessageId: MessageId,
         explicitRouteId: RouteId? = null,
+        marathon: Boolean = false,
     ): Outcome<Message> = withContext(io) {
         val pausedRow = store.messages.get(pausedAssistantMessageId.value)
             ?.takeIf { it.chat_id == chatId.value && it.space_id == spaceId.value && it.role == MessageRole.ASSISTANT.wire }
@@ -1008,8 +1009,14 @@ class ConversationEngine(
             .joinToString("\n") { it.body }
             .trim()
         val continuationBlock = buildString {
-            appendLine("## Step-Budget Continuation (User Tapped Continue)")
-            appendLine("The user tapped Continue to resume the task from where you paused after the previous step budget. Do NOT repeat steps already completed; pick up cleanly from your progress below and finish the remaining work:")
+            if (marathon) {
+                appendLine("## Step-Budget Continuation (User Tapped Continue Until Finished)")
+                appendLine("[MARATHON_CONTINUE_UNTIL_FINISHED]")
+                appendLine("The user tapped Continue until finished to run this task to completion without per-batch step pauses. Do NOT repeat steps already completed or loop on identical failing calls; pick up cleanly from your progress below and finish the entire task:")
+            } else {
+                appendLine("## Step-Budget Continuation (User Tapped Continue)")
+                appendLine("The user tapped Continue to resume the task from where you paused after the previous step budget. Do NOT repeat steps already completed; pick up cleanly from your progress below and finish the remaining work:")
+            }
             if (pausedText.isNotEmpty()) {
                 appendLine("<previous_progress>")
                 appendLine(pausedText.take(3_000))

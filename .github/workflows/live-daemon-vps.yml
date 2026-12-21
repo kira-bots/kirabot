@@ -152,9 +152,10 @@ jobs:
             sh "$RUNNER_TEMP/release-mirror/install.sh" | tee "$RUNNER_TEMP/install-sh-idempotent.log"
           grep -q "already up to date" "$RUNNER_TEMP/install-sh-idempotent.log"
 
-          # Verify clean upgrade from an older binary (simulated 0.0.9) without ETXTBSY.
-          printf '#!/bin/sh\necho "kira-daemon 0.0.9"\n' > "$RUNNER_TEMP/install-sh-test-bin/kira-daemon"
-          chmod 755 "$RUNNER_TEMP/install-sh-test-bin/kira-daemon"
+          # Verify clean upgrade from an older binary (simulated 0.0.9) without ETXTBSY while daemon is running.
+          printf '#!/bin/sh\necho "kira-daemon 0.0.9"\n' > "$RUNNER_TEMP/install-sh-test-bin/kira-daemon.009"
+          chmod 755 "$RUNNER_TEMP/install-sh-test-bin/kira-daemon.009"
+          mv -f "$RUNNER_TEMP/install-sh-test-bin/kira-daemon.009" "$RUNNER_TEMP/install-sh-test-bin/kira-daemon"
           KIRA_RELEASE_BASE="http://${VPS_IP}:18088" \
           KIRA_PUBLIC_HOST="${VPS_IP}" \
           KIRA_PORT="18443" \

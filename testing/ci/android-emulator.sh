@@ -32,13 +32,14 @@ echo no | "$tools/avdmanager" create avd --force --name kira-ci --package "$imag
 
 grep -E '^Pkg\.Revision=' "$sdk/emulator/source.properties" "$sdk/system-images/android-${api}/google_apis/x86_64/source.properties" 2>/dev/null || true
 free -h || true
-# Disable host SwiftShader Vulkan (Subzero JIT in emulator 37.x gfxstream silently terminates qemu under
-# Compose/Skia headless rendering on GitHub Actions); OpenGL ES SwiftShader remains stable across UI suites.
+df -h "$ANDROID_AVD_HOME" /tmp || true
+# Use swangle_indirect (ANGLE over SwiftShader) with 4 GiB guest RAM to avoid legacy swiftshader_indirect
+# SIGSEGV (exit 139) crashes in emulator 37.3.x gfxstream on headless Linux CI runners.
 (
   set +e
   trap '' HUP
   "$sdk/emulator/emulator" -avd kira-ci -port "$port" -no-window -no-audio -no-snapshot -no-snapshot-save -no-boot-anim \
-    -no-metrics -memory 3072 -cores 2 -gpu swiftshader_indirect -feature -Vulkan -camera-back none -camera-front none
+    -no-metrics -memory 4096 -cores 2 -gpu swangle_indirect -camera-back none -camera-front none
   rc=$?
   echo "EMULATOR_EXITED rc=$rc at=$(date -u +%FT%TZ)"
 ) </dev/null >"$log" 2>&1 &

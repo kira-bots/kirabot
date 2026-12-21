@@ -13,7 +13,13 @@ log="${RUNNER_TEMP:-/tmp}/emulator.log"
 
 sudo chmod a+rw /dev/kvm
 yes | "$tools/sdkmanager" --licenses >/dev/null || true
-"$tools/sdkmanager" emulator platform-tools "$image" >/dev/null
+if [[ ! -x "$sdk/emulator/emulator" ]]; then
+  "$tools/sdkmanager" emulator >/dev/null
+fi
+if [[ ! -x "$sdk/platform-tools/adb" ]]; then
+  "$tools/sdkmanager" platform-tools >/dev/null
+fi
+"$tools/sdkmanager" "$image" >/dev/null
 export PATH="$sdk/platform-tools:$PATH"
 echo "$sdk/platform-tools" >> "${GITHUB_PATH:-/dev/null}"
 export ANDROID_USER_HOME="$HOME/.android"
@@ -24,7 +30,7 @@ adb start-server
 echo no | "$tools/avdmanager" create avd --force --name kira-ci --package "$image" --device pixel_6 \
   --path "$ANDROID_AVD_HOME/kira-ci.avd" >/dev/null
 
-"$sdk/emulator/emulator" -version | head -n 5 || true
+grep -E '^Pkg\.Revision=' "$sdk/emulator/source.properties" 2>/dev/null || true
 free -h || true
 nohup "$sdk/emulator/emulator" -avd kira-ci -port "$port" -no-window -no-audio -no-snapshot -no-snapshot-save -no-boot-anim \
   -no-metrics -memory 3072 -cores 2 -gpu swiftshader_indirect -camera-back none -camera-front none </dev/null >"$log" 2>&1 &

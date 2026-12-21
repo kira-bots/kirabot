@@ -341,7 +341,9 @@ jobs:
           fi
           echo "=== Host memory & emulator processes ==="
           free -h || true
-          ps aux | grep -iE 'qemu|emulator' | grep -v grep || true
+          pgrep -fa 'qemu|emulator' || true
+          echo "=== Emulator crashpad dumps ==="
+          find /tmp -maxdepth 4 -path '*emu-crash*' -type f 2>/dev/null || true
           echo "=== Kernel OOM / segfault tail ==="
           sudo dmesg -T 2>/dev/null | grep -iE 'oom|killed|qemu|segfault|general protection' | tail -n 30 || true
       - name: Capture Kira in the light and dark emulator app drawer

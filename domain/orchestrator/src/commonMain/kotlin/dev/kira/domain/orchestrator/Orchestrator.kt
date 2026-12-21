@@ -211,9 +211,7 @@ class Orchestrator(
         val privateDataState = PrivateDataFlag()
         val untrustedWrapper = UntrustedDataWrapper()
         val executedTools = mutableListOf<ExecutedToolReceipt>()
-        val synthesisOnlyResume = prepared.systemPrompt?.contains(
-            dev.kira.domain.conversations.ConversationEngine.RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY_MARKER,
-        ) == true
+        val synthesisOnlyResume = prepared.systemPrompt.contains(RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY_MARKER)
 
         // Space-scoped `/slug` quick-invocation: attaches the matched skill to the current turn's user message
         // without mutating the cached system prompt prefix. Imported skills taint the run and wrap as untrusted data.
@@ -433,7 +431,7 @@ class Orchestrator(
                         val receiptBlock = formatExecutedToolsResumeBlock(executedTools)
                         runCatching {
                             store.settings.putQuiet(
-                                dev.kira.domain.conversations.ConversationEngine.partialToolsReceiptKey(assistantMessageId),
+                                "$PARTIAL_TOOLS_RECEIPT_PREFIX${assistantMessageId.value}",
                                 receiptBlock,
                             )
                         }
@@ -1005,6 +1003,8 @@ class Orchestrator(
         const val MARATHON_MAX_STEPS: Int = 64
         const val MARATHON_MAX_WALL_CLOCK_MILLIS: Long = 15L * 60 * 1000
         const val STEP_LIMIT_MARATHON_MARKER: String = "[MARATHON_CONTINUE_UNTIL_FINISHED]"
+        const val PARTIAL_TOOLS_RECEIPT_PREFIX: String = "run.partial_tools."
+        const val RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY_MARKER: String = "[RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY]"
         val VALID_THINKING_EFFORTS: Set<String> = ThinkingEffortSupport.VALID_EFFORTS
         private val PRIVATE_DATA_READ_TOOLS = setOf("memory_search", "history_search", "note_list", "calendar_read", "reminder_list", "query_life_items")
         private val WEB_SEARCH_SIGNALS = listOf(
@@ -1086,7 +1086,7 @@ class Orchestrator(
 
     private fun formatExecutedToolsResumeBlock(tools: List<ExecutedToolReceipt>): String = buildString {
         appendLine("## Resuming Interrupted Run — Already-Executed Tool Results")
-        appendLine(dev.kira.domain.conversations.ConversationEngine.RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY_MARKER)
+        appendLine(RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY_MARKER)
         appendLine("The previous attempt already executed the tools below before the network dropped. Do NOT repeat or re-trigger any side effects; synthesize a clear, accurate final answer directly from these completed tool results:")
         tools.forEachIndexed { idx, t ->
             val status = if (t.isError) "ERROR" else "OK"

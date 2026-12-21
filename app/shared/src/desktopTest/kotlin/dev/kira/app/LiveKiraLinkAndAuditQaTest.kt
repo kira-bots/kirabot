@@ -367,22 +367,33 @@ class LiveKiraLinkAndAuditQaTest {
                         val execOut = (execRes as? Outcome.Success)?.value?.get("stdout")?.jsonPrimitive?.contentOrNull.orEmpty()
                         record("kira_link.workspace_exec", execOut.contains("KIRA_LINK_EXEC_OK"), "stdout=${execOut.trim()}")
 
-                        // Hosted stdio MCP tool call over E2EE relay!
-                        val mcpList = rt.daemonClient.callRpc(daemonId, "mcp.list_servers", JsonObject(emptyMap()))
-                        val mcpServers = (mcpList as? Outcome.Success)?.value?.get("servers") as? JsonArray
-                        val hostedServerId = mcpServers?.firstOrNull()?.jsonObject?.get("server_id")?.jsonPrimitive?.contentOrNull
-                        if (hostedServerId != null) {
+                        // Hosted stdio MCP server upsert + tool call over E2EE relay!
+                        val mcpScriptPath = System.getenv("KIRA_QA_MCP_SCRIPT")?.trim().orEmpty()
+                        if (mcpScriptPath.isNotEmpty()) {
+                            rt.daemonClient.callRpc(
+                                daemonId,
+                                "mcp.upsert_server",
+                                buildJsonObject {
+                                    put("server_id", "qa_mcp")
+                                    put("label", "QA Stdio MCP")
+                                    put("transport", "stdio")
+                                    put("command", "python3")
+                                    put("args", buildJsonArray { add(JsonPrimitive(mcpScriptPath)) })
+                                    put("cwd", File(mcpScriptPath).parent ?: "/tmp")
+                                    put("enabled", true)
+                                },
+                            )
                             val mcpCall = rt.daemonClient.callRpc(
                                 daemonId,
                                 "mcp.call_tool",
                                 buildJsonObject {
-                                    put("server_id", hostedServerId)
+                                    put("server_id", "qa_mcp")
                                     put("tool_name", "qa_ping")
                                     put("arguments", buildJsonObject { put("msg", "hello-e2ee") })
                                 },
                             )
                             val mcpText = (mcpCall as? Outcome.Success)?.value?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
-                            record("kira_link.hosted_stdio_mcp", mcpText.contains("hello-e2ee"), "server=$hostedServerId resp=$mcpText")
+                            record("kira_link.hosted_stdio_mcp", mcpText.contains("hello-e2ee"), "server=qa_mcp resp=$mcpText err=${(mcpCall as? Outcome.Failure)?.error}")
                         }
 
                         // Remote daemon Chrome browser (`kira-cdp`) over E2EE relay!

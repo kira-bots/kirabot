@@ -30,10 +30,18 @@ adb start-server
 echo no | "$tools/avdmanager" create avd --force --name kira-ci --package "$image" --device pixel_6 \
   --path "$ANDROID_AVD_HOME/kira-ci.avd" >/dev/null
 
-grep -E '^Pkg\.Revision=' "$sdk/emulator/source.properties" 2>/dev/null || true
+grep -E '^Pkg\.Revision=' "$sdk/emulator/source.properties" "$sdk/system-images/android-${api}/google_apis/x86_64/source.properties" 2>/dev/null || true
 free -h || true
-nohup "$sdk/emulator/emulator" -avd kira-ci -port "$port" -no-window -no-audio -no-snapshot -no-snapshot-save -no-boot-anim \
-  -no-metrics -memory 3072 -cores 2 -gpu swiftshader_indirect -camera-back none -camera-front none </dev/null >"$log" 2>&1 &
+# Disable host SwiftShader Vulkan (Subzero JIT in emulator 37.x gfxstream silently terminates qemu under
+# Compose/Skia headless rendering on GitHub Actions); OpenGL ES SwiftShader remains stable across UI suites.
+(
+  set +e
+  trap '' HUP
+  "$sdk/emulator/emulator" -avd kira-ci -port "$port" -no-window -no-audio -no-snapshot -no-snapshot-save -no-boot-anim \
+    -no-metrics -memory 3072 -cores 2 -gpu swiftshader_indirect -feature -Vulkan -camera-back none -camera-front none
+  rc=$?
+  echo "EMULATOR_EXITED rc=$rc at=$(date -u +%FT%TZ)"
+) </dev/null >"$log" 2>&1 &
 emulator_pid=$!
 
 if ! timeout 420 bash -c '

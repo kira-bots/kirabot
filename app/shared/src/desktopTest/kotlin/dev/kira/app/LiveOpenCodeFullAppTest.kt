@@ -203,9 +203,10 @@ class LiveOpenCodeFullAppTest {
 
                 // 5. Reminder creation through DeepSeek.
                 controller.createNewChat()
+                val futureReminderDate = java.time.LocalDate.now(java.time.ZoneOffset.UTC).plusDays(7).toString()
                 val (remReply, remMs) = sendTurn(
                     "reminder-create",
-                    "Create a reminder titled 'Review OpenCode Go metrics' for 2026-12-20 at 10:00 AM UTC.",
+                    "Create a reminder titled 'Review OpenCode Go metrics' for $futureReminderDate at 10:00 AM UTC.",
                 )
                 controller.refreshAll()
                 val reminders = rt.store.notifications.listReminders(spaceId.value)

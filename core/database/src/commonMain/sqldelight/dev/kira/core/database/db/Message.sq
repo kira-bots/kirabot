@@ -121,6 +121,9 @@ DELETE FROM message WHERE chat_id = :chat_id;
 deletePartsForMessage:
 DELETE FROM message_part WHERE message_id = :message_id;
 
+relinkChildrenParent:
+UPDATE message SET parent_id = :new_parent_id, updated_at = :now WHERE parent_id = :old_parent_id;
+
 deleteMessage:
 DELETE FROM message WHERE id = :id;
 

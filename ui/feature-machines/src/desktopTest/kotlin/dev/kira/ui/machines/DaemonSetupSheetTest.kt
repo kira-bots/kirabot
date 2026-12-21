@@ -137,4 +137,26 @@ class DaemonSetupSheetTest {
             Locale.setDefault(prevLocale)
         }
     }
+
+    @Test
+    fun parseSshTargetPasteSplitsUserHostAndOptionalPort() {
+        val plain = parseSshTargetPaste("3ec5f2d049a816b5@ssh.oblien.com")
+        assertEquals("ssh.oblien.com", plain?.host)
+        assertEquals("3ec5f2d049a816b5", plain?.username)
+        assertEquals(null, plain?.port)
+
+        val quotedCmd = parseSshTargetPaste("ssh '3ec5f2d049a816b5@ssh.oblien.com'")
+        assertEquals("ssh.oblien.com", quotedCmd?.host)
+        assertEquals("3ec5f2d049a816b5", quotedCmd?.username)
+
+        val withFlagPort = parseSshTargetPaste("ssh -p 2222 ubuntu@203.0.113.10")
+        assertEquals("203.0.113.10", withFlagPort?.host)
+        assertEquals("ubuntu", withFlagPort?.username)
+        assertEquals(2222, withFlagPort?.port)
+
+        val withColonPort = parseSshTargetPaste("ubuntu@203.0.113.10:2200")
+        assertEquals("203.0.113.10", withColonPort?.host)
+        assertEquals("ubuntu", withColonPort?.username)
+        assertEquals(2200, withColonPort?.port)
+    }
 }

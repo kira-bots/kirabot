@@ -412,6 +412,43 @@ class MessageRepository internal constructor(private val store: KiraStore) {
         event(message.space_id, "message", messageId, "route_failover", buildJsonObject { put("route_id", routeId) })
     }
 
+    /** Inserts a completed assistant context-seed message when branching a new Kira thread. */
+    fun insertContextSeed(
+        chatId: String,
+        text: String,
+        routeId: String? = null,
+    ): Message = store.write {
+        val chat = requireNotNull(db.chatQueries.getChat(chatId).executeAsOneOrNull()) { "no chat $chatId" }
+        val id = newId()
+        insert(chat, id, "assistant", "complete", "seed-$id", parentId = null, routeId = routeId)
+        putPart(chat.space_id, id, 0, "text", text, null)
+        SearchIndexer.index(this, db.messageQueries.getMessage(id).executeAsOne())
+        db.chatQueries.touchChat(now = now, id = chatId)
+        db.messageQueries.getMessage(id).executeAsOne()
+    }
+
+    /**
+     * Permanently deletes [id] from its chat, relinking any child messages' `parent_id` to the deleted
+     * message's parent so active branch resolution remains intact, and removing its FTS index entry.
+     */
+    fun deleteMessage(id: String): Boolean = store.write {
+        val msg = db.messageQueries.getMessage(id).executeAsOneOrNull() ?: return@write false
+        db.messageQueries.relinkChildrenParent(
+            new_parent_id = msg.parent_id,
+            now = now,
+            old_parent_id = msg.id,
+        )
+        db.searchQueries.deleteDoc(msg.id)
+        db.messageQueries.deletePartsForMessage(msg.id)
+        db.messageQueries.deleteMessage(msg.id)
+        db.chatQueries.touchChat(now = now, id = msg.chat_id)
+        event(msg.space_id, "message", msg.id, "delete", buildJsonObject {
+            put("chat_id", msg.chat_id)
+            put("role", msg.role)
+        })
+        true
+    }
+
     fun get(id: String): Message? = store.db.messageQueries.getMessage(id).executeAsOneOrNull()
 
     fun byClientMsgId(clientMsgId: String): Message? = store.db.messageQueries.getByClientMsgId(clientMsgId).executeAsOneOrNull()

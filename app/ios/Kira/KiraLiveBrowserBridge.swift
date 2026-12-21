@@ -32,6 +32,10 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
     private var currentIncognito: Bool = false
     private var userHasControl: Bool = false
     private var eventSink: (@Sendable (String) -> Void)?
+    private var lastActivityAt: Date = Date()
+    private var lastUrlString: String?
+    private var idleHibernateWork: DispatchWorkItem?
+    private var observersRegistered: Bool = false
 
     private var pendingNavigation: PendingNavigation?
 
@@ -77,6 +81,7 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         commandJson: String,
         onComplete: @escaping @Sendable (String?, String?) -> Void
     ) {
+        ensureLifecycleObservers()
         guard let data = commandJson.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let op = obj["op"] as? String else {
@@ -84,11 +89,16 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
             return
         }
 
+        if op != "hibernate" && op != "close" {
+            touchActivity()
+        }
+
         switch op {
         case "open":
             let urlStr = (obj["url"] as? String) ?? ""
             let incognito = (obj["incognito"] as? Bool) ?? false
             let snapScript = obj["snapshotScript"] as? String
+            self.lastUrlString = urlStr
             self.openUrl(urlStr, incognito: incognito, snapshotScript: snapScript, completion: onComplete)
 
         case "eval":
@@ -114,6 +124,12 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         case "set_user_control":
             self.userHasControl = (obj["active"] as? Bool) ?? false
             self.emitStateEvent()
+            onComplete("{\"ok\":true}", nil)
+
+        case "hibernate":
+            let force = (obj["force"] as? Bool) ?? false
+            let idleMs = (obj["idleMillis"] as? Double) ?? 150_000.0
+            self.hibernateParkedWebView(idleSeconds: idleMs / 1000.0, force: force)
             onComplete("{\"ok\":true}", nil)
 
         case "close":
@@ -282,6 +298,11 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
 
     private func evalScript(_ script: String, completion: @escaping @Sendable (String?, String?) -> Void) {
         guard let wv = webView else {
+            // If the parked WKWebView was hibernated for battery/RAM savings, lazily reload lastUrl using persistent cookies.
+            if let resumeUrl = lastUrlString, !resumeUrl.isEmpty {
+                openUrl(resumeUrl, incognito: currentIncognito, snapshotScript: script, completion: completion)
+                return
+            }
             completion(nil, "No live browser page is open")
             return
         }
@@ -388,7 +409,63 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         }
     }
 
+    private func ensureLifecycleObservers() {
+        guard !observersRegistered else { return }
+        observersRegistered = true
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.hibernateParkedWebView(idleSeconds: 0, force: true)
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.hibernateParkedWebView(idleSeconds: 0, force: true)
+            }
+        }
+    }
+
+    private func touchActivity() {
+        lastActivityAt = Date()
+        idleHibernateWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.hibernateParkedWebView(idleSeconds: 150.0, force: false)
+            }
+        }
+        idleHibernateWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(150), execute: work)
+    }
+
+    /// Releases the hidden parked WKWebView (pausing JS timers, WebGL, and media decoders) while
+    /// preserving persistent cookies in `WKWebsiteDataStore.default()` and remembering `lastUrlString`.
+    private func hibernateParkedWebView(idleSeconds: Double, force: Bool) {
+        guard webView != nil else { return }
+        if presentedNav != nil || userHasControl || pendingNavigation != nil { return }
+        if !force && Date().timeIntervalSince(lastActivityAt) < idleSeconds { return }
+        if let currentUrl = webView?.url?.absoluteString, !currentUrl.isEmpty, currentUrl != "about:blank" {
+            lastUrlString = currentUrl
+        }
+        idleHibernateWork?.cancel()
+        idleHibernateWork = nil
+        webView?.evaluateJavaScript(
+            "try{document.querySelectorAll('video,audio').forEach(function(m){m.pause();});}catch(_e){}",
+            completionHandler: nil
+        )
+        destroyWebView()
+    }
+
     private func closeSession() {
+        idleHibernateWork?.cancel()
+        idleHibernateWork = nil
+        lastUrlString = nil
         failPendingNavigation(error: "browser closed")
         dismissSheet(emitUserReturned: false)
         destroyWebView()

@@ -230,7 +230,11 @@ object ContextAssembler {
             "received. " +
             "When `browser_open` is in your tools, you have a real interactive live browser — use it instead of " +
             "claiming browsing is unavailable (if the user asks to open the browser without specifying a URL, open " +
-            "https://www.google.com or ask/navigate as requested)."
+            "https://www.google.com or ask/navigate as requested). " +
+            "For Kira's own local chats/threads in THIS app, always use `kira_thread_spawn`, " +
+            "`kira_thread_list_or_search`, `kira_thread_inspect`, and `kira_thread_surface_card` (never confuse them with " +
+            "remote coding-workspace tools). When answering about a past Kira thread, call `kira_thread_inspect` AND " +
+            "`kira_thread_surface_card` so the user gets a 1-tap card to reopen it."
 
     fun buildSystemPrompt(
         spaceInstructions: String?,

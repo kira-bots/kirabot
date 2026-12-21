@@ -601,7 +601,8 @@ class Orchestrator(
                     }
                     val duration = clock.nowMillis() - t0
                     store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.SUCCEEDED.wire, null, duration)
-                    val capped = capOutput(outcome.data.toString(), limits.maxToolResultChars)
+                    val toolCap = if (call.name in BROWSER_TOOL_NAMES) maxOf(limits.maxToolResultChars, 18_000) else limits.maxToolResultChars
+                    val capped = capOutput(outcome.data.toString(), toolCap)
                     val wrapped = if (isTainted) {
                         untrustedWrapper.wrap(call.name, capped)
                     } else {

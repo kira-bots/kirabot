@@ -129,7 +129,10 @@ import dev.kira.ui.designsystem.resources.confirm
 import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.resources.forget
 import dev.kira.ui.designsystem.resources.slash_assistants_desc
+import dev.kira.ui.designsystem.resources.chat_delete_reinclude_context
+import dev.kira.ui.designsystem.resources.chat_message_excluded_badge
 import dev.kira.ui.designsystem.resources.slash_browser_desc
+import dev.kira.ui.designsystem.resources.slash_compact_desc
 import dev.kira.ui.designsystem.resources.slash_mcp_desc
 import dev.kira.ui.designsystem.resources.slash_memory_desc
 import dev.kira.ui.designsystem.resources.slash_new_desc
@@ -284,6 +287,10 @@ data class ChatMessageUi(
     val costBreakdown: List<TurnCostItemUi> = emptyList(),
     /** Non-null when this user message in Main Kira auto-spawned a focused child thread. */
     val spawnedThread: SpawnedThreadCardUi? = null,
+    /** True when this message is excluded from AI context while remaining visible in chat history. */
+    val excludedFromContext: Boolean = false,
+    /** True when this user message has a paired assistant reply that can be deleted/excluded together. */
+    val hasPairedReply: Boolean = false,
 )
 
 @Immutable
@@ -422,6 +429,8 @@ fun ChatScreen(
     onEditMessage: (String, String) -> Unit = { _, _ -> },
     onRegenerate: (String) -> Unit = {},
     onSelectVersion: (String) -> Unit = {},
+    onExcludeMessageFromContext: ((messageId: String, excluded: Boolean, includePairedReply: Boolean) -> Unit)? = null,
+    onDeleteMessageFromChat: ((messageId: String, includePairedReply: Boolean) -> Unit)? = null,
     /** Called once the composer has taken [ChatScreenState.sharedText]. */
     onSharedTextUsed: () -> Unit = {},
     onDraftChanged: (String) -> Unit = {},
@@ -446,6 +455,7 @@ fun ChatScreen(
     var activeCostBreakdownMsgId by remember { mutableStateOf<String?>(null) }
     val spaceMenu = state.spaceNames.size > 1 || onCreateSpace != null
     var editing by remember(state.activeChatId) { mutableStateOf<ChatMessageUi?>(null) }
+    var deleting by remember(state.activeChatId) { mutableStateOf<ChatMessageUi?>(null) }
     val strings = LocalKiraStrings.current
     val colors = Kira.colors
     val coroutineScope = rememberCoroutineScope()
@@ -509,7 +519,7 @@ fun ChatScreen(
             imeBottom + 4.dp
         } else {
             val tabBottom = overlayInsets.calculateBottomPadding()
-            if (tabBottom > navBottom) tabBottom + 4.dp else (navBottom - 16.dp).coerceAtLeast(4.dp)
+            if (tabBottom > navBottom) tabBottom + 12.dp else (navBottom - 12.dp).coerceAtLeast(8.dp)
         }
         val keepControlsVisible = noModelConfigured || state.issue != null || state.isIncognito || state.messages.isEmpty()
         val collapseControls = chromeHidden && !keepControlsVisible && !scrollControls
@@ -823,7 +833,7 @@ fun ChatScreen(
                             .fillMaxSize()
                             .testTag("chat.messages"),
                         reverseLayout = true,
-                        contentPadding = PaddingValues(top = effectiveTopClearance, bottom = bottomDockHeight + 10.dp),
+                        contentPadding = PaddingValues(top = effectiveTopClearance, bottom = bottomDockHeight + 18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (scrollControls) item(key = "chat-context-controls") { controls() }
@@ -842,6 +852,11 @@ fun ChatScreen(
                                 } else {
                                     { voiceActions.toggleReadAloud(msg.id, msg.text) }
                                 },
+                                onDelete = if (onExcludeMessageFromContext != null || onDeleteMessageFromChat != null) {
+                                    { deleting = msg }
+                                } else {
+                                    null
+                                },
                             ) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     KiraMessageBubble(
@@ -859,6 +874,34 @@ fun ChatScreen(
                                         onCitationClick = { activeCitation = it },
                                         onPreviewArtifact = { lang, content -> activeArtifact = lang to content },
                                     )
+                                    if (msg.excludedFromContext) {
+                                        Row(
+                                            modifier = Modifier
+                                                .align(if (msg.isUser) Alignment.End else Alignment.Start)
+                                                .padding(top = 4.dp)
+                                                .testTag("chat.msg.${msg.id}.excluded"),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            KiraStatusPill(
+                                                text = stringResource(Res.string.chat_message_excluded_badge),
+                                                tone = KiraPillTone.NEUTRAL,
+                                            )
+                                            if (onExcludeMessageFromContext != null && !state.streaming) {
+                                                Text(
+                                                    text = stringResource(Res.string.chat_delete_reinclude_context),
+                                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                                                    color = colors.primary,
+                                                    modifier = Modifier
+                                                        .kiraClickable(shape = RoundedCornerShape(6.dp)) {
+                                                            onExcludeMessageFromContext(msg.id, false, msg.hasPairedReply)
+                                                        }
+                                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                                        .testTag("chat.msg.${msg.id}.reinclude"),
+                                                )
+                                            }
+                                        }
+                                    }
                                     msg.spawnedThread?.let { card ->
                                         SpawnedThreadCard(
                                             card = card,
@@ -1097,6 +1140,7 @@ fun ChatScreen(
                 val builtInCommands = listOf(
                     Triple("/new", stringResource(Res.string.slash_new_desc), "new"),
                     Triple("/private", stringResource(Res.string.slash_private_desc), "private"),
+                    Triple("/compact", stringResource(Res.string.slash_compact_desc), "compact"),
                     Triple("/browser", stringResource(Res.string.slash_browser_desc), "browser"),
                     Triple("/assistants", stringResource(Res.string.slash_assistants_desc), "assistants"),
                     Triple("/memory", stringResource(Res.string.slash_memory_desc), "memory"),
@@ -1130,7 +1174,11 @@ fun ChatScreen(
                                 } else {
                                     draft = TextFieldValue()
                                     onDraftChanged("")
-                                    if (action == "t3_status") onSend("/t3 status") else onSlashNavigate(action)
+                                    when (action) {
+                                        "t3_status" -> onSend("/t3 status")
+                                        "compact" -> onSend("/compact")
+                                        else -> onSlashNavigate(action)
+                                    }
                                 }
                             }
                             Row(
@@ -1369,6 +1417,20 @@ fun ChatScreen(
                 message = message,
                 onDismiss = { editing = null },
                 onSubmit = { text -> onEditMessage(message.id, text) },
+            )
+        }
+        deleting?.let { target ->
+            DeleteMessageSheet(
+                message = target,
+                onDismiss = { deleting = null },
+                onToggleExcludeFromContext = { excluded, includeReply ->
+                    deleting = null
+                    onExcludeMessageFromContext?.invoke(target.id, excluded, includeReply)
+                },
+                onDeleteFromChat = { includeReply ->
+                    deleting = null
+                    onDeleteMessageFromChat?.invoke(target.id, includeReply)
+                },
             )
         }
         activeCostBreakdownMsgId?.let { targetMsgId ->

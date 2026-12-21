@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+mod android_jni;
 pub mod bootstrap;
 
 use crate::bootstrap::{
@@ -7,16 +9,21 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use russh::client::{self, Config, Handle};
 use russh::keys::{
-    decode_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate,
+    decode_secret_key, ssh_key::LineEnding, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey,
+    PublicKeyOrCertificate,
 };
 use russh::ChannelMsg;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use thiserror::Error;
+use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
+use tokio::sync::watch;
 use zeroize::Zeroize;
 
 #[derive(Debug, Error)]
@@ -413,6 +420,281 @@ pub async fn ssh_bootstrap_daemon(
     Ok(parse_bootstrap_output(&res.stdout)?)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ed25519KeypairResult {
+    pub private_key_pem: String,
+    pub public_key_open_ssh: String,
+    pub sha256_fingerprint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshTunnelInfo {
+    pub tunnel_id: String,
+    pub local_host: String,
+    pub local_port: u16,
+}
+
+struct ActiveTunnel {
+    alive: Arc<AtomicBool>,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+fn tunnel_registry() -> &'static Mutex<HashMap<String, ActiveTunnel>> {
+    static REG: OnceLock<Mutex<HashMap<String, ActiveTunnel>>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_tunnel_id() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("tun_{n:08x}")
+}
+
+/// Generates a fresh Ed25519 OpenSSH keypair in memory for persistent key-based SSH tunnels.
+pub fn generate_ed25519_keypair(comment: &str) -> Result<Ed25519KeypairResult, SshBridgeError> {
+    use rand::RngCore;
+    let mut seed = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut seed);
+    let ed_kp = russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&seed);
+    seed.zeroize();
+    let mut key = PrivateKey::from(ed_kp);
+    let clean_comment = comment
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && *c != '\n' && *c != '\r')
+        .take(64)
+        .collect::<String>();
+    if !clean_comment.is_empty() {
+        key.set_comment(clean_comment);
+    }
+    let private_key_pem = key
+        .to_openssh(LineEnding::LF)
+        .map_err(|e| SshBridgeError::Transport(format!("encode OpenSSH private key: {e}")))?
+        .to_string();
+    let pubkey = key.public_key();
+    let public_key_open_ssh = pubkey
+        .to_openssh()
+        .map_err(|e| SshBridgeError::Transport(format!("encode OpenSSH public key: {e}")))?;
+    let sha256_fingerprint = pubkey.fingerprint(HashAlg::Sha256).to_string();
+    Ok(Ed25519KeypairResult {
+        private_key_pem,
+        public_key_open_ssh,
+        sha256_fingerprint,
+    })
+}
+
+async fn connect_and_authenticate_with_keepalive(
+    cfg: &SshConfig,
+    keepalive: bool,
+) -> Result<Handle<PinnedHostHandler>, SshBridgeError> {
+    if cfg.host.trim().is_empty() || cfg.username.trim().is_empty() {
+        return Err(SshBridgeError::InvalidArg(
+            "host and username are required".into(),
+        ));
+    }
+    if cfg.expected_host_key_sha256.trim().is_empty() {
+        return Err(SshBridgeError::InvalidArg(
+            "expectedHostKeySha256 is required (TOFU pin)".into(),
+        ));
+    }
+
+    let mismatch = Arc::new(Mutex::new(None));
+    let handler = PinnedHostHandler {
+        expected_sha256: cfg.expected_host_key_sha256.clone(),
+        observed_mismatch: mismatch.clone(),
+    };
+    let ssh_cfg = Arc::new(Config {
+        inactivity_timeout: if keepalive {
+            None
+        } else {
+            Some(Duration::from_secs(cfg.timeout_secs.max(15)))
+        },
+        keepalive_interval: if keepalive {
+            Some(Duration::from_secs(20))
+        } else {
+            None
+        },
+        keepalive_max: 3,
+        ..Default::default()
+    });
+    let addr = format!("{}:{}", cfg.host.trim(), cfg.port);
+
+    let mut session = match tokio::time::timeout(
+        Duration::from_secs(cfg.timeout_secs.max(15)),
+        client::connect(ssh_cfg, addr.as_str(), handler),
+    )
+    .await
+    {
+        Ok(Ok(handle)) => handle,
+        Ok(Err(err)) => {
+            if let Some(actual) = mismatch.lock().unwrap().take() {
+                return Err(SshBridgeError::HostKeyMismatch {
+                    expected: cfg.expected_host_key_sha256.clone(),
+                    actual,
+                });
+            }
+            return Err(SshBridgeError::Transport(err.to_string()));
+        }
+        Err(_) => return Err(SshBridgeError::Timeout),
+    };
+
+    let authed = if let Some(key_pem) = cfg.private_key_pem.as_deref().filter(|s| !s.trim().is_empty()) {
+        let key_pair = decode_secret_key(key_pem, cfg.key_passphrase.as_deref())
+            .map_err(|e| SshBridgeError::InvalidArg(format!("decode SSH private key: {e}")))?;
+        let hash_alg = session
+            .best_supported_rsa_hash()
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+        session
+            .authenticate_publickey(
+                cfg.username.clone(),
+                PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash_alg),
+            )
+            .await
+            .map_err(|e| SshBridgeError::Transport(e.to_string()))?
+            .success()
+    } else if let Some(password) = cfg.password.as_deref() {
+        session
+            .authenticate_password(cfg.username.clone(), password.to_string())
+            .await
+            .map_err(|e| SshBridgeError::Transport(e.to_string()))?
+            .success()
+    } else {
+        return Err(SshBridgeError::InvalidArg(
+            "either privateKeyPem or password must be provided".into(),
+        ));
+    };
+
+    if !authed {
+        return Err(SshBridgeError::AuthFailed);
+    }
+
+    Ok(session)
+}
+
+/// Starts a local loopback TCP forwarder (`127.0.0.1:0` -> SSH `direct-tcpip` -> `remote_host:remote_port`).
+pub async fn ssh_tunnel_start(
+    cfg: &SshConfig,
+    remote_host: &str,
+    remote_port: u16,
+) -> Result<SshTunnelInfo, SshBridgeError> {
+    let target_host = remote_host.trim();
+    if target_host.is_empty() || remote_port == 0 {
+        return Err(SshBridgeError::InvalidArg(
+            "remote_host and remote_port are required".into(),
+        ));
+    }
+    let session = Arc::new(connect_and_authenticate_with_keepalive(cfg, true).await?);
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| SshBridgeError::Transport(format!("bind loopback tunnel listener: {e}")))?;
+    let local_port = listener
+        .local_addr()
+        .map_err(|e| SshBridgeError::Transport(e.to_string()))?
+        .port();
+
+    let tunnel_id = next_tunnel_id();
+    let alive = Arc::new(AtomicBool::new(true));
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+    let tid_bg = tunnel_id.clone();
+    let alive_bg = alive.clone();
+    let target_host_owned = target_host.to_string();
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                accept_res = listener.accept() => {
+                    let Ok((mut local_stream, peer_addr)) = accept_res else {
+                        break;
+                    };
+                    if session.is_closed() {
+                        break;
+                    }
+                    let sess = session.clone();
+                    let rhost = target_host_owned.clone();
+                    let alive_conn = alive_bg.clone();
+                    tokio::spawn(async move {
+                        let ch_res = sess
+                            .channel_open_direct_tcpip(
+                                rhost,
+                                u32::from(remote_port),
+                                "127.0.0.1".to_string(),
+                                u32::from(peer_addr.port()),
+                            )
+                            .await;
+                        match ch_res {
+                            Ok(channel) => {
+                                let mut ssh_stream = channel.into_stream();
+                                let _ = tokio::io::copy_bidirectional(&mut local_stream, &mut ssh_stream).await;
+                            }
+                            Err(_) => {
+                                if sess.is_closed() {
+                                    alive_conn.store(false, Ordering::SeqCst);
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        alive_bg.store(false, Ordering::SeqCst);
+        let _ = session
+            .disconnect(russh::Disconnect::ByApplication, "kira tunnel closed", "en")
+            .await;
+        if let Ok(mut reg) = tunnel_registry().lock() {
+            reg.remove(&tid_bg);
+        }
+    });
+
+    if let Ok(mut reg) = tunnel_registry().lock() {
+        reg.insert(
+            tunnel_id.clone(),
+            ActiveTunnel {
+                alive,
+                shutdown_tx,
+            },
+        );
+    }
+
+    Ok(SshTunnelInfo {
+        tunnel_id,
+        local_host: "127.0.0.1".to_string(),
+        local_port,
+    })
+}
+
+pub fn ssh_tunnel_status(tunnel_id: &str) -> bool {
+    tunnel_registry()
+        .lock()
+        .ok()
+        .and_then(|reg| reg.get(tunnel_id).map(|t| t.alive.load(Ordering::SeqCst)))
+        .unwrap_or(false)
+}
+
+pub fn ssh_tunnel_stop(tunnel_id: &str) -> bool {
+    let removed = tunnel_registry()
+        .lock()
+        .ok()
+        .and_then(|mut reg| reg.remove(tunnel_id));
+    if let Some(t) = removed {
+        t.alive.store(false, Ordering::SeqCst);
+        let _ = t.shutdown_tx.send(true);
+        true
+    } else {
+        false
+    }
+}
+
 // ---------- C ABI Exports (`include/kira_ssh.h`) ----------
 
 fn shared_runtime() -> &'static Runtime {
@@ -652,6 +934,116 @@ pub unsafe extern "C" fn kira_ssh_bootstrap_daemon(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn kira_ssh_generate_ed25519_keypair(
+    comment: *const c_char,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> i32 {
+    if !out_json.is_null() {
+        *out_json = std::ptr::null_mut();
+    }
+    if !out_err.is_null() {
+        *out_err = std::ptr::null_mut();
+    }
+    let comment_str = if comment.is_null() {
+        "kira-client".to_string()
+    } else {
+        match read_c_str(comment, "comment") {
+            Ok(s) => s,
+            Err(e) => {
+                write_c_out(out_err, &e.to_string());
+                return -1;
+            }
+        }
+    };
+    match generate_ed25519_keypair(&comment_str) {
+        Ok(kp) => match serde_json::to_string(&kp) {
+            Ok(json) => {
+                write_c_out(out_json, &json);
+                0
+            }
+            Err(e) => {
+                write_c_out(out_err, &e.to_string());
+                -2
+            }
+        },
+        Err(e) => {
+            write_c_out(out_err, &e.to_string());
+            -3
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kira_ssh_tunnel_start(
+    config_json: *const c_char,
+    remote_host: *const c_char,
+    remote_port: u16,
+    out_json: *mut *mut c_char,
+    out_err: *mut *mut c_char,
+) -> i32 {
+    if !out_json.is_null() {
+        *out_json = std::ptr::null_mut();
+    }
+    if !out_err.is_null() {
+        *out_err = std::ptr::null_mut();
+    }
+    let cfg_str = match read_c_str(config_json, "config_json") {
+        Ok(s) => s,
+        Err(e) => {
+            write_c_out(out_err, &e.to_string());
+            return -1;
+        }
+    };
+    let rhost_str = match read_c_str(remote_host, "remote_host") {
+        Ok(s) => s,
+        Err(e) => {
+            write_c_out(out_err, &e.to_string());
+            return -1;
+        }
+    };
+    let cfg: SshConfig = match serde_json::from_str(&cfg_str) {
+        Ok(c) => c,
+        Err(e) => {
+            write_c_out(out_err, &format!("invalid config_json: {e}"));
+            return -1;
+        }
+    };
+    match shared_runtime().block_on(ssh_tunnel_start(&cfg, &rhost_str, remote_port)) {
+        Ok(info) => match serde_json::to_string(&info) {
+            Ok(json) => {
+                write_c_out(out_json, &json);
+                0
+            }
+            Err(e) => {
+                write_c_out(out_err, &e.to_string());
+                -2
+            }
+        },
+        Err(e) => {
+            write_c_out(out_err, &e.to_string());
+            -3
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kira_ssh_tunnel_status(tunnel_id: *const c_char) -> i32 {
+    let Ok(id) = read_c_str(tunnel_id, "tunnel_id") else {
+        return 0;
+    };
+    if ssh_tunnel_status(&id) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kira_ssh_tunnel_stop(tunnel_id: *const c_char) -> i32 {
+    let Ok(id) = read_c_str(tunnel_id, "tunnel_id") else {
+        return -1;
+    };
+    if ssh_tunnel_stop(&id) { 0 } else { -1 }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn kira_ssh_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
@@ -713,5 +1105,17 @@ mod tests {
             },
         );
         assert_eq!(explicit.public_host.as_deref(), Some("daemon.example.com"));
+    }
+
+    #[test]
+    fn generates_valid_ed25519_keypair_and_tunnel_lifecycle_rejects_unknown_ids() {
+        let kp = generate_ed25519_keypair("kira-iphone").expect("generate keypair");
+        assert!(kp.private_key_pem.contains("BEGIN OPENSSH PRIVATE KEY"));
+        assert!(kp.public_key_open_ssh.starts_with("ssh-ed25519 "));
+        assert!(kp.sha256_fingerprint.starts_with("SHA256:"));
+        // Verify generated PEM decodes back through russh's key decoder.
+        decode_secret_key(&kp.private_key_pem, None).expect("decode generated Ed25519 key");
+        assert!(!ssh_tunnel_status("tun_nonexistent"));
+        assert!(!ssh_tunnel_stop("tun_nonexistent"));
     }
 }

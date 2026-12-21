@@ -44,6 +44,42 @@ data class SshBootstrapOptions(
 )
 
 @Serializable
+data class SshEd25519Keypair(
+    val privateKeyPem: String,
+    val publicKeyOpenSsh: String,
+    val sha256Fingerprint: String,
+)
+
+@Serializable
+data class SshTunnelInfo(
+    val tunnelId: String,
+    val localHost: String = "127.0.0.1",
+    val localPort: Int,
+)
+
+@Serializable
+data class SshTunnelConfig(
+    val sshHost: String,
+    val sshPort: Int = 22,
+    val username: String,
+    val expectedHostKeySha256: String,
+    val privateKeyPem: String? = null,
+    val password: String? = null,
+    val remoteHost: String = "127.0.0.1",
+    val remotePort: Int = 8443,
+) {
+    fun toConnectionSpec(timeoutSecs: Int = 30): SshConnectionSpec = SshConnectionSpec(
+        host = sshHost,
+        port = sshPort,
+        username = username,
+        expectedHostKeySha256 = expectedHostKeySha256,
+        password = password,
+        privateKeyPem = privateKeyPem,
+        timeoutSecs = timeoutSecs,
+    )
+}
+
+@Serializable
 data class SshBootstrapBundle(
     val nodeId: String,
     val label: String,
@@ -52,6 +88,7 @@ data class SshBootstrapBundle(
     val endpointUrl: String,
     val tailscaleUrl: String? = null,
     val spkiSha256: String,
+    val tlsMode: String = DaemonPairingUri.TLS_MODE_SPKI,
     val hostPubkeyHex: String,
     val pairingNonce: String,
     val expiresAtSecs: Long = 0L,
@@ -65,6 +102,7 @@ data class SshBootstrapBundle(
         hostPubkeyHex = hostPubkeyHex,
         pairingNonce = pairingNonce,
         label = label,
+        tlsMode = tlsMode,
     )
 }
 
@@ -89,6 +127,20 @@ interface SshTransportPort {
         spec: SshConnectionSpec,
         options: SshBootstrapOptions = SshBootstrapOptions(),
     ): Outcome<SshBootstrapBundle>
+
+    suspend fun generateEd25519Keypair(comment: String = "kira-client"): Outcome<SshEd25519Keypair> =
+        Outcome.Failure(KiraError.Policy("SSH keypair generation is not supported on this transport"))
+
+    suspend fun startTunnel(
+        spec: SshConnectionSpec,
+        remoteHost: String = "127.0.0.1",
+        remotePort: Int = 8443,
+    ): Outcome<SshTunnelInfo> =
+        Outcome.Failure(KiraError.Policy("SSH tunneling is not supported on this transport"))
+
+    fun isTunnelAlive(tunnelId: String): Boolean = false
+
+    fun stopTunnel(tunnelId: String): Boolean = false
 
     object Unsupported : SshTransportPort {
         override val supported: Boolean = false
@@ -170,11 +222,76 @@ class SshBootstrapOrchestrator(
         onStage(SshBootstrapStage.CLAIMING_PAIRING)
         val pairingUri = bundle.toPairingUri(preferTailscale = preferTailscale)
         val paired = when (val claimed = daemonClient.claimPairing(pairingUri, deviceLabel)) {
-            is Outcome.Failure -> return claimed
             is Outcome.Success -> claimed.value
+            is Outcome.Failure -> {
+                // Automatic Option B fallback: if direct HTTPS to port 8443 is blocked (e.g. Oblien NAT sandbox
+                // or cloud security group), establish a built-in SSH tunnel to 127.0.0.1:<port> over the verified SSH host.
+                if (shouldFallbackToSshTunnel(claimed.error)) {
+                    val tunnelCfg = provisionTunnelConfig(spec, effectiveOptions.port)
+                    when (val tunneled = daemonClient.claimPairingViaSshTunnel(pairingUri, tunnelCfg, deviceLabel)) {
+                        is Outcome.Success -> tunneled.value
+                        is Outcome.Failure -> return tunneled
+                    }
+                } else {
+                    return claimed
+                }
+            }
         }
 
         onStage(SshBootstrapStage.COMPLETED)
         return Outcome.Success(SshBootstrapResult(daemon = paired, bundle = bundle))
+    }
+
+    /**
+     * Generates a dedicated Ed25519 client keypair, installs its public key into `~/.ssh/authorized_keys`
+     * on the remote server, and verifies whether the SSH endpoint accepts key auth. If the host is a
+     * token-only SSH bastion (like `ssh.oblien.com`) that rejects container key auth, keeps the user's
+     * verified credentials in the hardware-backed `SecretStore` tunnel config.
+     */
+    private suspend fun provisionTunnelConfig(
+        spec: SshConnectionSpec,
+        daemonPort: Int,
+    ): SshTunnelConfig {
+        val base = SshTunnelConfig(
+            sshHost = spec.host.trim(),
+            sshPort = spec.port,
+            username = spec.username.trim(),
+            expectedHostKeySha256 = spec.expectedHostKeySha256.trim(),
+            privateKeyPem = spec.privateKeyPem,
+            password = spec.password,
+            remoteHost = "127.0.0.1",
+            remotePort = daemonPort,
+        )
+        if (!spec.privateKeyPem.isNullOrBlank()) {
+            return base.copy(password = null)
+        }
+        val keypair = (ssh.generateEd25519Keypair("kira-${spec.username.trim()}") as? Outcome.Success)?.value
+            ?: return base
+        val escapedPub = keypair.publicKeyOpenSsh.replace("'", "'\\''")
+        val installCmd = "mkdir -p \"\$HOME/.ssh\" && chmod 700 \"\$HOME/.ssh\" && " +
+            "touch \"\$HOME/.ssh/authorized_keys\" && chmod 600 \"\$HOME/.ssh/authorized_keys\" && " +
+            "(grep -qxF '$escapedPub' \"\$HOME/.ssh/authorized_keys\" || printf '%s\\n' '$escapedPub' >> \"\$HOME/.ssh/authorized_keys\")"
+        val installRes = ssh.exec(spec, installCmd)
+        if (installRes is Outcome.Success && installRes.value.exitCode == 0) {
+            val keySpec = spec.copy(privateKeyPem = keypair.privateKeyPem, password = null, timeoutSecs = 15)
+            val probeKeyAuth = ssh.exec(keySpec, "true")
+            if (probeKeyAuth is Outcome.Success && probeKeyAuth.value.exitCode == 0) {
+                return base.copy(privateKeyPem = keypair.privateKeyPem, password = null)
+            }
+        }
+        return base
+    }
+
+    private fun shouldFallbackToSshTunnel(error: KiraError): Boolean = when (error) {
+        is KiraError.Network,
+        is KiraError.ProviderUnavailable,
+        -> true
+        is KiraError.Unknown -> {
+            val lower = error.detail?.lowercase().orEmpty()
+            "refused" in lower || "connect" in lower || "unreachable" in lower || "timeout" in lower ||
+                "timed out" in lower || "nsurlerrordomain" in lower || "kcfstreamerrorcodekey" in lower ||
+                "reset" in lower
+        }
+        else -> false
     }
 }

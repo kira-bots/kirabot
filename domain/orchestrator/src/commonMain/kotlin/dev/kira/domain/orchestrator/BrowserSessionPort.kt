@@ -49,6 +49,17 @@ data class BrowserRefElement(
     val checked: Boolean? = null,
     val sensitive: Boolean = false,
     val irreversibleHint: Boolean = false,
+    val testId: String? = null,
+    val expanded: Boolean? = null,
+    val inModal: Boolean = false,
+)
+
+@Serializable
+data class BrowserSnapshotOptions(
+    val maxElements: Int = 80,
+    val offset: Int = 0,
+    val query: String? = null,
+    val selector: String? = null,
 )
 
 @Serializable
@@ -63,6 +74,9 @@ data class BrowserPageSnapshot(
     val hasPasswordField: Boolean = false,
     val hasPaymentField: Boolean = false,
     val scrollPercent: Int = 0,
+    val activeModalTitle: String? = null,
+    val totalElements: Int = 0,
+    val offset: Int = 0,
 )
 
 sealed interface BrowserAction {
@@ -75,6 +89,12 @@ sealed interface BrowserAction {
     data class Scroll(val direction: String, val pixels: Int = 600) : BrowserAction
 
     data class PressEnter(val snapshotId: String, val ref: String) : BrowserAction
+
+    data class PressKey(val snapshotId: String, val key: String, val ref: String? = null) : BrowserAction
+
+    data class Focus(val snapshotId: String, val ref: String) : BrowserAction
+
+    data class Wait(val millis: Int = 500) : BrowserAction
 }
 
 data class BrowserScreenshot(
@@ -100,10 +120,16 @@ interface BrowserSessionPort {
 
     suspend fun snapshot(maxElements: Int = 80): Outcome<BrowserPageSnapshot>
 
+    suspend fun snapshot(options: BrowserSnapshotOptions): Outcome<BrowserPageSnapshot> =
+        snapshot(options.maxElements)
+
     suspend fun act(action: BrowserAction): Outcome<BrowserPageSnapshot>
 
     /** Executes an action that already passed explicit user HITL approval (`browser.commit`). */
     suspend fun actApproved(action: BrowserAction): Outcome<BrowserPageSnapshot> = act(action)
+
+    /** Releases hidden WebView/CDP resources when idle or backgrounded while preserving cookies/session storage. */
+    suspend fun hibernateIfIdle(idleMillis: Long = 150_000L, force: Boolean = false) = Unit
 
     suspend fun screenshot(highlightRef: String? = null): Outcome<BrowserScreenshot>
 

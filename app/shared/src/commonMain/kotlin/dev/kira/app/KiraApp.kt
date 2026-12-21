@@ -625,6 +625,12 @@ fun KiraApp(
                                         onEditMessage = { id, text -> controller?.editMessage(id, text) },
                                         onRegenerate = { controller?.regenerateReply(it) },
                                         onSelectVersion = { controller?.showMessageVersion(it) },
+                                        onExcludeMessageFromContext = { id, excluded, includeReply ->
+                                            controller?.setMessageExcludedFromContext(id, excluded, includeReply)
+                                        },
+                                        onDeleteMessageFromChat = { id, includeReply ->
+                                            controller?.deleteMessageFromChat(id, includeReply)
+                                        },
                                         onDraftChanged = { controller?.updateChatDraft(it) },
                                         onCancelQueuedFollowUp = { controller?.cancelQueuedFollowUp() },
                                         onApproveEffect = { controller?.approveEffect(it, createStandingRule = false) },
@@ -866,6 +872,7 @@ fun KiraApp(
                                                 { controller?.saveDiagnosticsToFile(saver) }
                                             },
                                             onClearBrowserSessionData = { controller?.clearBrowserSessionData() },
+                                            onToggleBrowserFullAutonomy = { controller?.setBrowserFullAutonomy(it) },
                                             onToggleDeepDebugMode = { controller?.setDeepDebugMode(it) },
                                             onSaveDebugSinkConfig = { enabled, url, token ->
                                                 controller?.saveDebugSinkConfig(enabled, url, token)

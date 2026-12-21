@@ -5,7 +5,11 @@ import dev.kira.core.model.Outcome
 import dev.kira.integrations.daemon.sshnative.kira_ssh_bootstrap_daemon
 import dev.kira.integrations.daemon.sshnative.kira_ssh_exec
 import dev.kira.integrations.daemon.sshnative.kira_ssh_free_string
+import dev.kira.integrations.daemon.sshnative.kira_ssh_generate_ed25519_keypair
 import dev.kira.integrations.daemon.sshnative.kira_ssh_probe_hostkey
+import dev.kira.integrations.daemon.sshnative.kira_ssh_tunnel_start
+import dev.kira.integrations.daemon.sshnative.kira_ssh_tunnel_status
+import dev.kira.integrations.daemon.sshnative.kira_ssh_tunnel_stop
 import dev.kira.integrations.daemon.sshnative.kira_ssh_upload
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CPointerVar
@@ -155,6 +159,58 @@ class CinteropSshTransport : SshTransportPort {
             Outcome.Failure(KiraError.Network(t.message ?: "SSH bootstrap exception"))
         }
     }
+
+    override suspend fun generateEd25519Keypair(comment: String): Outcome<SshEd25519Keypair> =
+        withContext(Dispatchers.IO) {
+            try {
+                memScoped {
+                    val outJson = alloc<CPointerVar<ByteVar>>()
+                    val outErr = alloc<CPointerVar<ByteVar>>()
+                    val rc = kira_ssh_generate_ed25519_keypair(comment, outJson.ptr, outErr.ptr)
+                    val errText = takeString(outErr)
+                    val okText = takeString(outJson)
+                    if (rc != 0) {
+                        return@withContext Outcome.Failure(KiraError.Unknown(errText ?: "SSH keygen failed ($rc)"))
+                    }
+                    val raw = okText ?: return@withContext Outcome.Failure(KiraError.Unknown("empty keygen output"))
+                    Outcome.Success(json.decodeFromString<SshEd25519Keypair>(raw))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Outcome.Failure(KiraError.Unknown(t.message ?: "SSH keygen exception"))
+            }
+        }
+
+    override suspend fun startTunnel(
+        spec: SshConnectionSpec,
+        remoteHost: String,
+        remotePort: Int,
+    ): Outcome<SshTunnelInfo> = withContext(Dispatchers.IO) {
+        try {
+            memScoped {
+                val outJson = alloc<CPointerVar<ByteVar>>()
+                val outErr = alloc<CPointerVar<ByteVar>>()
+                val cfg = json.encodeToString(spec)
+                val rc = kira_ssh_tunnel_start(cfg, remoteHost, remotePort.toUShort(), outJson.ptr, outErr.ptr)
+                val errText = takeString(outErr)
+                val okText = takeString(outJson)
+                if (rc != 0) {
+                    return@withContext Outcome.Failure(mapSshError(errText ?: "SSH tunnel failed ($rc)"))
+                }
+                val raw = okText ?: return@withContext Outcome.Failure(KiraError.Unknown("empty tunnel info"))
+                Outcome.Success(json.decodeFromString<SshTunnelInfo>(raw))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(KiraError.Network(t.message ?: "SSH tunnel exception"))
+        }
+    }
+
+    override fun isTunnelAlive(tunnelId: String): Boolean = kira_ssh_tunnel_status(tunnelId) == 1
+
+    override fun stopTunnel(tunnelId: String): Boolean = kira_ssh_tunnel_stop(tunnelId) == 0
 
     private fun takeString(slot: CPointerVar<ByteVar>): String? {
         val ptr = slot.value ?: return null

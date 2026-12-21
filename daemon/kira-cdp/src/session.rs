@@ -314,6 +314,69 @@ impl BrowserService {
         session.screencast.assert_llm_permitted()?;
         let sid = session.page_session_id.as_deref();
 
+        if action_name == "wait" {
+            let millis = params
+                .get("millis")
+                .and_then(Value::as_u64)
+                .unwrap_or(500)
+                .clamp(100, 5_000);
+            tokio::time::sleep(Duration::from_millis(millis)).await;
+            let (snap, _) = capture_compiled_snapshot(session, DEFAULT_SNAPSHOT_ELEMENTS).await?;
+            return Ok(json!({ "status": "ok", "snapshot": snap }));
+        }
+
+        if action_name == "press_key" {
+            let key_spec = params
+                .get("key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'key'".into()))?;
+            if let (Some(snap_id), Some(ref_id)) = (
+                params.get("snapshotId").and_then(Value::as_str),
+                params.get("ref").and_then(Value::as_str).filter(|s| !s.trim().is_empty()),
+            ) {
+                if let Ok((_, resolved)) = session.compiler.resolve_ref(snap_id, ref_id) {
+                    let bid = resolved.backend_node_id;
+                    let rect = resolved.rect;
+                    let _ = session.browser.cdp.dom_scroll_into_view_if_needed(bid, sid).await;
+                    let click_rect = query_element_rect(&session.browser.cdp, bid, sid)
+                        .await
+                        .unwrap_or(rect);
+                    let (cx, cy) = click_rect.center();
+                    let _ = dispatch_click(&session.browser.cdp, cx, cy, sid).await;
+                }
+            }
+            let main_key = key_spec.rsplit('+').next().unwrap_or(key_spec);
+            dispatch_special_key(&session.browser.cdp, main_key, sid).await?;
+            let (snap, _) = capture_compiled_snapshot(session, DEFAULT_SNAPSHOT_ELEMENTS).await?;
+            return Ok(json!({ "status": "ok", "snapshot": snap }));
+        }
+
+        if action_name == "focus" {
+            let snapshot_id = params
+                .get("snapshotId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'snapshotId'".into()))?;
+            let ref_id = params
+                .get("ref")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'ref'".into()))?;
+            let resolved = session.compiler.resolve_ref(snapshot_id, ref_id)?.1.clone();
+            let _ = session
+                .browser
+                .cdp
+                .dom_scroll_into_view_if_needed(resolved.backend_node_id, sid)
+                .await;
+            let click_rect = query_element_rect(&session.browser.cdp, resolved.backend_node_id, sid)
+                .await
+                .unwrap_or(resolved.rect);
+            let (cx, cy) = click_rect.center();
+            dispatch_click(&session.browser.cdp, cx, cy, sid).await?;
+            let (snap, _) = capture_compiled_snapshot(session, DEFAULT_SNAPSHOT_ELEMENTS).await?;
+            return Ok(json!({ "status": "ok", "snapshot": snap }));
+        }
+
         if action_name == "scroll" {
             let direction = params.get("direction").and_then(Value::as_str).unwrap_or("down");
             let pixels = params.get("pixels").and_then(Value::as_f64).unwrap_or(600.0);

@@ -47,6 +47,9 @@ pub enum Commands {
         sans: Vec<String>,
         #[arg(long, env = "KIRA_PUBLIC_HOST")]
         public_host: Option<String>,
+        /// Listen on plain HTTP behind a TLS-terminating reverse proxy (e.g. Oblien Preview URL, Cloudflare Tunnel, nginx). Ed25519 auth & E2EE remain enforced.
+        #[arg(long, env = "KIRA_BEHIND_PROXY")]
+        behind_proxy: bool,
         #[arg(long, env = "KIRA_DAEMON_DEBUG_LOGS_TOKEN")]
         debug_logs_token: Option<String>,
         #[arg(long, default_value = DEFAULT_OLLAMA_URL, env = "KIRA_OLLAMA_URL")]
@@ -72,6 +75,9 @@ pub enum Commands {
         sans: Vec<String>,
         #[arg(long, env = "KIRA_PUBLIC_HOST")]
         public_host: Option<String>,
+        /// Emit a CA-verified reverse-proxy pairing bundle (`tlsMode=ca`, `&tls=ca`) for Oblien/Cloudflare/nginx frontends.
+        #[arg(long, env = "KIRA_BEHIND_PROXY")]
+        behind_proxy: bool,
         #[arg(long, default_value = DEFAULT_OLLAMA_URL, env = "KIRA_OLLAMA_URL")]
         ollama_url: String,
         /// Optional passphrase env var name to initialize an Argon2id-wrapped vault (`vault.json`).
@@ -93,6 +99,10 @@ pub enum Commands {
     SelfCheck,
 }
 
+fn default_tls_mode() -> String {
+    "spki".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapBundle {
@@ -103,6 +113,8 @@ pub struct BootstrapBundle {
     pub endpoint_url: String,
     pub tailscale_url: Option<String>,
     pub spki_sha256: String,
+    #[serde(default = "default_tls_mode")]
+    pub tls_mode: String,
     pub host_pubkey_hex: String,
     pub pairing_nonce: String,
     pub expires_at_secs: i64,
@@ -124,16 +136,24 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
             label,
             sans,
             public_host,
+            behind_proxy,
             ollama_url,
             passphrase_env,
         }) => {
+            let norm_public = normalize_optional_string(public_host);
+            let effective_proxy = behind_proxy
+                || norm_public
+                    .as_deref()
+                    .map(|h| h.starts_with("https://"))
+                    .unwrap_or(false);
             let cfg = DaemonConfig {
                 bind_addr: bind,
                 data_dir: data_dir.unwrap_or_else(DaemonConfig::default_data_dir),
                 label: label.unwrap_or_else(DaemonConfig::default_label),
                 enable_mdns: false,
                 extra_sans: sans,
-                public_host: normalize_optional_string(public_host),
+                public_host: norm_public,
+                behind_proxy: effective_proxy,
                 debug_logs_token: None,
                 ollama_base_url: ollama_url,
                 release_pubkey_hex: None,
@@ -186,6 +206,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
             no_mdns,
             sans,
             public_host,
+            behind_proxy,
             debug_logs_token,
             ollama_url,
             release_pubkey,
@@ -198,6 +219,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
                 enable_mdns: !no_mdns,
                 extra_sans: sans,
                 public_host: normalize_optional_string(public_host),
+                behind_proxy,
                 debug_logs_token: normalize_optional_string(debug_logs_token),
                 ollama_base_url: ollama_url,
                 release_pubkey_hex: release_pubkey,
@@ -325,17 +347,28 @@ pub async fn init_daemon(
             "WARNING: kira-daemon chose private/loopback host '{primary_host}'. Phones outside this LAN will time out unless you configure --public-host / KIRA_PUBLIC_HOST (with port {port} reachable) or Tailscale."
         );
     }
-    let endpoint_url = format_https_endpoint(&primary_host, port);
+    let endpoint_url = if primary_host.starts_with("https://") || primary_host.starts_with("http://") {
+        primary_host.trim_end_matches('/').to_string()
+    } else if cfg.behind_proxy {
+        format!("https://{}", primary_host.trim_end_matches('/'))
+    } else {
+        format_https_endpoint(&primary_host, port)
+    };
+    let tls_mode = if cfg.behind_proxy { "ca" } else { "spki" }.to_string();
 
     let mut pairing_url = url::Url::parse("kira://pair")?;
-    pairing_url
-        .query_pairs_mut()
-        .append_pair("url", &endpoint_url)
-        .append_pair("node", &identity.node_id)
-        .append_pair("label", &cfg.label)
-        .append_pair("spki", &tls.spki_sha256)
-        .append_pair("pubkey", &identity.pubkey_hex)
-        .append_pair("nonce", &minted.nonce);
+    {
+        let mut qp = pairing_url.query_pairs_mut();
+        qp.append_pair("url", &endpoint_url)
+            .append_pair("node", &identity.node_id)
+            .append_pair("label", &cfg.label)
+            .append_pair("spki", &tls.spki_sha256)
+            .append_pair("pubkey", &identity.pubkey_hex)
+            .append_pair("nonce", &minted.nonce);
+        if tls_mode == "ca" {
+            qp.append_pair("tls", "ca");
+        }
+    }
 
     Ok(BootstrapBundle {
         node_id: identity.node_id,
@@ -345,6 +378,7 @@ pub async fn init_daemon(
         endpoint_url,
         tailscale_url,
         spki_sha256: tls.spki_sha256,
+        tls_mode,
         host_pubkey_hex: identity.pubkey_hex,
         pairing_nonce: minted.nonce,
         expires_at_secs: minted.expires_at_secs,
@@ -449,6 +483,7 @@ mod tests {
             enable_mdns: false,
             extra_sans: vec!["100.64.0.9".into()],
             public_host: Some("203.0.113.42".into()),
+            behind_proxy: false,
             debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
             release_pubkey_hex: None,
@@ -472,5 +507,31 @@ mod tests {
         assert!(!is_rfc1918_or_loopback("172.32.0.1"));
         assert!(!is_rfc1918_or_loopback("203.0.113.42"));
         assert!(!is_rfc1918_or_loopback("100.64.0.9"));
+        assert_eq!(bundle.tls_mode, "spki");
+        assert!(!bundle.pairing_url.contains("tls=ca"));
+    }
+
+    #[tokio::test]
+    async fn init_daemon_behind_proxy_preserves_oblien_preview_url_and_sets_ca_tls_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = DaemonConfig {
+            bind_addr: "0.0.0.0:8443".parse().unwrap(),
+            data_dir: dir.path().to_path_buf(),
+            label: "oblien-box".into(),
+            enable_mdns: false,
+            extra_sans: vec![],
+            public_host: Some("https://a1b2c3.preview.oblien.com/".into()),
+            behind_proxy: true,
+            debug_logs_token: None,
+            ollama_base_url: "http://127.0.0.1:11434".into(),
+            release_pubkey_hex: None,
+            db_encryption_key_hex: None,
+        };
+        let bundle = init_daemon(&cfg, None).await.expect("init behind proxy");
+        assert_eq!(bundle.endpoint_url, "https://a1b2c3.preview.oblien.com");
+        assert_eq!(bundle.tls_mode, "ca");
+        assert!(bundle.pairing_url.contains("tls=ca"));
+        assert!(bundle.pairing_url.contains("a1b2c3.preview.oblien.com"));
+        assert!(!bundle.pairing_url.contains("8443"));
     }
 }

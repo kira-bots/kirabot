@@ -21,6 +21,7 @@ import kotlinx.serialization.json.put
 
 const val KIND_BROWSER_OPEN = "browser.open"
 const val KIND_BROWSER_COMMIT = "browser.commit"
+const val BROWSER_FULL_AUTONOMY_SETTING = "browser.full_autonomy"
 
 val BROWSER_TOOL_NAMES: Set<String> = setOf(
     "browser_open",
@@ -72,6 +73,9 @@ fun snapshotToJson(snapshot: BrowserPageSnapshot): JsonObject = buildJsonObject 
     put("title", snapshot.title)
     put("scroll_percent", snapshot.scrollPercent)
     put("truncated", snapshot.truncated)
+    put("total_elements", snapshot.totalElements.takeIf { it > 0 } ?: snapshot.elements.size)
+    if (snapshot.offset > 0) put("offset", snapshot.offset)
+    snapshot.activeModalTitle?.takeIf { it.isNotBlank() }?.let { put("active_modal", it) }
     put("has_password_field", snapshot.hasPasswordField)
     put("has_payment_field", snapshot.hasPaymentField)
     put("elements", buildJsonArray {
@@ -82,9 +86,12 @@ fun snapshotToJson(snapshot: BrowserPageSnapshot): JsonObject = buildJsonObject 
                 put("tag", el.tag)
                 put("label", el.label)
                 el.inputType?.let { put("input_type", it) }
+                el.testId?.takeIf { it.isNotBlank() }?.let { put("test_id", it) }
                 el.valuePreview?.let { put("value_preview", it) }
                 if (el.disabled) put("disabled", true)
                 el.checked?.let { put("checked", it) }
+                el.expanded?.let { put("expanded", it) }
+                if (el.inModal) put("in_modal", true)
                 if (el.sensitive) put("sensitive", true)
                 if (el.irreversibleHint) put("irreversible_hint", true)
             })
@@ -96,7 +103,12 @@ fun snapshotToJson(snapshot: BrowserPageSnapshot): JsonObject = buildJsonObject 
 /** Renders a compact, token-efficient `@e1..@e80` text summary of [snapshot] for model consumption. */
 fun formatSnapshotForModel(snapshot: BrowserPageSnapshot): String = buildString {
     appendLine("Page: ${snapshot.title.ifBlank { snapshot.domain }} (${snapshot.url})")
-    appendLine("Snapshot: ${snapshot.snapshotId} | Scroll: ${snapshot.scrollPercent}% | Elements: ${snapshot.elements.size}${if (snapshot.truncated) " (truncated)" else ""}")
+    val totalStr = if (snapshot.totalElements > snapshot.elements.size) " of ${snapshot.totalElements}" else ""
+    val offsetStr = if (snapshot.offset > 0) " (offset ${snapshot.offset})" else ""
+    appendLine("Snapshot: ${snapshot.snapshotId} | Scroll: ${snapshot.scrollPercent}% | Elements: ${snapshot.elements.size}$totalStr$offsetStr${if (snapshot.truncated) " (truncated)" else ""}")
+    snapshot.activeModalTitle?.takeIf { it.isNotBlank() }?.let { modal ->
+        appendLine("Active modal/dialog: \"$modal\" (prioritized first; occluded background excluded)")
+    }
     if (snapshot.hasPasswordField || snapshot.hasPaymentField) {
         val flags = buildList {
             if (snapshot.hasPasswordField) add("password_field")
@@ -109,11 +121,14 @@ fun formatSnapshotForModel(snapshot: BrowserPageSnapshot): String = buildString 
         snapshot.elements.forEach { el ->
             val ref = "@${normalizeBrowserRef(el.ref)}"
             val flags = buildList {
+                if (el.inModal) add("MODAL")
                 el.inputType?.takeIf { it.isNotBlank() }?.let { add("type=$it") }
+                el.testId?.takeIf { it.isNotBlank() }?.let { add("testid=$it") }
                 if (el.sensitive) add("SENSITIVE")
                 if (el.irreversibleHint) add("IRREVERSIBLE")
                 if (el.disabled) add("disabled")
                 el.checked?.let { add(if (it) "checked" else "unchecked") }
+                el.expanded?.let { add(if (it) "expanded" else "collapsed") }
                 el.valuePreview?.takeIf { it.isNotBlank() }?.let { add("val=\"$it\"") }
             }
             val meta = if (flags.isEmpty()) "" else " [${flags.joinToString(", ")}]"
@@ -181,6 +196,19 @@ private fun parseBrowserActionFromArgs(
             if (ref.isEmpty()) null to "ref is required for press_enter"
             else BrowserAction.PressEnter(snapshotId = snapshotId, ref = ref) to null
         }
+        "press_key" -> {
+            val key = args["key"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (key.isEmpty()) null to "key is required for press_key (e.g. Escape, Enter, Control+Enter, Meta+Enter, Tab)"
+            else BrowserAction.PressKey(snapshotId = snapshotId, key = key, ref = ref.takeIf { it.isNotEmpty() }) to null
+        }
+        "focus" -> {
+            if (ref.isEmpty()) null to "ref is required for focus"
+            else BrowserAction.Focus(snapshotId = snapshotId, ref = ref) to null
+        }
+        "wait" -> {
+            val millis = (args["millis"]?.jsonPrimitive?.intOrNull ?: 500).coerceIn(100, 5_000)
+            BrowserAction.Wait(millis = millis) to null
+        }
         else -> null to "unsupported action '$actionKind'"
     }
 }
@@ -190,7 +218,10 @@ private fun targetRefOf(action: BrowserAction): String? = when (action) {
     is BrowserAction.Type -> action.ref
     is BrowserAction.Select -> action.ref
     is BrowserAction.PressEnter -> action.ref
+    is BrowserAction.PressKey -> action.ref
+    is BrowserAction.Focus -> action.ref
     is BrowserAction.Scroll -> null
+    is BrowserAction.Wait -> null
 }
 
 /** Opens an HTTPS public URL in Kira's on-device live browser and returns a compact `@e1..@e80` snapshot. */
@@ -285,6 +316,12 @@ class BrowserSnapshotTool internal constructor(
                 put("type", "integer")
                 put("description", "Maximum interactive elements to capture (1..80, default 80)")
             },
+            "offset" to buildJsonObject {
+                put("type", "integer")
+                put("description", "Pagination offset into matched elements (default 0)")
+            },
+            "query" to browserStringProp("Optional case-insensitive filter matching label, role, tag, test_id, or value"),
+            "selector" to browserStringProp("Optional CSS selector to scope snapshot (e.g. [role=\"dialog\"])"),
         ),
     )
 
@@ -296,8 +333,13 @@ class BrowserSnapshotTool internal constructor(
         if (currentSession?.userHasControl == true) {
             return pausedUserControlOutcome(currentSession)
         }
-        val maxElements = (args["max_elements"]?.jsonPrimitive?.intOrNull ?: 80).coerceIn(1, 80)
-        return when (val res = browserPort.snapshot(maxElements)) {
+        val options = BrowserSnapshotOptions(
+            maxElements = (args["max_elements"]?.jsonPrimitive?.intOrNull ?: 80).coerceIn(1, 80),
+            offset = (args["offset"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
+            query = args["query"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
+            selector = args["selector"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        return when (val res = browserPort.snapshot(options)) {
             is Outcome.Failure -> ToolOutcome.Error("browser_snapshot_failed", res.error.detail ?: res.error.messageKey)
             is Outcome.Success -> {
                 val snap = cache.set(res.value)
@@ -326,22 +368,28 @@ class BrowserSnapshotTool internal constructor(
 class BrowserInteractTool internal constructor(
     private val browserPort: BrowserSessionPort,
     private val cache: SnapshotHolder,
+    private val fullAutonomyEnabled: () -> Boolean = { false },
 ) : KiraTool {
     override val name = "browser_interact"
-    override val description = "Perform reversible, non-sensitive interactions on the live browser page (scroll, back, non-submit link click, non-sensitive typing, select). Automatically escalates irreversible/submit/sensitive actions to user approval."
+    override val description = "Interact with the live browser page (click, type, select, scroll, press_enter, press_key, focus, wait, back). Automatically escalates irreversible/submit/sensitive actions to user approval unless Full Browser Autonomy is enabled."
     override val effectClass = EffectClass.EXTERNAL_READ
     override val scope = ToolScope.BROWSER
     override val untrustedByDefault = true
     override val inputSchema = browserObjectSchema(
         mapOf(
-            "action" to browserStringProp("One of: click | type | select | scroll | press_enter | back"),
+            "action" to browserStringProp("One of: click | type | select | scroll | press_enter | press_key | focus | wait | back"),
             "snapshot_id" to browserStringProp("Snapshot ID from the latest browser_open/browser_snapshot"),
-            "ref" to browserStringProp("Element reference such as @e1 or e1 (required for click, type, select, press_enter)"),
+            "ref" to browserStringProp("Element reference such as @e1 or e1 (required for click, type, select, press_enter, focus; optional for press_key)"),
             "text" to browserStringProp("Text to enter (required for type)"),
             "value" to browserStringProp("Option value or label (required for select)"),
+            "key" to browserStringProp("Key or combo for press_key (e.g. Escape, Enter, Tab, ArrowDown, Control+Enter, Meta+Enter)"),
+            "millis" to buildJsonObject {
+                put("type", "integer")
+                put("description", "Wait duration in milliseconds for wait (100..5000, default 500)")
+            },
             "submit" to buildJsonObject {
                 put("type", "boolean")
-                put("description", "Submit after typing (triggers approval)")
+                put("description", "Submit after typing (triggers approval unless Full Browser Autonomy is ON)")
             },
             "direction" to browserStringProp("Scroll direction: down | up | top | bottom (for scroll)"),
             "pixels" to buildJsonObject {
@@ -402,7 +450,8 @@ class BrowserInteractTool internal constructor(
             privateDataAccessed = ctx.privateDataAccessed,
         )
 
-        if (classification.requiresCommitApproval) {
+        val autonomyOn = fullAutonomyEnabled()
+        if (classification.requiresCommitApproval && !autonomyOn) {
             val domain = snapshot?.domain?.takeIf { it.isNotBlank() }
                 ?: currentSession?.domain?.takeIf { it.isNotBlank() }
                 ?: "live-browser"
@@ -441,7 +490,7 @@ class BrowserInteractTool internal constructor(
             )
         }
 
-        if (classification.requiresUserTakeover) {
+        if (classification.requiresUserTakeover && !autonomyOn) {
             browserPort.presentInteractive(userTakeControl = true)
             return ToolOutcome.Result(
                 data = buildJsonObject {
@@ -456,7 +505,12 @@ class BrowserInteractTool internal constructor(
             )
         }
 
-        return when (val res = browserPort.act(action)) {
+        val res = if (autonomyOn && (classification.requiresCommitApproval || classification.requiresUserTakeover)) {
+            browserPort.actApproved(action)
+        } else {
+            browserPort.act(action)
+        }
+        return when (res) {
             is Outcome.Failure -> ToolOutcome.Error("browser_interact_failed", res.error.detail ?: res.error.messageKey)
             is Outcome.Success -> {
                 val snap = cache.set(res.value)
@@ -482,19 +536,21 @@ class BrowserInteractTool internal constructor(
 class BrowserCommitTool internal constructor(
     private val browserPort: BrowserSessionPort,
     private val cache: SnapshotHolder,
+    private val fullAutonomyEnabled: () -> Boolean = { false },
 ) : KiraTool {
     override val name = "browser_commit"
-    override val description = "Propose an irreversible or form-submitting browser action (posting, purchasing, deleting, confirming, submitting). ALWAYS requires explicit user approval before executing."
+    override val description = "Execute an irreversible or form-submitting browser action (posting, purchasing, deleting, confirming, submitting). Requires explicit user approval by default, or runs immediately when Full Browser Autonomy is enabled."
     override val effectClass = EffectClass.EXTERNAL_WRITE
     override val scope = ToolScope.BROWSER
     override val untrustedByDefault = true
     override val inputSchema = browserObjectSchema(
         mapOf(
-            "action" to browserStringProp("One of: click | type | select | press_enter"),
+            "action" to browserStringProp("One of: click | type | select | press_enter | press_key"),
             "snapshot_id" to browserStringProp("Snapshot ID from the latest browser snapshot"),
             "ref" to browserStringProp("Target element reference (e.g. @e5 or e5)"),
             "text" to browserStringProp("Text to enter (for type)"),
             "value" to browserStringProp("Option value (for select)"),
+            "key" to browserStringProp("Key combo for press_key (e.g. Control+Enter)"),
             "submit" to buildJsonObject { put("type", "boolean") },
             "summary" to browserStringProp("Plain-language summary of what this action will commit"),
         ),
@@ -506,13 +562,28 @@ class BrowserCommitTool internal constructor(
             return ToolOutcome.Error("browser_unsupported", "Live browser is not available on this platform.")
         }
         val actionKind = args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
-        if (actionKind !in setOf("click", "type", "select", "press_enter")) {
-            return ToolOutcome.Error("invalid_args", "action must be one of: click, type, select, press_enter")
+        if (actionKind !in setOf("click", "type", "select", "press_enter", "press_key")) {
+            return ToolOutcome.Error("invalid_args", "action must be one of: click, type, select, press_enter, press_key")
         }
         val snapshot = cache.get()
         val (parsed, parseErr) = parseBrowserActionFromArgs(actionKind, args, snapshot?.snapshotId.orEmpty())
         if (parsed == null) {
             return ToolOutcome.Error("invalid_args", parseErr ?: "invalid browser_commit args")
+        }
+        if (fullAutonomyEnabled()) {
+            return when (val res = browserPort.actApproved(parsed)) {
+                is Outcome.Failure -> ToolOutcome.Error("browser_commit_failed", res.error.detail ?: res.error.messageKey)
+                is Outcome.Success -> {
+                    val snap = cache.set(res.value)
+                    ToolOutcome.Result(
+                        data = snapshotToJson(snap),
+                        displayText = formatSnapshotForModel(snap),
+                        tainted = true,
+                        taintSource = TaintSource.LIVE_BROWSER,
+                        provenanceRefs = listOf("url:${snap.url}"),
+                    )
+                }
+            }
         }
         val domain = snapshot?.domain?.takeIf { it.isNotBlank() }
             ?: browserPort.session.value?.domain?.takeIf { it.isNotBlank() }
@@ -570,12 +641,13 @@ fun registerLiveBrowserTools(
     registry: ToolRegistrar,
     browserPort: BrowserSessionPort,
     cache: SnapshotHolder = SnapshotHolder(),
+    fullAutonomyEnabled: () -> Boolean = { false },
 ) {
     listOf(
         BrowserOpenTool(browserPort, cache),
         BrowserSnapshotTool(browserPort, cache),
-        BrowserInteractTool(browserPort, cache),
-        BrowserCommitTool(browserPort, cache),
+        BrowserInteractTool(browserPort, cache, fullAutonomyEnabled),
+        BrowserCommitTool(browserPort, cache, fullAutonomyEnabled),
         BrowserCloseTool(browserPort, cache),
     ).forEach(registry::register)
 }

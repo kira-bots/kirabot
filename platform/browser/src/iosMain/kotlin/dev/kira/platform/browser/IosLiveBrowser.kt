@@ -9,6 +9,7 @@ import dev.kira.domain.orchestrator.BrowserPageSnapshot
 import dev.kira.domain.orchestrator.BrowserScreenshot
 import dev.kira.domain.orchestrator.BrowserSessionPort
 import dev.kira.domain.orchestrator.BrowserSessionState
+import dev.kira.domain.orchestrator.BrowserSnapshotOptions
 import dev.kira.domain.orchestrator.BrowserTarget
 import dev.kira.domain.orchestrator.BrowserUrlCheck
 import kotlin.coroutines.resume
@@ -132,13 +133,16 @@ class IosLiveBrowser : BrowserSessionPort {
         return parseSnapshotOutcome(raw, incognito)
     }
 
-    override suspend fun snapshot(maxElements: Int): Outcome<BrowserPageSnapshot> {
+    override suspend fun snapshot(maxElements: Int): Outcome<BrowserPageSnapshot> =
+        snapshot(BrowserSnapshotOptions(maxElements = maxElements))
+
+    override suspend fun snapshot(options: BrowserSnapshotOptions): Outcome<BrowserPageSnapshot> {
         val current = _session.value
             ?: return Outcome.Failure(KiraError.InvalidRequest("No live browser page is open"))
         val snapId = nextSnapshotId()
         val cmd = buildJsonObject {
             put("op", "eval")
-            put("script", BrowserJsScripts.snapshotScript(snapId, maxElements))
+            put("script", BrowserJsScripts.snapshotScript(snapId, options))
         }.toString()
         val raw = when (val res = callBridge(cmd, timeoutMillis = EVAL_TIMEOUT_MILLIS)) {
             is Outcome.Failure -> return res
@@ -151,6 +155,10 @@ class IosLiveBrowser : BrowserSessionPort {
         val current = _session.value
             ?: return Outcome.Failure(KiraError.InvalidRequest("No live browser page is open"))
         _session.value = current.copy(status = BrowserAgentStatus.BROWSING)
+        if (action is BrowserAction.Wait) {
+            delay(action.millis.coerceIn(100, 5_000).toLong())
+            return snapshot()
+        }
         val cmd = buildJsonObject {
             put("op", "eval")
             put("script", BrowserJsScripts.actionScript(action))
@@ -163,10 +171,22 @@ class IosLiveBrowser : BrowserSessionPort {
         if (!actionResult.ok) {
             return Outcome.Failure(KiraError.InvalidRequest(actionResult.error ?: "browser action failed"))
         }
-        if (action !is BrowserAction.Scroll) {
+        if (action !is BrowserAction.Scroll && action !is BrowserAction.Focus) {
             delay(POST_ACTION_SETTLE_MS)
         }
         return snapshot()
+    }
+
+    override suspend fun hibernateIfIdle(idleMillis: Long, force: Boolean) {
+        val current = _session.value ?: return
+        if (current.userHasControl || current.sheetOpen) return
+        fireAndForget(
+            buildJsonObject {
+                put("op", "hibernate")
+                put("idleMillis", idleMillis)
+                put("force", force)
+            }.toString(),
+        )
     }
 
     @OptIn(ExperimentalEncodingApi::class)

@@ -60,10 +60,13 @@ class KiraDaemonClient(
     private val broker: EgressBroker,
     private val egressPolicy: DestinationPolicy,
     private val clock: KiraClock = KiraClock.System,
+    private val sshTransport: SshTransportPort = PlatformSshTransport.defaultTransport(),
 ) : DaemonBridgePort {
 
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val keyMutex = Mutex()
+    private val tunnelMutex = Mutex()
+    private val activeTunnels = mutableMapOf<String, SshTunnelInfo>()
 
     @Serializable
     private data class StoredDeviceIdentity(
@@ -74,9 +77,9 @@ class KiraDaemonClient(
 
     override val supported: Boolean = true
 
-    /** Recomputes `EgressPurpose.DAEMON` destinations from enabled paired daemons in `store.daemons`. */
+    /** Recomputes `EgressPurpose.DAEMON` destinations from enabled paired daemons and active SSH tunnels. */
     fun syncDestinations() {
-        val entries = store.daemons.list()
+        val daemonEntries = store.daemons.list()
             .filter { it.enabled != 0L }
             .mapNotNull { row ->
                 Origin.parse(row.endpoint_url)?.let { origin ->
@@ -88,7 +91,97 @@ class KiraDaemonClient(
                     )
                 }
             }
-        egressPolicy.replaceForPurposes(setOf(EgressPurpose.DAEMON), entries)
+        val tunnelEntries = activeTunnels.entries.mapNotNull { (id, info) ->
+            Origin.parse("https://${info.localHost}:${info.localPort}")?.let { origin ->
+                AllowedDestination(
+                    origin = origin,
+                    purposes = setOf(EgressPurpose.DAEMON),
+                    allowCleartext = false,
+                    label = "ssh-tunnel-$id",
+                )
+            }
+        }
+        egressPolicy.replaceForPurposes(setOf(EgressPurpose.DAEMON), (daemonEntries + tunnelEntries).distinctBy { it.origin })
+    }
+
+    /** Stops and removes any active SSH tunnel and stored tunnel credentials for [daemonId]. */
+    suspend fun disconnectTunnel(daemonId: String, clearSavedConfig: Boolean = false) {
+        tunnelMutex.withLock {
+            activeTunnels.remove(daemonId)?.let { sshTransport.stopTunnel(it.tunnelId) }
+        }
+        if (clearSavedConfig) {
+            secrets.delete(tunnelSecretRef(daemonId))
+        }
+        syncDestinations()
+    }
+
+    /** Best-effort reconnect of all enabled SSH-tunneled daemons (called on app resume / foreground). */
+    suspend fun reconnectTunnels() {
+        if (!sshTransport.supported) return
+        val enabledDaemons = store.daemons.list().filter { it.enabled != 0L }
+        for (daemon in enabledDaemons) {
+            if (loadTunnelConfig(daemon.id) != null) {
+                resolveActiveEndpoint(daemon)
+            }
+        }
+    }
+
+    /**
+     * Claims a pairing nonce through a local loopback SSH tunnel (`Option B`) when direct HTTPS
+     * port access is unavailable (e.g. Oblien microVMs or firewalled VPSes).
+     */
+    suspend fun claimPairingViaSshTunnel(
+        pairingUri: DaemonPairingUri,
+        tunnelConfig: SshTunnelConfig,
+        deviceLabel: String = "Kira Client",
+    ): Outcome<Kira_daemon> {
+        if (!sshTransport.supported) {
+            return Outcome.Failure(KiraError.Policy("Native SSH tunnel is not available on this platform"))
+        }
+        val started = when (val t = sshTransport.startTunnel(
+            spec = tunnelConfig.toConnectionSpec(timeoutSecs = 30),
+            remoteHost = tunnelConfig.remoteHost,
+            remotePort = tunnelConfig.remotePort,
+        )) {
+            is Outcome.Failure -> return t
+            is Outcome.Success -> t.value
+        }
+        val localEndpoint = "https://${started.localHost}:${started.localPort}"
+        val tunneledUri = pairingUri.copy(
+            endpointUrl = localEndpoint,
+            tlsMode = DaemonPairingUri.TLS_MODE_SPKI,
+        )
+        val claimed = claimPairing(tunneledUri, deviceLabel)
+        return when (claimed) {
+            is Outcome.Failure -> {
+                sshTransport.stopTunnel(started.tunnelId)
+                claimed
+            }
+            is Outcome.Success -> {
+                val savedRow = claimed.value
+                saveTunnelConfig(savedRow.id, tunnelConfig)
+                tunnelMutex.withLock {
+                    activeTunnels.put(savedRow.id, started)?.let { old ->
+                        if (old.tunnelId != started.tunnelId) sshTransport.stopTunnel(old.tunnelId)
+                    }
+                }
+                val displayEndpoint = "https://${tunnelConfig.sshHost}:${tunnelConfig.remotePort}"
+                val updated = store.daemons.upsert(
+                    id = savedRow.id,
+                    label = savedRow.label,
+                    endpointUrl = displayEndpoint,
+                    spkiSha256 = savedRow.spki_sha256,
+                    hostPubkeyHex = savedRow.host_pubkey_hex,
+                    status = "online",
+                    version = savedRow.version,
+                    osArch = savedRow.os_arch,
+                    lastSeenAt = clock.nowMillis(),
+                    enabled = true,
+                )
+                syncDestinations()
+                Outcome.Success(updated)
+            }
+        }
     }
 
     /**
@@ -132,7 +225,8 @@ class KiraDaemonClient(
                 put("proofSignatureHex", proofSigHex)
             }.toString()
 
-            val httpClient = when (val c = daemonHttpClient(origin, pairingUri.spkiSha256)) {
+            val storedPin = DaemonPairingUri.encodeStoredSpkiPin(pairingUri.spkiSha256, pairingUri.tlsMode)
+            val httpClient = when (val c = daemonHttpClient(origin, storedPin)) {
                 is Outcome.Failure -> return c
                 is Outcome.Success -> c.value
             }
@@ -185,7 +279,7 @@ class KiraDaemonClient(
                 id = respNode,
                 label = label,
                 endpointUrl = pairingUri.endpointUrl.trimEnd('/'),
-                spkiSha256 = respSpki,
+                spkiSha256 = DaemonPairingUri.encodeStoredSpkiPin(respSpki, pairingUri.tlsMode),
                 hostPubkeyHex = respHostPk,
                 status = "online",
                 version = version,
@@ -206,15 +300,20 @@ class KiraDaemonClient(
     override suspend fun health(daemonId: String): Outcome<DaemonHostInfo> {
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
-        val origin = Origin.parse(daemon.endpoint_url)
-            ?: return Outcome.Failure(KiraError.InvalidRequest("invalid daemon endpoint URL"))
-        val httpClient = when (val c = daemonHttpClient(origin, daemon.spki_sha256)) {
+        val (baseUrl, origin, effectivePin) = when (val ep = resolveActiveEndpoint(daemon)) {
+            is Outcome.Failure -> {
+                store.daemons.updateStatus(daemonId, status = "offline")
+                return ep
+            }
+            is Outcome.Success -> ep.value
+        }
+        val httpClient = when (val c = daemonHttpClient(origin, effectivePin)) {
             is Outcome.Failure -> return c
             is Outcome.Success -> c.value
         }
         return try {
             val resp = httpClient
-                .get("${daemon.endpoint_url.trimEnd('/')}/v1/host")
+                .get("${baseUrl.trimEnd('/')}/v1/host")
             val text = resp.bodyAsText()
             resp.statusToKiraError()?.let { err ->
                 store.daemons.updateStatus(daemonId, status = "error")
@@ -237,7 +336,8 @@ class KiraDaemonClient(
                     ?.mapNotNull { it.jsonPrimitive.contentOrNull }
                     .orEmpty(),
             )
-            if (!info.spkiSha256.equals(daemon.spki_sha256, ignoreCase = true) ||
+            val (_, expectedSpkiHex) = DaemonPairingUri.decodeStoredSpkiPin(daemon.spki_sha256)
+            if (!info.spkiSha256.equals(expectedSpkiHex, ignoreCase = true) ||
                 !info.hostPubkeyHex.equals(daemon.host_pubkey_hex, ignoreCase = true)
             ) {
                 store.daemons.updateStatus(daemonId, status = "error")
@@ -268,22 +368,24 @@ class KiraDaemonClient(
     ): Outcome<JsonObject> {
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
-        val origin = Origin.parse(daemon.endpoint_url)
-            ?: return Outcome.Failure(KiraError.InvalidRequest("invalid daemon endpoint URL"))
+        val (baseUrl, origin, effectivePin) = when (val ep = resolveActiveEndpoint(daemon)) {
+            is Outcome.Failure -> return ep
+            is Outcome.Success -> ep.value
+        }
 
         val bodyText = buildJsonObject {
             put("method", method)
             put("params", params)
         }.toString()
 
-        val httpClient = when (val c = daemonHttpClient(origin, daemon.spki_sha256)) {
+        val httpClient = when (val c = daemonHttpClient(origin, effectivePin)) {
             is Outcome.Failure -> return c
             is Outcome.Success -> c.value
         }
         return try {
             val headers = signHttpRequest("POST", "/v1/rpc", bodyText.encodeToByteArray())
             val resp = httpClient
-                .post("${daemon.endpoint_url.trimEnd('/')}/v1/rpc") {
+                .post("${baseUrl.trimEnd('/')}/v1/rpc") {
                     contentType(ContentType.Application.Json)
                     headers.forEach { (k, v) -> header(k, v) }
                     setBody(bodyText)
@@ -315,19 +417,21 @@ class KiraDaemonClient(
     ): Outcome<List<DaemonEventRecord>> {
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
-        val origin = Origin.parse(daemon.endpoint_url)
-            ?: return Outcome.Failure(KiraError.InvalidRequest("invalid daemon endpoint URL"))
+        val (baseUrl, origin, effectivePin) = when (val ep = resolveActiveEndpoint(daemon)) {
+            is Outcome.Failure -> return ep
+            is Outcome.Success -> ep.value
+        }
         val clamped = limit.coerceIn(1, 1000)
         val pathAndQuery = "/v1/events?after=$afterSeq&limit=$clamped"
 
-        val httpClient = when (val c = daemonHttpClient(origin, daemon.spki_sha256)) {
+        val httpClient = when (val c = daemonHttpClient(origin, effectivePin)) {
             is Outcome.Failure -> return c
             is Outcome.Success -> c.value
         }
         return try {
             val headers = signHttpRequest("GET", pathAndQuery, ByteArray(0))
             val resp = httpClient
-                .get("${daemon.endpoint_url.trimEnd('/')}$pathAndQuery") {
+                .get("${baseUrl.trimEnd('/')}$pathAndQuery") {
                     headers.forEach { (k, v) -> header(k, v) }
                 }
             val text = resp.bodyAsText()
@@ -365,8 +469,10 @@ class KiraDaemonClient(
     ): Outcome<String> {
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
-        val origin = Origin.parse(daemon.endpoint_url)
-            ?: return Outcome.Failure(KiraError.InvalidRequest("invalid daemon endpoint URL"))
+        val (baseUrl, origin, effectivePin) = when (val ep = resolveActiveEndpoint(daemon)) {
+            is Outcome.Failure -> return ep
+            is Outcome.Success -> ep.value
+        }
         val bodyText = buildJsonObject {
             put("targetVersion", request.targetVersion)
             put("artifactUrl", request.artifactUrl)
@@ -374,14 +480,14 @@ class KiraDaemonClient(
             put("releaseSignatureHex", request.releaseSignatureHex)
         }.toString()
 
-        val httpClient = when (val c = daemonHttpClient(origin, daemon.spki_sha256)) {
+        val httpClient = when (val c = daemonHttpClient(origin, effectivePin)) {
             is Outcome.Failure -> return c
             is Outcome.Success -> c.value
         }
         return try {
             val headers = signHttpRequest("POST", "/v1/ota/update", bodyText.encodeToByteArray())
             val resp = httpClient
-                .post("${daemon.endpoint_url.trimEnd('/')}/v1/ota/update") {
+                .post("${baseUrl.trimEnd('/')}/v1/ota/update") {
                     contentType(ContentType.Application.Json)
                     headers.forEach { (k, v) -> header(k, v) }
                     setBody(bodyText)
@@ -415,8 +521,10 @@ class KiraDaemonClient(
         }
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
-        val origin = Origin.parse(daemon.endpoint_url)
-            ?: return Outcome.Failure(KiraError.InvalidRequest("invalid daemon endpoint URL"))
+        val (baseUrl, origin, effectivePin) = when (val ep = resolveActiveEndpoint(daemon)) {
+            is Outcome.Failure -> return ep
+            is Outcome.Success -> ep.value
+        }
         val bodyText = buildJsonObject {
             put("scope", scope)
             put("label", label)
@@ -425,14 +533,14 @@ class KiraDaemonClient(
             if (expiresAtMillis != null) put("expiresAt", expiresAtMillis)
         }.toString()
 
-        val httpClient = when (val c = daemonHttpClient(origin, daemon.spki_sha256)) {
+        val httpClient = when (val c = daemonHttpClient(origin, effectivePin)) {
             is Outcome.Failure -> return c
             is Outcome.Success -> c.value
         }
         return try {
             val headers = signHttpRequest("POST", "/v1/vault/grants", bodyText.encodeToByteArray())
             val resp = httpClient
-                .post("${daemon.endpoint_url.trimEnd('/')}/v1/vault/grants") {
+                .post("${baseUrl.trimEnd('/')}/v1/vault/grants") {
                     contentType(ContentType.Application.Json)
                     headers.forEach { (k, v) -> header(k, v) }
                     setBody(bodyText)
@@ -459,8 +567,10 @@ class KiraDaemonClient(
     ): Outcome<JsonObject> {
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
-        val origin = Origin.parse(daemon.endpoint_url)
-            ?: return Outcome.Failure(KiraError.InvalidRequest("invalid daemon endpoint URL"))
+        val (baseUrl, origin, effectivePin) = when (val ep = resolveActiveEndpoint(daemon)) {
+            is Outcome.Failure -> return ep
+            is Outcome.Success -> ep.value
+        }
         val identity = ensureDeviceIdentity()
         val decision = if (approved) "approve" else "deny"
         val tsSecs = clock.nowMillis() / 1000L
@@ -474,14 +584,14 @@ class KiraDaemonClient(
             put("decisionSignatureHex", decisionSigHex)
         }.toString()
 
-        val httpClient = when (val c = daemonHttpClient(origin, daemon.spki_sha256)) {
+        val httpClient = when (val c = daemonHttpClient(origin, effectivePin)) {
             is Outcome.Failure -> return c
             is Outcome.Success -> c.value
         }
         return try {
             val headers = signHttpRequest("POST", path, bodyText.encodeToByteArray())
             val resp = httpClient
-                .post("${daemon.endpoint_url.trimEnd('/')}$path") {
+                .post("${baseUrl.trimEnd('/')}$path") {
                     contentType(ContentType.Application.Json)
                     headers.forEach { (k, v) -> header(k, v) }
                     setBody(bodyText)
@@ -519,12 +629,73 @@ class KiraDaemonClient(
         )
     }
 
+    private data class ResolvedDaemonEndpoint(
+        val baseUrl: String,
+        val origin: Origin,
+        val spkiPin: String,
+    )
+
+    private suspend fun resolveActiveEndpoint(daemon: Kira_daemon): Outcome<ResolvedDaemonEndpoint> {
+        val tunnelCfg = loadTunnelConfig(daemon.id)
+        if (tunnelCfg != null && sshTransport.supported) {
+            val tunnelInfo = tunnelMutex.withLock {
+                val existing = activeTunnels[daemon.id]
+                if (existing != null && sshTransport.isTunnelAlive(existing.tunnelId)) {
+                    existing
+                } else {
+                    existing?.let { sshTransport.stopTunnel(it.tunnelId) }
+                    when (val started = sshTransport.startTunnel(
+                        spec = tunnelCfg.toConnectionSpec(timeoutSecs = 25),
+                        remoteHost = tunnelCfg.remoteHost,
+                        remotePort = tunnelCfg.remotePort,
+                    )) {
+                        is Outcome.Failure -> return started
+                        is Outcome.Success -> {
+                            activeTunnels[daemon.id] = started.value
+                            started.value
+                        }
+                    }
+                }
+            }
+            syncDestinations()
+            val localUrl = "https://${tunnelInfo.localHost}:${tunnelInfo.localPort}"
+            val localOrigin = Origin.parse(localUrl)
+                ?: return Outcome.Failure(KiraError.InvalidRequest("invalid local tunnel origin"))
+            val (_, rawHexPin) = DaemonPairingUri.decodeStoredSpkiPin(daemon.spki_sha256)
+            return Outcome.Success(ResolvedDaemonEndpoint(localUrl, localOrigin, rawHexPin))
+        }
+        val origin = Origin.parse(daemon.endpoint_url)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("invalid daemon endpoint URL"))
+        return Outcome.Success(ResolvedDaemonEndpoint(daemon.endpoint_url, origin, daemon.spki_sha256))
+    }
+
+    private suspend fun saveTunnelConfig(daemonId: String, config: SshTunnelConfig) {
+        val encoded = json.encodeToString(config).encodeToByteArray()
+        secrets.put(tunnelSecretRef(daemonId), encoded)
+        encoded.fill(0)
+    }
+
+    private suspend fun loadTunnelConfig(daemonId: String): SshTunnelConfig? {
+        val bytes = secrets.get(tunnelSecretRef(daemonId)) ?: return null
+        return try {
+            runCatching { json.decodeFromString<SshTunnelConfig>(bytes.decodeToString()) }.getOrNull()
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
     private fun daemonHttpClient(origin: Origin, spkiSha256: String): Outcome<HttpClient> {
-        val pin = spkiSha256.trim().lowercase()
-        if (!isValidSpkiSha256Hex(pin)) {
+        val (isCaProxy, rawPin) = DaemonPairingUri.decodeStoredSpkiPin(spkiSha256)
+        if (!isValidSpkiSha256Hex(rawPin)) {
             return Outcome.Failure(KiraError.Auth("daemon SPKI pin is missing or malformed"))
         }
-        return Outcome.Success(broker.spkiPinnedClient(EgressPurpose.DAEMON, origin, pin))
+        if (isCaProxy) {
+            if (origin.isCleartext && origin.host !in LOCAL_HOSTS) {
+                return Outcome.Failure(KiraError.Policy("reverse-proxy kira-daemon endpoints must use https"))
+            }
+            return Outcome.Success(broker.client(EgressPurpose.DAEMON, origin))
+        }
+        return Outcome.Success(broker.spkiPinnedClient(EgressPurpose.DAEMON, origin, rawPin))
     }
 
     private suspend fun ensureDeviceIdentity(): StoredDeviceIdentity = keyMutex.withLock {
@@ -575,6 +746,7 @@ class KiraDaemonClient(
 
     companion object {
         val DEVICE_IDENTITY_SECRET_REF: SecretRef = SecretRef("daemon/device_ed25519")
+        fun tunnelSecretRef(daemonId: String): SecretRef = SecretRef("daemon/ssh_tunnel/$daemonId")
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")
 
         internal fun String.hexToBytes(): ByteArray {

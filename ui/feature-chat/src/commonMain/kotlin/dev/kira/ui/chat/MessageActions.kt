@@ -50,18 +50,30 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraCard
+import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPlainIconButton
 import dev.kira.ui.designsystem.components.KiraSheet
+import dev.kira.ui.designsystem.components.KiraSwitch
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
-import dev.kira.ui.designsystem.resources.chat_message_copied
 import dev.kira.ui.designsystem.resources.chat_copy_message
+import dev.kira.ui.designsystem.resources.chat_delete_exclude_context
+import dev.kira.ui.designsystem.resources.chat_delete_exclude_context_subtitle
+import dev.kira.ui.designsystem.resources.chat_delete_include_reply
+import dev.kira.ui.designsystem.resources.chat_delete_message
+import dev.kira.ui.designsystem.resources.chat_delete_permanently
+import dev.kira.ui.designsystem.resources.chat_delete_permanently_subtitle
+import dev.kira.ui.designsystem.resources.chat_delete_reinclude_context
+import dev.kira.ui.designsystem.resources.chat_delete_reinclude_context_subtitle
+import dev.kira.ui.designsystem.resources.chat_delete_sheet_title
 import dev.kira.ui.designsystem.resources.chat_edit_message
 import dev.kira.ui.designsystem.resources.chat_edit_message_help
 import dev.kira.ui.designsystem.resources.chat_message_commands
+import dev.kira.ui.designsystem.resources.chat_message_copied
 import dev.kira.ui.designsystem.resources.chat_next_version
 import dev.kira.ui.designsystem.resources.chat_previous_version
 import dev.kira.ui.designsystem.resources.chat_read_aloud
@@ -86,6 +98,7 @@ internal fun MessageActionHost(
     onSelectVersion: (String) -> Unit,
     readingAloud: Boolean = false,
     onReadAloud: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     @Suppress("DEPRECATION")
@@ -117,11 +130,15 @@ internal fun MessageActionHost(
     val canCopy = message.text.isNotBlank() && message.stateLabel != "streaming"
     val canReadAloud = !message.isUser && canCopy && onReadAloud != null
     val readAloudLabel = stringResource(if (readingAloud) Res.string.chat_stop_reading else Res.string.chat_read_aloud)
+    val deleteLabel = stringResource(Res.string.chat_delete_message)
     val canModify = enabled && message.canModify
+    val canDelete = enabled && onDelete != null && message.stateLabel != "streaming"
+    val deleteMessage: () -> Unit = { onExpandedChange(false); onDelete?.invoke() }
     val accessibleActions = buildList {
         if (canCopy) add(CustomAccessibilityAction(copy) { copyText(); true })
         if (canReadAloud) add(CustomAccessibilityAction(readAloudLabel) { onReadAloud.invoke(); true })
         if (canModify) add(CustomAccessibilityAction(action) { modifyMessage(); true })
+        if (canDelete) add(CustomAccessibilityAction(deleteLabel) { deleteMessage(); true })
         if (enabled && previous != null) add(CustomAccessibilityAction(previousLabel) { selectVersion(previous); true })
         if (enabled && next != null) add(CustomAccessibilityAction(nextLabel) { selectVersion(next); true })
     }
@@ -171,6 +188,7 @@ internal fun MessageActionHost(
                     )
                 }
                 if (canModify) ActionIcon(action, actionIcon, actionTag, modifyMessage)
+                if (canDelete) ActionIcon(deleteLabel, KiraIconKind.DELETE, "chat.message.$kind.delete", deleteMessage)
                 if (hasVersions) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val prevEnabled = enabled && previous != null
@@ -277,6 +295,98 @@ internal fun EditMessageSheet(
                     enabled = draft.isNotBlank() && draft.trim() != message.text,
                     onClick = { onSubmit(draft.trim()); close() },
                     modifier = Modifier.testTag("chat.message.edit_send"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DeleteMessageSheet(
+    message: ChatMessageUi,
+    onDismiss: () -> Unit,
+    onToggleExcludeFromContext: (excluded: Boolean, includePairedReply: Boolean) -> Unit,
+    onDeleteFromChat: (includePairedReply: Boolean) -> Unit,
+) {
+    var includeReply by rememberSaveable(message.id) { mutableStateOf(message.hasPairedReply) }
+    val title = stringResource(Res.string.chat_delete_sheet_title)
+    val excludeTitle = stringResource(
+        if (message.excludedFromContext) Res.string.chat_delete_reinclude_context else Res.string.chat_delete_exclude_context,
+    )
+    val excludeSubtitle = stringResource(
+        if (message.excludedFromContext) Res.string.chat_delete_reinclude_context_subtitle else Res.string.chat_delete_exclude_context_subtitle,
+    )
+    KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("chat.message.delete_sheet")) { close ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(title, style = Kira.typography.title, color = Kira.colors.onSurface)
+            if (message.isUser && message.hasPairedReply) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val includeLabel = stringResource(Res.string.chat_delete_include_reply)
+                    KiraSwitch(
+                        checked = includeReply,
+                        onCheckedChange = { includeReply = it },
+                        label = includeLabel,
+                        modifier = Modifier.testTag("chat.message.delete.include_reply"),
+                    )
+                    Text(includeLabel, style = Kira.typography.body, color = Kira.colors.onSurface)
+                }
+            }
+            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(excludeTitle, style = Kira.typography.label, color = Kira.colors.onSurface)
+                    Text(excludeSubtitle, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+                    KiraButton(
+                        text = excludeTitle,
+                        style = KiraButtonStyle.Secondary,
+                        onClick = {
+                            onToggleExcludeFromContext(!message.excludedFromContext, message.isUser && includeReply)
+                            close()
+                        },
+                        modifier = Modifier.testTag("chat.message.delete.exclude_context"),
+                    )
+                }
+            }
+            KiraDivider()
+            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        stringResource(Res.string.chat_delete_permanently),
+                        style = Kira.typography.label,
+                        color = Kira.colors.danger,
+                    )
+                    Text(
+                        stringResource(Res.string.chat_delete_permanently_subtitle),
+                        style = Kira.typography.caption,
+                        color = Kira.colors.onSurfaceVariant,
+                    )
+                    KiraButton(
+                        text = stringResource(Res.string.chat_delete_permanently),
+                        icon = KiraIconKind.DELETE,
+                        style = KiraButtonStyle.Destructive,
+                        onClick = {
+                            onDeleteFromChat(message.isUser && includeReply)
+                            close()
+                        },
+                        modifier = Modifier.testTag("chat.message.delete.permanent"),
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                KiraButton(
+                    text = LocalKiraStrings.current.cancel,
+                    onClick = close,
+                    style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.testTag("chat.message.delete.cancel"),
                 )
             }
         }

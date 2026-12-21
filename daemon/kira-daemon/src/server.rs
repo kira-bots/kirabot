@@ -290,24 +290,34 @@ pub async fn serve(state: Arc<AppState>) -> Result<(), Box<dyn std::error::Error
 
     let _scheduler_handle = state.scheduler.clone().spawn_background();
 
-    let tls_config = RustlsConfig::from_pem(
-        state.tls.cert_pem.as_bytes().to_vec(),
-        state.tls.key_pem.as_bytes().to_vec(),
-    )
-    .await?;
-
     let addr = state.config.bind_addr;
-    tracing::info!(
-        node_id = %state.identity.node_id,
-        bind = %addr,
-        spki_sha256 = %state.tls.spki_sha256,
-        "kira-daemon listening (TLS rustls+ring)"
-    );
-
     let router = build_router(state.clone());
-    axum_server::bind_rustls(addr, tls_config)
-        .serve(router.into_make_service())
+    if state.config.behind_proxy {
+        tracing::info!(
+            node_id = %state.identity.node_id,
+            bind = %addr,
+            spki_sha256 = %state.tls.spki_sha256,
+            "kira-daemon listening (HTTP behind TLS reverse proxy; Ed25519 auth enforced)"
+        );
+        axum_server::bind(addr)
+            .serve(router.into_make_service())
+            .await?;
+    } else {
+        let tls_config = RustlsConfig::from_pem(
+            state.tls.cert_pem.as_bytes().to_vec(),
+            state.tls.key_pem.as_bytes().to_vec(),
+        )
         .await?;
+        tracing::info!(
+            node_id = %state.identity.node_id,
+            bind = %addr,
+            spki_sha256 = %state.tls.spki_sha256,
+            "kira-daemon listening (TLS rustls+ring)"
+        );
+        axum_server::bind_rustls(addr, tls_config)
+            .serve(router.into_make_service())
+            .await?;
+    }
     Ok(())
 }
 
@@ -1704,6 +1714,7 @@ mod tests {
             enable_mdns: false,
             extra_sans: vec![],
             public_host: None,
+            behind_proxy: false,
             debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
             release_pubkey_hex: None,
@@ -1878,6 +1889,7 @@ mod tests {
             enable_mdns: false,
             extra_sans: vec![],
             public_host: None,
+            behind_proxy: false,
             debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
             release_pubkey_hex: None,
@@ -1908,6 +1920,7 @@ mod tests {
             enable_mdns: false,
             extra_sans: vec![],
             public_host: None,
+            behind_proxy: false,
             debug_logs_token: Some("s3cr3t-debug-token".into()),
             ollama_base_url: "http://127.0.0.1:11434".into(),
             release_pubkey_hex: None,

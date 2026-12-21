@@ -107,7 +107,13 @@ import dev.kira.domain.orchestrator.WebSearchTool
 import dev.kira.domain.orchestrator.browserCommitEffectExecutor
 import dev.kira.domain.orchestrator.browserOpenEffectExecutor
 import dev.kira.domain.orchestrator.registerLifeHubTools
+import dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING
+import dev.kira.domain.orchestrator.SpawnedKiraThreadEvent
+import dev.kira.domain.orchestrator.registerKiraThreadTools
 import dev.kira.domain.orchestrator.registerLiveBrowserTools
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import dev.kira.domain.orchestrator.registerNativeTools
 import dev.kira.domain.orchestrator.registerPhase3Tools
 import dev.kira.domain.orchestrator.registerSkillTools
@@ -278,6 +284,7 @@ class KiraRuntime(
     val turnRouter: TurnRouter,
     val orchestrator: Orchestrator,
     val conversationEngine: ConversationEngine,
+    val spawnedKiraThreads: SharedFlow<SpawnedKiraThreadEvent>,
     val mcpService: McpServerService,
     /** SPKI-pinned + Ed25519 companion daemon client (`EgressPurpose.DAEMON`). */
     val daemonClient: KiraDaemonClient,
@@ -626,8 +633,9 @@ class KiraRuntime(
             )
             val extractionProcessor = MemoryExtractionProcessor(store, memoryService)
 
-            val daemonClient = KiraDaemonClient(store, secrets, broker, policy, clock)
-            val daemonSshBootstrap = SshBootstrapOrchestrator(PlatformSshTransport.defaultTransport(), daemonClient)
+            val sshTransport = PlatformSshTransport.defaultTransport()
+            val daemonClient = KiraDaemonClient(store, secrets, broker, policy, clock, sshTransport = sshTransport)
+            val daemonSshBootstrap = SshBootstrapOrchestrator(sshTransport, daemonClient)
             val daemonBrowser = DaemonBrowserAdapter(
                 daemonBridge = daemonClient,
                 daemonIdProvider = {
@@ -1154,6 +1162,7 @@ class KiraRuntime(
                 dialects = dialects,
                 usageSink = usageSink,
             )
+            val spawnedKiraThreadsFlow = MutableSharedFlow<SpawnedKiraThreadEvent>(extraBufferCapacity = 8)
             val toolRegistry = ToolRegistry()
             registerNativeTools(
                 toolRegistry,
@@ -1166,6 +1175,9 @@ class KiraRuntime(
                 webSearchByokConfig = webSearchByokProvider,
                 webSearchGrounding = googleGroundingProvider,
             )
+            registerKiraThreadTools(toolRegistry, store, clock) { ev ->
+                spawnedKiraThreadsFlow.tryEmit(ev)
+            }
             registerLifeHubTools(toolRegistry, store, clock)
             toolRegistry.register(
                 ConsultDecisionModelTool(
@@ -1176,7 +1188,12 @@ class KiraRuntime(
             )
             registerNotificationTools(toolRegistry, reminderService, platform.calendar, clock)
             registerPhase3Tools(toolRegistry, knowledgeIndex, assistants, routineEngine, routeSelector, dialects)
-            registerLiveBrowserTools(toolRegistry, compositeBrowser, browserSnapshotCache)
+            registerLiveBrowserTools(
+                registry = toolRegistry,
+                browserPort = compositeBrowser,
+                cache = browserSnapshotCache,
+                fullAutonomyEnabled = { store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true" },
+            )
             registerSkillTools(toolRegistry, skillService)
             mcpService.registerToolsInto(toolRegistry)
             registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
@@ -1288,6 +1305,61 @@ class KiraRuntime(
                 spaceSkillsProvider = { space ->
                     skillService.buildCachedSystemSkillBlock(space)
                 },
+                contextCompactor = { space, chat, prevSummary, evicted ->
+                    val route = (routeSelector.select(ModelRole.FAST) as? Outcome.Success)?.value
+                        ?: (routeSelector.select(ModelRole.MAIN) as? Outcome.Success)?.value
+                        ?: return@ConversationEngine null
+                    val port = (dialects.requirePort(route.account.dialect) as? Outcome.Success)?.value
+                        ?: return@ConversationEngine null
+                    val prompt = buildString {
+                        if (!prevSummary.isNullOrBlank()) {
+                            appendLine("Previous conversation checkpoint:")
+                            appendLine(prevSummary.take(1_800))
+                            appendLine()
+                        }
+                        appendLine("Newly compacted messages:")
+                        evicted.forEach { m ->
+                            appendLine("${m.role.wire}: ${m.text.replace('\n', ' ').trim().take(500)}")
+                        }
+                    }
+                    val req = dev.kira.domain.providers.InferenceRequest(
+                        route = route.route,
+                        account = route.account,
+                        systemPrompt = "Update the structured rolling conversation checkpoint concisely (under 1800 characters) in the conversation's language. " +
+                            "Merge previous checkpoint facts with the newly compacted turns. Preserve key decisions, early facts, names, preferences, URLs, code identifiers, numbers, and open tasks. Return only bullet points.",
+                        messages = listOf(
+                            dev.kira.domain.providers.InferenceMessage(
+                                role = dev.kira.core.model.MessageRole.USER,
+                                parts = listOf(dev.kira.domain.providers.InferencePart.Text(prompt)),
+                            ),
+                        ),
+                        maxOutputTokens = 450,
+                        temperature = 0.2,
+                    )
+                    val out = StringBuilder()
+                    var usage: dev.kira.domain.providers.TokenUsage? = null
+                    port.stream(req).collect { ev ->
+                        when (ev) {
+                            is dev.kira.domain.providers.InferenceEvent.TextDelta -> out.append(ev.text)
+                            is dev.kira.domain.providers.InferenceEvent.Usage -> usage = ev.usage
+                            else -> Unit
+                        }
+                    }
+                    usage?.let { u ->
+                        runCatching {
+                            usageSink.record(
+                                dev.kira.domain.providers.BackgroundCall(
+                                    purpose = "context_compaction",
+                                    route = route,
+                                    usage = u,
+                                    chatId = chat,
+                                    spaceId = space,
+                                ),
+                            )
+                        }
+                    }
+                    out.toString().trim().takeIf { it.isNotBlank() }
+                },
             )
 
             val voiceMessageService = VoiceMessageService(store, attachmentStore, platform.speech)
@@ -1360,6 +1432,7 @@ class KiraRuntime(
                 turnRouter = turnRouter,
                 orchestrator = orchestrator,
                 conversationEngine = conversationEngine,
+                spawnedKiraThreads = spawnedKiraThreadsFlow.asSharedFlow(),
                 mcpService = mcpService,
                 daemonClient = daemonClient,
                 daemonBridge = daemonClient,

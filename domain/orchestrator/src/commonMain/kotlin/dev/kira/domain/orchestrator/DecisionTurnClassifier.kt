@@ -166,7 +166,10 @@ class DecisionTurnClassifier(
         val enableCalendar = heuristicPlan.enableCalendar || pCalendar >= CALENDAR_THRESHOLD
         val t3Machines = if (heuristicPlan.t3Machines.isNotEmpty() || pT3Mcp >= T3_MCP_THRESHOLD) listOf("*") else emptyList()
         val mcpServers = if (heuristicPlan.mcpServers.isNotEmpty() || pT3Mcp >= T3_MCP_THRESHOLD) listOf("*") else emptyList()
-        val spawnThread = allowSpawnQuestion && pSpawn >= SPAWN_THREAD_THRESHOLD
+        val spawnThread = allowSpawnQuestion && (
+            pSpawn >= SPAWN_THREAD_THRESHOLD ||
+                shouldSpawnThreadHeuristic(trimmed, isHomeChat = true, incognito = false)
+            )
         val suggestedTitle = if (spawnThread) TitleService.heuristicTitle(trimmed) else null
 
         val complexityAnswer = success.answers[Q_COMPLEXITY] as? DecisionAnswer.Choice
@@ -319,14 +322,63 @@ class DecisionTurnClassifier(
         const val HISTORY_THRESHOLD = 0.60
         const val CALENDAR_THRESHOLD = 0.55
         const val T3_MCP_THRESHOLD = 0.55
-        const val SPAWN_THREAD_THRESHOLD = 0.70
+        const val SPAWN_THREAD_THRESHOLD = 0.55
         const val COMPLEXITY_CONFIDENCE_THRESHOLD = 0.75
 
         val SPAWN_THREAD_QUESTION: DecisionQuestion.Noul = DecisionQuestion.Noul(
-            instructions = "The user sent this message in the Main Kira home stream. Does it start a focused multi-step task, deep research, coding/debugging session, document analysis, or project thread that belongs in its own dedicated child thread rather than a quick inline reply?",
-            trueDescription = "Focused multi-step work, deep analysis, coding, planning, or research that warrants its own dedicated thread",
-            falseDescription = "Quick question, casual chat, short lookup, reminder, note, or single-turn reply best kept inline in Main Kira",
+            instructions = "The user sent this message in the Main Kira home stream. Does it start an open-ended discussion, deep-dive into news/controversies/events, multi-turn topic conversation (e.g. 'عايز اتكلم معاك في موضوع...', 'let's discuss...'), research, coding/debugging, planning, shopping comparison, document analysis, or browser task that belongs in its own dedicated child thread rather than a quick 1-shot inline reply?",
+            trueDescription = "Open-ended discussion, news/controversy deep-dive, multi-turn topic ('want to talk about...', 'عايز اتكلم معاك في موضوع...'), research, coding, planning, shopping, or browser task that warrants its own dedicated thread",
+            falseDescription = "Quick 1-shot command or trivial reply: greeting, thanks ('شكراً'), simple reminder ('فكرني الساعة 6'), quick note, clock/math, or brief factual ping best kept inline in Main Kira",
         )
+
+        private val QUICK_INLINE_PATTERNS = listOf(
+            Regex("""^(hi|hello|hey|thanks|thank you|thx|ok|okay|cool|nice|good morning|good night|bye)\b[.!?]*$""", RegexOption.IGNORE_CASE),
+            Regex("""^(remind me|set a reminder|add a reminder|what time|what day|timer|alarm)\b""", RegexOption.IGNORE_CASE),
+        )
+
+        private val AR_QUICK_INLINE_PREFIXES = listOf(
+            "فكرني", "ذكرني", "حط تذكير", "اضف تذكير", "سجل ملاحظه", "سجل ملاحظة",
+            "شكرا", "شكراً", "تمام", "ماشي", "اوكي", "اهلا", "أهلاً", "هاي", "سلام",
+            "صباح الخير", "مساء الخير", "كام الساعه", "كام الساعة", "الساعه كام", "الساعة كام",
+        ).map { dev.kira.core.common.ArabicNormalizer.normalizeText(it) }
+
+        private val EN_SPAWN_TOPIC_CUES = listOf(
+            "let's talk about", "lets talk about", "let's discuss", "lets discuss",
+            "i want to talk about", "want to talk with you about", "can we discuss",
+            "deep dive", "walk me through", "tell me the whole story", "what's going on with",
+            "why are people", "help me plan", "help me research", "let's plan", "let's build",
+            "let's debug", "help me compare", "help me decide", "shopping for",
+        )
+
+        private val AR_SPAWN_TOPIC_CUES = listOf(
+            "اتكلم معاك في موضوع", "نتكلم في موضوع", "نتكلم عن موضوع", "اتكلم عن موضوع",
+            "عايز اتكلم معاك", "عاوز اتكلم معاك", "عابز اتكلم معاك", "حابب اتكلم معاك",
+            "عايز نتكلم", "عاوز نتكلم", "عابز نتكلم", "في موضوع", "الناس قالبه",
+            "الناس زعلانه", "ايه قصه", "ايه حكايه", "احكيلي عن", "اشرحلي بالتفصيل",
+            "ساعدني نخطط", "ساعدني نبحث", "عايز نخطط", "عاوز نخطط", "نقارن بين",
+        ).map { dev.kira.core.common.ArabicNormalizer.normalizeText(it) }
+
+        /**
+         * EN + AR broad-discussion and multi-turn topic heuristic so open-ended discussions in `Main Kira`
+         * reliably auto-spawn a focused thread while quick 1-shot commands stay inline.
+         */
+        fun shouldSpawnThreadHeuristic(
+            userMessage: String,
+            isHomeChat: Boolean,
+            incognito: Boolean,
+        ): Boolean {
+            if (!isHomeChat || incognito) return false
+            val trimmed = userMessage.trim()
+            if (trimmed.length < 18) return false
+            if (trimmed.startsWith("/")) return false
+            if (QUICK_INLINE_PATTERNS.any { it.containsMatchIn(trimmed) }) return false
+            val normAr = dev.kira.core.common.ArabicNormalizer.normalizeText(trimmed.lowercase())
+            if (AR_QUICK_INLINE_PREFIXES.any { normAr == it || normAr.startsWith("$it ") }) return false
+            val lower = trimmed.lowercase()
+            if (EN_SPAWN_TOPIC_CUES.any { it in lower }) return true
+            if (AR_SPAWN_TOPIC_CUES.any { it in normAr }) return true
+            return false
+        }
 
         val ROUTING_QUESTIONS: Map<String, DecisionQuestion> = linkedMapOf(
             Q_WEB to DecisionQuestion.Noul(

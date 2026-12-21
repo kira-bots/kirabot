@@ -42,6 +42,24 @@ internal interface KiraSshNativeLib : Library {
         outErr: PointerByReference,
     ): Int
 
+    fun kira_ssh_generate_ed25519_keypair(
+        comment: String,
+        outJson: PointerByReference,
+        outErr: PointerByReference,
+    ): Int
+
+    fun kira_ssh_tunnel_start(
+        configJson: String,
+        remoteHost: String,
+        remotePort: Short,
+        outJson: PointerByReference,
+        outErr: PointerByReference,
+    ): Int
+
+    fun kira_ssh_tunnel_status(tunnelId: String): Int
+
+    fun kira_ssh_tunnel_stop(tunnelId: String): Int
+
     fun kira_ssh_free_string(ptr: Pointer?)
 }
 
@@ -129,6 +147,48 @@ class JnaSshTransport internal constructor(
             Outcome.Failure(KiraError.Network(t.message ?: "SSH bootstrap exception"))
         }
     }
+
+    override suspend fun generateEd25519Keypair(comment: String): Outcome<SshEd25519Keypair> =
+        withContext(Dispatchers.IO) {
+            val outJson = PointerByReference()
+            val outErr = PointerByReference()
+            try {
+                val rc = lib.kira_ssh_generate_ed25519_keypair(comment, outJson, outErr)
+                if (rc != 0) {
+                    return@withContext Outcome.Failure(KiraError.Unknown(takeString(outErr) ?: "SSH keygen failed ($rc)"))
+                }
+                val raw = takeString(outJson)
+                    ?: return@withContext Outcome.Failure(KiraError.Unknown("empty keygen output"))
+                Outcome.Success(json.decodeFromString<SshEd25519Keypair>(raw))
+            } catch (t: Throwable) {
+                Outcome.Failure(KiraError.Unknown(t.message ?: "SSH keygen exception"))
+            }
+        }
+
+    override suspend fun startTunnel(
+        spec: SshConnectionSpec,
+        remoteHost: String,
+        remotePort: Int,
+    ): Outcome<SshTunnelInfo> = withContext(Dispatchers.IO) {
+        val outJson = PointerByReference()
+        val outErr = PointerByReference()
+        try {
+            val cfg = json.encodeToString(spec)
+            val rc = lib.kira_ssh_tunnel_start(cfg, remoteHost, remotePort.toShort(), outJson, outErr)
+            if (rc != 0) {
+                return@withContext Outcome.Failure(mapSshError(takeString(outErr) ?: "SSH tunnel failed ($rc)"))
+            }
+            val raw = takeString(outJson)
+                ?: return@withContext Outcome.Failure(KiraError.Unknown("empty tunnel info"))
+            Outcome.Success(json.decodeFromString<SshTunnelInfo>(raw))
+        } catch (t: Throwable) {
+            Outcome.Failure(KiraError.Network(t.message ?: "SSH tunnel exception"))
+        }
+    }
+
+    override fun isTunnelAlive(tunnelId: String): Boolean = lib.kira_ssh_tunnel_status(tunnelId) == 1
+
+    override fun stopTunnel(tunnelId: String): Boolean = lib.kira_ssh_tunnel_stop(tunnelId) == 0
 
     private fun takeString(ref: PointerByReference): String? {
         val ptr = ref.value ?: return null

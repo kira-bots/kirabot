@@ -230,8 +230,26 @@ object BrowserActionClassifier {
         snapshot: BrowserPageSnapshot?,
         privateDataAccessed: Boolean,
     ): BrowserActionClassification {
-        if (action is BrowserAction.Scroll) {
+        if (action is BrowserAction.Scroll || action is BrowserAction.Wait || action is BrowserAction.Focus) {
             return BrowserActionClassification(requiresCommitApproval = false, requiresUserTakeover = false)
+        }
+
+        if (action is BrowserAction.PressKey) {
+            val k = action.key.trim().lowercase()
+            if (k in setOf("escape", "tab", "arrowdown", "arrowup", "arrowleft", "arrowright", "home", "end", "pageup", "pagedown")) {
+                return BrowserActionClassification(requiresCommitApproval = false, requiresUserTakeover = false)
+            }
+            if (k == "enter" || k.endsWith("+enter")) {
+                val isSearch = targetElement?.role.equals("searchbox", ignoreCase = true) ||
+                    targetElement?.inputType.equals("search", ignoreCase = true)
+                if (!isSearch) {
+                    return BrowserActionClassification(
+                        requiresCommitApproval = true,
+                        requiresUserTakeover = false,
+                        reason = "Pressing '${action.key}' may submit or publish a form",
+                    )
+                }
+            }
         }
 
         if (targetElement != null && isSensitiveElement(targetElement)) {

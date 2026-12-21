@@ -126,11 +126,17 @@ class DaemonBrowserAdapter(
         }
     }
 
-    override suspend fun snapshot(maxElements: Int): Outcome<BrowserPageSnapshot> {
+    override suspend fun snapshot(maxElements: Int): Outcome<BrowserPageSnapshot> =
+        snapshot(BrowserSnapshotOptions(maxElements = maxElements))
+
+    override suspend fun snapshot(options: BrowserSnapshotOptions): Outcome<BrowserPageSnapshot> {
         if (isHumanTakeoverActive()) return llmBlindFailure()
         val daemonId = resolveDaemonId() ?: return noDaemonFailure()
         val params = baseParams {
-            put("maxElements", maxElements.coerceIn(1, 100))
+            put("maxElements", options.maxElements.coerceIn(1, 100))
+            if (options.offset > 0) put("offset", options.offset)
+            options.query?.takeIf { it.isNotBlank() }?.let { put("query", it) }
+            options.selector?.takeIf { it.isNotBlank() }?.let { put("selector", it) }
         }
         return when (val res = daemonBridge.callRpc(daemonId, "browser.snapshot", params)) {
             is Outcome.Failure -> res
@@ -187,6 +193,21 @@ class DaemonBrowserAdapter(
                     put("action", "press_enter")
                     put("snapshotId", action.snapshotId)
                     put("ref", normalizeDaemonRef(action.ref))
+                }
+                is BrowserAction.PressKey -> {
+                    put("action", "press_key")
+                    put("snapshotId", action.snapshotId)
+                    put("key", action.key)
+                    action.ref?.takeIf { it.isNotBlank() }?.let { put("ref", normalizeDaemonRef(it)) }
+                }
+                is BrowserAction.Focus -> {
+                    put("action", "focus")
+                    put("snapshotId", action.snapshotId)
+                    put("ref", normalizeDaemonRef(action.ref))
+                }
+                is BrowserAction.Wait -> {
+                    put("action", "wait")
+                    put("millis", action.millis)
                 }
             }
         }
@@ -657,6 +678,18 @@ class CompositeBrowserSessionPort(
         val res = activePort.snapshot(maxElements)
         mirrorActiveSession()
         return res
+    }
+
+    override suspend fun snapshot(options: BrowserSnapshotOptions): Outcome<BrowserPageSnapshot> {
+        val res = activePort.snapshot(options)
+        mirrorActiveSession()
+        return res
+    }
+
+    override suspend fun hibernateIfIdle(idleMillis: Long, force: Boolean) {
+        if (phoneBrowser.supported) phoneBrowser.hibernateIfIdle(idleMillis, force)
+        if (daemonBrowser.supported) daemonBrowser.hibernateIfIdle(idleMillis, force)
+        mirrorActiveSession()
     }
 
     override suspend fun act(action: BrowserAction): Outcome<BrowserPageSnapshot> {

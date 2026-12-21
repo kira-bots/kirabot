@@ -415,6 +415,11 @@ class ConversationEngine(
     private val lifeHubContextProvider: ((SpaceId, String, Long) -> String?)? = null,
     /** Optional prefix-stable Space-scoped skills block injected into Layer 3 (`## Space Instructions`). */
     private val spaceSkillsProvider: ((SpaceId) -> String?)? = null,
+    /**
+     * Optional model-backed rolling context compactor invoked when conversation history rolls over
+     * the configured context window (or manually via `/compact`), preserving early facts & decisions.
+     */
+    private val contextCompactor: (suspend (spaceId: SpaceId, chatId: ChatId, previousSummary: String?, newlyEvicted: List<Message>) -> String?)? = null,
 ) {
     private val activeLock = SimpleLock()
     private val activeTurns = mutableMapOf<ChatId, ActiveTurn>()
@@ -457,6 +462,111 @@ class ConversationEngine(
             spaceId, chatId, text, clientMessageId, explicitRouteId, parentId,
             attachments = attachments, voiceClip = voiceClip, allowSpawn = allowSpawn,
         )
+
+    /** Returns true when [messageId] is excluded from LLM context while staying visible in the chat UI. */
+    fun isMessageExcludedFromContext(messageId: MessageId): Boolean =
+        store.settings.get(excludedContextKey(messageId)) == "true"
+
+    /**
+     * Toggles "Exclude from AI context only" for [messageId] (and its paired assistant reply when
+     * [includePairedReply] is true and [messageId] is a user message).
+     */
+    fun setMessageExcludedFromContext(
+        chatId: ChatId,
+        messageId: MessageId,
+        excluded: Boolean,
+        includePairedReply: Boolean = false,
+    ): List<MessageId> {
+        val targets = resolveMessageDeletionTargets(chatId, messageId, includePairedReply)
+        for (id in targets) {
+            if (excluded) {
+                store.settings.put(excludedContextKey(id), "true")
+            } else {
+                store.settings.delete(excludedContextKey(id))
+            }
+        }
+        return targets
+    }
+
+    /**
+     * Permanently deletes [messageId] (and its paired assistant reply when [includePairedReply] is true)
+     * from both the chat UI and AI context, relinking child `parent_id` pointers cleanly.
+     */
+    fun deleteMessageFromChat(
+        chatId: ChatId,
+        messageId: MessageId,
+        includePairedReply: Boolean = false,
+    ): List<MessageId> {
+        val targets = resolveMessageDeletionTargets(chatId, messageId, includePairedReply)
+        val anchorKey = contextAnchorKey(chatId)
+        val anchorId = store.settings.get(anchorKey)
+        for (id in targets.reversed()) {
+            store.settings.deleteQuiet(excludedContextKey(id))
+            if (anchorId == id.value) {
+                store.settings.deleteQuiet(anchorKey)
+            }
+            store.messages.deleteMessage(id.value)
+        }
+        return targets
+    }
+
+    private fun resolveMessageDeletionTargets(
+        chatId: ChatId,
+        messageId: MessageId,
+        includePairedReply: Boolean,
+    ): List<MessageId> {
+        val all = store.messages.list(chatId.value)
+        val target = all.firstOrNull { it.id == messageId.value } ?: return emptyList()
+        val ids = mutableListOf(MessageId(target.id))
+        if (includePairedReply && target.role == MessageRole.USER.wire) {
+            all.filter { it.parent_id == target.id && it.role == MessageRole.ASSISTANT.wire }
+                .forEach { reply -> ids += MessageId(reply.id) }
+        }
+        return ids.distinct()
+    }
+
+    /**
+     * Manually compacts older turns in [chatId] into a persistent rolling summary checkpoint while keeping
+     * the most recent [keepRecentTurns] user/assistant pairs verbatim.
+     */
+    suspend fun compactChat(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        keepRecentTurns: Int = 4,
+    ): Outcome<String> = withContext(io) {
+        val chat = store.chats.get(chatId.value)
+            ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("chat not found"))
+        if (chat.incognito != 0L) {
+            return@withContext Outcome.Failure(KiraError.Policy("Incognito chats cannot persist compaction summaries"))
+        }
+        val all = store.read {
+            val partsByMessage = store.messages.partsForChat(chatId.value).groupBy { it.message_id }
+            store.messages.list(chatId.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
+        }.filter { it.state == MessageState.COMPLETE && !isMessageExcludedFromContext(it.id) }
+        val leaf = all.lastOrNull()
+            ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("No messages to compact"))
+        val branch = ActiveBranchResolver.resolve(all, leaf.id)
+        val keepMessages = (keepRecentTurns.coerceAtLeast(1) * 2).coerceAtMost(branch.size)
+        val splitIdx = (branch.size - keepMessages).coerceAtLeast(0)
+        if (splitIdx == 0) {
+            return@withContext Outcome.Success("Conversation is already compact (${branch.size} messages).")
+        }
+        var anchorIdx = splitIdx
+        if (anchorIdx < branch.lastIndex &&
+            branch[anchorIdx].role == MessageRole.ASSISTANT &&
+            branch[anchorIdx + 1].role == MessageRole.USER
+        ) {
+            anchorIdx++
+        }
+        val toCompact = branch.subList(0, anchorIdx)
+        val anchorId = branch[anchorIdx].id.value
+        val existingSummary = store.settings.get(rollingSummaryKey(chatId))
+        val compacted = compactEvictedHistory(spaceId, chatId, existingSummary, toCompact)
+            ?: return@withContext Outcome.Failure(KiraError.Unknown("Compaction produced an empty summary"))
+        store.settings.putQuiet(contextAnchorKey(chatId), anchorId)
+        store.settings.putQuiet(compactedUpToKey(chatId), toCompact.last().id.value)
+        Outcome.Success(compacted)
+    }
 
     /** Creates a new version of a user turn with the same parent, preserving the prior branch. */
     suspend fun edit(
@@ -1052,7 +1162,8 @@ class ConversationEngine(
             val partsByMessage = store.messages.partsForChat(chatId.value).groupBy { it.message_id }
             store.messages.list(chatId.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
         }.filter { it.state == MessageState.COMPLETE || it.id == leafUserMessageId }
-        return ActiveBranchResolver.resolve(all, leafUserMessageId)
+        val branch = ActiveBranchResolver.resolve(all, leafUserMessageId)
+        return branch.filter { m -> m.id == leafUserMessageId || !isMessageExcludedFromContext(m.id) }
     }
 
     private data class PreparedTurn(
@@ -1115,17 +1226,38 @@ class ConversationEngine(
         )
 
         // Quantized rolling summary: recompute and persist ONLY when anchorMessageId rolls forward,
-        // summarizing strictly the evicted messages BEFORE anchorMessageId so stableSystem stays
-        // byte-identical across turns and never duplicates verbatim kept messages.
+        // merging any existing checkpoint with the newly evicted turns BEFORE anchorMessageId so
+        // early facts survive across multiple rollovers while keeping the prefix cache byte-stable.
         val newAnchorId = assembled.newAnchorMessageId
         val stableSystemPrompt = if (!incognito && newAnchorId != previousAnchorId) {
             val updatedSummary = if (newAnchorId != null && assembled.evictedMessages.isNotEmpty()) {
-                rollingSummaryFor(chatId, assembled.evictedMessages).also {
-                    store.settings.putQuiet(anchorKey, newAnchorId)
+                val compactedUpTo = store.settings.get(compactedUpToKey(chatId))
+                val newlyEvicted = if (!compactedUpTo.isNullOrBlank()) {
+                    val idx = assembled.evictedMessages.indexOfFirst { it.id.value == compactedUpTo }
+                    if (idx >= 0 && idx < assembled.evictedMessages.lastIndex) {
+                        assembled.evictedMessages.subList(idx + 1, assembled.evictedMessages.size)
+                    } else if (idx == assembled.evictedMessages.lastIndex) {
+                        emptyList()
+                    } else {
+                        assembled.evictedMessages
+                    }
+                } else {
+                    assembled.evictedMessages
                 }
+                val summary = if (newlyEvicted.isEmpty() && !existingSummary.isNullOrBlank()) {
+                    existingSummary
+                } else {
+                    compactEvictedHistory(spaceId, chatId, existingSummary, newlyEvicted.ifEmpty { assembled.evictedMessages })
+                }
+                store.settings.putQuiet(anchorKey, newAnchorId)
+                assembled.evictedMessages.lastOrNull()?.id?.value?.let { lastEvictedId ->
+                    store.settings.putQuiet(compactedUpToKey(chatId), lastEvictedId)
+                }
+                summary
             } else {
                 store.settings.deleteQuiet(anchorKey)
                 store.settings.deleteQuiet(summaryKey)
+                store.settings.deleteQuiet(compactedUpToKey(chatId))
                 null
             }
             ContextAssembler.buildSystemPrompt(
@@ -1176,22 +1308,56 @@ class ConversationEngine(
     }
 
     /**
-     * Recomputes and quietly persists `chat.summary.<chatId>` strictly from [evictedMessages] before the
-     * rolled-forward anchor, so the cached system prompt prefix stays byte-stable between rollovers and
-     * never duplicates verbatim kept history.
+     * Compacts [newlyEvicted] turns into a structured persistent rolling summary checkpoint (`chat.summary.<chatId>`),
+     * merging with [previousSummary] so early facts, entities, decisions, and URLs are retained across
+     * multiple context rollovers. Uses the configured Fast/Main [contextCompactor] when online and falls back
+     * deterministically when offline or unconfigured.
      */
-    private fun rollingSummaryFor(chatId: ChatId, evictedMessages: List<Message>): String? {
+    private suspend fun compactEvictedHistory(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        previousSummary: String?,
+        newlyEvicted: List<Message>,
+    ): String? {
         val key = rollingSummaryKey(chatId)
-        val digest = evictedMessages.mapNotNull { msg ->
-            val snippet = msg.text.replace('\n', ' ').trim().take(120)
-            if (snippet.isEmpty()) null else "${msg.role.wire}: $snippet"
-        }.takeLast(12).joinToString("\n").take(1_200)
-        if (digest.isNotBlank()) {
-            store.settings.putQuiet(key, digest)
-            return digest
+        val compactor = contextCompactor
+        val modelSummary = if (compactor != null && isOnline() && newlyEvicted.isNotEmpty()) {
+            runCatching {
+                withTimeoutOrNull(COMPACTION_TIMEOUT_MS) {
+                    compactor.invoke(spaceId, chatId, previousSummary, newlyEvicted)
+                }
+            }.getOrNull()?.trim()?.take(MAX_COMPACTED_SUMMARY_CHARS)?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val finalSummary = modelSummary ?: buildDeterministicCompaction(previousSummary, newlyEvicted)
+        if (!finalSummary.isNullOrBlank()) {
+            store.settings.putQuiet(key, finalSummary)
+            return finalSummary
         }
         store.settings.deleteQuiet(key)
         return null
+    }
+
+    private fun buildDeterministicCompaction(previousSummary: String?, newlyEvicted: List<Message>): String? {
+        val newLines = newlyEvicted.mapNotNull { msg ->
+            val snippet = msg.text.replace('\n', ' ').trim().take(160)
+            if (snippet.isEmpty()) null else "- ${msg.role.wire}: $snippet"
+        }
+        val prevLines = previousSummary?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        if (prevLines.isEmpty() && newLines.isEmpty()) return null
+        val merged = buildList {
+            if (prevLines.isNotEmpty()) {
+                addAll(prevLines.take(8))
+                if (prevLines.size > 12) {
+                    addAll(prevLines.takeLast(4))
+                } else if (prevLines.size > 8) {
+                    addAll(prevLines.drop(8))
+                }
+            }
+            addAll(newLines.takeLast(12))
+        }.distinct()
+        return merged.joinToString("\n").take(MAX_COMPACTED_SUMMARY_CHARS).takeIf { it.isNotBlank() }
     }
 
     /**
@@ -1777,8 +1943,13 @@ class ConversationEngine(
         const val MAX_RESCUE_QUERIES: Int = 6
         const val DEFAULT_CHECKPOINT_INTERVAL_MS: Long = 1_500L
         const val STALE_QUEUE_MILLIS: Long = 24L * 60 * 60 * 1000
+        const val COMPACTION_TIMEOUT_MS: Long = 8_000L
+        const val MAX_COMPACTED_SUMMARY_CHARS: Int = 2_400
+        const val EXCLUDED_CONTEXT_PREFIX: String = "ctx.excluded_msg."
+        internal fun excludedContextKey(messageId: MessageId): String = "$EXCLUDED_CONTEXT_PREFIX${messageId.value}"
         internal fun contextAnchorKey(chatId: ChatId): String = "chat.context_anchor.${chatId.value}"
         internal fun rollingSummaryKey(chatId: ChatId): String = "chat.summary.${chatId.value}"
+        internal fun compactedUpToKey(chatId: ChatId): String = "chat.compacted_upto.${chatId.value}"
 
         /** [KiraError.InvalidRequest] detail: the turn has a file the model can't read. */
         const val ATTACHMENT_NOT_SUPPORTED = "attachment_not_supported_by_model"

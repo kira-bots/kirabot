@@ -138,16 +138,39 @@ class BrowserGuardAndScriptsTest {
     }
 
     @Test
-    fun jsScriptsIncludeSafetyRedactionAndBudgetControls() {
-        val snapJs = BrowserJsScripts.snapshotScript("snap-9", maxElements = 80)
+    fun jsScriptsIncludeSafetyRedactionModalPriorityAndGenerousBudget() {
+        val snapJs = BrowserJsScripts.snapshotScript(
+            "snap-9",
+            dev.kira.domain.orchestrator.BrowserSnapshotOptions(
+                maxElements = 80,
+                offset = 10,
+                query = "tweet",
+                selector = "[role=\"dialog\"]",
+            ),
+        )
         assertTrue(snapJs.contains("[REDACTED]"))
         assertTrue(snapJs.contains("data-kira-ref"))
-        assertTrue(snapJs.contains("3500"))
+        assertTrue(snapJs.contains(BrowserJsScripts.MAX_SNAPSHOT_CHARS.toString()))
+        assertTrue(snapJs.contains("findActiveModal"))
+        assertTrue(snapJs.contains("isOccludedByModal"))
+        assertTrue(snapJs.contains("hasInertOrHiddenAncestor"))
+        assertTrue(snapJs.contains("data-testid"))
+        assertTrue(snapJs.contains("OFFSET = 10"))
+        assertTrue(snapJs.contains("tweet"))
         assertTrue(snapJs.contains("إتمام"))
         assertTrue(snapJs.contains("place\\s+order"))
 
         val typeJs = BrowserJsScripts.actionScript(BrowserAction.Type("snap-9", "@e1", "hello \"world\"", submit = false))
         assertTrue(typeJs.contains("sensitive_field_blocked"))
+        assertTrue(typeJs.contains("beforeinput"))
+        assertTrue(typeJs.contains("execCommand(\"insertText\""))
         assertTrue(typeJs.contains("hello \\\"world\\\""))
+
+        val keyJs = BrowserJsScripts.actionScript(BrowserAction.PressKey("snap-9", "Control+Enter", "@e1"))
+        assertTrue(keyJs.contains("Control+Enter"))
+        assertTrue(keyJs.contains("ctrlKey"))
+
+        val focusJs = BrowserJsScripts.actionScript(BrowserAction.Focus("snap-9", "@e2"))
+        assertTrue(focusJs.contains("el.focus"))
     }
 }

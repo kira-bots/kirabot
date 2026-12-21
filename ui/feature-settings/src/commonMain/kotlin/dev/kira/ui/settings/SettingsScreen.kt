@@ -101,6 +101,8 @@ import dev.kira.ui.designsystem.resources.diagnostics_copied
 import dev.kira.ui.designsystem.resources.diagnostics_save_file
 import dev.kira.ui.designsystem.resources.settings_auto_delete_completed_subtitle
 import dev.kira.ui.designsystem.resources.settings_auto_delete_completed_title
+import dev.kira.ui.designsystem.resources.settings_browser_full_autonomy_subtitle
+import dev.kira.ui.designsystem.resources.settings_browser_full_autonomy_title
 import dev.kira.ui.designsystem.resources.settings_clear_browser_data_action
 import dev.kira.ui.designsystem.resources.settings_clear_browser_data_confirm_body
 import dev.kira.ui.designsystem.resources.settings_clear_browser_data_confirm_title
@@ -328,6 +330,8 @@ data class SettingsScreenState(
     val diagnosticsBundleText: String? = null,
     /** True on platforms with a Tier 1 on-device live browser (iOS / Android). */
     val liveBrowserSupported: Boolean = false,
+    /** Explicit opt-in: allow Kira to execute browser commits/submits autonomously without HITL confirmation prompts. */
+    val browserFullAutonomy: Boolean = false,
     /** Optional on-device offline voice & embedding packs shown in Settings when supplied. */
     val offlinePacks: List<OfflinePackRowUi> = emptyList(),
     /** User-configurable chat history context window preset (`compact`, `balanced`, `extended`, `full`). */
@@ -381,6 +385,7 @@ fun SettingsScreen(
     onToggleShowMessageCost: (Boolean) -> Unit = {},
     onSaveDiagnosticsToFile: (() -> Unit)? = null,
     onClearBrowserSessionData: (() -> Unit)? = null,
+    onToggleBrowserFullAutonomy: ((Boolean) -> Unit)? = null,
     onDownloadOfflinePack: (String) -> Unit = {},
     onToggleOfflinePack: (String, Boolean) -> Unit = { _, _ -> },
     onRemoveOfflinePack: (String) -> Unit = {},
@@ -773,6 +778,16 @@ fun SettingsScreen(
                                     showChevron = true,
                                     onClick = { activeModelSheet = "web_search" },
                                     modifier = Modifier.testTag("settings.web-search"),
+                                )
+                            }
+                            if (onToggleBrowserFullAutonomy != null) {
+                                KiraDivider()
+                                SettingsToggleRow(
+                                    title = stringResource(Res.string.settings_browser_full_autonomy_title),
+                                    subtitle = stringResource(Res.string.settings_browser_full_autonomy_subtitle),
+                                    checked = state.browserFullAutonomy,
+                                    onCheckedChange = onToggleBrowserFullAutonomy,
+                                    testTag = "settings.browser.full-autonomy",
                                 )
                             }
                         }

@@ -306,27 +306,34 @@ fun KiraMobileScaffold(
                 bottom = maxOf(inner.calculateBottomPadding(), navBottom),
             )
             val topInset = guaranteedOverlay.calculateTopPadding()
+            val toolbarVisible = showTopBar && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed
             val scrimAlpha by animateFloatAsState(
-                targetValue = if (showTopBar && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed) 1f else 0f,
-                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                targetValue = if (toolbarVisible) 1f else if (statusTop > 0.dp) 0.82f else 0f,
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
                 label = "top-bar-scrim",
             )
+            val scrimHeight = when {
+                toolbarVisible -> topInset + 18.dp
+                statusTop > 0.dp -> statusTop + 14.dp
+                else -> 0.dp
+            }
             CompositionLocalProvider(
                 LocalKiraOverlayInsets provides guaranteedOverlay,
                 LocalKiraChromeHidden provides (hiddenOnScroll || materialCollapsed),
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     content(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)))
-                    if (scrimAlpha > 0.01f && topInset > 0.dp) {
+                    if (scrimAlpha > 0.01f && scrimHeight > 0.dp) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .fillMaxWidth()
-                                .height(topInset + 10.dp)
+                                .height(scrimHeight)
                                 .background(
                                     Brush.verticalGradient(
-                                        0.0f to colors.surface.copy(alpha = 0.90f * scrimAlpha),
-                                        0.68f to colors.surface.copy(alpha = 0.52f * scrimAlpha),
+                                        0.0f to colors.surface.copy(alpha = 0.94f * scrimAlpha),
+                                        0.44f to colors.surface.copy(alpha = 0.72f * scrimAlpha),
+                                        0.78f to colors.surface.copy(alpha = 0.24f * scrimAlpha),
                                         1.0f to Color.Transparent,
                                     ),
                                 ),

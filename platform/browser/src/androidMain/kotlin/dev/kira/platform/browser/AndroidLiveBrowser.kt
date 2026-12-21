@@ -36,6 +36,7 @@ import dev.kira.domain.orchestrator.BrowserPageSnapshot
 import dev.kira.domain.orchestrator.BrowserScreenshot
 import dev.kira.domain.orchestrator.BrowserSessionPort
 import dev.kira.domain.orchestrator.BrowserSessionState
+import dev.kira.domain.orchestrator.BrowserSnapshotOptions
 import dev.kira.domain.orchestrator.BrowserTarget
 import dev.kira.domain.orchestrator.BrowserUrlCheck
 import java.io.ByteArrayOutputStream
@@ -81,6 +82,37 @@ class AndroidLiveBrowser(
     private var sheetTitleView: TextView? = null
     private var pendingNav: CompletableDeferred<Outcome<Unit>>? = null
     private var currentIncognito: Boolean = false
+    private var lastActivityAtMs: Long = 0L
+    private var lastUrl: String? = null
+    private val idleHibernateRunnable = Runnable {
+        hibernateOnMain(idleMillis = IDLE_HIBERNATE_MS, force = false)
+    }
+
+    private fun touchActivityOnMain() {
+        lastActivityAtMs = System.currentTimeMillis()
+        mainHandler.removeCallbacks(idleHibernateRunnable)
+        mainHandler.postDelayed(idleHibernateRunnable, IDLE_HIBERNATE_MS)
+    }
+
+    private fun hibernateOnMain(idleMillis: Long, force: Boolean) {
+        val wv = webView ?: return
+        val st = _session.value
+        if (sheetDialog != null || st?.userHasControl == true || pendingNav != null) return
+        val elapsed = System.currentTimeMillis() - lastActivityAtMs
+        if (!force && elapsed < idleMillis) return
+        wv.url?.takeIf { it.isNotBlank() && it != "about:blank" }?.let { lastUrl = it }
+        mainHandler.removeCallbacks(idleHibernateRunnable)
+        runCatching {
+            wv.evaluateJavascript("try{document.querySelectorAll('video,audio').forEach(function(m){m.pause();});}catch(_e){}", null)
+            wv.onPause()
+            wv.pauseTimers()
+        }
+        destroyWebViewOnMain()
+    }
+
+    override suspend fun hibernateIfIdle(idleMillis: Long, force: Boolean) {
+        runOnMain { hibernateOnMain(idleMillis, force) }
+    }
 
     override suspend fun open(
         url: String,
@@ -107,7 +139,11 @@ class AndroidLiveBrowser(
 
         val navDeferred = CompletableDeferred<Outcome<Unit>>()
         runOnMain {
+            lastUrl = checked.normalizedUrl
+            touchActivityOnMain()
             val wv = ensureWebViewOnMain(incognito)
+            wv.onResume()
+            wv.resumeTimers()
             pendingNav?.complete(Outcome.Failure(KiraError.Cancelled))
             pendingNav = navDeferred
             wv.loadUrl(checked.normalizedUrl)
@@ -127,11 +163,22 @@ class AndroidLiveBrowser(
         return snapshot()
     }
 
-    override suspend fun snapshot(maxElements: Int): Outcome<BrowserPageSnapshot> {
+    override suspend fun snapshot(maxElements: Int): Outcome<BrowserPageSnapshot> =
+        snapshot(BrowserSnapshotOptions(maxElements = maxElements))
+
+    override suspend fun snapshot(options: BrowserSnapshotOptions): Outcome<BrowserPageSnapshot> {
         val current = _session.value
             ?: return Outcome.Failure(KiraError.InvalidRequest("No live browser page is open"))
+        if (webView == null) {
+            val resumeUrl = lastUrl ?: current.url
+            if (resumeUrl.isNotBlank()) {
+                val reopened = open(resumeUrl, incognito = current.incognito, target = BrowserTarget.PHONE)
+                if (reopened is Outcome.Failure) return reopened
+            }
+        }
+        runOnMain { touchActivityOnMain() }
         val snapId = nextSnapshotId()
-        val raw = evaluateJs(BrowserJsScripts.snapshotScript(snapId, maxElements))
+        val raw = evaluateJs(BrowserJsScripts.snapshotScript(snapId, options))
             ?: return Outcome.Failure(KiraError.Storage("WebView snapshot evaluation failed"))
         val snap = BrowserJsScripts.parseSnapshotJson(raw)
             ?: return Outcome.Failure(KiraError.Storage("Malformed browser snapshot JSON"))
@@ -156,13 +203,18 @@ class AndroidLiveBrowser(
         val current = _session.value
             ?: return Outcome.Failure(KiraError.InvalidRequest("No live browser page is open"))
         _session.value = current.copy(status = BrowserAgentStatus.BROWSING)
+        if (action is BrowserAction.Wait) {
+            delay(action.millis.coerceIn(100, 5_000).toLong())
+            return snapshot()
+        }
+        runOnMain { touchActivityOnMain() }
         val raw = evaluateJs(BrowserJsScripts.actionScript(action))
             ?: return Outcome.Failure(KiraError.Storage("WebView action evaluation failed"))
         val res = BrowserJsScripts.parseActionResultJson(raw)
         if (!res.ok) {
             return Outcome.Failure(KiraError.InvalidRequest(res.error ?: "browser action failed"))
         }
-        if (action !is BrowserAction.Scroll) {
+        if (action !is BrowserAction.Scroll && action !is BrowserAction.Focus) {
             delay(POST_ACTION_SETTLE_MS)
         }
         return snapshot()
@@ -205,6 +257,8 @@ class AndroidLiveBrowser(
     override suspend fun close() {
         _session.value = null
         runOnMain {
+            mainHandler.removeCallbacks(idleHibernateRunnable)
+            lastUrl = null
             pendingNav?.complete(Outcome.Failure(KiraError.Cancelled))
             pendingNav = null
             dismissDialogOnMain(rePark = false)
@@ -560,5 +614,6 @@ class AndroidLiveBrowser(
         const val NAV_TIMEOUT_MILLIS = 25_000L
         const val EVAL_TIMEOUT_MILLIS = 10_000L
         const val POST_ACTION_SETTLE_MS = 350L
+        const val IDLE_HIBERNATE_MS = 150_000L
     }
 }

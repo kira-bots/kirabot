@@ -36,7 +36,26 @@ fun Throwable.toKiraError(): KiraError {
         }
     }
     val detail = chain.firstNotNullOfOrNull { sanitizeErrorDetail(it.message) } ?: this::class.simpleName
-    return if (chain.any { it is IOException }) KiraError.Network(detail) else KiraError.Unknown(detail)
+    return if (chain.any { isTransportFailure(it) }) KiraError.Network(detail) else KiraError.Unknown(detail)
+}
+
+private fun isTransportFailure(t: Throwable): Boolean {
+    if (t is IOException) return true
+    val simpleName = t::class.simpleName.orEmpty()
+    if (simpleName in TRANSPORT_EXCEPTION_NAMES) return true
+    val lower = t.message?.lowercase().orEmpty()
+    return "nsurlerrordomain" in lower ||
+        "_kcfstreamerrorcodekey" in lower ||
+        "kcferrordomaincf" in lower ||
+        "connection refused" in lower ||
+        "could not connect to the server" in lower ||
+        "econnrefused" in lower ||
+        "enetunreach" in lower ||
+        "ehostunreach" in lower ||
+        "network is unreachable" in lower ||
+        "host is unreachable" in lower ||
+        "failed to connect" in lower ||
+        "cannot connect to host" in lower
 }
 
 private fun isTimeoutFailure(t: Throwable): Boolean {
@@ -68,6 +87,16 @@ private fun sanitizeErrorDetail(raw: String?): String? {
     val scrubbed = QUERY_PARAM_REGEX.replace(collapsed, "?<redacted>")
     return scrubbed.take(200)
 }
+
+private val TRANSPORT_EXCEPTION_NAMES = setOf(
+    "DarwinHttpRequestException",
+    "ConnectException",
+    "UnknownHostException",
+    "NoRouteToHostException",
+    "SocketException",
+    "UnresolvedAddressException",
+    "ClosedReceiveChannelException",
+)
 
 private val TIMEOUT_EXCEPTION_NAMES = setOf(
     "HttpRequestTimeoutException",

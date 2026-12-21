@@ -52,10 +52,15 @@ import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.daemon_lan_empty
 import dev.kira.ui.designsystem.resources.daemon_lan_scan
 import dev.kira.ui.designsystem.resources.daemon_lan_select
+import dev.kira.ui.designsystem.resources.daemon_err_conn_refused
+import dev.kira.ui.designsystem.resources.daemon_err_dns
+import dev.kira.ui.designsystem.resources.daemon_err_timeout
+import dev.kira.ui.designsystem.resources.daemon_err_tls
 import dev.kira.ui.designsystem.resources.daemon_manual_copy
 import dev.kira.ui.designsystem.resources.daemon_manual_curl_heading
 import dev.kira.ui.designsystem.resources.daemon_manual_docker_heading
 import dev.kira.ui.designsystem.resources.daemon_manual_hint
+import dev.kira.ui.designsystem.resources.daemon_manual_proxy_heading
 import dev.kira.ui.designsystem.resources.daemon_qr_claim_action
 import dev.kira.ui.designsystem.resources.daemon_qr_invalid_url
 import dev.kira.ui.designsystem.resources.daemon_qr_preview
@@ -130,6 +135,7 @@ data class DaemonSetupUiState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val curlCommand: String = DEFAULT_CURL_INSTALL_COMMAND,
+    val proxyCurlCommand: String = DEFAULT_PROXY_CURL_INSTALL_COMMAND,
     val dockerComposeYaml: String = DEFAULT_DOCKER_COMPOSE_YAML,
 )
 
@@ -300,42 +306,81 @@ fun DaemonSetupSheet(
                             modifier = Modifier.testTag("daemon.ssh.unsupported"),
                         )
                     }
-                    KiraTextField(
-                        value = sshHost,
-                        onValueChange = { sshHost = it },
-                        placeholder = stringResource(Res.string.daemon_ssh_host),
-                        singleLine = true,
-                        enabled = !state.busy,
-                        textDirection = TextDirection.Ltr,
-                        keyboardOptions = ltrUriKeyboard,
-                        modifier = Modifier.fillMaxWidth(),
-                        inputModifier = Modifier.testTag("daemon.ssh.host"),
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = stringResource(Res.string.daemon_ssh_host),
+                            style = Kira.typography.caption,
+                            color = Kira.colors.onSurfaceVariant,
+                            modifier = Modifier.testTag("daemon.ssh.host.label"),
+                        )
+                        KiraTextField(
+                            value = sshHost,
+                            onValueChange = { raw ->
+                                val split = parseSshTargetPaste(raw)
+                                if (split != null) {
+                                    sshHost = split.host
+                                    if (!split.username.isNullOrBlank()) sshUser = split.username
+                                    if (split.port != null) sshPort = split.port.toString()
+                                } else {
+                                    sshHost = raw
+                                }
+                            },
+                            placeholder = "ssh.oblien.com",
+                            singleLine = true,
+                            enabled = !state.busy,
+                            textDirection = TextDirection.Ltr,
+                            keyboardOptions = ltrUriKeyboard,
+                            modifier = Modifier.fillMaxWidth(),
+                            inputModifier = Modifier.testTag("daemon.ssh.host"),
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        KiraTextField(
-                            value = sshUser,
-                            onValueChange = { sshUser = it },
-                            placeholder = stringResource(Res.string.daemon_ssh_username),
-                            singleLine = true,
-                            enabled = !state.busy,
-                            textDirection = TextDirection.Ltr,
+                        Column(
                             modifier = Modifier.weight(1.4f),
-                            inputModifier = Modifier.testTag("daemon.ssh.username"),
-                        )
-                        KiraTextField(
-                            value = sshPort,
-                            onValueChange = { sshPort = it.filter(Char::isDigit).take(5) },
-                            placeholder = stringResource(Res.string.daemon_ssh_port),
-                            singleLine = true,
-                            enabled = !state.busy,
-                            textDirection = TextDirection.Ltr,
-                            keyboardOptions = numericKeyboard,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = stringResource(Res.string.daemon_ssh_username),
+                                style = Kira.typography.caption,
+                                color = Kira.colors.onSurfaceVariant,
+                                modifier = Modifier.testTag("daemon.ssh.username.label"),
+                            )
+                            KiraTextField(
+                                value = sshUser,
+                                onValueChange = { sshUser = it },
+                                placeholder = "ubuntu",
+                                singleLine = true,
+                                enabled = !state.busy,
+                                textDirection = TextDirection.Ltr,
+                                modifier = Modifier.fillMaxWidth(),
+                                inputModifier = Modifier.testTag("daemon.ssh.username"),
+                            )
+                        }
+                        Column(
                             modifier = Modifier.weight(0.8f),
-                            inputModifier = Modifier.testTag("daemon.ssh.port"),
-                        )
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = stringResource(Res.string.daemon_ssh_port),
+                                style = Kira.typography.caption,
+                                color = Kira.colors.onSurfaceVariant,
+                                modifier = Modifier.testTag("daemon.ssh.port.label"),
+                            )
+                            KiraTextField(
+                                value = sshPort,
+                                onValueChange = { sshPort = it.filter(Char::isDigit).take(5) },
+                                placeholder = "22",
+                                singleLine = true,
+                                enabled = !state.busy,
+                                textDirection = TextDirection.Ltr,
+                                keyboardOptions = numericKeyboard,
+                                modifier = Modifier.fillMaxWidth(),
+                                inputModifier = Modifier.testTag("daemon.ssh.port"),
+                            )
+                        }
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         DaemonSshAuthKind.entries.forEach { kind ->
@@ -640,6 +685,16 @@ fun DaemonSetupSheet(
                         buttonTag = "daemon.manual.copy.curl",
                     )
                     CommandCopyCard(
+                        heading = stringResource(Res.string.daemon_manual_proxy_heading),
+                        command = state.proxyCurlCommand,
+                        copied = copiedBlock == "proxy",
+                        onCopy = {
+                            onCopyText(state.proxyCurlCommand)
+                            copiedBlock = "proxy"
+                        },
+                        buttonTag = "daemon.manual.copy.proxy",
+                    )
+                    CommandCopyCard(
                         heading = stringResource(Res.string.daemon_manual_docker_heading),
                         command = state.dockerComposeYaml,
                         copied = copiedBlock == "docker",
@@ -661,8 +716,9 @@ fun DaemonSetupSheet(
                 )
             }
             state.errorMessage?.takeIf { it.isNotBlank() && !state.busy }?.let { err ->
+                val friendlyErr = formatFriendlyDaemonError(err)
                 Text(
-                    text = err,
+                    text = friendlyErr,
                     style = Kira.typography.body,
                     color = Kira.colors.danger,
                     modifier = Modifier.testTag("daemon.setup.error").semantics { liveRegion = LiveRegionMode.Polite },
@@ -719,8 +775,67 @@ private fun CommandCopyCard(
     }
 }
 
+data class ParsedSshTarget(
+    val host: String,
+    val username: String? = null,
+    val port: Int? = null,
+)
+
+/**
+ * Auto-splits pasted SSH strings such as `user@ssh.oblien.com`, `ssh 'user@ssh.oblien.com'`,
+ * `ssh -p 2222 user@host`, or `user@host:2222` so users never end up with Host & Username swapped.
+ */
+fun parseSshTargetPaste(raw: String): ParsedSshTarget? {
+    val trimmed = raw.trim()
+    if (!trimmed.contains('@') && !trimmed.startsWith("ssh ", ignoreCase = true)) return null
+    var work = trimmed
+    if (work.startsWith("ssh ", ignoreCase = true)) {
+        work = work.removePrefix("ssh ").removePrefix("SSH ").trim()
+    }
+    var port: Int? = null
+    val portRegex = Regex("""(?:^|\s)-p\s+(\d{1,5})(?:\s|$)""")
+    portRegex.find(work)?.let { m ->
+        port = m.groupValues[1].toIntOrNull()?.takeIf { it in 1..65_535 }
+        work = work.removeRange(m.range).trim()
+    }
+    val tokens = work.split(Regex("""\s+""")).map { it.trim('\'', '"') }.filter { it.isNotEmpty() }
+    val targetToken = tokens.firstOrNull { '@' in it } ?: tokens.lastOrNull() ?: return null
+    val atIdx = targetToken.indexOf('@')
+    if (atIdx <= 0 || atIdx >= targetToken.lastIndex) return null
+    val user = targetToken.substring(0, atIdx).trim()
+    val hostAndPort = targetToken.substring(atIdx + 1).trim()
+    val colonIdx = hostAndPort.lastIndexOf(':')
+    val (host, inlinePort) = if (colonIdx > 0 && hostAndPort.count { it == ':' } == 1) {
+        val p = hostAndPort.substring(colonIdx + 1).toIntOrNull()?.takeIf { it in 1..65_535 }
+        if (p != null) hostAndPort.substring(0, colonIdx) to p else hostAndPort to null
+    } else {
+        hostAndPort to null
+    }
+    if (host.isBlank() || user.isBlank()) return null
+    return ParsedSshTarget(host = host, username = user, port = port ?: inlinePort)
+}
+
+@Composable
+private fun formatFriendlyDaemonError(raw: String): String {
+    val lower = raw.lowercase()
+    return when {
+        "_kcfstreamerrorcodekey=61" in lower || "code=-1004" in lower || "connection refused" in lower || "econnrefused" in lower ->
+            stringResource(Res.string.daemon_err_conn_refused)
+        "code=-1001" in lower || "timed out" in lower || "timeout" in lower ->
+            stringResource(Res.string.daemon_err_timeout)
+        "code=-1003" in lower || "unknownhost" in lower || "failed to lookup address" in lower || "nodename nor servname" in lower ->
+            stringResource(Res.string.daemon_err_dns)
+        "code=-1200" in lower || "code=-1202" in lower || "spki" in lower || "ssl" in lower || "tls" in lower || "certificate" in lower ->
+            stringResource(Res.string.daemon_err_tls)
+        else -> raw
+    }
+}
+
 const val DEFAULT_CURL_INSTALL_COMMAND: String =
     "curl -fsSL https://raw.githubusercontent.com/kira-bots/kirabot/main/daemon/scripts/install.sh | sh"
+
+const val DEFAULT_PROXY_CURL_INSTALL_COMMAND: String =
+    "KIRA_PUBLIC_HOST=https://<id>.preview.oblien.com KIRA_BEHIND_PROXY=1 curl -fsSL https://raw.githubusercontent.com/kira-bots/kirabot/main/daemon/scripts/install.sh | sh"
 
 val DEFAULT_DOCKER_COMPOSE_YAML: String = """
 services:

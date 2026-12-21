@@ -103,6 +103,10 @@ is_valid_ipv4() {
 }
 
 PUBLIC_HOST="$(printf '%s' "${KIRA_PUBLIC_HOST:-}" | tr -d '[:space:]')"
+BEHIND_PROXY="${KIRA_BEHIND_PROXY:-0}"
+case "$PUBLIC_HOST" in
+  https://*) BEHIND_PROXY="1" ;;
+esac
 if [ -z "$PUBLIC_HOST" ] && [ -z "$TS_IP" ] && [ "${KIRA_DETECT_PUBLIC_IP:-1}" != "0" ]; then
   if command -v curl >/dev/null 2>&1; then
     DETECTED_IP="$(curl -4 -fsS --max-time 3 https://api.ipify.org 2>/dev/null || curl -4 -fsS --max-time 3 https://ifconfig.me 2>/dev/null || true)"
@@ -117,9 +121,16 @@ INIT_HOST_ARGS=""
 SERVE_SAN_ARGS=""
 PLIST_SAN_XML=""
 if [ -n "$PUBLIC_HOST" ]; then
-  INIT_HOST_ARGS="--public-host $PUBLIC_HOST --san $PUBLIC_HOST"
-  SERVE_SAN_ARGS="--san $PUBLIC_HOST"
-  PLIST_SAN_XML="    <string>--san</string><string>$PUBLIC_HOST</string>"
+  SAN_HOST="$(printf '%s' "$PUBLIC_HOST" | sed -E 's#^https?://##; s#/.*$##; s#:[0-9]+$##')"
+  INIT_HOST_ARGS="--public-host $PUBLIC_HOST --san $SAN_HOST"
+  SERVE_SAN_ARGS="--san $SAN_HOST"
+  PLIST_SAN_XML="    <string>--san</string><string>$SAN_HOST</string>"
+fi
+if [ "$BEHIND_PROXY" = "1" ]; then
+  INIT_HOST_ARGS="$INIT_HOST_ARGS --behind-proxy"
+  SERVE_SAN_ARGS="$SERVE_SAN_ARGS --behind-proxy"
+  PLIST_SAN_XML="${PLIST_SAN_XML}
+    <string>--behind-proxy</string>"
 fi
 
 # shellcheck disable=SC2086
@@ -259,15 +270,19 @@ open_firewall_port() {
 open_firewall_port
 
 ENDPOINT_HOST="${PUBLIC_HOST:-${TS_IP:-<server-ip>}}"
+case "$ENDPOINT_HOST" in
+  https://*|http://*) DISPLAY_ENDPOINT="${ENDPOINT_HOST%/}" ;;
+  *) DISPLAY_ENDPOINT="https://${ENDPOINT_HOST}:${KIRA_PORT}" ;;
+esac
 echo ""
-echo "Endpoint: https://${ENDPOINT_HOST}:${KIRA_PORT}"
+echo "Endpoint: ${DISPLAY_ENDPOINT}"
 if [ -n "$PUBLIC_HOST" ] && command -v curl >/dev/null 2>&1; then
   sleep 1
-  if curl -sk --max-time 3 "https://${PUBLIC_HOST}:${KIRA_PORT}/v1/host" >/dev/null 2>&1; then
-    echo "Reachability: OK — https://${PUBLIC_HOST}:${KIRA_PORT} is directly reachable from the internet."
+  if curl -sk --max-time 3 "${DISPLAY_ENDPOINT}/v1/host" >/dev/null 2>&1; then
+    echo "Reachability: OK — ${DISPLAY_ENDPOINT} is directly reachable from the internet."
   else
-    echo "Warning: kira-daemon is listening on port ${KIRA_PORT}, but https://${PUBLIC_HOST}:${KIRA_PORT} was not directly reachable."
-    echo "If this VPS has an external cloud firewall / security group (AWS/Hetzner/Oracle) or runs behind a NAT sandbox (e.g. Oblien), allow inbound TCP ${KIRA_PORT} in your provider dashboard or use a tunnel."
+    echo "Warning: kira-daemon is listening on port ${KIRA_PORT}, but ${DISPLAY_ENDPOINT} was not directly reachable."
+    echo "If this VPS has an external cloud firewall / security group (AWS/Hetzner/Oracle) or runs behind a NAT sandbox (e.g. Oblien), expose port ${KIRA_PORT} as an HTTPS preview URL (KIRA_PUBLIC_HOST=https://<id>.preview.oblien.com KIRA_BEHIND_PROXY=1) or pair via Kira's built-in SSH tab."
   fi
 else
   echo "Firewall: ensure inbound TCP port ${KIRA_PORT} is allowed by your cloud provider if pairing over the public internet."

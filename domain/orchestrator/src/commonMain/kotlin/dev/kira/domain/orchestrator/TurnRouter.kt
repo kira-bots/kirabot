@@ -60,6 +60,9 @@ class TurnRouter(
     }
 
     override suspend fun maySpawnThread(spaceId: SpaceId, userText: String): Boolean {
+        if (DecisionTurnClassifier.shouldSpawnThreadHeuristic(userText, isHomeChat = true, incognito = false)) {
+            return true
+        }
         val classifier = decisionClassifier ?: return false
         val t0 = DeterministicRouter.route(userText, knownEntities(spaceId), knownT3Names = knownT3Names())
         if (t0 !is T0Decision.ProceedToModel || !t0.plannerUseful) return false
@@ -216,7 +219,20 @@ class TurnRouter(
                 RetrievalPlan()
             }
         }
-        val planned = Planned(userText, plan, route.copy(plan = plan))
+        val heuristicSpawn = DecisionTurnClassifier.shouldSpawnThreadHeuristic(
+            userMessage = userText,
+            isHomeChat = isHomeChat,
+            incognito = incognito,
+        )
+        val finalPlan = if (heuristicSpawn && !plan.spawnThread) {
+            plan.copy(
+                spawnThread = true,
+                suggestedThreadTitle = plan.suggestedThreadTitle ?: dev.kira.domain.conversations.TitleService.heuristicTitle(userText),
+            )
+        } else {
+            plan
+        }
+        val planned = Planned(userText, finalPlan, route.copy(plan = finalPlan))
         lock.withLock {
             latest[chatId] = planned
             routes.addLast(planned.route)

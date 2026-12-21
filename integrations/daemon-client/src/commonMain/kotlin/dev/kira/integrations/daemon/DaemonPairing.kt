@@ -23,7 +23,11 @@ data class DaemonPairingUri(
     val hostPubkeyHex: String,
     val pairingNonce: String,
     val label: String = "",
+    /** `"spki"` for direct SPKI-pinned self-signed TLS (default) or `"ca"` for CA-verified reverse proxies (Oblien/Cloudflare/nginx). */
+    val tlsMode: String = TLS_MODE_SPKI,
 ) {
+    val isCaProxyMode: Boolean get() = tlsMode.equals(TLS_MODE_CA, ignoreCase = true)
+
     fun toUriString(): String = URLBuilder("kira://pair").apply {
         parameters.append("url", endpointUrl)
         parameters.append("node", nodeId)
@@ -31,10 +35,28 @@ data class DaemonPairingUri(
         parameters.append("spki", spkiSha256.lowercase())
         parameters.append("pubkey", hostPubkeyHex.lowercase())
         parameters.append("nonce", pairingNonce)
+        if (isCaProxyMode) parameters.append("tls", TLS_MODE_CA)
     }.buildString()
 
     companion object {
+        const val TLS_MODE_SPKI: String = "spki"
+        const val TLS_MODE_CA: String = "ca"
+        const val CA_SPKI_PREFIX: String = "ca:"
         private val HEX_64 = Regex("^[0-9a-f]{64}$")
+
+        fun encodeStoredSpkiPin(spkiSha256: String, tlsMode: String): String {
+            val clean = spkiSha256.trim().lowercase().removePrefix(CA_SPKI_PREFIX)
+            return if (tlsMode.equals(TLS_MODE_CA, ignoreCase = true)) "$CA_SPKI_PREFIX$clean" else clean
+        }
+
+        fun decodeStoredSpkiPin(stored: String): Pair<Boolean, String> {
+            val clean = stored.trim().lowercase()
+            return if (clean.startsWith(CA_SPKI_PREFIX)) {
+                true to clean.removePrefix(CA_SPKI_PREFIX)
+            } else {
+                false to clean
+            }
+        }
 
         fun parse(raw: String): DaemonPairingUri? {
             val trimmed = raw.trim()
@@ -46,6 +68,9 @@ data class DaemonPairingUri(
             val pubkey = parsed.parameters["pubkey"]?.trim()?.lowercase().orEmpty()
             val nonce = parsed.parameters["nonce"]?.trim().orEmpty()
             val label = parsed.parameters["label"]?.trim().orEmpty()
+            val tlsMode = parsed.parameters["tls"]?.trim()?.lowercase()
+                ?.takeIf { it == TLS_MODE_CA || it == TLS_MODE_SPKI }
+                ?: TLS_MODE_SPKI
             if (endpoint.isEmpty() || node.isEmpty() || nonce.isEmpty()) return null
             if (!HEX_64.matches(spki) || !HEX_64.matches(pubkey)) return null
             val epUrl = runCatching { Url(endpoint) }.getOrNull() ?: return null
@@ -57,6 +82,7 @@ data class DaemonPairingUri(
                 hostPubkeyHex = pubkey,
                 pairingNonce = nonce,
                 label = label.ifBlank { epUrl.host },
+                tlsMode = tlsMode,
             )
         }
     }
@@ -86,6 +112,12 @@ object DaemonInstallSnippets {
 
     fun oneLineCurlCommand(installScriptUrl: String = DEFAULT_INSTALL_SCRIPT_URL): String =
         "curl -fsSL $installScriptUrl | sh"
+
+    fun behindProxyCurlCommand(
+        publicHttpsUrl: String = "https://<id>.preview.oblien.com",
+        installScriptUrl: String = DEFAULT_INSTALL_SCRIPT_URL,
+    ): String =
+        "KIRA_PUBLIC_HOST=$publicHttpsUrl KIRA_BEHIND_PROXY=1 curl -fsSL $installScriptUrl | sh"
 
     fun dockerComposeSnippet(port: Int = 8443): String =
         """

@@ -496,6 +496,11 @@ class KiraAppController(
         appLock?.onBackground()
         val rt = runtime ?: return
         scope.launch {
+            runCatching {
+                if (!_ui.value.chat.streaming) {
+                    rt.browser.hibernateIfIdle(idleMillis = 0L, force = true)
+                }
+            }
             runCatching { KiraLog.flush(1_500L) }
             runCatching { rt.debugLogSinkUploader.flushNow() }
         }
@@ -510,6 +515,7 @@ class KiraAppController(
         cachedCalendarAtMs = 0L
         val rt = runtime ?: return
         scope.launch {
+            runCatching { rt.daemonClient.reconnectTunnels() }
             runCatching { rt.notificationReconciler.reconcile() }
             runCatching { rt.reminderService.sweepMissed() }
             val sel = conversationSelection.value
@@ -671,6 +677,20 @@ class KiraAppController(
                     delay(remaining)
                 }
                 refreshAll()
+            }
+        }
+        scope.launch {
+            rt.spawnedKiraThreads.collect { ev ->
+                ev.assignedRouteId?.let { routeId ->
+                    modelPicker?.selections?.set(ev.chatId.value, ModelSelection.Manual(routeId))
+                }
+                refreshAll()
+                if (ev.openImmediately || !ev.initialPrompt.isNullOrBlank()) {
+                    selectChat(ev.chatId.value)
+                    ev.initialPrompt?.takeIf { it.isNotBlank() }?.let { prompt ->
+                        sendMessage(prompt)
+                    }
+                }
             }
         }
         scope.launch {
@@ -2237,6 +2257,14 @@ class KiraAppController(
             _ui.value.chat.pendingAttachments.takeIf { pendingSpace == sid }.orEmpty()
                 .map { OutgoingAttachment(sha256 = it.id, fileName = it.name, mimeType = it.mimeType) }
         }
+        if (text.trim().equals("/compact", ignoreCase = true)) {
+            val cid = selection.chatId ?: return
+            scope.launch {
+                rt.conversationEngine.compactChat(sid, cid)
+                refreshAll()
+            }
+            return
+        }
         if (text.isBlank() && attachments.isEmpty()) return
         val cid = selection.chatId ?: ChatId(rt.store.chats.ensureHomeChat(sid.value).id).also {
             conversationSelection.compareAndSet(selection, ConversationSelection(sid, it))
@@ -3385,12 +3413,53 @@ class KiraAppController(
         }
     }
 
+    fun setMessageExcludedFromContext(messageId: String, excluded: Boolean, includePairedReply: Boolean = false) {
+        val rt = runtime ?: return
+        val cid = conversationSelection.value.chatId ?: return
+        scope.launch {
+            withContext(storeDispatcher) {
+                rt.conversationEngine.setMessageExcludedFromContext(
+                    chatId = cid,
+                    messageId = MessageId(messageId),
+                    excluded = excluded,
+                    includePairedReply = includePairedReply,
+                )
+            }
+            refreshAll()
+        }
+    }
+
+    fun deleteMessageFromChat(messageId: String, includePairedReply: Boolean = false) {
+        val rt = runtime ?: return
+        val cid = conversationSelection.value.chatId ?: return
+        scope.launch {
+            withContext(storeDispatcher) {
+                rt.conversationEngine.deleteMessageFromChat(
+                    chatId = cid,
+                    messageId = MessageId(messageId),
+                    includePairedReply = includePairedReply,
+                )
+            }
+            refreshAll()
+        }
+    }
+
     fun clearBrowserSessionData() {
         val rt = runtime ?: return
         scope.launch {
             val res = rt.browser.clearPersistentSessionData()
             val status = if (res is Outcome.Success) SettingsStatus.BrowserDataCleared else SettingsStatus.BrowserDataClearFailed
             _ui.update { it.copy(settings = it.settings.copy(status = status)) }
+        }
+    }
+
+    fun setBrowserFullAutonomy(enabled: Boolean) {
+        val rt = runtime ?: return
+        scope.launch {
+            withContext(storeDispatcher) {
+                rt.store.settings.put(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING, enabled.toString())
+            }
+            _ui.update { it.copy(settings = it.settings.copy(browserFullAutonomy = enabled)) }
         }
     }
 
@@ -4619,7 +4688,7 @@ class KiraAppController(
             // Read before the store: a reply that left the live map has its final text in the store by then.
             val live = rt.conversationEngine.liveReplies.value
             val isHomeActive = activeChat.is_home != 0L
-            val (msgSnapshot, runSnapshot, spawnedBySourceMsg) = rt.store.read {
+            val (msgSnapshot, runSnapshot, spawnedBySourceMsgPair) = rt.store.read {
                 val p = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
                 val a = rt.store.messages.attachmentsForChat(sid.value, cid.value).associate { it.sha256 to it.bytes }
                 val m = rt.store.messages.list(cid.value).map { it.toModel(p[it.id].orEmpty()) }
@@ -4655,12 +4724,40 @@ class KiraAppController(
                 } else {
                     emptyMap()
                 }
-                Triple(Triple(a, m, toolsByTrigger), costByTrigger to breakdownByTrigger, spawned)
+                val surfacedByTrigger = buildMap<String, SpawnedThreadCardUi> {
+                    val triggerIds = m.mapNotNull { msg ->
+                        if (msg.role.wire == "assistant") msg.parentId?.value else null
+                    }.distinct()
+                    for (trigId in triggerIds) {
+                        val surfacedChatId = rt.store.settings.get(
+                            "${dev.kira.domain.orchestrator.SURFACED_THREAD_SETTING_PREFIX}$trigId",
+                        ) ?: continue
+                        // Avoid duplicating the card if the user message already displays this exact spawned thread.
+                        if (spawned[trigId]?.threadId == surfacedChatId) continue
+                        val target = rt.store.chats.get(surfacedChatId) ?: continue
+                        if (target.state == "trashed") continue
+                        put(
+                            trigId,
+                            SpawnedThreadCardUi(
+                                threadId = target.id,
+                                title = target.title.orEmpty().ifBlank { "Thread" },
+                                status = target.thread_status,
+                                summaryReceipt = target.summary_receipt,
+                            ),
+                        )
+                    }
+                }
+                Triple(Triple(a, m, toolsByTrigger), costByTrigger to breakdownByTrigger, spawned to surfacedByTrigger)
             }
             val (attachmentBytes, messages, toolCallsByTrigger) = msgSnapshot
             val (costByTrigger, breakdownByTrigger) = runSnapshot
+            val (spawnedBySourceMsg, surfacedByTriggerMsg) = spawnedBySourceMsgPair
             val versions = ActiveBranchResolver.versions(messages)
-            ActiveBranchResolver.visible(messages, resolved.branch).map { m ->
+            val visibleMessages = ActiveBranchResolver.visible(messages, resolved.branch)
+            val userIdsWithReply = visibleMessages.mapNotNull { msg ->
+                if (msg.role.wire == "assistant") msg.parentId?.value else null
+            }.toSet()
+            visibleMessages.map { m ->
                 val citations = m.parts.filter { it.kind.wire == "citation" }.map { it.ref ?: it.body }
                 val attachments = m.parts.filter { it.kind.wire == "attachment" }.map { it.body.ifBlank { it.ref.orEmpty() } }
                 val reasoning = m.parts
@@ -4688,7 +4785,13 @@ class KiraAppController(
                     toolCalls = toolCalls,
                     costMicros = costMicros,
                     costBreakdown = costBreakdown,
-                    spawnedThread = if (m.role.wire == "user") spawnedBySourceMsg[m.id.value] else null,
+                    spawnedThread = if (m.role.wire == "user") {
+                        spawnedBySourceMsg[m.id.value]
+                    } else {
+                        m.parentId?.value?.let(surfacedByTriggerMsg::get)
+                    },
+                    excludedFromContext = rt.conversationEngine.isMessageExcludedFromContext(m.id),
+                    hasPairedReply = m.role.wire == "user" && m.id.value in userIdsWithReply,
                     versions = versions[m.id].orEmpty().map { it.value },
                     canModify = when (m.role.wire) {
                         "user" -> m.state == MessageState.COMPLETE && m.text.isNotBlank()
@@ -5120,6 +5223,7 @@ class KiraAppController(
                     egressLog = egressRows,
                     backupAvailable = backupAvailable,
                     liveBrowserSupported = rt.browser.supported,
+                    browserFullAutonomy = rt.store.settings.get(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING) == "true",
                     chatContextSize = chatContextSize,
                     deepDebugMode = deepDebugMode,
                     debugDiskBytes = debugDiskBytes,

@@ -460,6 +460,10 @@ class KiraRuntime(
     /** Optional dynamic lookup populated by ModelPickerService for discovered decision API base URLs. */
     var decisionBaseUrlLookup: (dev.kira.core.model.ProviderAccountId, String) -> String? = { _, _ -> null }
 
+    /** Optional callback wired by KiraAppController to pull & deliver daemon events immediately when a short schedule matures. */
+    @kotlin.concurrent.Volatile
+    var onDaemonWake: (suspend () -> Unit)? = null
+
     /** Purges trashed Memories, Notes, Reminders, Life Hub items, and Skills older than 7 days. */
     suspend fun purgeSevenDayTrash(): Int {
         val cutoff = clock.nowMillis() - SEVEN_DAY_TRASH_MILLIS
@@ -518,6 +522,7 @@ class KiraRuntime(
                 if (t3Monitor.hasWatches()) {
                     t3Monitor.pollWatchedMachines()
                 }
+                runCatching { onDaemonWake?.invoke() }
             }
             BackgroundJobKind.TRASH_PURGE -> {
                 conversationManagement.purgeExpiredTrash()
@@ -1159,15 +1164,16 @@ class KiraRuntime(
             })
             effectDispatcher.registerExecutor(KIND_BROWSER_OPEN, browserOpenEffectExecutor(compositeBrowser, browserSnapshotCache))
             effectDispatcher.registerExecutor(KIND_BROWSER_COMMIT, browserCommitEffectExecutor(compositeBrowser, browserSnapshotCache))
-            val scheduleLocalDaemonWake: suspend (String, String, Long) -> Unit = { routineId, title, triggerAtMs ->
+            lateinit var runtimeRef: KiraRuntime
+            val scheduleLocalDaemonWake: suspend (String, String, Long) -> Unit = { _, _, triggerAtMs ->
                 // Trigger an on-time daemon event check when a short one-shot schedule matures (without
                 // clobbering existing reminder slots managed by NotificationReconciler).
                 val delayMs = (triggerAtMs - clock.nowMillis() + 3_000L).coerceIn(1_000L, 60L * 60L * 1_000L)
                 scope.launch(Dispatchers.Default) {
                     kotlinx.coroutines.delay(delayMs)
-                    val daemons = store.daemons.list().filter { it.enabled != 0L }
-                    for (d in daemons) {
-                        runCatching { daemonClient.pollEvents(d.id, afterSeq = 0L, limit = 10) }
+                    val wake = runCatching { runtimeRef.onDaemonWake }.getOrNull()
+                    if (wake != null) {
+                        runCatching { wake() }
                     }
                     runCatching { notificationReconciler.reconcile() }
                 }
@@ -1181,7 +1187,6 @@ class KiraRuntime(
             )
             effectDispatcher.registerExecutor(KIND_DAEMON_SCHEDULE_DELETE, daemonScheduleDeleteEffectExecutor(daemonClient))
 
-            lateinit var runtimeRef: KiraRuntime
             val decisionModelResolver = DecisionModelConfigResolver(
                 store = store,
                 accounts = accounts,
@@ -1341,6 +1346,10 @@ class KiraRuntime(
                 },
                 slashSkillMatcher = { space, text -> skillService.matchSlashInvocation(space, text) },
                 onTransientNetworkReset = { broker.resetAllowlistedConnections() },
+                onTransientOriginReset = { baseUrl ->
+                    val origin = Origin.parse(baseUrl)
+                    if (origin != null) broker.resetOriginConnections(origin) else broker.resetAllowlistedConnections()
+                },
                 // Files on user messages reach the model through the encrypted attachment store (T-R1-CORE-05).
                 // A PDF also carries its locally extracted text, which a model without native PDF input reads instead
                 // (Issue #134).

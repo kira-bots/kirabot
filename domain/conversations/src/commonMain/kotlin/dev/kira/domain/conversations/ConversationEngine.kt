@@ -81,18 +81,33 @@ import kotlin.coroutines.cancellation.CancellationException
 object ActiveBranchResolver {
     /** The latest continuation of a selected version, or the newest branch when no version was selected. */
     fun visible(messages: List<Message>, selected: MessageId?): List<Message> {
+        if (messages.isEmpty()) return emptyList()
         if (messages.none { it.versionOf != null }) return messages
+        val byId = messages.associateBy { it.id }
+        val effectiveSelected = selected?.takeIf { it in byId }
+        if (effectiveSelected == null) {
+            return resolve(messages, messages.last().id)
+        }
         val children = messages.groupBy { it.parentId }
         val descendants = mutableSetOf<MessageId>()
         val pending = ArrayDeque<MessageId>()
-        if (selected != null) pending.addLast(selected)
+        pending.addLast(effectiveSelected)
         while (pending.isNotEmpty()) {
             val id = pending.removeLast()
             if (descendants.add(id)) {
                 children[id].orEmpty().forEach { pending.addLast(it.id) }
             }
         }
-        val leaf = messages.lastOrNull { it.id in descendants } ?: messages.last()
+        val newest = messages.last()
+        val selectedMsg = byId[effectiveSelected]!!
+        // Never hide a newly sent user turn or actively streaming reply behind a stale older branch cursor.
+        if (newest.id !in descendants &&
+            newest.createdAt >= selectedMsg.createdAt &&
+            (newest.state == MessageState.STREAMING || newest.state == MessageState.SENDING || newest.role == MessageRole.USER)
+        ) {
+            return resolve(messages, newest.id)
+        }
+        val leaf = messages.lastOrNull { it.id in descendants } ?: newest
         return resolve(messages, leaf.id)
     }
 
@@ -898,9 +913,24 @@ class ConversationEngine(
         if (userMsg.state == MessageState.QUEUED || userMsg.state == MessageState.SENDING || userMsg.state == MessageState.FAILED || userMsg.state == MessageState.INTERRUPTED) {
             store.messages.transition(userMsg.id.value, userMsg.state.wire, MessageState.COMPLETE.wire)
         }
-        val previousReplyId = store.messages.list(chatId.value)
+        val allMessages = store.messages.list(chatId.value)
+        val previousReplyRow = allMessages
             .lastOrNull { it.role == MessageRole.ASSISTANT.wire && it.parent_id == userMsg.id.value }
-            ?.id
+        val resumedToolsBlock = previousReplyRow?.let { prev ->
+            store.settings.get(partialToolsReceiptKey(MessageId(prev.id)))
+                ?.takeIf { it.isNotBlank() }
+        }
+        // Avoid polluting `< 1/4 .. 4/4 >` with empty 0-token Interrupted/Failed sibling ghosts when retrying a pre-token drop.
+        val previousReplyId = if (previousReplyRow != null && resumedToolsBlock == null &&
+            (previousReplyRow.state == MessageState.INTERRUPTED.wire || previousReplyRow.state == MessageState.FAILED.wire) &&
+            store.messages.parts(previousReplyRow.id).none { it.kind == PartKind.TEXT.wire && it.body.isNotBlank() }
+        ) {
+            val inheritedVersionOf = previousReplyRow.version_of
+            runCatching { store.messages.deleteMessage(previousReplyRow.id) }
+            inheritedVersionOf
+        } else {
+            previousReplyRow?.id
+        }
         val assistant = startAssistantStream(
             spaceId = spaceId,
             chatId = chatId,
@@ -914,6 +944,7 @@ class ConversationEngine(
             assistantClientMsgId = "retry:${userMsg.id.value}:${store.newId()}",
             versionOf = previousReplyId,
             isThreadChat = chat.is_home == 0L,
+            trailingVolatileBlock = resumedToolsBlock,
         )
         Outcome.Success(assistant)
     }
@@ -2054,7 +2085,10 @@ class ConversationEngine(
         const val COMPACTION_TIMEOUT_MS: Long = 8_000L
         const val MAX_COMPACTED_SUMMARY_CHARS: Int = 2_400
         const val EXCLUDED_CONTEXT_PREFIX: String = "ctx.excluded_msg."
+        const val PARTIAL_TOOLS_RECEIPT_PREFIX: String = "run.partial_tools."
+        const val RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY_MARKER: String = "[RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY]"
         internal fun excludedContextKey(messageId: MessageId): String = "$EXCLUDED_CONTEXT_PREFIX${messageId.value}"
+        fun partialToolsReceiptKey(assistantMessageId: MessageId): String = "$PARTIAL_TOOLS_RECEIPT_PREFIX${assistantMessageId.value}"
         internal fun contextAnchorKey(chatId: ChatId): String = "chat.context_anchor.${chatId.value}"
         internal fun rollingSummaryKey(chatId: ChatId): String = "chat.summary.${chatId.value}"
         internal fun compactedUpToKey(chatId: ChatId): String = "chat.compacted_upto.${chatId.value}"

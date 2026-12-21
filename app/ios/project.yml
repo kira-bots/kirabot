@@ -78,6 +78,7 @@ targets:
         UIBackgroundModes:
           - fetch
           - processing
+          - remote-notification
         BGTaskSchedulerPermittedIdentifiers:
           - dev.kira.bg.notification_refill
           - dev.kira.bg.t3_poll

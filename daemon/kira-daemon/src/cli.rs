@@ -1,6 +1,6 @@
 use crate::config::{
     detect_local_services, detect_primary_lan_ip, detect_tailscale_addresses, DaemonConfig,
-    DAEMON_VERSION, DEFAULT_BIND_ADDR, DEFAULT_OLLAMA_URL,
+    DAEMON_BUILD_ID, DAEMON_LONG_VERSION, DAEMON_VERSION, DEFAULT_BIND_ADDR, DEFAULT_OLLAMA_URL,
 };
 use crate::crypto::{
     now_unix_secs, DaemonVault, HostIdentity, TlsMaterial, VaultMetadata, PAIRING_NONCE_TTL_SECS,
@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 #[derive(Debug, Parser)]
 #[command(
     name = "kira-daemon",
-    version = DAEMON_VERSION,
+    version = DAEMON_LONG_VERSION,
     about = "Kira Bot 24/7 self-hosted companion daemon"
 )]
 pub struct Cli {
@@ -121,6 +121,8 @@ pub struct BootstrapBundle {
     pub node_id: String,
     pub label: String,
     pub version: String,
+    #[serde(default)]
+    pub build_id: String,
     pub os_arch: String,
     pub endpoint_url: String,
     pub tailscale_url: Option<String>,
@@ -408,6 +410,7 @@ pub async fn init_daemon(
         node_id: identity.node_id,
         label: cfg.label.clone(),
         version: DAEMON_VERSION.to_string(),
+        build_id: DAEMON_BUILD_ID.to_string(),
         os_arch: DaemonConfig::os_arch(),
         endpoint_url,
         tailscale_url,
@@ -454,6 +457,7 @@ pub fn run_self_check() -> Result<(), Box<dyn std::error::Error + Send + Sync>> 
         json!({
             "status": "ok",
             "version": DAEMON_VERSION,
+            "buildId": DAEMON_BUILD_ID,
             "osArch": DaemonConfig::os_arch(),
             "crypto": "ed25519+xchacha20poly1305+blake2b+argon2id+rustls-ring",
             "sqlite": "bundled-wal-full",

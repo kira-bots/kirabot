@@ -3,6 +3,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const DAEMON_BUILD_ID: &str = env!("KIRA_DAEMON_BUILD_ID");
+pub const DAEMON_LONG_VERSION: &str =
+    concat!(env!("CARGO_PKG_VERSION"), " (", env!("KIRA_DAEMON_BUILD_ID"), ")");
 pub const DEFAULT_BIND_ADDR: &str = "0.0.0.0:8443";
 pub const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
 pub const MDNS_SERVICE_TYPE: &str = "_kirad._tcp.local.";

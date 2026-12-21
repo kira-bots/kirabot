@@ -112,6 +112,8 @@ class Orchestrator(
     private val slashSkillMatcher: ((SpaceId, String) -> SlashSkillMatch?)? = null,
     /** Invoked before retrying a pre-first-token stale-socket / connection-reset failure so platform pools flush. */
     private val onTransientNetworkReset: (() -> Unit)? = null,
+    /** Optional origin-scoped reset invoked with the failing account base URL so concurrent calls to other hosts stay alive. */
+    private val onTransientOriginReset: ((String) -> Unit)? = null,
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -208,6 +210,10 @@ class Orchestrator(
         val allowedWebUrls = extractUserWebUrls(userMessage.text).toMutableSet()
         val privateDataState = PrivateDataFlag()
         val untrustedWrapper = UntrustedDataWrapper()
+        val executedTools = mutableListOf<ExecutedToolReceipt>()
+        val synthesisOnlyResume = prepared.systemPrompt?.contains(
+            dev.kira.domain.conversations.ConversationEngine.RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY_MARKER,
+        ) == true
 
         // Space-scoped `/slug` quick-invocation: attaches the matched skill to the current turn's user message
         // without mutating the cached system prompt prefix. Imported skills taint the run and wrap as untrusted data.
@@ -301,7 +307,7 @@ class Orchestrator(
 
                 // Apply the user's thinking/reasoning effort preference (defaults to "low" for fast, cost-efficient replies).
                 val stepOptions = buildChatOptions(route)
-                val stepTools = if (isToollessWrapUp) emptyList() else toolDefs
+                val stepTools = if (isToollessWrapUp || synthesisOnlyResume) emptyList() else toolDefs
                 val stepSystemPrompt = if (isToollessWrapUp) {
                     insertBeforeVolatileSections(effectiveSystemPrompt, finalToollessPass!!)
                 } else {
@@ -403,8 +409,19 @@ class Orchestrator(
                             "Orchestrator",
                             "Transient pre-token network failure on step=$step (attempt $attempt/$MAX_PRE_TOKEN_RETRIES); resetting connection pool and retrying: ${failedErr.detail}",
                         )
-                        runCatching { onTransientNetworkReset?.invoke() }
-                        delay(if (attempt == 1) 250L else 600L)
+                        runCatching {
+                            if (onTransientOriginReset != null) {
+                                onTransientOriginReset.invoke(route.account.baseUrl)
+                            } else {
+                                onTransientNetworkReset?.invoke()
+                            }
+                        }
+                        val backoffMs = when (attempt) {
+                            1 -> 400L
+                            2 -> 1_100L
+                            else -> 2_200L
+                        }
+                        delay(backoffMs)
                         continue
                     }
                     break
@@ -412,6 +429,18 @@ class Orchestrator(
 
                 if (stepFailed != null) {
                     persistPartialUsage()
+                    if (executedTools.isNotEmpty()) {
+                        val receiptBlock = formatExecutedToolsResumeBlock(executedTools)
+                        runCatching {
+                            store.settings.putQuiet(
+                                dev.kira.domain.conversations.ConversationEngine.partialToolsReceiptKey(assistantMessageId),
+                                receiptBlock,
+                            )
+                        }
+                        if (stepText.isEmpty()) {
+                            emit(InferenceEvent.TextDelta(formatUserVisibleInterruptedToolsNote(executedTools)))
+                        }
+                    }
                     if (totalUsage.inputTokens > 0L || totalUsage.outputTokens > 0L) {
                         emit(InferenceEvent.Usage(totalUsage))
                     }
@@ -491,6 +520,12 @@ class Orchestrator(
 
                 // Feed tool results back as data (untrusted outputs wrapped) and mark as cache breakpoint for next step.
                 val resultParts = results.map { res ->
+                    executedTools += ExecutedToolReceipt(
+                        toolName = res.toolName,
+                        resultSummary = res.wrappedContent.take(600),
+                        isError = res.isError,
+                        awaitingApproval = res.awaitingApproval,
+                    )
                     InferencePart.ToolResult(
                         callId = res.callId,
                         name = res.toolName,
@@ -966,7 +1001,7 @@ class Orchestrator(
     companion object {
         const val THINKING_EFFORT_SETTING: String = "chat.thinking_effort"
         const val DEFAULT_THINKING_EFFORT: String = "low"
-        const val MAX_PRE_TOKEN_RETRIES: Int = 2
+        const val MAX_PRE_TOKEN_RETRIES: Int = 3
         const val MARATHON_MAX_STEPS: Int = 64
         const val MARATHON_MAX_WALL_CLOCK_MILLIS: Long = 15L * 60 * 1000
         const val STEP_LIMIT_MARATHON_MARKER: String = "[MARATHON_CONTINUE_UNTIL_FINISHED]"
@@ -994,6 +1029,7 @@ class Orchestrator(
             "\n\n## Approved External Web Results",
             "\n\n## Approved Actions Already Executed",
             "\n\n## Step-Budget Continuation",
+            "\n\n## Resuming Interrupted Run",
             "\n\n## Encrypted Browser Secret Saved",
         )
 
@@ -1024,4 +1060,37 @@ class Orchestrator(
         val isError: Boolean,
         val awaitingApproval: Boolean = false,
     )
+
+    private data class ExecutedToolReceipt(
+        val toolName: String,
+        val resultSummary: String,
+        val isError: Boolean,
+        val awaitingApproval: Boolean = false,
+    )
+
+    private fun formatUserVisibleInterruptedToolsNote(tools: List<ExecutedToolReceipt>): String = buildString {
+        appendLine("Connection dropped while writing the final summary — **${tools.size} tool step${if (tools.size == 1) "" else "s"} already ran** and were not rolled back:")
+        tools.take(10).forEach { t ->
+            val status = when {
+                t.awaitingApproval -> "awaiting approval"
+                t.isError -> "failed"
+                else -> "succeeded"
+            }
+            appendLine("- `${t.toolName}` ($status)")
+        }
+        if (tools.size > 10) {
+            appendLine("- …and ${tools.size - 10} more")
+        }
+        append("\nTap **Retry** to summarize these completed results without re-running them.")
+    }
+
+    private fun formatExecutedToolsResumeBlock(tools: List<ExecutedToolReceipt>): String = buildString {
+        appendLine("## Resuming Interrupted Run — Already-Executed Tool Results")
+        appendLine(dev.kira.domain.conversations.ConversationEngine.RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY_MARKER)
+        appendLine("The previous attempt already executed the tools below before the network dropped. Do NOT repeat or re-trigger any side effects; synthesize a clear, accurate final answer directly from these completed tool results:")
+        tools.forEachIndexed { idx, t ->
+            val status = if (t.isError) "ERROR" else "OK"
+            appendLine("${idx + 1}. `${t.toolName}` [$status]: ${t.resultSummary.replace('\n', ' ').trim()}")
+        }
+    }.trim()
 }

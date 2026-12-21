@@ -317,6 +317,7 @@ class KiraAppController(
     val ui: StateFlow<KiraUiSnapshot> = _ui.asStateFlow()
 
     private var runtime: KiraRuntime? = null
+    private val daemonPollMutex = Mutex()
 
     /**
      * The runtime's initialization once the store is open (Issue #124). It runs in the controller's own [scope],
@@ -616,6 +617,9 @@ class KiraAppController(
         )
         modelPicker = picker
         rt.decisionBaseUrlLookup = { accId, modelId -> picker.service.decisionBaseUrlFor(accId, modelId) }
+        rt.onDaemonWake = {
+            if (pollDaemonEventsOnce(rt) > 0) refreshAll()
+        }
         scope.launch { picker.ui.collect { pickerUi -> _ui.update { it.copy(modelPicker = pickerUi) } } }
 
         val keyLockInit = koin.get<StoreKeyLock>()
@@ -792,6 +796,116 @@ class KiraAppController(
         return rt
     }
 
+    /** Called by iOS APNs / Android FCM delegate when a native remote push device token is minted. */
+    fun onRemotePushToken(platform: String, token: String, sandbox: Boolean, appId: String) {
+        val cleanToken = token.trim()
+        if (cleanToken.isEmpty()) return
+        scope.launch {
+            val rt = runtime ?: return@launch
+            withContext(storeDispatcher) {
+                rt.store.settings.put("push.native_status", "registered:$platform:${if (sandbox) "sandbox" else "prod"}")
+            }
+            val relayUrl = withContext(storeDispatcher) {
+                rt.store.settings.get("push.relay_url")?.trim().orEmpty()
+            }
+            if (relayUrl.isBlank()) return@launch
+            val origin = dev.kira.core.net.Origin.parse(relayUrl) ?: return@launch
+            rt.policy.replaceForPurposes(
+                setOf(dev.kira.core.net.EgressPurpose.PUSH_RELAY),
+                listOf(
+                    dev.kira.core.net.AllowedDestination(
+                        origin = origin,
+                        purposes = setOf(dev.kira.core.net.EgressPurpose.PUSH_RELAY),
+                        allowCleartext = false,
+                        label = "Kira Push Relay",
+                    ),
+                ),
+            )
+            val transport = dev.kira.domain.notifications.RelayPushTransport(
+                egress = rt.broker,
+                relayBaseUrl = relayUrl,
+                clock = rt.clock,
+            )
+            val kind = if (platform.equals("fcm", ignoreCase = true)) {
+                dev.kira.domain.notifications.PushTransportKind.FCM
+            } else {
+                dev.kira.domain.notifications.PushTransportKind.APNS
+            }
+            val kid = "k1"
+            val reg = when (
+                val r = transport.register(
+                    kind = kind,
+                    platformToken = cleanToken,
+                    appId = appId,
+                    keyId = kid,
+                    sandbox = sandbox,
+                )
+            ) {
+                is Outcome.Success -> r.value
+                is Outcome.Failure -> {
+                    rt.logs.log(LogLevel.WARN, "push", "push relay register failed: ${r.error.detail}")
+                    return@launch
+                }
+            }
+            val keyRef = dev.kira.core.secrets.SecretRef("push.e2ee.$kid")
+            val keyBytes = runCatching { rt.secrets.get(keyRef) }.getOrNull()
+                ?.takeIf { it.size == 32 }
+                ?: dev.kira.core.common.SecureRandomSource.random.nextBytes(32).also { generated ->
+                    runCatching { rt.secrets.put(keyRef, generated) }
+                }
+            @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+            val keyB64 = kotlin.io.encoding.Base64.encode(keyBytes)
+            withContext(storeDispatcher) {
+                rt.store.settings.put("push_handle", reg.endpointOrHandle)
+            }
+            syncDaemonPushRegistrations(rt, relayUrl, reg.endpointOrHandle, kid, keyB64)
+        }
+    }
+
+    /** Records graceful fallback to BGAppRefreshTask / JobScheduler when APNs/FCM entitlement is absent (e.g. local dev signing). */
+    fun onRemotePushRegistrationFailed(reason: String) {
+        scope.launch {
+            val rt = runtime ?: return@launch
+            val short = reason.trim().take(120)
+            withContext(storeDispatcher) {
+                rt.store.settings.put("push.native_status", "fallback_bg_refresh:$short")
+            }
+            rt.logs.log(LogLevel.INFO, "push", "remote push unavailable ($short); BGAppRefreshTask catch-up active")
+        }
+    }
+
+    /** Invoked by iOS silent/background push wake to pull paired daemon events immediately even while app is backgrounded. */
+    suspend fun pollDaemonsForBackgroundWake(): Boolean {
+        val rt = runtime ?: return false
+        runCatching { rt.daemonClient.reconnectTunnels() }
+        val delivered = runCatching { pollDaemonEventsOnce(rt) }.getOrDefault(0)
+        if (delivered > 0) refreshAll()
+        return delivered > 0
+    }
+
+    private suspend fun syncDaemonPushRegistrations(
+        rt: KiraRuntime,
+        relayUrl: String,
+        pushHandle: String,
+        kid: String,
+        keyB64: String,
+    ) {
+        val daemons = withContext(storeDispatcher) {
+            rt.store.daemons.list().filter { it.enabled != 0L }
+        }
+        for (daemon in daemons) {
+            runCatching {
+                rt.daemonClient.registerPushSubscription(
+                    daemonId = daemon.id,
+                    relayUrl = relayUrl,
+                    pushHandle = pushHandle,
+                    kid = kid,
+                    keyBase64 = keyB64,
+                )
+            }
+        }
+    }
+
     /**
      * Polls paired `kira-daemon` servers for completed/failed 24/7 scheduled routines so results
      * land cleanly in Main Kira, Inbox, and immediate OS notifications.
@@ -812,11 +926,11 @@ class KiraAppController(
         }
     }
 
-    private suspend fun pollDaemonEventsOnce(rt: KiraRuntime): Int {
+    private suspend fun pollDaemonEventsOnce(rt: KiraRuntime): Int = daemonPollMutex.withLock {
         val daemons = withContext(storeDispatcher) {
             rt.store.daemons.list().filter { it.enabled != 0L }
         }
-        if (daemons.isEmpty()) return 0
+        if (daemons.isEmpty()) return@withLock 0
         var delivered = 0
         for (daemon in daemons) {
             val seqKey = "daemon.event_seq.${daemon.id}"
@@ -885,7 +999,7 @@ class KiraAppController(
                 rt.store.settings.put(seqKey, maxSeq.toString())
             }
         }
-        return delivered
+        delivered
     }
 
     /**
@@ -2413,12 +2527,24 @@ class KiraAppController(
         val cid = selection.chatId ?: ChatId(rt.store.chats.ensureHomeChat(sid.value).id).also {
             conversationSelection.compareAndSet(selection, ConversationSelection(sid, it))
         }
-        val res = chatMutation.withLock {
-            val parentId = selection.branch?.takeIf { _ui.value.chat.activeChatId == cid.value }?.let {
-                _ui.value.chat.messages.lastOrNull { message -> message.stateLabel == null }?.id?.let(::MessageId)
+        // Clear any stale branch selection (e.g. an older `< 4/4 >` Interrupted sibling) before sending a new user turn
+        // so the new user bubble and streaming reply are always guaranteed visible on the active branch.
+        val hadStaleBranch = selection.branch != null
+        val activeParentId = if (hadStaleBranch && _ui.value.chat.activeChatId == cid.value) {
+            _ui.value.chat.messages.lastOrNull { message ->
+                message.stateLabel == null && !message.id.startsWith("optimistic-")
+            }?.id?.let(::MessageId)
+        } else {
+            null
+        }
+        if (hadStaleBranch) {
+            conversationSelection.update { cur ->
+                if (cur.chatId == cid) cur.copy(branch = null) else cur
             }
+        }
+        val res = chatMutation.withLock {
             rt.conversationEngine.send(
-                sid, cid, text, explicitRouteId = modelPicker?.explicitRoute(cid.value), parentId = parentId,
+                sid, cid, text, explicitRouteId = modelPicker?.explicitRoute(cid.value), parentId = activeParentId,
                 attachments = attachments,
                 voiceClip = voiceClip,
             )
@@ -2445,9 +2571,9 @@ class KiraAppController(
                     modelPicker?.explicitRoute(cid.value)?.let { manualRoute ->
                         modelPicker?.selections?.set(res.value.spawnedThreadId!!.value, ModelSelection.Manual(manualRoute))
                     }
-                    // Refresh right away so the inline Thread Card appears live under the user message while running.
-                    refreshAll()
                 }
+                // Project the persisted user bubble + live streaming assistant row immediately before awaiting turn completion.
+                refreshAll()
                 rt.conversationEngine.awaitTurn(activeTurnChatId)
                 reportFailedReply(rt, activeTurnChatId)
                 memoryExtraction?.schedule(activeTurnChatId)
@@ -2731,8 +2857,15 @@ class KiraAppController(
         val trimmed = text.trim()
         val hasPendingAttachments = _ui.value.chat.pendingAttachments.isNotEmpty() && pendingSpace == sid
         if (trimmed.isEmpty() && !hasPendingAttachments) return
-        // Optimistic frame-1 feedback: render user bubble + streaming indicator immediately before DB/network work.
+        // Optimistic frame-1 feedback: clear any stale branch pin and render user bubble + streaming indicator immediately.
         if (cid != null) {
+            conversationSelection.update { cur ->
+                if (cur.chatId == cid && cur.branch != null) cur.copy(branch = null) else cur
+            }
+            val staleJob = draftLock.withLock { activeSendJobs.remove(cid.value) }
+            if (staleJob != null && !staleJob.isCompleted) {
+                staleJob.cancel()
+            }
             val seq = ++optimisticSeq
             val pendingNames = if (pendingSpace == sid) {
                 _ui.value.chat.pendingAttachments.map { it.name }

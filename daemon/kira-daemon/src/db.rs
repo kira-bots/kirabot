@@ -73,6 +73,12 @@ pub struct RoutineRow {
     pub steps_json: String,
     pub enabled: bool,
     pub updated_at: i64,
+    #[serde(default)]
+    pub last_run_at: Option<i64>,
+    #[serde(default)]
+    pub last_status: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +194,14 @@ enum DbCommand {
     },
     UpsertRoutine {
         routine: RoutineRow,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    RecordRoutineRun {
+        routine_id: String,
+        last_run_at: i64,
+        last_status: String,
+        last_error: Option<String>,
+        updated_at: i64,
         reply: oneshot::Sender<Result<(), DbError>>,
     },
     ListRoutines {
@@ -450,6 +464,25 @@ impl DaemonDb {
     pub async fn upsert_routine(&self, routine: RoutineRow) -> Result<(), DbError> {
         self.call(|reply| DbCommand::UpsertRoutine { routine, reply })
             .await
+    }
+
+    pub async fn record_routine_run(
+        &self,
+        routine_id: String,
+        last_run_at: i64,
+        last_status: String,
+        last_error: Option<String>,
+        updated_at: i64,
+    ) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::RecordRoutineRun {
+            routine_id,
+            last_run_at,
+            last_status,
+            last_error,
+            updated_at,
+            reply,
+        })
+        .await
     }
 
     pub async fn list_routines(&self, only_enabled: bool) -> Result<Vec<RoutineRow>, DbError> {
@@ -787,7 +820,10 @@ fn configure_and_migrate(
             missed_policy TEXT NOT NULL DEFAULT 'coalesce_latest',
             steps_json TEXT NOT NULL,
             enabled INTEGER NOT NULL DEFAULT 1,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            last_run_at INTEGER,
+            last_status TEXT,
+            last_error TEXT
         );
 
         CREATE TABLE IF NOT EXISTS scheduled_occurrence (
@@ -864,6 +900,14 @@ fn configure_and_migrate(
         );
         CREATE INDEX IF NOT EXISTS idx_sync_batches_hub_dev ON sync_batches(hub_id, device_dir, file_name);",
     )?;
+    // Additive migration for pre-0.2.0 daemon databases that lack routine run-status columns.
+    for alter in [
+        "ALTER TABLE routines ADD COLUMN last_run_at INTEGER",
+        "ALTER TABLE routines ADD COLUMN last_status TEXT",
+        "ALTER TABLE routines ADD COLUMN last_error TEXT",
+    ] {
+        let _ = conn.execute(alter, []);
+    }
     Ok(())
 }
 
@@ -1076,8 +1120,8 @@ fn handle_command(
         DbCommand::UpsertRoutine { routine, reply } => {
             let res = conn
                 .execute(
-                    "INSERT INTO routines(routine_id, space_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    "INSERT INTO routines(routine_id, space_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at, last_run_at, last_status, last_error)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                      ON CONFLICT(routine_id) DO UPDATE SET
                         space_id = excluded.space_id,
                         name = excluded.name,
@@ -1086,7 +1130,10 @@ fn handle_command(
                         missed_policy = excluded.missed_policy,
                         steps_json = excluded.steps_json,
                         enabled = excluded.enabled,
-                        updated_at = excluded.updated_at",
+                        updated_at = excluded.updated_at,
+                        last_run_at = COALESCE(excluded.last_run_at, routines.last_run_at),
+                        last_status = COALESCE(excluded.last_status, routines.last_status),
+                        last_error = COALESCE(excluded.last_error, routines.last_error)",
                     params![
                         routine.routine_id,
                         routine.space_id,
@@ -1096,8 +1143,33 @@ fn handle_command(
                         routine.missed_policy,
                         routine.steps_json,
                         if routine.enabled { 1i64 } else { 0i64 },
-                        routine.updated_at
+                        routine.updated_at,
+                        routine.last_run_at,
+                        routine.last_status,
+                        routine.last_error
                     ],
+                )
+                .map(|_| ())
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::RecordRoutineRun {
+            routine_id,
+            last_run_at,
+            last_status,
+            last_error,
+            updated_at,
+            reply,
+        } => {
+            let res = conn
+                .execute(
+                    "UPDATE routines
+                     SET last_run_at = ?1,
+                         last_status = ?2,
+                         last_error = ?3,
+                         updated_at = ?4
+                     WHERE routine_id = ?5",
+                    params![last_run_at, last_status, last_error, updated_at, routine_id],
                 )
                 .map(|_| ())
                 .map_err(DbError::from);
@@ -1109,10 +1181,10 @@ fn handle_command(
         } => {
             let res = (|| -> Result<Vec<RoutineRow>, DbError> {
                 let sql = if only_enabled {
-                    "SELECT routine_id, space_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at
+                    "SELECT routine_id, space_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at, last_run_at, last_status, last_error
                      FROM routines WHERE enabled = 1 ORDER BY updated_at DESC"
                 } else {
-                    "SELECT routine_id, space_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at
+                    "SELECT routine_id, space_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at, last_run_at, last_status, last_error
                      FROM routines ORDER BY updated_at DESC"
                 };
                 let mut stmt = conn.prepare(sql)?;
@@ -1127,6 +1199,9 @@ fn handle_command(
                         steps_json: r.get(6)?,
                         enabled: r.get::<_, i64>(7)? != 0,
                         updated_at: r.get(8)?,
+                        last_run_at: r.get(9)?,
+                        last_status: r.get(10)?,
+                        last_error: r.get(11)?,
                     })
                 })?;
                 let mut out = Vec::new();

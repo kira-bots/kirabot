@@ -316,18 +316,42 @@ stop_existing_daemon() {{
   fi
 }}
 
-# 3. Idempotent version check: skip download if already up-to-date & healthy, otherwise upgrade cleanly
+# 3. SHA-256 + build-aware upgrade check: fetch SHA256SUMS first so stale same-semver builds ALWAYS upgrade
 mkdir -p "$BIN_DIR" "$KIRA_DATA_DIR"
 chmod 700 "$KIRA_DATA_DIR"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
+hash_file() {{
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{{ print $1 }}'
+  else
+    shasum -a 256 "$1" | awk '{{ print $1 }}'
+  fi
+}}
+
+if command -v curl >/dev/null 2>&1; then
+  curl -fsSL "$RELEASE_BASE/SHA256SUMS" -o "$TMP_DIR/SHA256SUMS"
+elif command -v wget >/dev/null 2>&1; then
+  wget -qO "$TMP_DIR/SHA256SUMS" "$RELEASE_BASE/SHA256SUMS"
+else
+  echo "Neither curl nor wget is installed" >&2
+  exit 3
+fi
+
+EXPECTED_SHA="$(awk -v f="$ASSET" '$2 == f || $2 == ("*" f) {{ print $1; exit }}' "$TMP_DIR/SHA256SUMS")"
+if [ -z "$EXPECTED_SHA" ]; then
+  echo "Asset $ASSET not found in SHA256SUMS" >&2
+  exit 4
+fi
+
 INSTALLED_VER=""
 NEED_DOWNLOAD="1"
 DAEMON_STATUS="installed"
 if [ -x "$BIN_PATH" ]; then
-  INSTALLED_VER="$("$BIN_PATH" --version 2>/dev/null | awk '{{ print $NF }}' | tr -d '[:space:]' || true)"
-  if [ "$FORCE_REINSTALL" != "1" ] && [ -n "$INSTALLED_VER" ] && [ "$INSTALLED_VER" = "$EXPECTED_VER" ]; then
+  INSTALLED_VER="$("$BIN_PATH" --version 2>/dev/null | awk '{{ print $2 }}' | tr -d '[:space:]' || true)"
+  CURRENT_SHA="$(hash_file "$BIN_PATH" 2>/dev/null || true)"
+  if [ "$FORCE_REINSTALL" != "1" ] && [ -n "$CURRENT_SHA" ] && [ "$CURRENT_SHA" = "$EXPECTED_SHA" ]; then
     if "$BIN_PATH" --self-check >/dev/null 2>&1; then
       NEED_DOWNLOAD="0"
       DAEMON_STATUS="up_to_date"
@@ -339,26 +363,12 @@ fi
 
 if [ "$NEED_DOWNLOAD" = "1" ]; then
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$RELEASE_BASE/SHA256SUMS" -o "$TMP_DIR/SHA256SUMS"
     curl -fsSL "$RELEASE_BASE/$ASSET" -o "$TMP_DIR/kira-daemon.new"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$TMP_DIR/SHA256SUMS" "$RELEASE_BASE/SHA256SUMS"
-    wget -qO "$TMP_DIR/kira-daemon.new" "$RELEASE_BASE/$ASSET"
   else
-    echo "Neither curl nor wget is installed" >&2
-    exit 3
+    wget -qO "$TMP_DIR/kira-daemon.new" "$RELEASE_BASE/$ASSET"
   fi
 
-  EXPECTED_SHA="$(awk -v f="$ASSET" '$2 == f || $2 == ("*" f) {{ print $1; exit }}' "$TMP_DIR/SHA256SUMS")"
-  if [ -z "$EXPECTED_SHA" ]; then
-    echo "Asset $ASSET not found in SHA256SUMS" >&2
-    exit 4
-  fi
-  if command -v sha256sum >/dev/null 2>&1; then
-    ACTUAL_SHA="$(sha256sum "$TMP_DIR/kira-daemon.new" | awk '{{ print $1 }}')"
-  else
-    ACTUAL_SHA="$(shasum -a 256 "$TMP_DIR/kira-daemon.new" | awk '{{ print $1 }}')"
-  fi
+  ACTUAL_SHA="$(hash_file "$TMP_DIR/kira-daemon.new")"
   if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
     echo "Checksum mismatch for $ASSET: expected $EXPECTED_SHA got $ACTUAL_SHA" >&2
     exit 5

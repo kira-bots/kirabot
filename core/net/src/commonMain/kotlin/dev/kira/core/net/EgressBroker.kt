@@ -65,6 +65,7 @@ class EgressBroker(
     private var allowlistedEngineInstance: HttpClientEngine? = null
     private val guardedEngine by lazy { engines.create(guard = guard) }
     private val cachedClients = mutableMapOf<Pair<EgressPurpose, Origin>, HttpClient>()
+    private val dedicatedOriginEngines = mutableMapOf<Pair<EgressPurpose, Origin>, HttpClientEngine>()
     private val cachedSpkiClients = mutableMapOf<SpkiClientKey, Pair<HttpClient, HttpClientEngine>>()
     private var cachedUrlReaderClient: HttpClient? = null
     private var cachedWebhookClient: HttpClient? = null
@@ -80,15 +81,42 @@ class EgressBroker(
      */
     fun resetAllowlistedConnections() {
         if (engines !== PlatformEngines) return
-        val (clientsToClose, oldEngine) = lock.withLock {
+        val (clientsToClose, enginesToClose) = lock.withLock {
             val clients = cachedClients.values.toList()
             cachedClients.clear()
-            val eng = allowlistedEngineInstance
+            val engs = mutableListOf<HttpClientEngine>()
+            allowlistedEngineInstance?.let { engs += it }
             allowlistedEngineInstance = null
-            clients to eng
+            engs += dedicatedOriginEngines.values
+            dedicatedOriginEngines.clear()
+            clients to engs
         }
         clientsToClose.forEach { runCatching { it.close() } }
-        oldEngine?.let { runCatching { it.close() } }
+        enginesToClose.forEach { runCatching { it.close() } }
+    }
+
+    /**
+     * Recycles ONLY the cached client and gives [origin] a brand-new isolated platform engine (`NSURLSession`
+     * on iOS / `OkHttpClient` on JVM/Android) without disrupting concurrent requests to other origins
+     * (e.g. MCP, OpenCode, or companion daemon).
+     */
+    fun resetOriginConnections(origin: Origin) {
+        if (engines !== PlatformEngines) return
+        val (clientsToClose, enginesToClose) = lock.withLock {
+            val matchingKeys = cachedClients.keys.filter { it.second == origin }
+            val clients = matchingKeys.mapNotNull { cachedClients.remove(it) }
+            val engs = matchingKeys.mapNotNull { dedicatedOriginEngines.remove(it) }
+            // Pre-bind a fresh dedicated engine for each matching purpose so the very next retry gets a brand-new session.
+            matchingKeys.forEach { key ->
+                dedicatedOriginEngines[key] = engines.create(guard = null)
+            }
+            if (matchingKeys.isEmpty()) {
+                dedicatedOriginEngines[EgressPurpose.PROVIDER to origin] = engines.create(guard = null)
+            }
+            clients to engs
+        }
+        clientsToClose.forEach { runCatching { it.close() } }
+        enginesToClose.forEach { runCatching { it.close() } }
     }
 
     /**
@@ -99,7 +127,7 @@ class EgressBroker(
         require(purpose != EgressPurpose.URL_READ) { "Use urlReader() for untrusted URLs" }
         val key = purpose to destination
         return lock.withLock {
-            val engine = getOrCreateAllowlistedEngineLocked()
+            val engine = dedicatedOriginEngines[key] ?: getOrCreateAllowlistedEngineLocked()
             cachedClients.getOrPut(key) {
                 HttpClient(engine) {
                     configureCommon(streaming = true)
@@ -238,8 +266,10 @@ class EgressBroker(
             val engs = mutableListOf<HttpClientEngine>()
             if (engines === PlatformEngines) {
                 allowlistedEngineInstance?.let { engs += it }
+                engs += dedicatedOriginEngines.values
             }
             allowlistedEngineInstance = null
+            dedicatedOriginEngines.clear()
             cachedSpkiClients.values.forEach { (client, engine) ->
                 all += client
                 if (engines === PlatformEngines) {

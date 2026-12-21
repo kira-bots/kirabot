@@ -244,4 +244,94 @@ class KiraDaemonClientTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun callRpcRetriesTransientSocketDropWithFreshEd25519Nonce() = runTest {
+        val dir = Files.createTempDirectory("kira-daemon-retry-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        val hostKeys = Ed25519.generateKeyPair()
+        val hostPubHex = hostKeys.publicKey.toHex()
+        val nodeId = "node_${Sha256.digest(hostKeys.publicKey).toHex().take(16)}"
+        val spki = "d".repeat(64)
+        val nonce = "pair_nonce_retry_test_1234"
+        val endpoint = "https://daemon-retry.ts.net:8443"
+
+        var pairedDevicePubHex = ""
+        val seenRpcNonces = mutableListOf<String>()
+        var rpcAttempts = 0
+
+        val mockEngine = MockEngine { request ->
+            val path = request.url.encodedPathAndQuery
+            val bodyText = (request.body as? TextContent)?.text.orEmpty()
+            when (path) {
+                "/v1/pairing/claim" -> {
+                    val obj = json.parseToJsonElement(bodyText).jsonObject
+                    val devId = obj["deviceId"]!!.jsonPrimitive.content
+                    val devPkHex = obj["devicePubkeyHex"]!!.jsonPrimitive.content
+                    pairedDevicePubHex = devPkHex
+                    val hostProofMsg = "kira-host-proof-v1\n$nodeId\n$spki\n$devId\n$devPkHex".encodeToByteArray()
+                    val hostProofHex = Ed25519.sign(hostProofMsg, hostKeys.secretKey).toHex()
+                    respond(
+                        buildJsonObject {
+                            put("nodeId", nodeId)
+                            put("label", "Retry Box")
+                            put("version", "0.2.0")
+                            put("osArch", "linux-x86_64")
+                            put("spkiSha256", spki)
+                            put("hostPubkeyHex", hostPubHex)
+                            put("hostProofHex", hostProofHex)
+                        }.toString(),
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                "/v1/rpc" -> {
+                    rpcAttempts++
+                    val ts = request.headers["X-Kira-Timestamp"]!!
+                    val reqNonce = request.headers["X-Kira-Nonce"]!!
+                    val sig = request.headers["X-Kira-Signature"]!!
+                    seenRpcNonces += reqNonce
+                    val bodyHash = Sha256.digest(bodyText.encodeToByteArray()).toHex()
+                    val canonical = "POST\n/v1/rpc\n$ts\n$reqNonce\n$bodyHash".encodeToByteArray()
+                    assertTrue(
+                        Ed25519.verify(
+                            KiraDaemonClient.run { sig.hexToBytes() },
+                            canonical,
+                            KiraDaemonClient.run { pairedDevicePubHex.hexToBytes() },
+                        ),
+                        "Every retry attempt must carry a valid Ed25519 signature",
+                    )
+                    if (rpcAttempts == 1) {
+                        throw java.io.IOException("Connection reset by peer")
+                    }
+                    respond(
+                        """{"jsonrpc":"2.0","result":{"recovered":true}}""",
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                else -> respond("""{"error":"not found"}""", HttpStatusCode.NotFound)
+            }
+        }
+
+        val policy = DestinationPolicy()
+        val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { mockEngine })
+        val clock = KiraClock { 1_750_000_000_000L }
+        val client = KiraDaemonClient(store, secrets, broker, policy, clock)
+        try {
+            val uri = DaemonPairingUri(endpoint, nodeId, spki, hostPubHex, nonce, "Retry Box")
+            assertIs<Outcome.Success<*>>(client.claimPairing(uri, "iPhone 17"))
+
+            val res = assertIs<Outcome.Success<JsonObject>>(client.callRpc(nodeId, "host.info", JsonObject(emptyMap())))
+            assertEquals("true", res.value["recovered"]?.jsonPrimitive?.content)
+            assertEquals(2, rpcAttempts, "Should automatically retry once after transient socket drop")
+            assertEquals(2, seenRpcNonces.toSet().size, "Retry must mint a fresh Ed25519 nonce")
+        } finally {
+            broker.close()
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

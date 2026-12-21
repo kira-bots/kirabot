@@ -8,6 +8,8 @@ import KiraShared
 /// The iOS host (T-R1-PLAT-02): a SwiftUI scene that shows the shared Compose UI.
 @main
 struct KiraIOSApp: App {
+    @UIApplicationDelegateAdaptor(KiraPushAppDelegate.self) private var appDelegate
+
     init() {
         // Install the Swift NWConnection SSRF-pinned HTTP bridge before Koin constructs EgressBroker,
         // so Apple Network.framework callbacks never cross Kotlin/Native's ObjC ref bridge on iOS 27+.
@@ -32,6 +34,45 @@ struct KiraIOSApp: App {
                         _ = MainViewControllerKt.handleOAuthCallbackUrl(url: raw)
                     }
                 }
+        }
+    }
+}
+
+/// Bridges APNs remote push token registration and silent wake notifications into KMP without crashing
+/// when a local dev provisioning profile omits `aps-environment` (gracefully falls back to BGAppRefreshTask).
+private final class KiraPushAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        DispatchQueue.main.async {
+            application.registerForRemoteNotifications()
+        }
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        let tokenHex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        let bundleId = Bundle.main.bundleIdentifier ?? "dev.kira.app"
+        #if DEBUG
+        let isSandbox = true
+        #else
+        let isSandbox = false
+        #endif
+        MainViewControllerKt.onApnsTokenRegistered(tokenHex: tokenHex, sandbox: isSandbox, bundleId: bundleId)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        MainViewControllerKt.onApnsTokenFailed(reason: error.localizedDescription)
+    }
+
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        MainViewControllerKt.onRemotePushWake { hasNewData in
+            completionHandler(hasNewData.boolValue ? .newData : .noData)
         }
     }
 }

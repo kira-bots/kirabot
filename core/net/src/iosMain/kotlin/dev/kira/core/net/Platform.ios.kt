@@ -59,7 +59,17 @@ actual object PlatformEngines : EngineFactory {
                 timeoutIntervalForRequest = 60.0
                 waitsForConnectivity = true
                 HTTPMaximumConnectionsPerHost = 6
+                HTTPShouldUsePipelining = false
+                allowsCellularAccess = true
+                allowsConstrainedNetworkAccess = true
+                allowsExpensiveNetworkAccess = true
                 URLCache = null
+                HTTPCookieStorage = null
+                URLCredentialStorage = null
+            }
+            configureRequest {
+                // Prevent HTTP/3 QUIC MTU blackholing & ECONNRESET (-1005) storms on mobile 4G + Tailscale VPN.
+                setAssumesHTTP3Capable(false)
             }
         }
     }

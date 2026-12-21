@@ -58,13 +58,24 @@ fun isTransientNetworkFailure(error: KiraError): Boolean {
     if ("connection refused" in lower || "econnrefused" in lower || "cannot find host" in lower || "-1003" in lower) return false
     return "-1005" in lower ||
         "-1001" in lower ||
+        "-1004" in lower ||
+        "-1009" in lower ||
         "_kcfstreamerrorcodekey=54" in lower ||
+        "_kcfstreamerrorcodekey=53" in lower ||
+        "_kcfstreamerrorcodekey=32" in lower ||
+        "_kcfstreamerrorcodekey=57" in lower ||
         "econnreset" in lower ||
+        "econnaborted" in lower ||
+        "enotconn" in lower ||
         "epipe" in lower ||
         "broken pipe" in lower ||
         "connection reset" in lower ||
         "connection was reset" in lower ||
+        "connection abort" in lower ||
         "network connection was lost" in lower ||
+        "network connection failed" in lower ||
+        "could not connect to the server" in lower ||
+        "no internet connection" in lower ||
         "socket is not connected" in lower ||
         "timed out" in lower ||
         "timeout" in lower ||
@@ -80,10 +91,16 @@ private fun isTransientResetThrowable(t: Throwable): Boolean {
     val lower = t.message?.lowercase().orEmpty()
     return "-1005" in lower ||
         "_kcfstreamerrorcodekey=54" in lower ||
+        "_kcfstreamerrorcodekey=53" in lower ||
+        "_kcfstreamerrorcodekey=32" in lower ||
+        "_kcfstreamerrorcodekey=57" in lower ||
         "econnreset" in lower ||
+        "econnaborted" in lower ||
+        "enotconn" in lower ||
         "epipe" in lower ||
         "broken pipe" in lower ||
         "connection reset" in lower ||
+        "connection abort" in lower ||
         "network connection was lost" in lower ||
         "socket is not connected" in lower ||
         "unexpected end of stream" in lower
@@ -137,7 +154,7 @@ private fun sanitizeErrorDetail(raw: String?): String? {
     // Never leak raw Objective-C NSError UserInfo / hex pointer dumps into user-facing error details.
     if ("nsurlerrordomain" in lower || "nsunderlyingerror=" in lower || "_kcfstreamerrorcodekey" in lower) {
         return when {
-            "-1005" in lower || "_kcfstreamerrorcodekey=54" in lower -> "Network connection was reset by peer"
+            "-1005" in lower || "_kcfstreamerrorcodekey=54" in lower || "_kcfstreamerrorcodekey=53" in lower || "_kcfstreamerrorcodekey=32" in lower || "_kcfstreamerrorcodekey=57" in lower -> "Network connection was reset by peer"
             "-1001" in lower -> "Connection timed out"
             "-1009" in lower -> "No internet connection"
             "-1004" in lower -> "Could not connect to the server"

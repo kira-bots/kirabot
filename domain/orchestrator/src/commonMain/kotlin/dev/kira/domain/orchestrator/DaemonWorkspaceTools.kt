@@ -3,6 +3,7 @@ package dev.kira.domain.orchestrator
 import dev.kira.core.common.KiraClock
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.db.Kira_daemon
+import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.domain.tools.daemon.DaemonBridgePort
 import dev.kira.domain.tools.effects.DispatchResult
@@ -32,6 +33,57 @@ const val KIND_DAEMON_ROUTINE_RUN = "daemon.routine_run"
 const val KIND_DAEMON_MCP_CALL = "daemon.mcp_call"
 const val KIND_DAEMON_SCHEDULE_CREATE = "daemon.schedule_create"
 const val KIND_DAEMON_SCHEDULE_DELETE = "daemon.schedule_delete"
+
+/** Canonical routine step kinds supported by `kira-daemon` v0.2.0+ (`SUPPORTED_ROUTINE_STEP_KINDS` in `scheduler.rs`). */
+val SUPPORTED_DAEMON_ROUTINE_STEP_KINDS: Set<String> = setOf(
+    "template",
+    "http_fetch",
+    "script",
+    "mcp_read",
+    "mcp_write",
+    "webhook",
+    "llm",
+)
+
+internal fun isRetryableDaemonError(error: KiraError): Boolean = when (error) {
+    is KiraError.Network,
+    is KiraError.ProviderUnavailable,
+    is KiraError.RateLimit,
+    -> true
+    else -> false
+}
+
+private fun daemonRpcError(code: String, error: KiraError): ToolOutcome.Error = ToolOutcome.Error(
+    code = code,
+    message = error.detail ?: error.messageKey,
+    retryable = isRetryableDaemonError(error),
+)
+
+private fun parseCachedCapabilities(daemon: Kira_daemon): Set<String>? {
+    val raw = daemon.capabilities_json.trim()
+    if (raw.isEmpty() || raw == "{}") return null
+    val obj = runCatching { daemonEffectJson.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+    if (obj.isEmpty()) return null
+    return obj.entries
+        .filter { (_, v) -> v.jsonPrimitive.booleanOrNull != false }
+        .map { it.key }
+        .toSet()
+}
+
+private fun missingCapabilityError(
+    daemon: Kira_daemon,
+    requiredCapability: String,
+    featureLabel: String,
+): ToolOutcome.Error? {
+    val caps = parseCachedCapabilities(daemon) ?: return null
+    if (requiredCapability in caps) return null
+    val ver = daemon.version.ifBlank { "unknown" }
+    return ToolOutcome.Error(
+        code = "daemon_upgrade_required",
+        message = "Daemon '${daemon.label}' (v$ver) does not advertise '$requiredCapability' required for $featureLabel. Update kira-daemon on '${daemon.label}' to v0.2.0+ and re-check status.",
+        retryable = false,
+    )
+}
 
 private fun daemonStrProp(description: String): JsonObject = buildJsonObject {
     put("type", "string")
@@ -93,30 +145,42 @@ class DaemonHostStatusTool(
 
         val statusRpc = bridge.callRpc(target.id, "host.status", JsonObject(emptyMap()))
         val payload = when (statusRpc) {
-            is Outcome.Success -> buildJsonObject {
-                put("daemon_id", target.id)
-                put("label", target.label)
-                put("endpoint", target.endpoint_url)
-                put("status", statusRpc.value)
-                put("paired_daemons", buildJsonArray {
-                    allDaemons.forEach { d ->
-                        add(buildJsonObject {
-                            put("id", d.id)
-                            put("label", d.label)
-                            put("status", d.status)
-                            put("version", d.version)
-                        })
-                    }
-                })
+            is Outcome.Success -> {
+                val hostObj = statusRpc.value["host"] as? JsonObject
+                val capsArr = hostObj?.get("capabilities") as? JsonArray
+                if (capsArr != null) {
+                    val capsJson = JsonObject(
+                        capsArr.mapNotNull { it.jsonPrimitive.contentOrNull }.associateWith { JsonPrimitive(true) },
+                    ).toString()
+                    store.daemons.updateStatus(
+                        id = target.id,
+                        status = hostObj["status"]?.jsonPrimitive?.contentOrNull?.ifBlank { "online" } ?: "online",
+                        version = hostObj["version"]?.jsonPrimitive?.contentOrNull ?: target.version,
+                        osArch = hostObj["osArch"]?.jsonPrimitive?.contentOrNull ?: target.os_arch,
+                        capabilitiesJson = capsJson,
+                    )
+                }
+                buildJsonObject {
+                    put("daemon_id", target.id)
+                    put("label", target.label)
+                    put("endpoint", target.endpoint_url)
+                    put("status", statusRpc.value)
+                    put("paired_daemons", buildJsonArray {
+                        allDaemons.forEach { d ->
+                            add(buildJsonObject {
+                                put("id", d.id)
+                                put("label", d.label)
+                                put("status", d.status)
+                                put("version", d.version)
+                            })
+                        }
+                    })
+                }
             }
             is Outcome.Failure -> {
                 // Backward-compatible fallback for older daemon builds that only expose `/v1/host` (`host.info`).
                 when (val h = bridge.health(target.id)) {
-                    is Outcome.Failure -> return ToolOutcome.Error(
-                        "daemon_unreachable",
-                        h.error.detail ?: h.error.messageKey,
-                        retryable = true,
-                    )
+                    is Outcome.Failure -> return daemonRpcError("daemon_unreachable", h.error)
                     is Outcome.Success -> buildJsonObject {
                         put("daemon_id", target.id)
                         put("label", h.value.label)
@@ -211,6 +275,24 @@ class DaemonScheduleCreateTool(
             ?: "sched_${store.newId().take(12)}"
 
         val steps = buildScheduleSteps(args, scheduleName)
+        validateScheduleSteps(steps)?.let { return it }
+
+        if (oneShotTriggerMs != null) {
+            missingCapabilityError(target, "schedules.once", "one-shot timers (once:<epoch_ms>)")?.let { return it }
+        }
+        val usesHttpFetch = steps.any { (it as? JsonObject)?.get("kind")?.jsonPrimitive?.contentOrNull == "http_fetch" }
+        if (usesHttpFetch) {
+            // `routines.http_fetch` (v0.2.0+) and `schedules.once` (late 0.1.0+) both guarantee `http_fetch` step support.
+            val caps = parseCachedCapabilities(target)
+            if (caps != null && "routines.http_fetch" !in caps && "schedules.once" !in caps) {
+                missingCapabilityError(target, "routines.http_fetch", "scheduled http_fetch steps")?.let { return it }
+            }
+        }
+        val usesScript = steps.any { (it as? JsonObject)?.get("kind")?.jsonPrimitive?.contentOrNull == "script" }
+        if (usesScript) {
+            missingCapabilityError(target, "workspace.scripts", "scheduled saved scripts")?.let { return it }
+        }
+
         val rpcParams = buildJsonObject {
             put("routine_id", routineId)
             put("space_id", ctx.spaceId.value)
@@ -244,7 +326,7 @@ class DaemonScheduleCreateTool(
         }
 
         return when (val res = bridge.callRpc(target.id, "routines.upsert", rpcParams)) {
-            is Outcome.Failure -> ToolOutcome.Error("daemon_rpc_failed", res.error.detail ?: res.error.messageKey)
+            is Outcome.Failure -> daemonRpcError("daemon_rpc_failed", res.error)
             is Outcome.Success -> {
                 if (oneShotTriggerMs != null) {
                     runCatching { onLocalWakeScheduled?.invoke(routineId, scheduleName, oneShotTriggerMs) }
@@ -329,6 +411,30 @@ class DaemonScheduleCreateTool(
             }
         }
     }
+
+    private fun validateScheduleSteps(steps: JsonArray): ToolOutcome.Error? {
+        if (steps.isEmpty()) {
+            return ToolOutcome.Error("invalid_args", "schedule must include at least one step")
+        }
+        steps.forEachIndexed { idx, el ->
+            val obj = el as? JsonObject
+                ?: return ToolOutcome.Error("invalid_args", "step $idx must be a JSON object")
+            val kind = obj["kind"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (kind !in SUPPORTED_DAEMON_ROUTINE_STEP_KINDS) {
+                return ToolOutcome.Error(
+                    "invalid_args",
+                    "unsupported routine step kind '$kind' at step $idx (supported: ${SUPPORTED_DAEMON_ROUTINE_STEP_KINDS.joinToString(", ")})",
+                )
+            }
+            if (kind == "http_fetch") {
+                val url = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (url.isEmpty() || (!url.startsWith("https://", ignoreCase = true) && "{{prev}}" !in url)) {
+                    return ToolOutcome.Error("invalid_args", "http_fetch step $idx requires a public https:// URL")
+                }
+            }
+        }
+        return null
+    }
 }
 
 /** Lists all 24/7 schedules & routines registered on the paired `kira-daemon` server. */
@@ -351,7 +457,7 @@ class DaemonScheduleListTool(
         if (!bridge.supported) return ToolOutcome.Error("daemon_unsupported", "Daemon bridge is not available.")
         val target = resolveTargetDaemon(store, args["daemon_id"]?.jsonPrimitive?.contentOrNull) ?: return noDaemonError()
         return when (val res = bridge.callRpc(target.id, "routines.list", JsonObject(emptyMap()))) {
-            is Outcome.Failure -> ToolOutcome.Error("daemon_rpc_failed", res.error.detail ?: res.error.messageKey)
+            is Outcome.Failure -> daemonRpcError("daemon_rpc_failed", res.error)
             is Outcome.Success -> ToolOutcome.Result(
                 data = buildJsonObject {
                     put("daemon_id", target.id)
@@ -409,7 +515,7 @@ class DaemonScheduleDeleteTool(
         }
 
         return when (val res = bridge.callRpc(target.id, "routines.delete", buildJsonObject { put("routine_id", routineId) })) {
-            is Outcome.Failure -> ToolOutcome.Error("daemon_rpc_failed", res.error.detail ?: res.error.messageKey)
+            is Outcome.Failure -> daemonRpcError("daemon_rpc_failed", res.error)
             is Outcome.Success -> ToolOutcome.Result(
                 data = res.value,
                 displayText = "Deleted daemon schedule '$routineId' on ${target.label}.",
@@ -485,12 +591,13 @@ class DaemonFsListTool(
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         if (!bridge.supported) return ToolOutcome.Error("daemon_unsupported", "Daemon bridge is not available.")
         val target = resolveTargetDaemon(store, args["daemon_id"]?.jsonPrimitive?.contentOrNull) ?: return noDaemonError()
+        missingCapabilityError(target, "workspace.fs", "workspace file listing (fs.list)")?.let { return it }
         val params = buildJsonObject {
             put("path", args["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifEmpty { "." })
             args["limit"]?.jsonPrimitive?.intOrNull?.let { put("limit", it.coerceIn(1, 200)) }
         }
         return when (val res = bridge.callRpc(target.id, "fs.list", params)) {
-            is Outcome.Failure -> ToolOutcome.Error("daemon_fs_error", res.error.detail ?: res.error.messageKey)
+            is Outcome.Failure -> daemonRpcError("daemon_fs_error", res.error)
             is Outcome.Success -> ToolOutcome.Result(
                 data = res.value,
                 displayText = "Listed workspace files on ${target.label}.",
@@ -526,6 +633,7 @@ class DaemonFsReadTool(
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         if (!bridge.supported) return ToolOutcome.Error("daemon_unsupported", "Daemon bridge is not available.")
         val target = resolveTargetDaemon(store, args["daemon_id"]?.jsonPrimitive?.contentOrNull) ?: return noDaemonError()
+        missingCapabilityError(target, "workspace.fs", "workspace file reading (fs.read)")?.let { return it }
         val path = args["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (path.isEmpty()) return ToolOutcome.Error("invalid_args", "path is required")
         val params = buildJsonObject {
@@ -533,7 +641,7 @@ class DaemonFsReadTool(
             args["max_bytes"]?.jsonPrimitive?.intOrNull?.let { put("max_bytes", it.coerceIn(256, 131_072)) }
         }
         return when (val res = bridge.callRpc(target.id, "fs.read", params)) {
-            is Outcome.Failure -> ToolOutcome.Error("daemon_fs_error", res.error.detail ?: res.error.messageKey)
+            is Outcome.Failure -> daemonRpcError("daemon_fs_error", res.error)
             is Outcome.Success -> ToolOutcome.Result(
                 data = res.value,
                 displayText = "Read $path from ${target.label}.",
@@ -572,6 +680,7 @@ class DaemonWorkspaceExecTool(
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         if (!bridge.supported) return ToolOutcome.Error("daemon_unsupported", "Daemon bridge is not available.")
         val target = resolveTargetDaemon(store, args["daemon_id"]?.jsonPrimitive?.contentOrNull) ?: return noDaemonError()
+        missingCapabilityError(target, "workspace.exec", "remote shell execution (workspace.exec)")?.let { return it }
         val command = args["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (command.isEmpty()) return ToolOutcome.Error("invalid_args", "command is required")
         val cwd = args["cwd"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifEmpty { "." }
@@ -625,7 +734,7 @@ class DaemonMcpListTool(
             bridge.callRpc(target.id, "mcp.list_servers", JsonObject(emptyMap()))
         }
         return when (res) {
-            is Outcome.Failure -> ToolOutcome.Error("daemon_mcp_error", res.error.detail ?: res.error.messageKey)
+            is Outcome.Failure -> daemonRpcError("daemon_mcp_error", res.error)
             is Outcome.Success -> ToolOutcome.Result(
                 data = buildJsonObject {
                     put("daemon_id", target.id)

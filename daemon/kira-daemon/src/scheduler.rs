@@ -16,6 +16,192 @@ use thiserror::Error;
 
 pub const DEFAULT_STALE_GRACE_MS: i64 = 5 * 60 * 1000; // 5 minutes
 pub const MAX_CATCHUP_TICKS: usize = 64;
+pub const SUPPORTED_ROUTINE_STEP_KINDS: &[&str] = &[
+    "template",
+    "http_fetch",
+    "script",
+    "mcp_read",
+    "mcp_write",
+    "webhook",
+    "llm",
+];
+
+/// Returns true only for globally routable public IP addresses (blocks loopback, RFC1918, CGNAT/Tailscale,
+/// link-local, metadata, unspecified, multicast, IPv6 ULA, and IPv4-mapped private addresses).
+pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            let is_cgnat = o[0] == 100 && (o[1] & 0xc0) == 64;
+            let is_zero_net = o[0] == 0;
+            let is_benchmark = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+            let is_reserved = o[0] >= 240;
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || is_cgnat
+                || is_zero_net
+                || is_benchmark
+                || is_reserved)
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_public_ip(std::net::IpAddr::V4(mapped));
+            }
+            let segs = v6.segments();
+            let is_ula = (segs[0] & 0xfe00) == 0xfc00;
+            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+            let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_ula
+                || is_link_local
+                || is_doc)
+        }
+    }
+}
+
+/// Validates a static `http_fetch` URL (HTTPS only, blocks localhost / internal suffixes / non-public IP literals).
+pub fn validate_http_fetch_url_static(raw_url: &str) -> Result<reqwest::Url, SchedulerError> {
+    let parsed = reqwest::Url::parse(raw_url.trim())
+        .map_err(|e| SchedulerError::InvalidSteps(format!("invalid http_fetch url: {e}")))?;
+    if parsed.scheme() != "https" {
+        return Err(SchedulerError::InvalidSteps(
+            "http_fetch only permits https:// URLs".into(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(SchedulerError::InvalidSteps(
+            "http_fetch URLs must not embed userinfo credentials".into(),
+        ));
+    }
+    let host = parsed.host_str().unwrap_or_default().trim().to_ascii_lowercase();
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    if host_unbracketed.is_empty()
+        || host_unbracketed == "localhost"
+        || host_unbracketed.ends_with(".localhost")
+        || host_unbracketed.ends_with(".local")
+        || host_unbracketed.ends_with(".internal")
+        || host_unbracketed.ends_with(".home.arpa")
+    {
+        return Err(SchedulerError::InvalidSteps(format!(
+            "blocked private host '{host_unbracketed}'"
+        )));
+    }
+    if let Ok(ip) = host_unbracketed.parse::<std::net::IpAddr>() {
+        if !is_public_ip(ip) {
+            return Err(SchedulerError::InvalidSteps(format!(
+                "blocked non-public IP '{ip}'"
+            )));
+        }
+    }
+    Ok(parsed)
+}
+
+/// Validates a routine schedule (`cron_expr`, `timezone`, `missed_policy`) and every step definition at
+/// creation/update time so malformed schedules or unsupported step kinds are rejected immediately.
+pub fn validate_routine_definition(
+    cron_expr: &str,
+    timezone: &str,
+    missed_policy: &str,
+    steps_json: &str,
+) -> Result<Vec<RoutineStep>, SchedulerError> {
+    let trimmed_tz = timezone.trim();
+    Tz::from_str(trimmed_tz)
+        .map_err(|_| SchedulerError::InvalidTimezone(timezone.to_string()))?;
+
+    let trimmed_expr = cron_expr.trim();
+    if let Some(raw_ts) = trimmed_expr.strip_prefix("once:") {
+        let ts = raw_ts.trim().parse::<i64>().map_err(|_| {
+            SchedulerError::InvalidCron(
+                cron_expr.to_string(),
+                "invalid once:<epoch_ms> timestamp".into(),
+            )
+        })?;
+        if ts <= 0 {
+            return Err(SchedulerError::InvalidCron(
+                cron_expr.to_string(),
+                "once:<epoch_ms> must be a positive epoch millisecond timestamp".into(),
+            ));
+        }
+    } else {
+        Cron::from_str(trimmed_expr)
+            .map_err(|e| SchedulerError::InvalidCron(cron_expr.to_string(), e.to_string()))?;
+    }
+
+    if !matches!(missed_policy.trim(), "coalesce_latest" | "skip_stale") {
+        return Err(SchedulerError::InvalidSteps(format!(
+            "unsupported missed_policy '{missed_policy}' (expected 'coalesce_latest' or 'skip_stale')"
+        )));
+    }
+
+    let steps: Vec<RoutineStep> = serde_json::from_str(steps_json)
+        .map_err(|e| SchedulerError::InvalidSteps(e.to_string()))?;
+    if steps.is_empty() {
+        return Err(SchedulerError::InvalidSteps(
+            "routine must contain at least one step".into(),
+        ));
+    }
+
+    for (idx, step) in steps.iter().enumerate() {
+        if !SUPPORTED_ROUTINE_STEP_KINDS.contains(&step.kind.as_str()) {
+            return Err(SchedulerError::InvalidSteps(format!(
+                "unsupported routine step kind '{}' at step {idx} (supported: {})",
+                step.kind,
+                SUPPORTED_ROUTINE_STEP_KINDS.join(", ")
+            )));
+        }
+        match step.kind.as_str() {
+            "http_fetch" => {
+                let raw_url = step
+                    .url
+                    .as_deref()
+                    .or_else(|| step.arguments.get("url").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+                    .ok_or_else(|| {
+                        SchedulerError::InvalidSteps(format!(
+                            "http_fetch at step {idx} requires non-empty url"
+                        ))
+                    })?;
+                if !raw_url.contains("{{prev}}") {
+                    validate_http_fetch_url_static(raw_url)?;
+                }
+            }
+            "script" => {
+                let sid = step
+                    .script_id
+                    .as_deref()
+                    .or_else(|| step.arguments.get("script_id").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if sid.is_none() {
+                    return Err(SchedulerError::InvalidSteps(format!(
+                        "script at step {idx} requires non-empty script_id"
+                    )));
+                }
+            }
+            "mcp_read" | "mcp_write" => {
+                let server = step.server_id.as_deref().map(str::trim).unwrap_or("");
+                let tool = step.tool_name.as_deref().map(str::trim).unwrap_or("");
+                if server.is_empty() || tool.is_empty() {
+                    return Err(SchedulerError::InvalidSteps(format!(
+                        "{} at step {idx} requires server_id and tool_name",
+                        step.kind
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(steps)
+}
 
 #[derive(Debug, Error)]
 pub enum SchedulerError {
@@ -217,8 +403,112 @@ pub struct RoutineScheduler {
     vault: Arc<DaemonVault>,
     mcp: Arc<McpSupervisor>,
     http: reqwest::Client,
+    http_fetch_client: reqwest::Client,
+    push_lock: tokio::sync::Mutex<()>,
     ollama_base_url: String,
     stale_grace_ms: i64,
+}
+
+pub const PUSH_SUBSCRIPTIONS_META_KEY: &str = "push_subscriptions_v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushSubscriptionRecord {
+    pub device_id: String,
+    pub relay_url: String,
+    pub push_handle: String,
+    pub kid: String,
+    pub key_b64: String,
+    pub epoch: u32,
+    pub counter: u64,
+    pub updated_at: i64,
+}
+
+pub async fn load_push_subscriptions(
+    db: &DaemonDb,
+) -> Result<std::collections::BTreeMap<String, PushSubscriptionRecord>, String> {
+    let raw = db
+        .get_meta(PUSH_SUBSCRIPTIONS_META_KEY.to_string())
+        .await
+        .map_err(|e| e.to_string())?;
+    match raw {
+        Some(text) if !text.trim().is_empty() => serde_json::from_str(&text)
+            .map_err(|e| format!("corrupt push subscriptions store: {e}")),
+        _ => Ok(std::collections::BTreeMap::new()),
+    }
+}
+
+pub async fn save_push_subscriptions(
+    db: &DaemonDb,
+    subs: &std::collections::BTreeMap<String, PushSubscriptionRecord>,
+) -> Result<(), String> {
+    let json_text = serde_json::to_string(subs).map_err(|e| e.to_string())?;
+    db.upsert_meta(PUSH_SUBSCRIPTIONS_META_KEY.to_string(), json_text)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Seals a `kira-push-v1` E2EE push notification envelope wire-compatible with KMP `EncryptedPushEnvelope`
+/// and iOS `KiraNotificationService` (`ChaCha20-Poly1305` IETF, 12-byte `[epoch || counter]` nonce,
+/// fixed 256/512/1024 bucket padding, AAD `"kira-push-v1:" || kid || sha256(push_handle)`).
+pub fn seal_kira_push_v1(
+    payload: &Value,
+    key_bytes: &[u8; 32],
+    kid: &str,
+    push_handle: &str,
+    epoch: u32,
+    counter: u64,
+) -> Result<String, String> {
+    use base64::Engine as _;
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+
+    let raw = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
+    let needed = raw.len() + 2;
+    let bucket = [256usize, 512, 1024]
+        .into_iter()
+        .find(|&b| b >= needed)
+        .ok_or_else(|| format!("push payload exceeds 1022 bytes ({} bytes)", raw.len()))?;
+    let mut padded = vec![0u8; bucket];
+    padded[0] = ((raw.len() >> 8) & 0xFF) as u8;
+    padded[1] = (raw.len() & 0xFF) as u8;
+    padded[2..2 + raw.len()].copy_from_slice(&raw);
+
+    let mut nonce_bytes = [0u8; 12];
+    nonce_bytes[0..4].copy_from_slice(&epoch.to_be_bytes());
+    nonce_bytes[4..12].copy_from_slice(&counter.to_be_bytes());
+
+    let mut handle_hash = Sha256::new();
+    handle_hash.update(push_handle.as_bytes());
+    let mut aad = Vec::with_capacity("kira-push-v1:".len() + kid.len() + 32);
+    aad.extend_from_slice(b"kira-push-v1:");
+    aad.extend_from_slice(kid.as_bytes());
+    aad.extend_from_slice(&handle_hash.finalize());
+
+    let cipher = ChaCha20Poly1305::new(key_bytes.into());
+    let ct = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload {
+                msg: &padded,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| "ChaCha20-Poly1305 seal failed".to_string())?;
+
+    let mut combined = Vec::with_capacity(12 + ct.len());
+    combined.extend_from_slice(&nonce_bytes);
+    combined.extend_from_slice(&ct);
+
+    let envelope = json!({
+        "v": 1,
+        "kid": kid,
+        "epoch": epoch,
+        "counter": counter,
+        "sealed_b64": base64::engine::general_purpose::STANDARD.encode(combined),
+    });
+    let env_json = serde_json::to_vec(&envelope).map_err(|e| e.to_string())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(env_json))
 }
 
 impl RoutineScheduler {
@@ -232,11 +522,18 @@ impl RoutineScheduler {
             .timeout(Duration::from_secs(90))
             .build()
             .expect("reqwest rustls scheduler client");
+        let http_fetch_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("reqwest rustls http_fetch client");
         Self {
             db,
             vault,
             mcp,
             http,
+            http_fetch_client,
+            push_lock: tokio::sync::Mutex::new(()),
             ollama_base_url,
             stale_grace_ms: DEFAULT_STALE_GRACE_MS,
         }
@@ -257,7 +554,12 @@ impl RoutineScheduler {
                 .last_scheduled_for_routine(routine.routine_id.clone())
                 .await
                 .map_err(|e| SchedulerError::Db(e.to_string()))?;
-            let since_ms = last_ms.unwrap_or(routine.updated_at.min(now_ms - 60_000));
+            let is_one_shot = routine.cron_expr.trim().starts_with("once:");
+            let since_ms = match last_ms {
+                Some(prev) => prev,
+                None if is_one_shot => 0,
+                None => routine.updated_at.min(now_ms - 60_000),
+            };
             let planned = match plan_due_occurrences(
                 &routine.routine_id,
                 &routine.cron_expr,
@@ -270,6 +572,16 @@ impl RoutineScheduler {
                 Ok(p) => p,
                 Err(err) => {
                     tracing::warn!(routine_id = %routine.routine_id, error = %err, "skipping invalid routine schedule");
+                    let _ = self
+                        .db
+                        .record_routine_run(
+                            routine.routine_id.clone(),
+                            now_ms,
+                            "failed".to_string(),
+                            Some(err.to_string()),
+                            now_ms,
+                        )
+                        .await;
                     continue;
                 }
             };
@@ -299,11 +611,28 @@ impl RoutineScheduler {
                     .map_err(|e| SchedulerError::Db(e.to_string()))?;
 
                 if inserted && item.action == OccurrencePlanAction::Run {
-                    let _ = self.execute_occurrence(&routine, &item.occurrence_id).await;
-                    if routine.cron_expr.trim().starts_with("once:") {
+                    let run_res = self.execute_occurrence(&routine, &item.occurrence_id).await;
+                    if is_one_shot {
                         let mut disabled = routine.clone();
                         disabled.enabled = false;
-                        disabled.updated_at = now_ms;
+                        disabled.updated_at = now_unix_millis();
+                        match &run_res {
+                            Ok(StepExecutionOutcome::Completed { .. }) => {
+                                disabled.last_run_at = Some(disabled.updated_at);
+                                disabled.last_status = Some("completed".to_string());
+                                disabled.last_error = None;
+                            }
+                            Ok(StepExecutionOutcome::AwaitingApproval { .. }) => {
+                                disabled.last_run_at = Some(disabled.updated_at);
+                                disabled.last_status = Some("awaiting_approval".to_string());
+                                disabled.last_error = None;
+                            }
+                            Err(err) => {
+                                disabled.last_run_at = Some(disabled.updated_at);
+                                disabled.last_status = Some("failed".to_string());
+                                disabled.last_error = Some(err.to_string());
+                            }
+                        }
                         let _ = self.db.upsert_routine(disabled).await;
                     }
                     executed += 1;
@@ -319,8 +648,51 @@ impl RoutineScheduler {
         routine: &RoutineRow,
         occurrence_id: &str,
     ) -> Result<StepExecutionOutcome, SchedulerError> {
-        let steps: Vec<RoutineStep> = serde_json::from_str(&routine.steps_json)
-            .map_err(|e| SchedulerError::InvalidSteps(e.to_string()))?;
+        let steps: Vec<RoutineStep> = match serde_json::from_str(&routine.steps_json) {
+            Ok(s) => s,
+            Err(e) => {
+                let err = SchedulerError::InvalidSteps(e.to_string());
+                let failed_at = now_unix_millis();
+                let _ = self
+                    .db
+                    .update_occurrence_status(
+                        occurrence_id.to_string(),
+                        "failed".to_string(),
+                        None,
+                        Some(failed_at),
+                        Some(err.to_string()),
+                    )
+                    .await;
+                let _ = self
+                    .db
+                    .record_routine_run(
+                        routine.routine_id.clone(),
+                        failed_at,
+                        "failed".to_string(),
+                        Some(err.to_string()),
+                        failed_at,
+                    )
+                    .await;
+                let _ = self
+                    .db
+                    .append_event(
+                        "routine.failed",
+                        Some(occurrence_id.to_string()),
+                        None,
+                        json!({
+                            "routine_id": routine.routine_id,
+                            "routine_name": routine.name,
+                            "space_id": routine.space_id,
+                            "occurrence_id": occurrence_id,
+                            "notify": true,
+                            "error": err.to_string(),
+                        })
+                        .to_string(),
+                    )
+                    .await;
+                return Err(err);
+            }
+        };
 
         let started = now_unix_millis();
         self.db
@@ -426,6 +798,17 @@ impl RoutineScheduler {
                     )
                     .await;
 
+                let _ = self
+                    .db
+                    .record_routine_run(
+                        routine.routine_id.clone(),
+                        now,
+                        "awaiting_approval".to_string(),
+                        None,
+                        now,
+                    )
+                    .await;
+
                 return Ok(StepExecutionOutcome::AwaitingApproval {
                     effect_id,
                     step_index: idx,
@@ -523,16 +906,27 @@ impl RoutineScheduler {
                         .map_err(|e| SchedulerError::Db(e.to_string()))?;
                 }
                 Err(err) => {
+                    let failed_at = now_unix_millis();
                     self.db
                         .update_occurrence_status(
                             occurrence_id.to_string(),
                             "failed".to_string(),
                             None,
-                            Some(now_unix_millis()),
+                            Some(failed_at),
                             Some(err.to_string()),
                         )
                         .await
                         .map_err(|e| SchedulerError::Db(e.to_string()))?;
+                    let _ = self
+                        .db
+                        .record_routine_run(
+                            routine.routine_id.clone(),
+                            failed_at,
+                            "failed".to_string(),
+                            Some(err.to_string()),
+                            failed_at,
+                        )
+                        .await;
                     let _ = self
                         .db
                         .append_event(
@@ -541,28 +935,50 @@ impl RoutineScheduler {
                             None,
                             json!({
                                 "routine_id": routine.routine_id,
+                                "routine_name": routine.name,
+                                "space_id": routine.space_id,
                                 "occurrence_id": occurrence_id,
+                                "notify": true,
                                 "error": err.to_string(),
                             })
                             .to_string(),
                         )
                         .await;
+                    self.dispatch_e2ee_push(
+                        "routine_failed",
+                        &format!("{} (failed)", routine.name),
+                        &err.to_string(),
+                        &routine.routine_id,
+                    )
+                    .await;
                     return Err(err);
                 }
             }
         }
 
+        let finished_at = now_unix_millis();
         self.db
             .update_occurrence_status(
                 occurrence_id.to_string(),
                 "completed".to_string(),
                 None,
-                Some(now_unix_millis()),
+                Some(finished_at),
                 None,
             )
             .await
             .map_err(|e| SchedulerError::Db(e.to_string()))?;
+        let _ = self
+            .db
+            .record_routine_run(
+                routine.routine_id.clone(),
+                finished_at,
+                "completed".to_string(),
+                None,
+                finished_at,
+            )
+            .await;
 
+        let preview: String = prev_output.chars().take(1_500).collect();
         let _ = self
             .db
             .append_event(
@@ -575,43 +991,126 @@ impl RoutineScheduler {
                     "space_id": routine.space_id,
                     "occurrence_id": occurrence_id,
                     "notify": true,
-                    "output_preview": prev_output.chars().take(1_500).collect::<String>(),
+                    "output_preview": preview,
                 })
                 .to_string(),
             )
             .await;
+
+        self.dispatch_e2ee_push(
+            "routine",
+            &routine.name,
+            if preview.trim().is_empty() {
+                "Scheduled task completed."
+            } else {
+                preview.trim()
+            },
+            &routine.routine_id,
+        )
+        .await;
 
         Ok(StepExecutionOutcome::Completed {
             final_output: prev_output,
         })
     }
 
-    async fn run_http_fetch_step(&self, raw_url: &str) -> Result<String, SchedulerError> {
-        let parsed = reqwest::Url::parse(raw_url.trim())
-            .map_err(|e| SchedulerError::Execution(format!("invalid url: {e}")))?;
-        if parsed.scheme() != "https" {
-            return Err(SchedulerError::Execution("http_fetch only permits https:// URLs".into()));
+    async fn dispatch_e2ee_push(&self, kind: &str, title: &str, body: &str, thread_id: &str) {
+        let _guard = self.push_lock.lock().await;
+        let Ok(mut subs) = load_push_subscriptions(&self.db).await else {
+            return;
+        };
+        if subs.is_empty() {
+            return;
         }
-        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-        if host.is_empty()
-            || host == "localhost"
-            || host.ends_with(".local")
-            || host.ends_with(".internal")
-            || host.starts_with("127.")
-            || host.starts_with("10.")
-            || host.starts_with("192.168.")
-            || host.starts_with("169.254.")
-            || host == "::1"
-        {
-            return Err(SchedulerError::Execution(format!("blocked private host '{host}'")));
+        use base64::Engine as _;
+        let now_ms = now_unix_millis();
+        let truncated_title: String = title.chars().take(120).collect();
+        let truncated_body: String = body.chars().take(360).collect();
+        let mut dirty = false;
+        for sub in subs.values_mut() {
+            let Ok(key_vec) = base64::engine::general_purpose::STANDARD.decode(&sub.key_b64) else {
+                continue;
+            };
+            let Ok(key_arr): Result<[u8; 32], _> = key_vec.try_into() else {
+                continue;
+            };
+            sub.counter = sub.counter.saturating_add(1);
+            sub.updated_at = now_ms;
+            dirty = true;
+            let payload = json!({
+                "kind": kind,
+                "title": truncated_title,
+                "body": truncated_body,
+                "deepLink": "kira://home",
+                "category": "KIRA_GENERAL",
+                "threadId": thread_id,
+                "createdAt": now_ms,
+            });
+            let Ok(envelope_b64) = seal_kira_push_v1(
+                &payload,
+                &key_arr,
+                &sub.kid,
+                &sub.push_handle,
+                sub.epoch,
+                sub.counter,
+            ) else {
+                continue;
+            };
+            let endpoint = format!("{}/v1/push", sub.relay_url.trim_end_matches('/'));
+            let req_body = json!({
+                "push_handle": sub.push_handle,
+                "envelope_b64": envelope_b64,
+            });
+            if let Err(err) = self
+                .http_fetch_client
+                .post(&endpoint)
+                .json(&req_body)
+                .send()
+                .await
+            {
+                tracing::warn!(device_id = %sub.device_id, error = %err, "E2EE push relay delivery failed");
+            }
+        }
+        if dirty {
+            let _ = save_push_subscriptions(&self.db, &subs).await;
+        }
+    }
+
+    async fn run_http_fetch_step(&self, raw_url: &str) -> Result<String, SchedulerError> {
+        let parsed = validate_http_fetch_url_static(raw_url)
+            .map_err(|e| SchedulerError::Execution(e.to_string()))?;
+        let host = parsed.host_str().unwrap_or_default().to_string();
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        // Resolve DNS up front and enforce that every resolved address is publicly routable (SSRF guard).
+        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|e| SchedulerError::Execution(format!("http_fetch DNS lookup failed for '{host}': {e}")))?
+            .collect();
+        if addrs.is_empty() {
+            return Err(SchedulerError::Execution(format!("http_fetch DNS returned no addresses for '{host}'")));
+        }
+        for addr in &addrs {
+            if !is_public_ip(addr.ip()) {
+                return Err(SchedulerError::Execution(format!(
+                    "blocked non-public resolved IP {} for host '{}'",
+                    addr.ip(),
+                    host
+                )));
+            }
         }
         let resp = self
-            .http
+            .http_fetch_client
             .get(parsed)
-            .header("user-agent", "kira-daemon/1.0")
+            .header("user-agent", "kira-daemon/0.2")
             .send()
             .await
             .map_err(|e| SchedulerError::Execution(format!("http_fetch failed: {e}")))?;
+        if resp.status().is_redirection() {
+            return Err(SchedulerError::Execution(format!(
+                "http_fetch blocked redirect HTTP {} for SSRF safety",
+                resp.status()
+            )));
+        }
         if !resp.status().is_success() {
             return Err(SchedulerError::Execution(format!("http_fetch HTTP {}", resp.status())));
         }
@@ -919,6 +1418,9 @@ mod tests {
             steps_json: steps.to_string(),
             enabled: true,
             updated_at: now,
+            last_run_at: None,
+            last_status: None,
+            last_error: None,
         };
         db.upsert_routine(routine.clone()).await.unwrap();
         let occ_id = deterministic_occurrence_id("rt_1", now);
@@ -994,5 +1496,219 @@ mod tests {
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].scheduled_for_ms, target);
         assert_eq!(due[0].action, OccurrencePlanAction::Run);
+    }
+
+    #[test]
+    fn http_fetch_ssrf_guard_blocks_private_and_allows_public_https() {
+        assert!(validate_http_fetch_url_static("https://api.coinbase.com/v2/prices/BTC-USD/spot").is_ok());
+        assert!(is_public_ip("1.1.1.1".parse().unwrap()));
+        assert!(is_public_ip("2606:4700:4700::1111".parse().unwrap()));
+
+        for bad in [
+            "http://api.coinbase.com/v2/prices/BTC-USD/spot",
+            "https://localhost/secret",
+            "https://foo.local/secret",
+            "https://127.0.0.1/admin",
+            "https://10.0.0.1/internal",
+            "https://172.16.0.5/internal",
+            "https://192.168.1.1/router",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://100.64.0.10/tailscale",
+            "https://[::1]/loopback",
+            "https://[fc00::1]/ula",
+            "https://[fe80::1]/link-local",
+            "https://[::ffff:127.0.0.1]/mapped",
+            "https://user:pass@api.coinbase.com/",
+        ] {
+            assert!(
+                validate_http_fetch_url_static(bad).is_err(),
+                "expected SSRF guard to block: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_routine_definition_checks_every_supported_step_kind_and_rejects_bad_input() {
+        let all_supported = json!([
+            { "kind": "http_fetch", "url": "https://api.coinbase.com/v2/prices/BTC-USD/spot" },
+            { "kind": "script", "script_id": "btc_fmt", "arguments": { "raw": "{{prev}}" } },
+            { "kind": "mcp_read", "server_id": "srv1", "tool_name": "get_rate" },
+            { "kind": "llm", "prompt": "Summarize {{prev}}", "provider": "gemini", "model": "gemini-3.5-flash-lite" },
+            { "kind": "template", "prompt": "BTC: {{prev}}" },
+            { "kind": "mcp_write", "server_id": "srv1", "tool_name": "notify", "consequential": true },
+            { "kind": "webhook", "url": "https://hooks.example.com/kira", "consequential": true }
+        ]);
+        let parsed = validate_routine_definition(
+            "once:1797877564545",
+            "Africa/Cairo",
+            "coalesce_latest",
+            &all_supported.to_string(),
+        )
+        .expect("all supported step kinds must validate");
+        assert_eq!(parsed.len(), SUPPORTED_ROUTINE_STEP_KINDS.len());
+
+        // Unsupported step kind rejected immediately at creation time.
+        let bad_kind = json!([{ "kind": "shell_magic", "prompt": "nope" }]);
+        let err = validate_routine_definition("0 9 * * *", "UTC", "coalesce_latest", &bad_kind.to_string())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unsupported routine step kind 'shell_magic'"), "err={err}");
+
+        // Invalid timezone & bad http_fetch URL rejected at creation time.
+        assert!(validate_routine_definition("0 9 * * *", "Not/A_Zone", "coalesce_latest", &all_supported.to_string()).is_err());
+        let bad_url = json!([{ "kind": "http_fetch", "url": "http://169.254.169.254/latest/meta-data/" }]);
+        assert!(validate_routine_definition("once:1797877564545", "UTC", "coalesce_latest", &bad_url.to_string()).is_err());
+    }
+
+    #[tokio::test]
+    async fn one_shot_tick_records_run_status_and_surfaces_failures_with_routine_metadata() {
+        let db = DaemonDb::open_in_memory().unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked("node_test".into(), [2u8; 32]));
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let sched = RoutineScheduler::new(db.clone(), vault, mcp, "http://127.0.0.1:11434".into());
+
+        let created_at = 1_700_000_000_000i64;
+        let due_at = created_at + 180_000;
+
+        // 1. Successful one-shot routine: auto-fires via tick_at, updates last_run_at/last_status/updated_at, disables itself, emits routine.completed.
+        db.upsert_routine(RoutineRow {
+            routine_id: "sched_ok".into(),
+            space_id: "space_personal".into(),
+            name: "BTC Spot Check".into(),
+            cron_expr: format!("once:{due_at}"),
+            timezone: "Africa/Cairo".into(),
+            missed_policy: "coalesce_latest".into(),
+            steps_json: json!([
+                { "kind": "template", "prompt": "99,500 USD" },
+                { "kind": "template", "prompt": "Live BTC: {{prev}}" }
+            ])
+            .to_string(),
+            enabled: true,
+            updated_at: created_at,
+            last_run_at: None,
+            last_status: None,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+
+        // 2. Failing one-shot routine (blocked SSRF URL): auto-fires, records last_status="failed" + last_error, emits routine.failed with name & space_id.
+        db.upsert_routine(RoutineRow {
+            routine_id: "sched_fail".into(),
+            space_id: "space_personal".into(),
+            name: "Blocked Fetch".into(),
+            cron_expr: format!("once:{due_at}"),
+            timezone: "Africa/Cairo".into(),
+            missed_policy: "coalesce_latest".into(),
+            steps_json: json!([
+                { "kind": "http_fetch", "url": "https://127.0.0.1/secret" }
+            ])
+            .to_string(),
+            enabled: true,
+            updated_at: created_at,
+            last_run_at: None,
+            last_status: None,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+
+        let count = sched.tick_at(due_at + 1_000).await.expect("tick");
+        assert_eq!(count, 2);
+
+        let routines = db.list_routines(false).await.unwrap();
+        let ok_row = routines.iter().find(|r| r.routine_id == "sched_ok").unwrap();
+        assert!(!ok_row.enabled, "one-shot routine must disable after firing");
+        assert_eq!(ok_row.last_status.as_deref(), Some("completed"));
+        assert!(ok_row.last_run_at.is_some());
+        assert!(ok_row.last_error.is_none());
+        assert!(ok_row.updated_at > created_at);
+
+        let fail_row = routines.iter().find(|r| r.routine_id == "sched_fail").unwrap();
+        assert!(!fail_row.enabled, "failed one-shot routine must not silently loop forever");
+        assert_eq!(fail_row.last_status.as_deref(), Some("failed"));
+        assert!(fail_row.last_run_at.is_some());
+        assert!(fail_row.last_error.as_deref().unwrap_or("").contains("blocked non-public IP"));
+        assert!(fail_row.updated_at > created_at);
+
+        let events = db.poll_events(0, 50).await.unwrap();
+        let completed_ev = events.iter().find(|e| e.kind == "routine.completed").expect("completed event");
+        let completed_json: Value = serde_json::from_str(&completed_ev.payload_json).unwrap();
+        assert_eq!(completed_json["routine_name"], json!("BTC Spot Check"));
+        assert_eq!(completed_json["space_id"], json!("space_personal"));
+        assert_eq!(completed_json["notify"], json!(true));
+        assert_eq!(completed_json["output_preview"], json!("Live BTC: 99,500 USD"));
+
+        let failed_ev = events.iter().find(|e| e.kind == "routine.failed").expect("failed event");
+        let failed_json: Value = serde_json::from_str(&failed_ev.payload_json).unwrap();
+        assert_eq!(failed_json["routine_name"], json!("Blocked Fetch"));
+        assert_eq!(failed_json["space_id"], json!("space_personal"));
+        assert_eq!(failed_json["notify"], json!(true));
+        assert!(failed_json["error"].as_str().unwrap_or("").contains("blocked non-public IP"));
+    }
+
+    #[test]
+    fn seal_kira_push_v1_roundtrips_with_deterministic_nonce_aad_and_bucket_padding() {
+        use base64::Engine as _;
+        use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+        use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+
+        let key = [0x5Au8; 32];
+        let kid = "k1";
+        let push_handle = "opaque-handle-abc1234567890";
+        let epoch = 2u32;
+        let counter = 42u64;
+        let payload = json!({
+            "kind": "routine",
+            "title": "BTC Price Alert",
+            "body": "BTC is $99,500",
+            "deepLink": "kira://home",
+            "category": "KIRA_GENERAL",
+            "threadId": "sched_btc",
+            "createdAt": 1797877564545i64,
+        });
+
+        let env_b64 = seal_kira_push_v1(&payload, &key, kid, push_handle, epoch, counter)
+            .expect("seal push");
+        let env_json = base64::engine::general_purpose::STANDARD
+            .decode(&env_b64)
+            .expect("decode outer b64");
+        let env: Value = serde_json::from_slice(&env_json).expect("parse outer json");
+        assert_eq!(env["v"], json!(1));
+        assert_eq!(env["kid"], json!(kid));
+        assert_eq!(env["epoch"], json!(epoch));
+        assert_eq!(env["counter"], json!(counter));
+
+        let combined = base64::engine::general_purpose::STANDARD
+            .decode(env["sealed_b64"].as_str().unwrap())
+            .expect("decode sealed_b64");
+        let mut expected_nonce = [0u8; 12];
+        expected_nonce[0..4].copy_from_slice(&epoch.to_be_bytes());
+        expected_nonce[4..12].copy_from_slice(&counter.to_be_bytes());
+        assert_eq!(&combined[..12], &expected_nonce);
+
+        let mut h = Sha256::new();
+        h.update(push_handle.as_bytes());
+        let mut aad = Vec::new();
+        aad.extend_from_slice(b"kira-push-v1:");
+        aad.extend_from_slice(kid.as_bytes());
+        aad.extend_from_slice(&h.finalize());
+
+        let cipher = ChaCha20Poly1305::new((&key).into());
+        let padded = cipher
+            .decrypt(
+                Nonce::from_slice(&combined[..12]),
+                Payload {
+                    msg: &combined[12..],
+                    aad: &aad,
+                },
+            )
+            .expect("decrypt must succeed with matching key & AAD");
+        assert!(matches!(padded.len(), 256 | 512 | 1024));
+        let raw_len = ((padded[0] as usize) << 8) | (padded[1] as usize);
+        assert!(padded[2 + raw_len..].iter().all(|&b| b == 0));
+        let opened: Value = serde_json::from_slice(&padded[2..2 + raw_len]).expect("parse payload");
+        assert_eq!(opened["title"], json!("BTC Price Alert"));
+        assert_eq!(opened["body"], json!("BTC is $99,500"));
     }
 }

@@ -842,7 +842,7 @@ fun ChatScreen(
                 var focused by remember(focusMessageId) { mutableStateOf(false) }
                 var seenIds by remember(state.activeChatId) { mutableStateOf(emptySet<String>()) }
                 val overlaysMeasured = (scrollControls || topControlsHeightPx > 0) && bottomDockHeightPx > 0
-                LaunchedEffect(state.activeChatId, state.messages.lastOrNull()?.id, focusMessageId, overlaysMeasured) {
+                LaunchedEffect(state.activeChatId, state.messages.size, state.messages.lastOrNull()?.id, focusMessageId, overlaysMeasured) {
                     val added = state.messages.filter { it.id !in seenIds }
                     seenIds = state.messages.mapTo(HashSet()) { it.id }
                     if (focusMessageId != null && !focused) {

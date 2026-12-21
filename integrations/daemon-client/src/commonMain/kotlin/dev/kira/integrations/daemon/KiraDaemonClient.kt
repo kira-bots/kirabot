@@ -435,7 +435,7 @@ class KiraDaemonClient(
                 daemon = daemon,
                 method = "GET",
                 pathAndQuery = "/v1/host",
-                headers = emptyMap(),
+                headersProvider = { emptyMap() },
                 body = "",
                 probeDirectFirst = true,
             )
@@ -505,9 +505,18 @@ class KiraDaemonClient(
             put("method", method)
             put("params", params)
         }.toString()
-        val headers = signHttpRequest("POST", "/v1/rpc", bodyText.encodeToByteArray()) +
-            ("Content-Type" to "application/json")
-        val resp = when (val r = executeDaemonHttp(daemon, "POST", "/v1/rpc", headers, bodyText)) {
+        val bodyBytes = bodyText.encodeToByteArray()
+        val resp = when (
+            val r = executeDaemonHttp(
+                daemon = daemon,
+                method = "POST",
+                pathAndQuery = "/v1/rpc",
+                headersProvider = {
+                    signHttpRequest("POST", "/v1/rpc", bodyBytes) + ("Content-Type" to "application/json")
+                },
+                body = bodyText,
+            )
+        ) {
             is Outcome.Failure -> return r
             is Outcome.Success -> r.value
         }
@@ -541,8 +550,15 @@ class KiraDaemonClient(
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
         val clamped = limit.coerceIn(1, 1000)
         val pathAndQuery = "/v1/events?after=$afterSeq&limit=$clamped"
-        val headers = signHttpRequest("GET", pathAndQuery, ByteArray(0))
-        val resp = when (val r = executeDaemonHttp(daemon, "GET", pathAndQuery, headers, "")) {
+        val resp = when (
+            val r = executeDaemonHttp(
+                daemon = daemon,
+                method = "GET",
+                pathAndQuery = pathAndQuery,
+                headersProvider = { signHttpRequest("GET", pathAndQuery, ByteArray(0)) },
+                body = "",
+            )
+        ) {
             is Outcome.Failure -> return r
             is Outcome.Success -> r.value
         }
@@ -588,9 +604,18 @@ class KiraDaemonClient(
             put("expectedSha256", request.expectedSha256)
             put("releaseSignatureHex", request.releaseSignatureHex)
         }.toString()
-        val headers = signHttpRequest("POST", "/v1/ota/update", bodyText.encodeToByteArray()) +
-            ("Content-Type" to "application/json")
-        val resp = when (val r = executeDaemonHttp(daemon, "POST", "/v1/ota/update", headers, bodyText)) {
+        val bodyBytes = bodyText.encodeToByteArray()
+        val resp = when (
+            val r = executeDaemonHttp(
+                daemon = daemon,
+                method = "POST",
+                pathAndQuery = "/v1/ota/update",
+                headersProvider = {
+                    signHttpRequest("POST", "/v1/ota/update", bodyBytes) + ("Content-Type" to "application/json")
+                },
+                body = bodyText,
+            )
+        ) {
             is Outcome.Failure -> return r
             is Outcome.Success -> r.value
         }
@@ -631,9 +656,18 @@ class KiraDaemonClient(
             put("secretValue", secretValue)
             if (expiresAtMillis != null) put("expiresAt", expiresAtMillis)
         }.toString()
-        val headers = signHttpRequest("POST", "/v1/vault/grants", bodyText.encodeToByteArray()) +
-            ("Content-Type" to "application/json")
-        val resp = when (val r = executeDaemonHttp(daemon, "POST", "/v1/vault/grants", headers, bodyText)) {
+        val bodyBytes = bodyText.encodeToByteArray()
+        val resp = when (
+            val r = executeDaemonHttp(
+                daemon = daemon,
+                method = "POST",
+                pathAndQuery = "/v1/vault/grants",
+                headersProvider = {
+                    signHttpRequest("POST", "/v1/vault/grants", bodyBytes) + ("Content-Type" to "application/json")
+                },
+                body = bodyText,
+            )
+        ) {
             is Outcome.Failure -> return r
             is Outcome.Success -> r.value
         }
@@ -650,6 +684,30 @@ class KiraDaemonClient(
         } catch (t: Throwable) {
             Outcome.Failure(t.toKiraError())
         }
+    }
+
+    /** Registers this device's E2EE `kira-push-v1` push relay subscription on a paired `kira-daemon` v0.2.0+. */
+    suspend fun registerPushSubscription(
+        daemonId: String,
+        relayUrl: String,
+        pushHandle: String,
+        kid: String,
+        keyBase64: String,
+        epoch: Int = 1,
+    ): Outcome<JsonObject> {
+        val identity = ensureDeviceIdentity()
+        return callRpc(
+            daemonId = daemonId,
+            method = "push.register",
+            params = buildJsonObject {
+                put("device_id", identity.deviceId)
+                put("relay_url", relayUrl.trim().trimEnd('/'))
+                put("push_handle", pushHandle)
+                put("kid", kid)
+                put("key_b64", keyBase64)
+                put("epoch", epoch)
+            },
+        )
     }
 
     /** Submits an Ed25519-signed HITL approval decision for a paused `daemon_effects` row. */
@@ -672,9 +730,18 @@ class KiraDaemonClient(
             put("timestampSecs", tsSecs)
             put("decisionSignatureHex", decisionSigHex)
         }.toString()
-        val headers = signHttpRequest("POST", path, bodyText.encodeToByteArray()) +
-            ("Content-Type" to "application/json")
-        val resp = when (val r = executeDaemonHttp(daemon, "POST", path, headers, bodyText)) {
+        val bodyBytes = bodyText.encodeToByteArray()
+        val resp = when (
+            val r = executeDaemonHttp(
+                daemon = daemon,
+                method = "POST",
+                pathAndQuery = path,
+                headersProvider = {
+                    signHttpRequest("POST", path, bodyBytes) + ("Content-Type" to "application/json")
+                },
+                body = bodyText,
+            )
+        ) {
             is Outcome.Failure -> return r
             is Outcome.Success -> r.value
         }
@@ -692,7 +759,8 @@ class KiraDaemonClient(
     }
 
     /**
-     * Direct-first + automatic Kira Link (`kira-link-v1`) zero-knowledge E2EE relay transport.
+     * Direct-first + automatic Kira Link (`kira-link-v1`) zero-knowledge E2EE relay transport, with
+     * one automatic fresh-nonce retry (plus stale SSH tunnel recycle) on transient connectivity drops.
      *
      * When a daemon has a configured `relayUrl` and direct HTTPS failed on an earlier call, we route
      * directly over the E2EE relay (`relayPreferredDaemons`) to avoid paying repeated TCP timeouts on
@@ -702,7 +770,40 @@ class KiraDaemonClient(
         daemon: Kira_daemon,
         method: String,
         pathAndQuery: String,
-        headers: Map<String, String>,
+        headersProvider: suspend () -> Map<String, String>,
+        body: String,
+        probeDirectFirst: Boolean = false,
+    ): Outcome<DaemonHttpResponse> {
+        val first = executeDaemonHttpOnce(
+            daemon = daemon,
+            method = method,
+            pathAndQuery = pathAndQuery,
+            headersProvider = headersProvider,
+            body = body,
+            probeDirectFirst = probeDirectFirst,
+        )
+        if (first is Outcome.Success) return first
+        val firstErr = (first as Outcome.Failure).error
+        if (!isTransportConnectivityError(firstErr)) return first
+
+        // Recycle any potentially half-open SSH forward before retrying with a fresh Ed25519 nonce.
+        invalidateTunnel(daemon.id)
+        kotlinx.coroutines.delay(TRANSIENT_RETRY_BACKOFF_MS)
+        return executeDaemonHttpOnce(
+            daemon = daemon,
+            method = method,
+            pathAndQuery = pathAndQuery,
+            headersProvider = headersProvider,
+            body = body,
+            probeDirectFirst = false,
+        )
+    }
+
+    private suspend fun executeDaemonHttpOnce(
+        daemon: Kira_daemon,
+        method: String,
+        pathAndQuery: String,
+        headersProvider: suspend () -> Map<String, String>,
         body: String,
         probeDirectFirst: Boolean = false,
     ): Outcome<DaemonHttpResponse> {
@@ -717,7 +818,7 @@ class KiraDaemonClient(
                 relayUrl = relayUrl,
                 method = method,
                 pathAndQuery = pathAndQuery,
-                headers = headers,
+                headers = headersProvider(),
                 body = body,
             )
             if (relayed is Outcome.Success || !hasSeparateDirect) return relayed
@@ -730,15 +831,16 @@ class KiraDaemonClient(
                 when (val clientOut = daemonHttpClient(origin, effectivePin)) {
                     is Outcome.Failure -> clientOut
                     is Outcome.Success -> try {
+                        val reqHeaders = headersProvider()
                         val directCall: suspend () -> DaemonHttpResponse = {
                             val httpResp = if (method.equals("GET", ignoreCase = true)) {
                                 clientOut.value.get("${baseUrl.trimEnd('/')}$pathAndQuery") {
-                                    headers.forEach { (k, v) -> if (!k.equals("Content-Type", true)) header(k, v) }
+                                    reqHeaders.forEach { (k, v) -> if (!k.equals("Content-Type", true)) header(k, v) }
                                 }
                             } else {
                                 clientOut.value.post("${baseUrl.trimEnd('/')}$pathAndQuery") {
                                     contentType(ContentType.Application.Json)
-                                    headers.forEach { (k, v) -> if (!k.equals("Content-Type", true)) header(k, v) }
+                                    reqHeaders.forEach { (k, v) -> if (!k.equals("Content-Type", true)) header(k, v) }
                                     setBody(body)
                                 }
                             }
@@ -772,7 +874,7 @@ class KiraDaemonClient(
                 relayUrl = relayUrl,
                 method = method,
                 pathAndQuery = pathAndQuery,
-                headers = headers,
+                headers = headersProvider(),
                 body = body,
             )
             if (relayed is Outcome.Success) {
@@ -781,6 +883,11 @@ class KiraDaemonClient(
             return relayed
         }
         return directOutcome
+    }
+
+    private suspend fun invalidateTunnel(daemonId: String) {
+        val old = tunnelMutex.withLock { activeTunnels.remove(daemonId) } ?: return
+        runCatching { sshTransport.stopTunnel(old.tunnelId) }
     }
 
     /**
@@ -1036,6 +1143,7 @@ class KiraDaemonClient(
         val DEVICE_IDENTITY_SECRET_REF: SecretRef = SecretRef("daemon/device_ed25519")
         const val DEFAULT_RELAY_URL_SETTING_KEY: String = "daemon.default_relay_url"
         private const val DIRECT_PROBE_TIMEOUT_MS: Long = 2_000L
+        private const val TRANSIENT_RETRY_BACKOFF_MS: Long = 250L
         fun relayUrlSettingKey(daemonId: String): String = "daemon.relay_url.$daemonId"
         fun tunnelSecretRef(daemonId: String): SecretRef = SecretRef("daemon/ssh_tunnel/$daemonId")
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")

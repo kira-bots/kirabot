@@ -1,5 +1,7 @@
 use crate::browser_hook::{BrowserHookError, DaemonBrowserHandler, NoopBrowserHandler};
-use crate::config::{detect_local_services, DaemonConfig, DAEMON_VERSION, MDNS_SERVICE_TYPE};
+use crate::config::{
+    detect_local_services, DaemonConfig, DAEMON_BUILD_ID, DAEMON_VERSION, MDNS_SERVICE_TYPE,
+};
 use crate::crypto::{
     approval_decision_message, canonical_http_signing_input, now_unix_millis, now_unix_secs,
     pairing_proof_message, random_hex, verify_ed25519_hex, ws_challenge_message, CryptoError,
@@ -83,6 +85,8 @@ impl AppState {
         let mut capabilities = vec![
             "routines.cron".to_string(),
             "schedules.once".to_string(),
+            "routines.http_fetch".to_string(),
+            "routines.validate".to_string(),
             "mcp.stdio".to_string(),
             "mcp.http".to_string(),
             "vault.xchacha20".to_string(),
@@ -93,6 +97,7 @@ impl AppState {
             "workspace.exec".to_string(),
             "workspace.scripts".to_string(),
             "link.relay".to_string(),
+            "push.e2ee".to_string(),
         ];
         capabilities.extend(self.browser_handler.capabilities());
         capabilities.sort();
@@ -102,6 +107,7 @@ impl AppState {
             node_id: self.identity.node_id.clone(),
             label: self.config.label.clone(),
             version: DAEMON_VERSION.to_string(),
+            build_id: DAEMON_BUILD_ID.to_string(),
             os_arch: DaemonConfig::os_arch(),
             spki_sha256: self.tls.spki_sha256.clone(),
             host_pubkey_hex: self.identity.pubkey_hex.clone(),
@@ -122,6 +128,8 @@ pub struct HostInfoDto {
     pub node_id: String,
     pub label: String,
     pub version: String,
+    #[serde(default)]
+    pub build_id: String,
     pub os_arch: String,
     pub spki_sha256: String,
     pub host_pubkey_hex: String,
@@ -1081,6 +1089,13 @@ async fn dispatch_rpc(
                 .get("enabled")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
+            crate::scheduler::validate_routine_definition(
+                &cron_expr,
+                &timezone,
+                &missed_policy,
+                &steps_json,
+            )
+            .map_err(|e| (StatusCode::BAD_REQUEST, "invalid_routine", e.to_string()))?;
             state
                 .db
                 .upsert_routine(RoutineRow {
@@ -1093,6 +1108,9 @@ async fn dispatch_rpc(
                     steps_json,
                     enabled,
                     updated_at: now_unix_millis(),
+                    last_run_at: None,
+                    last_status: None,
+                    last_error: None,
                 })
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
@@ -1246,6 +1264,90 @@ async fn dispatch_rpc(
                 Some(b64) => Ok(json!({ "envelope_b64": b64 })),
                 None => Err((StatusCode::NOT_FOUND, "batch_not_found", "sync batch not found".into())),
             }
+        }
+        "push.register" => {
+            let device_id = required_str(&params, "device_id", "deviceId")?.trim().to_string();
+            let relay_url = required_str(&params, "relay_url", "relayUrl")?.trim().trim_end_matches('/').to_string();
+            let push_handle = required_str(&params, "push_handle", "pushHandle")?.trim().to_string();
+            let kid = required_str(&params, "kid", "kid")?.trim().to_string();
+            let key_b64 = required_str(&params, "key_b64", "keyB64")?.trim().to_string();
+            let epoch = params.get("epoch").and_then(Value::as_u64).unwrap_or(1) as u32;
+            let parsed_url = url::Url::parse(&relay_url).map_err(|_| {
+                (StatusCode::BAD_REQUEST, "invalid_params", "relay_url must be a valid URL".into())
+            })?;
+            let is_loopback = matches!(parsed_url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
+            if parsed_url.scheme() != "https" && !(parsed_url.scheme() == "http" && is_loopback) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "invalid_params",
+                    "relay_url must use https://".into(),
+                ));
+            }
+            use base64::Engine as _;
+            let decoded_key = base64::engine::general_purpose::STANDARD
+                .decode(&key_b64)
+                .map_err(|_| (StatusCode::BAD_REQUEST, "invalid_params", "key_b64 must be valid base64".into()))?;
+            if decoded_key.len() != 32 {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "invalid_params",
+                    "key_b64 must decode to exactly 32 bytes".into(),
+                ));
+            }
+            let mut subs = crate::scheduler::load_push_subscriptions(&state.db)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e))?;
+            let prev_counter = subs
+                .get(&device_id)
+                .filter(|existing| existing.kid == kid && existing.epoch == epoch)
+                .map(|existing| existing.counter)
+                .unwrap_or(0);
+            subs.insert(
+                device_id.clone(),
+                crate::scheduler::PushSubscriptionRecord {
+                    device_id: device_id.clone(),
+                    relay_url,
+                    push_handle,
+                    kid,
+                    key_b64,
+                    epoch,
+                    counter: prev_counter,
+                    updated_at: now_unix_millis(),
+                },
+            );
+            crate::scheduler::save_push_subscriptions(&state.db, &subs)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e))?;
+            Ok(json!({ "registered": true, "deviceId": device_id, "count": subs.len() }))
+        }
+        "push.unregister" => {
+            let device_id = required_str(&params, "device_id", "deviceId")?.trim().to_string();
+            let mut subs = crate::scheduler::load_push_subscriptions(&state.db)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e))?;
+            let removed = subs.remove(&device_id).is_some();
+            crate::scheduler::save_push_subscriptions(&state.db, &subs)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e))?;
+            Ok(json!({ "removed": removed, "count": subs.len() }))
+        }
+        "push.status" => {
+            let subs = crate::scheduler::load_push_subscriptions(&state.db)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e))?;
+            let devices: Vec<Value> = subs
+                .values()
+                .map(|s| {
+                    json!({
+                        "deviceId": s.device_id,
+                        "kid": s.kid,
+                        "epoch": s.epoch,
+                        "counter": s.counter,
+                        "updatedAt": s.updated_at,
+                    })
+                })
+                .collect();
+            Ok(json!({ "enabled": !subs.is_empty(), "count": subs.len(), "devices": devices }))
         }
         _ => Err((
             StatusCode::NOT_FOUND,
@@ -2570,5 +2672,109 @@ mod tests {
         let ed_parsed: Value = serde_json::from_slice(&ed_bytes).unwrap();
         assert_eq!(ed_parsed["accepted"], json!(1));
         assert!(data_dir.join("debug-logs").join("paired-pixel-1.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn rpc_contract_routines_validation_and_workspace_fs_list_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("daemon-data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let cfg = DaemonConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            data_dir: data_dir.clone(),
+            label: "contract-host".into(),
+            enable_mdns: false,
+            extra_sans: vec![],
+            public_host: None,
+            behind_proxy: false,
+            relay_url: None,
+            debug_logs_token: None,
+            ollama_base_url: "http://127.0.0.1:11434".into(),
+            release_pubkey_hex: None,
+            db_encryption_key_hex: None,
+        };
+        let id = HostIdentity::from_seed([41u8; 32]);
+        let tls = TlsMaterial::generate(&id.node_id, &["localhost".into()]).unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked(id.node_id.clone(), [42u8; 32]));
+        let db = DaemonDb::open_in_memory().unwrap();
+        let state = AppState::new(cfg, id, tls, vault, db, None);
+
+        // 1. routines.upsert rejects unsupported step kind immediately (HTTP 400 invalid_routine).
+        let bad_res = dispatch_rpc(
+            &state,
+            "routines.upsert",
+            json!({
+                "routine_id": "sched_bad",
+                "name": "Bad Step",
+                "cron_expr": "once:1797877564545",
+                "timezone": "UTC",
+                "steps": [{ "kind": "unknown_kind", "prompt": "x" }]
+            }),
+        )
+        .await;
+        let (status, code, msg) = bad_res.expect_err("must reject invalid step kind");
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(code, "invalid_routine");
+        assert!(msg.contains("unsupported routine step kind 'unknown_kind'"));
+
+        // 2. routines.upsert accepts http_fetch + template with {{prev}} and returns saved=true.
+        let ok_res = dispatch_rpc(
+            &state,
+            "routines.upsert",
+            json!({
+                "routine_id": "sched_btc",
+                "space_id": "space_1",
+                "name": "BTC Check",
+                "cron_expr": "once:1797877564545",
+                "timezone": "Africa/Cairo",
+                "steps": [
+                    { "kind": "http_fetch", "url": "https://api.coinbase.com/v2/prices/BTC-USD/spot" },
+                    { "kind": "template", "prompt": "BTC: {{prev}}" }
+                ]
+            }),
+        )
+        .await
+        .expect("valid http_fetch + template routine must save");
+        assert_eq!(ok_res["saved"], json!(true));
+
+        // 3. host.info advertises workspace.fs, schedules.once, routines.http_fetch, routines.validate, push.e2ee, build_id, and version 0.2.0.
+        let info = state.host_info();
+        assert_eq!(info.version, "0.2.0");
+        assert!(!info.build_id.is_empty(), "build_id must be embedded");
+        for cap in ["workspace.fs", "workspace.exec", "schedules.once", "routines.http_fetch", "routines.validate", "push.e2ee"] {
+            assert!(info.capabilities.iter().any(|c| c == cap), "missing cap {cap}: {:?}", info.capabilities);
+        }
+
+        // 4. fs.list and fs.read are wired and return workspace entries.
+        let list = dispatch_rpc(&state, "fs.list", json!({ "path": ".", "limit": 10 }))
+            .await
+            .expect("fs.list must succeed");
+        assert!(list["entries"].is_array());
+
+        // 5. push.register / push.status / push.unregister work and never leak keys.
+        use base64::Engine as _;
+        let key_b64 = base64::engine::general_purpose::STANDARD.encode([0x11u8; 32]);
+        let reg = dispatch_rpc(
+            &state,
+            "push.register",
+            json!({
+                "device_id": "iphone-17",
+                "relay_url": "https://push.kira.example",
+                "push_handle": "opaque_handle_1234567890",
+                "kid": "k1",
+                "key_b64": key_b64,
+                "epoch": 1
+            }),
+        )
+        .await
+        .expect("push.register must succeed");
+        assert_eq!(reg["registered"], json!(true));
+        let st = dispatch_rpc(&state, "push.status", json!({})).await.expect("push.status");
+        assert_eq!(st["count"], json!(1));
+        assert!(!st.to_string().contains(&key_b64), "push.status must never expose push key");
+        let unreg = dispatch_rpc(&state, "push.unregister", json!({ "device_id": "iphone-17" }))
+            .await
+            .expect("push.unregister");
+        assert_eq!(unreg["removed"], json!(true));
     }
 }

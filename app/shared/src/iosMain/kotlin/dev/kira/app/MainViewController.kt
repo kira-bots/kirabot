@@ -254,3 +254,33 @@ private fun registerResumeObservers() {
         KiraAppEvents.notifyForeground()
     }
 }
+
+/** Called by Swift AppDelegate when APNs mints a device token for remote daemon E2EE pushes. */
+@Suppress("unused")
+fun onApnsTokenRegistered(tokenHex: String, sandbox: Boolean, bundleId: String) {
+    processKiraControllerOrNull()?.onRemotePushToken(
+        platform = "apns",
+        token = tokenHex,
+        sandbox = sandbox,
+        appId = bundleId.ifBlank { "dev.kira.app" },
+    )
+}
+
+/** Called by Swift AppDelegate when APNs registration is unavailable (e.g. dev profile without aps-environment). */
+@Suppress("unused")
+fun onApnsTokenFailed(reason: String) {
+    processKiraControllerOrNull()?.onRemotePushRegistrationFailed(reason)
+}
+
+/** Called by Swift AppDelegate on background/silent remote push wake to immediately sync & notify daemon events. */
+@Suppress("unused")
+fun onRemotePushWake(onComplete: (Boolean) -> Unit) {
+    CoroutineScope(Dispatchers.Default).launch {
+        val hasNewData = withTimeoutOrNull(20_000L) {
+            processKiraControllerOrNull()?.pollDaemonsForBackgroundWake() ?: false
+        } ?: false
+        dispatch_async(dispatch_get_main_queue()) {
+            onComplete(hasNewData)
+        }
+    }
+}

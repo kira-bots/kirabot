@@ -318,6 +318,7 @@ ${DEVICE_PLIST_FIELDS}
   <array>
     <string>fetch</string>
     <string>processing</string>
+    <string>remote-notification</string>
   </array>
   <key>BGTaskSchedulerPermittedIdentifiers</key>
   <array>

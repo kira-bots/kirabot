@@ -600,11 +600,11 @@ fun ChatScreen(
                             itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (!state.isHomeChat && state.activeChatId != null && onBackToHome != null) {
-                                KiraChip(
-                                    label = stringResource(Res.string.chat_back_to_home),
-                                    selected = false,
-                                    onClick = onBackToHome,
+                                KiraCircleIconButton(
                                     icon = KiraIconKind.BACK,
+                                    contentDescriptionText = stringResource(Res.string.chat_back_to_home),
+                                    onClick = onBackToHome,
+                                    sizeDp = 30,
                                     modifier = Modifier.testTag("chat.back-to-home"),
                                 )
                             }
@@ -623,11 +623,11 @@ fun ChatScreen(
                                     modifier = Modifier
                                         .testTag("chat.space")
                                         .clip(spacePillShape)
-                                        .background(colors.surfaceElevated.copy(alpha = 0.72f))
+                                        .background(colors.surfaceElevated)
                                         .border(1.dp, colors.borderSubtle, spacePillShape)
                                         .then(spaceAction)
-                                        .heightIn(min = 32.dp)
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        .heightIn(min = 30.dp)
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
@@ -1066,12 +1066,12 @@ fun ChatScreen(
                         .background(
                             Brush.verticalGradient(
                                 0.0f to colors.surface,
-                                0.76f to colors.surface,
-                                0.90f to colors.surface.copy(alpha = 0.88f),
+                                0.86f to colors.surface,
+                                0.94f to colors.surface.copy(alpha = 0.92f),
                                 1.0f to Color.Transparent,
                             ),
                         )
-                        .padding(top = topInset, bottom = 18.dp),
+                        .padding(top = topInset, bottom = 20.dp),
                 ) {
                     controls()
                 }

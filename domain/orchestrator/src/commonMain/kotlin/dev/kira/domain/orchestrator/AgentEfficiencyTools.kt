@@ -112,7 +112,22 @@ class ToolBatchTool(
                 })
                 put("calls", buildJsonObject {
                     put("type", "array")
-                    put("description", "List of up to 8 tool call objects: {tool, args, path?, pick_fields?, max_chars?}")
+                    put("description", "Up to 8 tool calls: {tool, args, path?, pick_fields?, max_chars?}")
+                    put("items", buildJsonObject {
+                        put("type", "object")
+                        put("properties", buildJsonObject {
+                            put("tool", buildJsonObject { put("type", "string"); put("description", "Tool name") })
+                            put("args", buildJsonObject { put("type", "object"); put("description", "Tool arguments") })
+                            put("path", buildJsonObject { put("type", "string"); put("description", "Optional dot path filter") })
+                            put("pick_fields", buildJsonObject {
+                                put("type", "array")
+                                put("items", buildJsonObject { put("type", "string") })
+                                put("description", "Optional fields to keep")
+                            })
+                            put("max_chars", buildJsonObject { put("type", "integer"); put("description", "Optional output cap") })
+                        })
+                        put("required", JsonArray(listOf(JsonPrimitive("tool"))))
+                    })
                 })
             },
         )
@@ -154,7 +169,11 @@ class ToolBatchTool(
                     null,
                 )
             }
-            val toolArgs = (item["args"] as? JsonObject) ?: JsonObject(emptyMap())
+            val toolArgs = when (val rawArgs = item["args"]) {
+                is JsonObject -> rawArgs
+                is JsonPrimitive -> runCatching { Json.parseToJsonElement(rawArgs.content).jsonObject }.getOrElse { JsonObject(emptyMap()) }
+                else -> JsonObject(emptyMap())
+            }
             val path = item["path"]?.jsonPrimitive?.contentOrNull
             val pickFields = (item["pick_fields"] as? JsonArray)
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull }

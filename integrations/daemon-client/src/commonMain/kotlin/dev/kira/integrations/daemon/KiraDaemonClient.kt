@@ -36,6 +36,7 @@ import io.ktor.http.contentType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -314,11 +315,20 @@ class KiraDaemonClient(
                     directAttempt = when (clientOut) {
                         is Outcome.Failure -> clientOut
                         is Outcome.Success -> try {
-                            val r = clientOut.value.post("${pairingUri.endpointUrl.trimEnd('/')}/v1/pairing/claim") {
-                                contentType(ContentType.Application.Json)
-                                setBody(body)
+                            val postBlock: suspend () -> DaemonHttpResponse = {
+                                val r = clientOut.value.post("${pairingUri.endpointUrl.trimEnd('/')}/v1/pairing/claim") {
+                                    contentType(ContentType.Application.Json)
+                                    setBody(body)
+                                }
+                                DaemonHttpResponse(r.status.value, r.bodyAsText())
                             }
-                            Outcome.Success(DaemonHttpResponse(r.status.value, r.bodyAsText()))
+                            if (cleanRelayUrl != null) {
+                                withTimeoutOrNull(DIRECT_PROBE_TIMEOUT_MS) { postBlock() }
+                                    ?.let { Outcome.Success(it) }
+                                    ?: Outcome.Failure(KiraError.Network("direct daemon probe timed out"))
+                            } else {
+                                Outcome.Success(postBlock())
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (t: Throwable) {
@@ -720,18 +730,27 @@ class KiraDaemonClient(
                 when (val clientOut = daemonHttpClient(origin, effectivePin)) {
                     is Outcome.Failure -> clientOut
                     is Outcome.Success -> try {
-                        val httpResp = if (method.equals("GET", ignoreCase = true)) {
-                            clientOut.value.get("${baseUrl.trimEnd('/')}$pathAndQuery") {
-                                headers.forEach { (k, v) -> if (!k.equals("Content-Type", true)) header(k, v) }
+                        val directCall: suspend () -> DaemonHttpResponse = {
+                            val httpResp = if (method.equals("GET", ignoreCase = true)) {
+                                clientOut.value.get("${baseUrl.trimEnd('/')}$pathAndQuery") {
+                                    headers.forEach { (k, v) -> if (!k.equals("Content-Type", true)) header(k, v) }
+                                }
+                            } else {
+                                clientOut.value.post("${baseUrl.trimEnd('/')}$pathAndQuery") {
+                                    contentType(ContentType.Application.Json)
+                                    headers.forEach { (k, v) -> if (!k.equals("Content-Type", true)) header(k, v) }
+                                    setBody(body)
+                                }
                             }
-                        } else {
-                            clientOut.value.post("${baseUrl.trimEnd('/')}$pathAndQuery") {
-                                contentType(ContentType.Application.Json)
-                                headers.forEach { (k, v) -> if (!k.equals("Content-Type", true)) header(k, v) }
-                                setBody(body)
-                            }
+                            DaemonHttpResponse(httpResp.status.value, httpResp.bodyAsText())
                         }
-                        Outcome.Success(DaemonHttpResponse(httpResp.status.value, httpResp.bodyAsText()))
+                        if (relayUrl != null) {
+                            withTimeoutOrNull(DIRECT_PROBE_TIMEOUT_MS) { directCall() }
+                                ?.let { Outcome.Success(it) }
+                                ?: Outcome.Failure(KiraError.Network("direct daemon probe timed out"))
+                        } else {
+                            Outcome.Success(directCall())
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (t: Throwable) {
@@ -1016,6 +1035,7 @@ class KiraDaemonClient(
     companion object {
         val DEVICE_IDENTITY_SECRET_REF: SecretRef = SecretRef("daemon/device_ed25519")
         const val DEFAULT_RELAY_URL_SETTING_KEY: String = "daemon.default_relay_url"
+        private const val DIRECT_PROBE_TIMEOUT_MS: Long = 2_000L
         fun relayUrlSettingKey(daemonId: String): String = "daemon.relay_url.$daemonId"
         fun tunnelSecretRef(daemonId: String): SecretRef = SecretRef("daemon/ssh_tunnel/$daemonId")
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")

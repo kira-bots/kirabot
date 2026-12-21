@@ -642,6 +642,12 @@ class KiraScriptSaveTool(private val service: ScriptToolService) : KiraTool {
             "steps" to buildJsonObject {
                 put("type", "array")
                 put("description", "For local/browser targets: ordered array of step objects ({kind, ...}). Supports {{arg}} and {{prev}} interpolation.")
+                put("items", buildJsonObject {
+                    put("type", "object")
+                    put("properties", buildJsonObject {
+                        put("kind", buildJsonObject { put("type", "string"); put("description", "Step kind: http_get | browser_open | browser_wait | browser_interact | browser_fill_secret | browser_snapshot | extract | assert | format") })
+                    })
+                })
             },
             "source" to scriptStrProp("For daemon target: script source code (receives KIRA_ARG_<NAME> env vars & KIRA_ARGS_JSON)"),
             "runtime" to scriptStrProp("For daemon target: sh | bash | python3 | node (default sh)"),
@@ -715,7 +721,11 @@ class KiraScriptRunTool(private val service: ScriptToolService) : KiraTool {
         val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val script = service.getScript(id)
             ?: return ToolOutcome.Error("script_not_found", "No saved script found with id '$id'. Call kira_script_list to inspect available scripts.")
-        val scriptArgs = (args["args"] as? JsonObject) ?: JsonObject(emptyMap())
+        val scriptArgs = when (val rawArgs = args["args"]) {
+            is JsonObject -> rawArgs
+            is JsonPrimitive -> runCatching { Json.parseToJsonElement(rawArgs.content).jsonObject }.getOrElse { JsonObject(emptyMap()) }
+            else -> JsonObject(emptyMap())
+        }
         val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
 
         if (service.requiresUserApproval(script, ctx)) {
@@ -832,6 +842,12 @@ class KiraScriptUpdateTool(private val service: ScriptToolService) : KiraTool {
             "steps" to buildJsonObject {
                 put("type", "array")
                 put("description", "Optional updated steps array for local/browser targets")
+                put("items", buildJsonObject {
+                    put("type", "object")
+                    put("properties", buildJsonObject {
+                        put("kind", buildJsonObject { put("type", "string"); put("description", "Step kind") })
+                    })
+                })
             },
             "source" to scriptStrProp("Optional updated script source for daemon target"),
             "runtime" to scriptStrProp("Optional updated runtime for daemon target"),

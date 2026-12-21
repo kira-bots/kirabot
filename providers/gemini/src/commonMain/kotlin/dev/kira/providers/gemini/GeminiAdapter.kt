@@ -713,6 +713,11 @@ class GeminiAdapter(
                         if (validReq.isEmpty()) filtered.remove("required")
                         else filtered["required"] = kotlinx.serialization.json.JsonArray(validReq)
                     }
+                    // Gemini requires every `type: "array"` schema to specify `items` (HTTP 400 INVALID_ARGUMENT otherwise).
+                    val typeStr = (filtered["type"] as? JsonPrimitive)?.contentOrNull
+                    if (typeStr.equals("array", ignoreCase = true) && "items" !in filtered) {
+                        filtered["items"] = buildJsonObject { put("type", "string") }
+                    }
                     // Gemini rejects any nested OBJECT schema with empty/missing properties (HTTP 400 INVALID_ARGUMENT).
                     val typeName = (filtered["type"] as? JsonPrimitive)?.contentOrNull
                     val hasProps = propsObj?.isNotEmpty() == true

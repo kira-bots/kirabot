@@ -114,7 +114,8 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
 
         case "present":
             let takeControl = (obj["userTakeControl"] as? Bool) ?? true
-            self.presentSheet(userTakeControl: takeControl)
+            let fallbackUrl = obj["url"] as? String
+            self.presentSheet(userTakeControl: takeControl, fallbackUrl: fallbackUrl)
             onComplete("{\"ok\":true}", nil)
 
         case "dismiss":
@@ -352,15 +353,35 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         }
     }
 
-    private func presentSheet(userTakeControl: Bool) {
+    private func presentSheet(userTakeControl: Bool, fallbackUrl: String? = nil) {
         self.userHasControl = userTakeControl
-        guard let wv = webView else { return }
+        var activeWebView = webView
+        if activeWebView == nil {
+            // Recreate hibernated WKWebView lazily from lastUrlString or fallbackUrl so tapping Take Control
+            // after idle/background always opens the real interactive sheet instead of silently returning.
+            let candidate = (fallbackUrl?.isEmpty == false ? fallbackUrl : nil) ?? lastUrlString
+            if let raw = candidate, let url = URL(string: raw), Self.isUrlAllowed(url) {
+                let recreated = ensureWebView(incognito: currentIncognito)
+                recreated.load(URLRequest(url: url))
+                self.lastUrlString = raw
+                activeWebView = recreated
+            }
+        }
+        guard let wv = activeWebView else {
+            self.userHasControl = false
+            self.emitStateEvent()
+            return
+        }
         if presentedNav != nil {
             sheetController?.updateChrome()
             emitStateEvent()
             return
         }
-        guard let presenter = topViewController() else { return }
+        guard let presenter = topViewController() else {
+            self.userHasControl = false
+            self.emitStateEvent()
+            return
+        }
 
         let vc = LiveBrowserSheetViewController(webView: wv) { [weak self] in
             self?.dismissSheet(emitUserReturned: true)

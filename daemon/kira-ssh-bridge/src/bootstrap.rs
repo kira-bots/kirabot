@@ -33,6 +33,10 @@ pub struct BootstrapOptions {
     pub expected_release_pubkey_hex: Option<String>,
     #[serde(default, alias = "public_host")]
     pub public_host: Option<String>,
+    #[serde(default = "default_expected_version", alias = "expected_version")]
+    pub expected_version: Option<String>,
+    #[serde(default, alias = "force_reinstall")]
+    pub force_reinstall: bool,
 }
 
 fn default_release_base_url() -> String {
@@ -41,6 +45,10 @@ fn default_release_base_url() -> String {
 
 fn default_port() -> u16 {
     8443
+}
+
+fn default_expected_version() -> Option<String> {
+    Some(env!("CARGO_PKG_VERSION").to_string())
 }
 
 impl Default for BootstrapOptions {
@@ -52,6 +60,8 @@ impl Default for BootstrapOptions {
             data_dir: None,
             expected_release_pubkey_hex: None,
             public_host: None,
+            expected_version: default_expected_version(),
+            force_reinstall: false,
         }
     }
 }
@@ -188,6 +198,15 @@ BUNDLE_JSON="$("$BIN_PATH" init --bootstrap-json --bind "$KIRA_BIND" --data-dir 
         ),
     };
 
+    let expected_version_q = shell_quote(
+        opts.expected_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(env!("CARGO_PKG_VERSION")),
+    );
+    let force_reinstall_flag = if opts.force_reinstall { "1" } else { "0" };
+
     let script = format!(
         r#"#!/bin/sh
 set -eu
@@ -196,8 +215,24 @@ RELEASE_BASE={base_url_q}
 KIRA_PORT={port}
 KIRA_BIND={bind_q}
 KIRA_DATA_DIR={data_dir_expr}
-BIN_DIR="$HOME/.local/bin"
+EXPECTED_VER={expected_version_q}
+FORCE_REINSTALL={force_reinstall_flag}
+if [ "$(id -u)" = "0" ]; then
+  BIN_DIR="/usr/local/bin"
+else
+  BIN_DIR="$HOME/.local/bin"
+fi
 BIN_PATH="$BIN_DIR/kira-daemon"
+# Reuse existing installed binary location if already present in PATH or alternate bin dir
+if [ ! -x "$BIN_PATH" ]; then
+  if [ -x "$HOME/.local/bin/kira-daemon" ]; then
+    BIN_PATH="$HOME/.local/bin/kira-daemon"
+    BIN_DIR="$HOME/.local/bin"
+  elif [ -x "/usr/local/bin/kira-daemon" ] && [ -w "/usr/local/bin" ]; then
+    BIN_PATH="/usr/local/bin/kira-daemon"
+    BIN_DIR="/usr/local/bin"
+  fi
+fi
 
 # 1. Detect OS & architecture via uname -sm
 UNAME_SM="$(uname -sm)"
@@ -222,49 +257,96 @@ if command -v tailscale >/dev/null 2>&1; then
   fi
 fi
 
-# 3. Download and verify binary checksum + --self-check
+# Helper: cleanly stop any running kira-daemon instance before binary swap or restart (avoids ETXTBSY)
+stop_existing_daemon() {{
+  if [ "$(uname -s)" = "Darwin" ] && [ -f "$HOME/Library/LaunchAgents/dev.kira.daemon.plist" ]; then
+    launchctl unload "$HOME/Library/LaunchAgents/dev.kira.daemon.plist" 2>/dev/null || true
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    if systemctl --user status kira-daemon.service >/dev/null 2>&1; then
+      systemctl --user stop kira-daemon.service 2>/dev/null || true
+    fi
+    if [ -d /run/systemd/system ] && [ "$(id -u)" = "0" ] && systemctl status kira-daemon.service >/dev/null 2>&1; then
+      systemctl stop kira-daemon.service 2>/dev/null || true
+    fi
+  fi
+  if [ -f "$KIRA_DATA_DIR/daemon.pid" ]; then
+    OLD_PID="$(cat "$KIRA_DATA_DIR/daemon.pid" 2>/dev/null || true)"
+    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+      kill "$OLD_PID" 2>/dev/null || true
+      WAIT_I=0
+      while [ "$WAIT_I" -lt 30 ] && kill -0 "$OLD_PID" 2>/dev/null; do
+        sleep 0.1
+        WAIT_I=$((WAIT_I + 1))
+      done
+      if kill -0 "$OLD_PID" 2>/dev/null; then
+        kill -9 "$OLD_PID" 2>/dev/null || true
+      fi
+    fi
+  fi
+}}
+
+# 3. Idempotent version check: skip download if already up-to-date & healthy, otherwise upgrade cleanly
 mkdir -p "$BIN_DIR" "$KIRA_DATA_DIR"
 chmod 700 "$KIRA_DATA_DIR"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-if command -v curl >/dev/null 2>&1; then
-  curl -fsSL "$RELEASE_BASE/SHA256SUMS" -o "$TMP_DIR/SHA256SUMS"
-  curl -fsSL "$RELEASE_BASE/$ASSET" -o "$TMP_DIR/kira-daemon.new"
-elif command -v wget >/dev/null 2>&1; then
-  wget -qO "$TMP_DIR/SHA256SUMS" "$RELEASE_BASE/SHA256SUMS"
-  wget -qO "$TMP_DIR/kira-daemon.new" "$RELEASE_BASE/$ASSET"
-else
-  echo "Neither curl nor wget is installed" >&2
-  exit 3
+INSTALLED_VER=""
+NEED_DOWNLOAD="1"
+DAEMON_STATUS="installed"
+if [ -x "$BIN_PATH" ]; then
+  INSTALLED_VER="$("$BIN_PATH" --version 2>/dev/null | awk '{{ print $NF }}' | tr -d '[:space:]' || true)"
+  if [ "$FORCE_REINSTALL" != "1" ] && [ -n "$INSTALLED_VER" ] && [ "$INSTALLED_VER" = "$EXPECTED_VER" ]; then
+    if "$BIN_PATH" --self-check >/dev/null 2>&1; then
+      NEED_DOWNLOAD="0"
+      DAEMON_STATUS="up_to_date"
+    fi
+  elif [ -n "$INSTALLED_VER" ]; then
+    DAEMON_STATUS="upgraded"
+  fi
 fi
 
-EXPECTED_SHA="$(awk -v f="$ASSET" '$2 == f || $2 == ("*" f) {{ print $1; exit }}' "$TMP_DIR/SHA256SUMS")"
-if [ -z "$EXPECTED_SHA" ]; then
-  echo "Asset $ASSET not found in SHA256SUMS" >&2
-  exit 4
-fi
-if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL_SHA="$(sha256sum "$TMP_DIR/kira-daemon.new" | awk '{{ print $1 }}')"
-else
-  ACTUAL_SHA="$(shasum -a 256 "$TMP_DIR/kira-daemon.new" | awk '{{ print $1 }}')"
-fi
-if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
-  echo "Checksum mismatch for $ASSET: expected $EXPECTED_SHA got $ACTUAL_SHA" >&2
-  exit 5
+if [ "$NEED_DOWNLOAD" = "1" ]; then
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$RELEASE_BASE/SHA256SUMS" -o "$TMP_DIR/SHA256SUMS"
+    curl -fsSL "$RELEASE_BASE/$ASSET" -o "$TMP_DIR/kira-daemon.new"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$TMP_DIR/SHA256SUMS" "$RELEASE_BASE/SHA256SUMS"
+    wget -qO "$TMP_DIR/kira-daemon.new" "$RELEASE_BASE/$ASSET"
+  else
+    echo "Neither curl nor wget is installed" >&2
+    exit 3
+  fi
+
+  EXPECTED_SHA="$(awk -v f="$ASSET" '$2 == f || $2 == ("*" f) {{ print $1; exit }}' "$TMP_DIR/SHA256SUMS")"
+  if [ -z "$EXPECTED_SHA" ]; then
+    echo "Asset $ASSET not found in SHA256SUMS" >&2
+    exit 4
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL_SHA="$(sha256sum "$TMP_DIR/kira-daemon.new" | awk '{{ print $1 }}')"
+  else
+    ACTUAL_SHA="$(shasum -a 256 "$TMP_DIR/kira-daemon.new" | awk '{{ print $1 }}')"
+  fi
+  if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+    echo "Checksum mismatch for $ASSET: expected $EXPECTED_SHA got $ACTUAL_SHA" >&2
+    exit 5
+  fi
+
+  chmod 755 "$TMP_DIR/kira-daemon.new"
+  "$TMP_DIR/kira-daemon.new" --self-check >/dev/null
+  stop_existing_daemon
+  if [ -f "$BIN_PATH" ]; then
+    mv -f "$BIN_PATH" "$BIN_PATH.prev"
+  fi
+  mv -f "$TMP_DIR/kira-daemon.new" "$BIN_PATH"
 fi
 
-chmod 755 "$TMP_DIR/kira-daemon.new"
-"$TMP_DIR/kira-daemon.new" --self-check >/dev/null
-if [ -f "$BIN_PATH" ]; then
-  mv -f "$BIN_PATH" "$BIN_PATH.prev"
-fi
-mv -f "$TMP_DIR/kira-daemon.new" "$BIN_PATH"
-
-# 4. Initialize identity, TLS cert, DB and mint 5-min single-use pairing nonce
+# 4. Initialize identity, TLS cert, DB and mint 5-min single-use pairing nonce (preserves existing data)
 {public_host_init_block}
 
-# 5. Detect init system and install hardened service unit
+# 5. Detect init system and install/restart hardened service unit
 INIT_SYSTEM="standalone"
 if [ "$(uname -s)" = "Darwin" ]; then
   INIT_SYSTEM="launchd"
@@ -344,13 +426,22 @@ EOF
   systemctl restart kira-daemon.service
 else
   INIT_SYSTEM="standalone"
-  if [ -f "$KIRA_DATA_DIR/daemon.pid" ]; then
-    OLD_PID="$(cat "$KIRA_DATA_DIR/daemon.pid" 2>/dev/null || true)"
-    if [ -n "$OLD_PID" ]; then kill "$OLD_PID" 2>/dev/null || true; fi
-  fi
+  stop_existing_daemon
   nohup "$BIN_PATH" serve --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR"{release_pubkey_arg} >> "$KIRA_DATA_DIR/daemon.log" 2>&1 < /dev/null &
   echo $! > "$KIRA_DATA_DIR/daemon.pid"
 fi
+
+# Verify daemon is listening on KIRA_PORT before returning pairing bundle (up to 5s)
+HEALTH_TRIES=0
+while [ "$HEALTH_TRIES" -lt 25 ]; do
+  if command -v ss >/dev/null 2>&1 && ss -H -ltn "sport = :$KIRA_PORT" 2>/dev/null | grep -q ":$KIRA_PORT"; then
+    break
+  elif command -v curl >/dev/null 2>&1 && curl -ksS --max-time 1 "https://127.0.0.1:$KIRA_PORT/v1/health" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.2
+  HEALTH_TRIES=$((HEALTH_TRIES + 1))
+done
 
 # 6. Open OS firewall port automatically on Linux VPS hosts (best-effort)
 if [ "$(uname -s)" = "Linux" ]; then
@@ -391,6 +482,8 @@ if [ "$(uname -s)" = "Linux" ]; then
   fi
 fi
 
+echo "KIRA_DAEMON_STATUS=$DAEMON_STATUS"
+echo "KIRA_PREV_VERSION=$INSTALLED_VER"
 echo "KIRA_INIT_SYSTEM=$INIT_SYSTEM"
 echo "{begin}"
 printf '%s\n' "$BUNDLE_JSON"
@@ -449,6 +542,7 @@ mod tests {
             data_dir: None,
             expected_release_pubkey_hex: None,
             public_host: Some("203.0.113.77".into()),
+            ..Default::default()
         };
         let script = generate_bootstrap_script(&opts).expect("generate script");
         assert!(script.contains("uname -sm"));
@@ -501,5 +595,25 @@ mod tests {
             parse_bootstrap_output("no markers here"),
             Err(BootstrapError::MarkersNotFound)
         ));
+    }
+
+    #[test]
+    fn script_supports_idempotent_up_to_date_skip_and_clean_version_upgrade() {
+        let opts = BootstrapOptions {
+            release_base_url: "https://releases.example.com/v1".into(),
+            port: 8443,
+            expected_version: Some("0.1.0".into()),
+            ..Default::default()
+        };
+        let script = generate_bootstrap_script(&opts).expect("generate script");
+        assert!(script.contains("EXPECTED_VER='0.1.0'"));
+        assert!(script.contains("DAEMON_STATUS=\"up_to_date\""));
+        assert!(script.contains("DAEMON_STATUS=\"upgraded\""));
+        assert!(script.contains("stop_existing_daemon()"));
+        assert!(script.contains("if [ \"$NEED_DOWNLOAD\" = \"1\" ]; then"));
+        assert!(script.contains("KIRA_DAEMON_STATUS=$DAEMON_STATUS"));
+        // Clean stop must occur before binary swap to prevent Linux ETXTBSY.
+        let stop_pos = script.find("stop_existing_daemon\n  if [ -f \"$BIN_PATH\" ]");
+        assert!(stop_pos.is_some(), "must stop running daemon before replacing binary");
     }
 }

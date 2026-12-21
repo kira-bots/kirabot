@@ -1319,4 +1319,297 @@ class OrchestratorAndRouterTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun hitlAwaitingApprovalStopsToolLoopAndDeduplicatesAcrossContinuationRuns() = runTest {
+        val dir = Files.createTempDirectory("kira-orch-hitl-dedupe").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val clock = KiraClock.System
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+            routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
+            val resolved = (RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = clock)).select(ModelRole.MAIN) as Outcome.Success).value
+
+            val taint = TaintTracker(store)
+            val broker = EffectBroker(store, clock, taint)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "HITL").id)
+
+            val commitTool = object : KiraTool {
+                override val name = "browser_commit"
+                override val description = "Commit click"
+                override val effectClass = EffectClass.EXTERNAL_WRITE
+                override val scope = ToolScope.BROWSER
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome = ToolOutcome.ProposedEffect(
+                    request = EffectRequest(
+                        spaceId = ctx.spaceId,
+                        runId = ctx.runId,
+                        kind = KIND_BROWSER_COMMIT,
+                        tool = name,
+                        target = "x.com",
+                        args = args,
+                        trustedTarget = false,
+                        autoApproveTrusted = false,
+                    ),
+                    displaySummary = "Click Send on x.com",
+                )
+            }
+            val registry = ToolRegistry().apply { register(commitTool) }
+            val userMsg = Message(
+                id = MessageId("u-hitl-1"), spaceId = spaceId, chatId = chatId, parentId = null, branchRootId = null,
+                versionOf = null, role = MessageRole.USER, state = MessageState.COMPLETE, routeId = null,
+                clientMessageId = ClientMessageId("cm-hitl-1"), errorCode = null,
+                parts = listOf(MessagePart(0, PartKind.TEXT, "Send the DM on x.com", null)), createdAt = 1L, updatedAt = 1L,
+            )
+
+            // Run 1: Model emits tool call with no text -> Orchestrator allows 1 tool-less ack step (tools MUST be empty!) then stops.
+            val port1 = StepScriptedPort(
+                listOf(
+                    listOf(
+                        InferenceEvent.ToolCallStart("c1", "browser_commit"),
+                        InferenceEvent.ToolCallArgsDelta("c1", """{"action":"click","ref":"@e8","snapshot_id":"snap-1"}"""),
+                        InferenceEvent.ToolCallEnd("c1"),
+                        InferenceEvent.Completed(StopReason.TOOL_USE),
+                    ),
+                    listOf(
+                        InferenceEvent.TextDelta("Ready to send — please approve."),
+                        InferenceEvent.Completed(StopReason.END_TURN),
+                    ),
+                ),
+            )
+            val orch1 = Orchestrator(
+                store = store,
+                dialects = DialectRegistry(listOf(port1)),
+                registry = registry,
+                effectBroker = broker,
+                taintTracker = taint,
+                clock = clock,
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.BROWSER) },
+            )
+            orch1.execute(spaceId, chatId, userMsg, MessageId("a-hitl-1"), resolved, listOf(userMsg), "Sys").toList()
+            assertEquals(2, port1.capturedRequests.size)
+            assertTrue(port1.capturedRequests[1].tools.isEmpty(), "ack step after awaiting_approval must disable tools so model cannot loop")
+            val pending = store.effects.inState("awaiting_approval")
+            assertEquals(1, pending.size, "must propose exactly ONE approval card")
+
+            // User approves and dispatches the effect once -> SUCCEEDED.
+            broker.approvalSheet.approve(dev.kira.core.model.EffectId(pending.single().id))
+            broker.dispatch(dev.kira.core.model.EffectId(pending.single().id)) {
+                dev.kira.domain.tools.effects.DispatchResult.Succeeded("DM sent!")
+            }
+
+            // Run 2 (continuation for the SAME userMessage.id): Even if the model tries to call browser_commit again
+            // with a new snapshot_id ("snap-2") and "e8" (no '@'), Orchestrator MUST deduplicate it and create ZERO new approvals!
+            val port2 = StepScriptedPort(
+                listOf(
+                    listOf(
+                        InferenceEvent.ToolCallStart("c2", "browser_commit"),
+                        InferenceEvent.ToolCallArgsDelta("c2", """{"action":"click","ref":"e8","snapshot_id":"snap-2"}"""),
+                        InferenceEvent.ToolCallEnd("c2"),
+                        InferenceEvent.Completed(StopReason.TOOL_USE),
+                    ),
+                    listOf(
+                        InferenceEvent.TextDelta("Your DM was already sent."),
+                        InferenceEvent.Completed(StopReason.END_TURN),
+                    ),
+                ),
+            )
+            val orch2 = Orchestrator(
+                store = store,
+                dialects = DialectRegistry(listOf(port2)),
+                registry = registry,
+                effectBroker = broker,
+                taintTracker = taint,
+                clock = clock,
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.BROWSER) },
+            )
+            val events2 = orch2.execute(spaceId, chatId, userMsg, MessageId("a-hitl-2"), resolved, listOf(userMsg), "Sys").toList()
+            assertEquals("Your DM was already sent.", events2.filterIsInstance<InferenceEvent.TextDelta>().joinToString("") { it.text })
+            assertTrue(store.effects.inState("awaiting_approval").isEmpty(), "continuation run must NEVER create duplicate approvals")
+            val toolResultSent = port2.capturedRequests[1].messages.last().parts.filterIsInstance<InferencePart.ToolResult>().single()
+            assertTrue("already_executed" in toolResultSent.content, "deduped tool must report already_executed")
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun stepLimitProducesGracefulToollessWrapUpWithoutRawBracketTag() = runTest {
+        val dir = Files.createTempDirectory("kira-orch-steplimit").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val clock = KiraClock.System
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-1") as Outcome.Success).value
+            routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
+            val resolved = (RouteSelector(accounts, routes, CatalogService(pinnedPublicKey = null, clock = clock)).select(ModelRole.MAIN) as Outcome.Success).value
+            val taint = TaintTracker(store)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "StepLimit").id)
+            val pingTool = object : KiraTool {
+                override val name = "ping"
+                override val description = "Ping"
+                override val effectClass = EffectClass.READ
+                override val scope = ToolScope.BASE
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override suspend fun invoke(ctx: ToolContext, args: JsonObject) =
+                    ToolOutcome.Result(buildJsonObject { put("ok", true) }, "pong")
+            }
+            val port = StepScriptedPort(
+                listOf(
+                    listOf(
+                        InferenceEvent.ToolCallStart("c1", "ping"),
+                        InferenceEvent.ToolCallArgsDelta("c1", """{"n":1}"""),
+                        InferenceEvent.ToolCallEnd("c1"),
+                        InferenceEvent.Completed(StopReason.TOOL_USE),
+                    ),
+                    listOf(
+                        InferenceEvent.ToolCallStart("c2", "ping"),
+                        InferenceEvent.ToolCallArgsDelta("c2", """{"n":2}"""),
+                        InferenceEvent.ToolCallEnd("c2"),
+                        InferenceEvent.Completed(StopReason.TOOL_USE),
+                    ),
+                    // Graceful wrap-up step (tools MUST be empty!)
+                    listOf(
+                        InferenceEvent.TextDelta("Completed 2 pings; tap Continue for more."),
+                        InferenceEvent.Completed(StopReason.END_TURN),
+                    ),
+                ),
+            )
+            val orch = Orchestrator(
+                store = store,
+                dialects = DialectRegistry(listOf(port)),
+                registry = ToolRegistry().apply { register(pingTool) },
+                effectBroker = EffectBroker(store, clock, taint),
+                taintTracker = taint,
+                clock = clock,
+                limits = OrchestratorLimits(maxSteps = 2),
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.BASE) },
+            )
+            val userMsg = Message(
+                id = MessageId("u-sl"), spaceId = spaceId, chatId = chatId, parentId = null, branchRootId = null,
+                versionOf = null, role = MessageRole.USER, state = MessageState.COMPLETE, routeId = null,
+                clientMessageId = ClientMessageId("cm-sl"), errorCode = null,
+                parts = listOf(MessagePart(0, PartKind.TEXT, "Run pings", null)), createdAt = 1L, updatedAt = 1L,
+            )
+            val events = orch.execute(spaceId, chatId, userMsg, MessageId("a-sl"), resolved, listOf(userMsg), "Sys").toList()
+            val text = events.filterIsInstance<InferenceEvent.TextDelta>().joinToString("") { it.text }
+            assertFalse("[Run stopped: step limit reached]" in text, "raw bracket error tag must never appear")
+            assertTrue("Completed 2 pings" in text)
+            assertEquals(StopReason.MAX_TOKENS, events.filterIsInstance<InferenceEvent.Completed>().last().stopReason)
+            assertTrue(port.capturedRequests.last().tools.isEmpty(), "wrap-up pass must disable tools")
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun browserSecretsVaultDomainScopesAndInjectsWithoutLeakingPlaintext() = runTest {
+        val dir = Files.createTempDirectory("kira-browser-secrets").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val vault = BrowserSecretsStore(store, secrets)
+            val saved = vault.save("x_pin", "994411", domain = "x.com")
+            assertTrue(saved is Outcome.Success)
+            // Settings JSON must NEVER contain the plaintext secret value.
+            val rawIndex = store.settings.get(BrowserSecretsStore.INDEX_SETTING_KEY).orEmpty()
+            assertFalse("994411" in rawIndex, "plaintext secret must NEVER touch SQLite settings")
+            assertTrue("x_pin" in rawIndex)
+            // Domain scoping allows x.com & mobile.x.com, blocks evil.com.
+            assertTrue(vault.resolveForDomain("x_pin", "mobile.x.com") is Outcome.Success)
+            assertTrue(vault.resolveForDomain("x_pin", "evil.com") is Outcome.Failure)
+
+            // Fake browser captures the injected BrowserAction.Type value and checks per-chat ownership + batch formatting.
+            var injectedText: String? = null
+            var capturedBatch: Int? = null
+            val fakeSession = kotlinx.coroutines.flow.MutableStateFlow<BrowserSessionState?>(
+                BrowserSessionState(url = "https://x.com/messages", domain = "x.com", title = "Messages", ownerChatId = "chat-A"),
+            )
+            val fakePort = object : BrowserSessionPort {
+                override val supported = true
+                override val session = fakeSession
+                override suspend fun open(url: String, incognito: Boolean, target: BrowserTarget) = snapshot()
+                override suspend fun snapshot(maxElements: Int) = snapshot(BrowserSnapshotOptions(maxElements = maxElements))
+                override suspend fun snapshot(options: BrowserSnapshotOptions): Outcome<BrowserPageSnapshot> {
+                    capturedBatch = options.batch
+                    return Outcome.Success(
+                        BrowserPageSnapshot(
+                            snapshotId = "snap-9",
+                            url = "https://x.com/messages",
+                            title = "Messages",
+                            domain = "x.com",
+                            elements = listOf(BrowserRefElement("e1", "textbox", "input", "PIN", inputType = "password", sensitive = true, valuePreview = "[REDACTED]")),
+                            visibleTextExcerpt = "Enter your PIN",
+                            totalElements = 120,
+                            batch = options.batch ?: 1,
+                            totalBatches = 2,
+                            batchIndex = listOf("Batch 1 (1-80): Header/Nav · Home", "Batch 2 (81-120): Inputs/Composer · PIN"),
+                        ),
+                    )
+                }
+                override suspend fun act(action: BrowserAction) = actApproved(action)
+                override suspend fun actApproved(action: BrowserAction): Outcome<BrowserPageSnapshot> {
+                    if (action is BrowserAction.Type) injectedText = action.text
+                    return snapshot()
+                }
+                override suspend fun screenshot(highlightRef: String?) = Outcome.Failure(KiraError.Policy("unused"))
+                override suspend fun navigateBack() = snapshot()
+                override suspend fun close() { fakeSession.value = null }
+                override fun presentInteractive(userTakeControl: Boolean) = Unit
+                override fun dismissInteractive() = Unit
+                override fun setUserControl(active: Boolean) = Unit
+                override suspend fun clearPersistentSessionData() = Outcome.Success(Unit)
+            }
+            val cache = SnapshotHolder()
+            val registry = ToolRegistry()
+            registerLiveBrowserTools(registry, fakePort, cache, fullAutonomyEnabled = { true }, secretsStore = vault)
+
+            val ctxChatA = ToolContext(SpaceId("sp1"), ChatId("chat-A"), dev.kira.core.model.RunId("r1"), isTainted = false)
+            val ctxChatB = ToolContext(SpaceId("sp1"), ChatId("chat-B"), dev.kira.core.model.RunId("r2"), isTainted = false)
+
+            // Per-chat isolation: chat-B cannot read chat-A's x.com tab!
+            val crossChatRes = registry.get("browser_snapshot")!!.invoke(ctxChatB, buildJsonObject {})
+            assertTrue(crossChatRes is ToolOutcome.Error && crossChatRes.code == "browser_session_other_chat")
+
+            // Smart indexed batch jump works cleanly for chat-A.
+            val batchRes = registry.get("browser_snapshot")!!.invoke(ctxChatA, buildJsonObject { put("batch", 2) }) as ToolOutcome.Result
+            assertEquals(2, capturedBatch)
+            assertTrue("Batch: 2 of 2" in batchRes.displayText)
+            assertTrue("Batch 2 (81-120): Inputs/Composer" in batchRes.displayText)
+
+            // browser_fill_secret injects "994411" natively into WebView while NEVER leaking it in tool JSON or displayText!
+            val fillRes = registry.get("browser_fill_secret")!!.invoke(
+                ctxChatA,
+                buildJsonObject {
+                    put("ref", "@e1")
+                    put("secret_key", "x_pin")
+                },
+            ) as ToolOutcome.Result
+            assertEquals("994411", injectedText, "native browser must receive decrypted secret")
+            assertFalse("994411" in fillRes.displayText, "tool displayText must NEVER leak secret")
+            assertFalse("994411" in fillRes.data.toString(), "tool JSON must NEVER leak secret")
+
+            // browser_request_secret raises pending card for chat-A.
+            val reqRes = registry.get("browser_request_secret")!!.invoke(
+                ctxChatA,
+                buildJsonObject {
+                    put("secret_key", "bank_otp")
+                    put("domain", "x.com")
+                    put("reason", "Enter 6-digit verification code")
+                },
+            )
+            assertTrue(reqRes is ToolOutcome.Result)
+            assertEquals("bank_otp", vault.pendingRequest.value?.secretKey)
+            assertEquals("chat-A", vault.pendingRequest.value?.chatId)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

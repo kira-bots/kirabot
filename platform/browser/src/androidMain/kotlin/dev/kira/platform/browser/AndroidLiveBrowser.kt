@@ -268,12 +268,7 @@ class AndroidLiveBrowser(
 
     override fun presentInteractive(userTakeControl: Boolean) {
         val current = _session.value ?: return
-        _session.value = current.copy(
-            sheetOpen = true,
-            userHasControl = userTakeControl,
-            status = if (userTakeControl) BrowserAgentStatus.USER_CONTROL else current.status,
-        )
-        mainHandler.post { presentDialogOnMain(current.domain) }
+        mainHandler.post { presentDialogOnMain(current.domain, current.url, userTakeControl) }
     }
 
     override fun dismissInteractive() {
@@ -441,9 +436,31 @@ class AndroidLiveBrowser(
         }
     }
 
-    private fun presentDialogOnMain(domainLabel: String) {
-        val activity = activityProvider() ?: return
-        val wv = webView ?: return
+    private fun presentDialogOnMain(domainLabel: String, fallbackUrl: String? = null, userTakeControl: Boolean = true) {
+        val activity = activityProvider()
+        if (activity == null) {
+            _session.value = _session.value?.copy(sheetOpen = false, userHasControl = false, status = BrowserAgentStatus.BROWSING)
+            return
+        }
+        var wv = webView
+        if (wv == null) {
+            val resumeUrl = fallbackUrl?.takeIf { it.isNotBlank() } ?: lastUrl
+            if (resumeUrl != null && BrowserUrlGuard.validate(resumeUrl) is BrowserUrlCheck.Allowed) {
+                val recreated = ensureWebViewOnMain(currentIncognito)
+                recreated.loadUrl(resumeUrl)
+                lastUrl = resumeUrl
+                wv = recreated
+            }
+        }
+        if (wv == null) {
+            _session.value = _session.value?.copy(sheetOpen = false, userHasControl = false, status = BrowserAgentStatus.BROWSING)
+            return
+        }
+        _session.value = _session.value?.copy(
+            sheetOpen = true,
+            userHasControl = userTakeControl,
+            status = if (userTakeControl) BrowserAgentStatus.USER_CONTROL else (_session.value?.status ?: BrowserAgentStatus.BROWSING),
+        )
         if (sheetDialog?.isShowing == true) return
         webViewContextWrapper?.baseContext = activity
 

@@ -58,7 +58,13 @@ import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.daemon_badge_ssh_tunnel
+import dev.kira.ui.designsystem.resources.daemon_remove_message
+import dev.kira.ui.designsystem.resources.daemon_remove_title
+import dev.kira.ui.designsystem.resources.daemon_servers_heading
 import dev.kira.ui.designsystem.resources.daemon_setup_title
+import dev.kira.ui.designsystem.resources.daemon_status_offline
+import dev.kira.ui.designsystem.resources.daemon_status_online
 import dev.kira.ui.designsystem.resources.machine_mode_readonly
 import dev.kira.ui.designsystem.resources.machine_mode_supervised
 import dev.kira.ui.designsystem.resources.machine_remove_named
@@ -104,6 +110,17 @@ import dev.kira.ui.designsystem.theme.KiraSpacing
 import org.jetbrains.compose.resources.stringResource
 
 @Immutable
+data class DaemonServerUi(
+    val id: String,
+    val label: String,
+    val endpointUrl: String,
+    val status: String,
+    val version: String = "",
+    val osArch: String = "",
+    val viaSshTunnel: Boolean = false,
+)
+
+@Immutable
 data class MachineUi(
     val id: String,
     val label: String,
@@ -134,6 +151,7 @@ private val citation = Regex("""^\s*[-•]?\s*\[pos:(\d+)\]""")
 data class MachinesScreenState(
     val machines: List<MachineUi> = emptyList(),
     val threads: List<T3ThreadUi> = emptyList(),
+    val daemons: List<DaemonServerUi> = emptyList(),
 )
 
 /** Clean workflow-oriented Coding Workspaces & Active Threads monitor (T-R1-UI-07). */
@@ -149,11 +167,15 @@ fun MachinesScreen(
     onUnquarantineMachine: ((String) -> Unit)? = null,
     onSetModeLimit: ((machineId: String, modeLimit: String) -> Unit)? = null,
     onAddDaemon: (() -> Unit)? = null,
+    onRefreshDaemon: ((String) -> Unit)? = null,
+    onRemoveDaemon: ((String) -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var reading by remember { mutableStateOf<RawSelection?>(null) }
     var machineToRemove by remember { mutableStateOf<String?>(null) }
+    var daemonToRemove by remember { mutableStateOf<String?>(null) }
     val overlay = LocalKiraOverlayInsets.current
+    val totalPairedCount = state.machines.size + state.daemons.size
     Box(
         modifier = modifier.fillMaxSize().testTag("machines.root"),
         contentAlignment = Alignment.TopCenter,
@@ -165,20 +187,22 @@ fun MachinesScreen(
             contentPadding = PaddingValues(
                 start = KiraSpacing.l,
                 end = KiraSpacing.l,
-                top = overlay.calculateTopPadding() + KiraSpacing.s,
+                top = overlay.calculateTopPadding() + KiraSpacing.xs,
                 bottom = overlay.calculateBottomPadding() + KiraSpacing.l,
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                KiraSectionActionHeader(
-                    title = strings.machinesTitle,
-                    subtitle = if (state.machines.isEmpty()) {
-                        stringResource(Res.string.remote_coding_computers_and_active_agent)
-                    } else {
-                        stringResource(Res.string.machines_connected_count, state.machines.size, state.threads.size)
-                    },
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (totalPairedCount == 0) {
+                            stringResource(Res.string.remote_coding_computers_and_active_agent)
+                        } else {
+                            stringResource(Res.string.machines_connected_count, totalPairedCount, state.threads.size)
+                        },
+                        style = Kira.typography.body,
+                        color = Kira.colors.onSurfaceVariant,
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -202,7 +226,85 @@ fun MachinesScreen(
                 }
             }
 
-            if (state.machines.isEmpty()) {
+            if (state.daemons.isNotEmpty()) {
+                item {
+                    KiraSectionHeader(title = stringResource(Res.string.daemon_servers_heading))
+                }
+                itemsIndexed(state.daemons, key = { _, d -> "daemon:${d.id}" }) { idx, d ->
+                    val isOnline = d.status == "online" || d.status == "connected"
+                    val statusTone = if (isOnline) KiraPillTone.SUCCESS else KiraPillTone.WARNING
+                    val statusLabel = if (isOnline) {
+                        stringResource(Res.string.daemon_status_online)
+                    } else {
+                        stringResource(Res.string.daemon_status_offline)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("machines.daemon.${d.id}")
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = d.label.ifBlank { d.id },
+                                style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
+                                color = Kira.colors.onSurface,
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                KiraStatusPill(statusLabel, tone = statusTone, showDot = true)
+                                if (d.viaSshTunnel) {
+                                    KiraStatusPill(
+                                        stringResource(Res.string.daemon_badge_ssh_tunnel),
+                                        tone = KiraPillTone.ACCENT,
+                                    )
+                                }
+                            }
+                        }
+                        val metaLine = listOfNotNull(
+                            d.version.takeIf { it.isNotBlank() }?.let { "v$it" },
+                            d.osArch.takeIf { it.isNotBlank() },
+                            d.endpointUrl.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ")
+                        if (metaLine.isNotEmpty()) {
+                            Text(
+                                text = metaLine,
+                                style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                                color = Kira.colors.onSurfaceVariant,
+                            )
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (onRefreshDaemon != null) {
+                                KiraButton(
+                                    text = stringResource(Res.string.refresh),
+                                    onClick = { onRefreshDaemon(d.id) },
+                                    icon = KiraIconKind.REFRESH,
+                                    style = KiraButtonStyle.Secondary,
+                                    modifier = Modifier.testTag("machines.daemon.refresh.${d.id}"),
+                                )
+                            }
+                            if (onRemoveDaemon != null) {
+                                KiraCircleIconButton(
+                                    icon = KiraIconKind.DELETE,
+                                    contentDescriptionText = stringResource(Res.string.machine_remove_named, d.label),
+                                    onClick = { daemonToRemove = d.id },
+                                    modifier = Modifier.testTag("machines.daemon.remove.${d.id}"),
+                                )
+                            }
+                        }
+                        if (idx < state.daemons.lastIndex || state.machines.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            KiraDivider()
+                        }
+                    }
+                }
+            }
+
+            if (state.machines.isEmpty() && state.daemons.isEmpty()) {
                 item {
                     KiraEmptyState(
                         title = stringResource(Res.string.no_workspaces_paired_yet),
@@ -210,7 +312,7 @@ fun MachinesScreen(
                         icon = KiraIconKind.MACHINES,
                     )
                 }
-            } else {
+            } else if (state.machines.isNotEmpty()) {
                 itemsIndexed(state.machines, key = { _, m -> m.id }) { idx, m ->
                     val statusTone = when (m.status) {
                         "connected" -> KiraPillTone.SUCCESS
@@ -363,6 +465,20 @@ fun MachinesScreen(
         } else {
             RawThreadSheet(selected, thread.title.ifBlank { thread.threadId }, readThreadItems, onDismiss = { reading = null })
         }
+    }
+    daemonToRemove?.let { daemonId ->
+        KiraDialog(
+            title = stringResource(Res.string.daemon_remove_title),
+            text = stringResource(Res.string.daemon_remove_message),
+            confirmText = strings.remove,
+            dismissText = strings.cancel,
+            destructive = true,
+            onDismiss = { daemonToRemove = null },
+            onConfirm = {
+                daemonToRemove = null
+                onRemoveDaemon?.invoke(daemonId)
+            },
+        )
     }
     machineToRemove?.let { machineId ->
         KiraDialog(

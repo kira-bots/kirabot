@@ -132,9 +132,12 @@ class DaemonBrowserAdapter(
     override suspend fun snapshot(options: BrowserSnapshotOptions): Outcome<BrowserPageSnapshot> {
         if (isHumanTakeoverActive()) return llmBlindFailure()
         val daemonId = resolveDaemonId() ?: return noDaemonFailure()
+        val maxEls = options.maxElements.coerceIn(1, 100)
+        val effectiveOffset = options.batch?.let { ((it.coerceAtLeast(1) - 1) * maxEls) } ?: options.offset.coerceAtLeast(0)
         val params = baseParams {
-            put("maxElements", options.maxElements.coerceIn(1, 100))
-            if (options.offset > 0) put("offset", options.offset)
+            put("maxElements", maxEls)
+            if (effectiveOffset > 0) put("offset", effectiveOffset)
+            options.batch?.let { put("batch", it.coerceAtLeast(1)) }
             options.query?.takeIf { it.isNotBlank() }?.let { put("query", it) }
             options.selector?.takeIf { it.isNotBlank() }?.let { put("selector", it) }
         }
@@ -597,6 +600,7 @@ class CompositeBrowserSessionPort(
 
     private val _session = MutableStateFlow<BrowserSessionState?>(null)
     override val session: StateFlow<BrowserSessionState?> = _session.asStateFlow()
+    private val _ownerChatId = MutableStateFlow<String?>(null)
 
     val remoteTakeover: RemoteBrowserTakeoverPort?
         get() = daemonBrowser as? RemoteBrowserTakeoverPort
@@ -605,12 +609,12 @@ class CompositeBrowserSessionPort(
         if (scope != null) {
             scope.launch {
                 phoneBrowser.session.collect { state ->
-                    if (activePort === phoneBrowser) _session.value = state
+                    if (activePort === phoneBrowser) _session.value = state?.copy(ownerChatId = _ownerChatId.value ?: state.ownerChatId)
                 }
             }
             scope.launch {
                 daemonBrowser.session.collect { state ->
-                    if (activePort === daemonBrowser) _session.value = state
+                    if (activePort === daemonBrowser) _session.value = state?.copy(ownerChatId = _ownerChatId.value ?: state.ownerChatId)
                 }
             }
         }
@@ -714,7 +718,13 @@ class CompositeBrowserSessionPort(
     }
 
     override suspend fun close() {
+        _ownerChatId.value = null
         activePort.close()
+        mirrorActiveSession()
+    }
+
+    override fun setOwnerChatId(chatId: String?) {
+        _ownerChatId.value = chatId
         mirrorActiveSession()
     }
 
@@ -775,6 +785,7 @@ class CompositeBrowserSessionPort(
     }
 
     private fun mirrorActiveSession() {
-        _session.value = activePort.session.value
+        val raw = activePort.session.value
+        _session.value = raw?.copy(ownerChatId = _ownerChatId.value ?: raw.ownerChatId)
     }
 }

@@ -49,7 +49,8 @@ object BrowserJsScripts {
         options: BrowserSnapshotOptions,
     ): String {
         val cappedMax = options.maxElements.coerceIn(1, MAX_ELEMENTS)
-        val safeOffset = options.offset.coerceAtLeast(0)
+        val requestedBatch = options.batch?.coerceAtLeast(1)
+        val safeOffset = if (requestedBatch != null) (requestedBatch - 1) * cappedMax else options.offset.coerceAtLeast(0)
         val encodedSnapshotId = json.encodeToString(snapshotId)
         val encodedQuery = json.encodeToString(options.query?.trim()?.takeIf { it.isNotEmpty() } ?: "")
         val encodedSelector = json.encodeToString(options.selector?.trim()?.takeIf { it.isNotEmpty() } ?: "")
@@ -328,10 +329,37 @@ object BrowserJsScripts {
                 }
 
                 var totalElements = matchedNodes.length;
+                var totalBatches = Math.max(1, Math.ceil(totalElements / MAX_ELS));
+                var currentBatch = Math.min(totalBatches, Math.floor(OFFSET / MAX_ELS) + 1);
+                var effectiveOffset = Math.min(OFFSET, Math.max(0, (totalBatches - 1) * MAX_ELS));
+                var batchIndex = [];
+                if (totalBatches > 1) {
+                  var maxIndexBatches = Math.min(totalBatches, 10);
+                  for (var b = 0; b < maxIndexBatches; b++) {
+                    var bStart = b * MAX_ELS;
+                    var bEnd = Math.min(totalElements, bStart + MAX_ELS);
+                    var hasModal = false;
+                    var hasInput = false;
+                    var hasNav = false;
+                    var sampleLabels = [];
+                    for (var bi = bStart; bi < bEnd; bi++) {
+                      var bn = matchedNodes[bi];
+                      if (bn.inModal) hasModal = true;
+                      if (bn.role === "textbox" || bn.role === "searchbox" || bn.tag === "textarea" || bn.tag === "input") hasInput = true;
+                      if (bn.role === "link" || bn.role === "tab") hasNav = true;
+                      if (bn.label && sampleLabels.length < 3 && sampleLabels.indexOf(bn.label) === -1) {
+                        sampleLabels.push(clean(bn.label, 24));
+                      }
+                    }
+                    var region = hasModal ? "Modal" : (hasInput ? "Inputs/Composer" : (b === 0 && hasNav ? "Header/Nav" : "Content/Actions"));
+                    var hint = "Batch " + (b + 1) + " (" + (bStart + 1) + "-" + bEnd + "): " + region + (sampleLabels.length ? " · " + sampleLabels.join(", ") : "");
+                    batchIndex.push(hint);
+                  }
+                }
                 var elements = [];
-                var truncated = (OFFSET + MAX_ELS) < totalElements;
-                var sliceEnd = Math.min(totalElements, OFFSET + MAX_ELS);
-                for (var s = OFFSET; s < sliceEnd; s++) {
+                var truncated = (effectiveOffset + MAX_ELS) < totalElements;
+                var sliceEnd = Math.min(totalElements, effectiveOffset + MAX_ELS);
+                for (var s = effectiveOffset; s < sliceEnd; s++) {
                   var m = matchedNodes[s];
                   var el2 = m.el;
                   var ref = "e" + (elements.length + 1);
@@ -391,7 +419,10 @@ object BrowserJsScripts {
                   scrollPercent: scrollPercent,
                   activeModalTitle: activeModalTitle,
                   totalElements: totalElements,
-                  offset: OFFSET
+                  offset: effectiveOffset,
+                  batch: currentBatch,
+                  totalBatches: totalBatches,
+                  batchIndex: batchIndex
                 };
 
                 var serialized = JSON.stringify(payload);

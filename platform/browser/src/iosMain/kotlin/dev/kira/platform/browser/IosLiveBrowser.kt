@@ -233,15 +233,11 @@ class IosLiveBrowser : BrowserSessionPort {
 
     override fun presentInteractive(userTakeControl: Boolean) {
         val current = _session.value ?: return
-        _session.value = current.copy(
-            sheetOpen = true,
-            userHasControl = userTakeControl,
-            status = if (userTakeControl) BrowserAgentStatus.USER_CONTROL else current.status,
-        )
         fireAndForget(
             buildJsonObject {
                 put("op", "present")
                 put("userTakeControl", userTakeControl)
+                if (current.url.isNotBlank()) put("url", current.url)
             }.toString(),
         )
     }

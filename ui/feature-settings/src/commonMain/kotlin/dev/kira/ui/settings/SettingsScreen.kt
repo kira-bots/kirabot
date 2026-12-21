@@ -71,6 +71,14 @@ import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.browser_secrets_add
+import dev.kira.ui.designsystem.resources.browser_secrets_domain_label
+import dev.kira.ui.designsystem.resources.browser_secrets_empty
+import dev.kira.ui.designsystem.resources.browser_secrets_key_label
+import dev.kira.ui.designsystem.resources.browser_secrets_saved_count
+import dev.kira.ui.designsystem.resources.browser_secrets_subtitle
+import dev.kira.ui.designsystem.resources.browser_secrets_title
+import dev.kira.ui.designsystem.resources.browser_secrets_value_label
 import dev.kira.ui.designsystem.resources.setup_guide
 import dev.kira.ui.designsystem.resources.app_lock
 import dev.kira.ui.designsystem.resources.app_lock_needs_screen_lock
@@ -279,6 +287,13 @@ data class SettingsModelOptionUi(
 )
 
 @Immutable
+data class BrowserSecretItemUi(
+    val key: String,
+    val domain: String = "",
+    val label: String = "",
+)
+
+@Immutable
 data class SettingsScreenState(
     val appVersion: String = "1.0.0-rc.2",
     val darkTheme: Boolean = true,
@@ -332,6 +347,8 @@ data class SettingsScreenState(
     val liveBrowserSupported: Boolean = false,
     /** Explicit opt-in: allow Kira to execute browser commits/submits autonomously without HITL confirmation prompts. */
     val browserFullAutonomy: Boolean = false,
+    /** Encrypted credentials stored in the device Browser Secrets Vault (keys & domains only, never plaintext). */
+    val browserSecrets: List<BrowserSecretItemUi> = emptyList(),
     /** Optional on-device offline voice & embedding packs shown in Settings when supplied. */
     val offlinePacks: List<OfflinePackRowUi> = emptyList(),
     /** User-configurable chat history context window preset (`compact`, `balanced`, `extended`, `full`). */
@@ -386,6 +403,8 @@ fun SettingsScreen(
     onSaveDiagnosticsToFile: (() -> Unit)? = null,
     onClearBrowserSessionData: (() -> Unit)? = null,
     onToggleBrowserFullAutonomy: ((Boolean) -> Unit)? = null,
+    onSaveBrowserSecret: ((key: String, value: String, domain: String) -> Unit)? = null,
+    onDeleteBrowserSecret: ((key: String) -> Unit)? = null,
     onDownloadOfflinePack: (String) -> Unit = {},
     onToggleOfflinePack: (String, Boolean) -> Unit = { _, _ -> },
     onRemoveOfflinePack: (String) -> Unit = {},
@@ -788,6 +807,21 @@ fun SettingsScreen(
                                     checked = state.browserFullAutonomy,
                                     onCheckedChange = onToggleBrowserFullAutonomy,
                                     testTag = "settings.browser.full-autonomy",
+                                )
+                            }
+                            if (onSaveBrowserSecret != null) {
+                                KiraDivider()
+                                KiraListRow(
+                                    title = stringResource(Res.string.browser_secrets_title),
+                                    subtitle = if (state.browserSecrets.isEmpty()) {
+                                        stringResource(Res.string.browser_secrets_subtitle)
+                                    } else {
+                                        stringResource(Res.string.browser_secrets_saved_count, state.browserSecrets.size)
+                                    },
+                                    leadingIcon = KiraIconKind.LOCK,
+                                    showChevron = true,
+                                    onClick = { activeModelSheet = "browser_secrets" },
+                                    modifier = Modifier.testTag("settings.browser.secrets"),
                                 )
                             }
                         }
@@ -1288,6 +1322,14 @@ fun SettingsScreen(
             },
             onDismiss = { activeModelSheet = null },
         )
+        "browser_secrets" -> if (onSaveBrowserSecret != null) {
+            BrowserSecretsVaultSheet(
+                secrets = state.browserSecrets,
+                onSave = onSaveBrowserSecret,
+                onDelete = { onDeleteBrowserSecret?.invoke(it) },
+                onDismiss = { activeModelSheet = null },
+            )
+        }
         "web_search" -> if (onSaveWebSearchConfig != null) {
             SettingsWebSearchSheet(
                 currentProvider = state.webSearchProvider,
@@ -1682,6 +1724,133 @@ private fun SettingsWebSearchSheet(
                         onClick = { onSave(null, "", null, false) },
                         modifier = Modifier.testTag("settings.web-search.clear"),
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserSecretsVaultSheet(
+    secrets: List<BrowserSecretItemUi>,
+    onSave: (key: String, value: String, domain: String) -> Unit,
+    onDelete: (key: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Kira.colors
+    var keyDraft by remember { mutableStateOf("") }
+    var domainDraft by remember { mutableStateOf("") }
+    var valueDraft by remember { mutableStateOf("") }
+    KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("settings.browser.secrets.sheet")) { close ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(Res.string.browser_secrets_title),
+                    style = Kira.typography.title,
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    onClick = close,
+                    sizeDp = 32,
+                )
+            }
+            Text(
+                text = stringResource(Res.string.browser_secrets_subtitle),
+                style = Kira.typography.caption,
+                color = colors.onSurfaceVariant,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                KiraTextField(
+                    value = keyDraft,
+                    onValueChange = { keyDraft = it },
+                    placeholder = stringResource(Res.string.browser_secrets_key_label),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    inputModifier = Modifier.testTag("settings.browser.secrets.key"),
+                )
+                KiraTextField(
+                    value = domainDraft,
+                    onValueChange = { domainDraft = it },
+                    placeholder = stringResource(Res.string.browser_secrets_domain_label),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    inputModifier = Modifier.testTag("settings.browser.secrets.domain"),
+                )
+                KiraTextField(
+                    value = valueDraft,
+                    onValueChange = { valueDraft = it },
+                    placeholder = stringResource(Res.string.browser_secrets_value_label),
+                    singleLine = true,
+                    password = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    inputModifier = Modifier.testTag("settings.browser.secrets.value"),
+                )
+                KiraButton(
+                    text = stringResource(Res.string.browser_secrets_add),
+                    icon = KiraIconKind.LOCK,
+                    enabled = keyDraft.trim().isNotEmpty() && valueDraft.isNotEmpty(),
+                    onClick = {
+                        onSave(keyDraft.trim(), valueDraft, domainDraft.trim())
+                        keyDraft = ""
+                        domainDraft = ""
+                        valueDraft = ""
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("settings.browser.secrets.save"),
+                )
+            }
+            KiraDivider()
+            if (secrets.isEmpty()) {
+                Text(
+                    text = stringResource(Res.string.browser_secrets_empty),
+                    style = Kira.typography.body,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    secrets.forEach { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings.browser.secrets.item.${item.key}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = item.key,
+                                    style = Kira.typography.label.copy(fontFamily = FontFamily.Monospace),
+                                    color = colors.onSurface,
+                                )
+                                if (item.domain.isNotBlank()) {
+                                    Text(
+                                        text = item.domain,
+                                        style = Kira.typography.caption,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.DELETE,
+                                contentDescriptionText = item.key,
+                                onClick = { onDelete(item.key) },
+                                sizeDp = 32,
+                                modifier = Modifier.testTag("settings.browser.secrets.delete.${item.key}"),
+                            )
+                        }
+                    }
                 }
             }
         }

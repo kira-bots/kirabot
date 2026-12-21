@@ -93,6 +93,10 @@ import dev.kira.ui.designsystem.resources.code_copied
 import dev.kira.ui.designsystem.resources.code_copy
 import dev.kira.ui.designsystem.resources.code_preview
 import dev.kira.ui.designsystem.resources.dismiss
+import dev.kira.ui.designsystem.resources.tools_running_fmt
+import dev.kira.ui.designsystem.resources.tools_untrusted_hint
+import dev.kira.ui.designsystem.resources.tools_used_one_fmt
+import dev.kira.ui.designsystem.resources.tools_used_summary_fmt
 import dev.kira.ui.designsystem.resources.worklog_thinking
 import dev.kira.ui.designsystem.resources.worklog_thought
 import dev.kira.ui.designsystem.resources.worklog_tool_failed
@@ -1197,9 +1201,61 @@ data class WorkLogToolItem(
     val argsPreview: String = "",
 )
 
+private fun formatCompactDurationMs(ms: Long): String = when {
+    ms < 1_000L -> "${ms}ms"
+    ms < 60_000L -> "${((ms + 50L) / 100L) / 10.0}s"
+    else -> "${ms / 60_000L}m ${(ms % 60_000L) / 1_000L}s"
+}
+
+private fun friendlyToolIcon(tool: String): KiraIconKind = when {
+    tool.startsWith("browser_") -> KiraIconKind.GLOBE
+    tool == "web_search" || tool == "web_fetch" || tool == "url_read" -> KiraIconKind.SEARCH
+    tool.startsWith("memory_") || tool.startsWith("note_") -> KiraIconKind.MEMORY
+    tool.startsWith("t3_") || tool.startsWith("daemon_") -> KiraIconKind.TERMINAL
+    tool.startsWith("calendar_") || tool.startsWith("reminder_") -> KiraIconKind.CLOCK
+    else -> KiraIconKind.SPARKLES
+}
+
+private fun extractJsonPreviewField(raw: String, key: String): String? {
+    val pattern = Regex(""""$key"\s*:\s*"([^"]{1,80})"""")
+    return pattern.find(raw)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+private fun friendlyToolSummary(tool: String, argsPreview: String): String {
+    val trimmedArgs = argsPreview.trim()
+    return when (tool) {
+        "web_search" -> extractJsonPreviewField(trimmedArgs, "query")?.let { "Searched · $it" } ?: "Searched web"
+        "web_fetch", "url_read" -> extractJsonPreviewField(trimmedArgs, "url")
+            ?.removePrefix("https://")?.removePrefix("http://")?.substringBefore('/')
+            ?.let { "Read · $it" } ?: "Read webpage"
+        "browser_open" -> extractJsonPreviewField(trimmedArgs, "url")
+            ?.removePrefix("https://")?.removePrefix("http://")?.take(42)
+            ?.let { "Opened $it" } ?: "Opened page"
+        "browser_snapshot" -> extractJsonPreviewField(trimmedArgs, "query")
+            ?.let { "Scanned page · $it" } ?: "Scanned page"
+        "browser_interact", "browser_commit" -> {
+            val action = extractJsonPreviewField(trimmedArgs, "action") ?: "action"
+            val ref = extractJsonPreviewField(trimmedArgs, "ref")
+            val label = extractJsonPreviewField(trimmedArgs, "element_label")
+            val target = label ?: ref
+            val verb = action.replace('_', ' ').replaceFirstChar { it.uppercase() }
+            if (target != null) "$verb · $target" else "Browser · $verb"
+        }
+        "browser_fill_secret" -> extractJsonPreviewField(trimmedArgs, "secret_key")
+            ?.let { "Filled encrypted secret · $it" } ?: "Filled encrypted secret"
+        "browser_request_secret" -> extractJsonPreviewField(trimmedArgs, "secret_key")
+            ?.let { "Requested secret · $it" } ?: "Requested secret"
+        "browser_close" -> "Closed browser"
+        "memory_search" -> extractJsonPreviewField(trimmedArgs, "query")?.let { "Memory · $it" } ?: "Searched memory"
+        "history_search" -> extractJsonPreviewField(trimmedArgs, "query")?.let { "History · $it" } ?: "Searched history"
+        else -> tool.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    }
+}
+
 /**
- * Collapsible reasoning + tool-execution work log card inspired by t3code's WorkLogCard.
- * Stays compact to one tappable line when collapsed; expands to show reasoning summary & tool trail.
+ * Sleek collapsible reasoning + tool-execution work log card.
+ * Collapsed by default into one compact summary pill (`Used N tools · X.Xs` or live running status);
+ * expands to crisp 1-line human-readable rows that reveal raw JSON args only when individually tapped.
  */
 @Composable
 fun KiraWorkLogAccordion(
@@ -1211,26 +1267,36 @@ fun KiraWorkLogAccordion(
 ) {
     if (reasoningSummary.isNullOrBlank() && toolCalls.isEmpty()) return
     var expanded by remember(messageId) { mutableStateOf(false) }
+    var expandedToolIdx by remember(messageId) { mutableStateOf<Int?>(null) }
     val colors = Kira.colors
-    val summaryParts = buildList {
-        if (!reasoningSummary.isNullOrBlank()) {
-            add(if (streaming) stringResource(Res.string.worklog_thinking) else stringResource(Res.string.worklog_thought))
-        }
-        if (toolCalls.isNotEmpty()) {
-            add(stringResource(Res.string.worklog_tools_count, toolCalls.size))
-        }
-    }
     val totalMs = toolCalls.mapNotNull { it.durationMs }.sum().takeIf { it > 0L }
-    val headerText = buildString {
-        append(summaryParts.joinToString(" · "))
-        if (totalMs != null) append(" (${totalMs}ms)")
+    val runningTool = if (streaming) toolCalls.lastOrNull { it.status == "running" } ?: toolCalls.lastOrNull() else null
+    val headerText = when {
+        streaming && runningTool != null -> stringResource(
+            Res.string.tools_running_fmt,
+            friendlyToolSummary(runningTool.tool, runningTool.argsPreview),
+        )
+        toolCalls.isNotEmpty() -> {
+            val durLabel = totalMs?.let(::formatCompactDurationMs) ?: "—"
+            val toolsLabel = if (toolCalls.size == 1) {
+                stringResource(Res.string.tools_used_one_fmt, durLabel)
+            } else {
+                stringResource(Res.string.tools_used_summary_fmt, toolCalls.size, durLabel)
+            }
+            if (!reasoningSummary.isNullOrBlank()) {
+                "${stringResource(Res.string.worklog_thought)} · $toolsLabel"
+            } else {
+                toolsLabel
+            }
+        }
+        else -> if (streaming) stringResource(Res.string.worklog_thinking) else stringResource(Res.string.worklog_thought)
     }
-    val shape = RoundedCornerShape(KiraRadius.m)
+    val shape = RoundedCornerShape(12.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(colors.surfaceVariant.copy(alpha = 0.65f))
+            .background(colors.surfaceVariant.copy(alpha = 0.55f))
             .border(1.dp, colors.borderSubtle, shape),
     ) {
         Row(
@@ -1239,7 +1305,7 @@ fun KiraWorkLogAccordion(
                 .testTag("chat.msg.$messageId.worklog")
                 .kiraActionSemantics(headerText, Role.Button, selectedState = expanded, onClick = { expanded = !expanded })
                 .kiraClickable(shape = shape, role = Role.Button, onClick = { expanded = !expanded })
-                .heightIn(min = 38.dp)
+                .heightIn(min = 34.dp)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1247,7 +1313,7 @@ fun KiraWorkLogAccordion(
             if (streaming) {
                 KiraProgress(modifier = Modifier.size(13.dp))
             } else {
-                KiraVectorIcon(kind = KiraIconKind.SPARKLES, tint = colors.primary, size = 14.dp)
+                KiraVectorIcon(kind = KiraIconKind.SPARKLES, tint = colors.primary, size = 13.dp)
             }
             Text(
                 text = headerText,
@@ -1260,15 +1326,15 @@ fun KiraWorkLogAccordion(
             KiraVectorIcon(
                 kind = if (expanded) KiraIconKind.CHEVRON_UP else KiraIconKind.CHEVRON_DOWN,
                 tint = colors.onSurfaceVariant,
-                size = 14.dp,
+                size = 13.dp,
             )
         }
         if (expanded) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 KiraDivider()
                 if (!reasoningSummary.isNullOrBlank()) {
@@ -1279,10 +1345,11 @@ fun KiraWorkLogAccordion(
                             textDirection = TextDirection.Content,
                         ),
                         color = colors.onSurfaceVariant,
-                        modifier = Modifier.testTag("chat.msg.$messageId.reasoning"),
+                        modifier = Modifier.padding(vertical = 2.dp).testTag("chat.msg.$messageId.reasoning"),
                     )
                 }
-                toolCalls.forEach { tc ->
+                val untrustedHint = stringResource(Res.string.tools_untrusted_hint)
+                toolCalls.forEachIndexed { idx, tc ->
                     val statusColor = when (tc.status) {
                         "failed", "error" -> colors.danger
                         "running" -> colors.primary
@@ -1293,59 +1360,78 @@ fun KiraWorkLogAccordion(
                         "running" -> stringResource(Res.string.worklog_tool_running)
                         "failed", "error" -> stringResource(Res.string.worklog_tool_failed)
                         "awaiting_approval" -> stringResource(Res.string.worklog_tool_waiting)
-                        else -> tc.durationMs?.let { "${it}ms" }
+                        else -> tc.durationMs?.let(::formatCompactDurationMs)
                     }
+                    val rowExpanded = expandedToolIdx == idx
+                    val hasDetails = tc.argsPreview.isNotBlank()
+                    val rowShape = RoundedCornerShape(8.dp)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(colors.surface.copy(alpha = 0.7f))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .clip(rowShape)
+                            .background(colors.surface.copy(alpha = if (rowExpanded) 0.85f else 0.55f))
+                            .then(
+                                if (hasDetails) {
+                                    Modifier.kiraClickable(shape = rowShape, role = Role.Button) {
+                                        expandedToolIdx = if (rowExpanded) null else idx
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
-                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(statusColor))
+                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(statusColor))
+                            KiraVectorIcon(
+                                kind = friendlyToolIcon(tc.tool),
+                                tint = colors.onSurfaceVariant,
+                                size = 13.dp,
+                            )
                             Text(
-                                text = tc.tool,
+                                text = friendlyToolSummary(tc.tool, tc.argsPreview),
                                 style = Kira.typography.caption.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Medium,
+                                    textDirection = TextDirection.Content,
                                 ),
                                 color = colors.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
+                            if (tc.tainted) {
+                                Box(modifier = Modifier.semantics { contentDescription = untrustedHint }) {
+                                    KiraVectorIcon(
+                                        kind = KiraIconKind.SHIELD,
+                                        tint = colors.warning.copy(alpha = 0.85f),
+                                        size = 12.dp,
+                                    )
+                                }
+                            }
                             if (statusBadge != null) {
                                 Text(
                                     text = statusBadge,
-                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                                    style = Kira.typography.caption.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
                                     color = statusColor,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
                             }
                         }
-                        if (tc.tainted) {
-                            Box(modifier = Modifier.padding(start = 15.dp)) {
-                                KiraStatusPill(
-                                    text = stringResource(Res.string.approval_untrusted),
-                                    tone = KiraPillTone.WARNING,
-                                )
-                            }
-                        }
-                        if (tc.argsPreview.isNotBlank()) {
+                        if (rowExpanded && hasDetails) {
                             Text(
-                                text = tc.argsPreview,
+                                text = "${tc.tool} ${tc.argsPreview}",
                                 style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
                                 color = colors.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(start = 15.dp),
+                                modifier = Modifier.padding(start = 13.dp, top = 2.dp),
                             )
                         }
                     }
@@ -1415,7 +1501,7 @@ fun KiraMessageBubble(
         val inlineCodeBg = colors.onSurface.copy(alpha = if (colors.isDark) 0.11f else 0.07f)
         val inlineCodeFg = colors.onSurface.copy(alpha = 0.92f)
         val linkColor = colors.primary
-        val assistantBodyStyle = Kira.typography.body.copy(lineHeight = 24.sp)
+        val assistantBodyStyle = Kira.typography.body.copy(lineHeight = 24.sp, textDirection = TextDirection.Content)
         @Suppress("DEPRECATION")
         val clipboard = LocalClipboardManager.current
 

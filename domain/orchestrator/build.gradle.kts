@@ -16,6 +16,7 @@ kotlin {
             implementation(projects.core.crypto)
             implementation(projects.core.database)
             implementation(projects.core.net)
+            implementation(projects.core.secrets)
             implementation(libs.kotlinx.datetime)
             api(libs.kotlinx.coroutines.core)
             api(libs.kotlinx.serialization.json)

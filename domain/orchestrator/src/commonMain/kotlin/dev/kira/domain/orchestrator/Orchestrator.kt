@@ -39,6 +39,7 @@ import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.providers.failWhenIdle
 import dev.kira.domain.tools.effects.EffectExecutor
 import dev.kira.domain.tools.effects.EffectGateway
+import dev.kira.domain.tools.effects.EffectRequest
 import dev.kira.domain.tools.effects.Proposal
 import dev.kira.domain.tools.effects.RunTaintTracker
 import dev.kira.domain.tools.effects.TaintSource
@@ -54,13 +55,16 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.coroutines.cancellation.CancellationException
 
 data class OrchestratorLimits(
-    val maxSteps: Int = 8,
+    val maxSteps: Int = 18,
     val maxWallClockMillis: Long = 5L * 60 * 1000,
     val maxRetriesPerTool: Int = 2,
     val maxToolResultChars: Int = 4_000,
@@ -193,6 +197,7 @@ class Orchestrator(
 
         val stateLock = SimpleLock()
         val callCache = mutableMapOf<String, String>()
+        val failedCallKeys = mutableMapOf<String, Int>()
         val toolErrors = mutableMapOf<String, Int>()
         val unknownWriteTools = mutableSetOf<String>()
         val allowedWebUrls = extractUserWebUrls(userMessage.text).toMutableSet()
@@ -219,6 +224,14 @@ class Orchestrator(
         var step = 0
         var finalStop = StopReason.END_TURN
         var waitingApproval = false
+        var finalToollessPass: String? = null
+        // When Full Browser Autonomy is ON, grant one extra autonomous step batch within a safe ceiling (28)
+        // before pausing for manual Continue so multi-page browser tasks finish smoothly without runaway loops.
+        val effectiveMaxSteps = if (store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true") {
+            (limits.maxSteps + 10).coerceAtMost(28)
+        } else {
+            limits.maxSteps
+        }
 
         fun persistPartialUsage() {
             if (totalUsage.inputTokens > 0L || totalUsage.outputTokens > 0L || totalUsage.audioInputSeconds > 0.0 || totalUsage.audioOutputSeconds > 0.0) {
@@ -241,13 +254,16 @@ class Orchestrator(
         }
 
         try {
-            while (step < limits.maxSteps) {
+            while (step < effectiveMaxSteps || finalToollessPass != null) {
                 if (clock.nowMillis() - startedAt > limits.maxWallClockMillis) {
-                    emit(InferenceEvent.TextDelta("\n\n[Run stopped: time limit reached]"))
+                    emit(InferenceEvent.TextDelta("\n\nI reached the time limit for this step. Tap Continue if you want me to pick up from here."))
                     finalStop = StopReason.MAX_TOKENS
                     break
                 }
-                step++
+                val isToollessWrapUp = finalToollessPass != null
+                if (!isToollessWrapUp) {
+                    step++
+                }
 
                 // Compact verbose tool results from 2+ steps ago so long multi-step MCP/T3 loops don't resend
                 // megabytes of stale JSON on every subsequent step while keeping the latest step's output verbatim.
@@ -274,17 +290,23 @@ class Orchestrator(
 
                 // Apply the user's thinking/reasoning effort preference (defaults to "low" for fast, cost-efficient replies).
                 val stepOptions = buildChatOptions(route)
+                val stepTools = if (isToollessWrapUp) emptyList() else toolDefs
+                val stepSystemPrompt = if (isToollessWrapUp) {
+                    insertBeforeVolatileSections(effectiveSystemPrompt, finalToollessPass!!)
+                } else {
+                    effectiveSystemPrompt
+                }
 
                 val request = InferenceRequest(
                     route = route.route,
                     account = route.account,
-                    systemPrompt = effectiveSystemPrompt,
+                    systemPrompt = stepSystemPrompt,
                     messages = conversation.toList(),
-                    tools = toolDefs,
+                    tools = stepTools,
                     options = stepOptions,
-                    enableWebSearch = ToolScope.WEB in scopes && route.capabilities.webSearch &&
+                    enableWebSearch = !isToollessWrapUp && ToolScope.WEB in scopes && route.capabilities.webSearch &&
                         wantsNativeWebSearch(userMessage.text) &&
-                        (route.account.dialect != Dialect.GEMINI || toolDefs.isEmpty()),
+                        (route.account.dialect != Dialect.GEMINI || stepTools.isEmpty()),
                     cachePlan = setOf(CacheBreakpoint.SYSTEM, CacheBreakpoint.TOOLS, CacheBreakpoint.HISTORY_PREFIX),
                     promptCacheKey = chatId.value,
                 )
@@ -353,6 +375,16 @@ class Orchestrator(
                     return@flow
                 }
 
+                if (isToollessWrapUp) {
+                    if (finalToollessPass == STEP_LIMIT_WRAPUP_INSTRUCTION) {
+                        if (stepText.isBlank()) {
+                            emit(InferenceEvent.TextDelta("I paused after completing several steps. Tap Continue if you want me to finish the remaining steps."))
+                        }
+                        finalStop = StopReason.MAX_TOKENS
+                    }
+                    break
+                }
+
                 if (pendingCalls.isEmpty()) {
                     break
                 }
@@ -401,6 +433,7 @@ class Orchestrator(
                                 stepAllowedWebUrls = stepAllowedWebUrls,
                                 stateLock = stateLock,
                                 callCache = callCache,
+                                failedCallKeys = failedCallKeys,
                                 toolErrors = toolErrors,
                                 unknownWriteTools = unknownWriteTools,
                                 allowedWebUrls = allowedWebUrls,
@@ -409,10 +442,6 @@ class Orchestrator(
                             )
                         }
                     }.awaitAll()
-                }
-
-                if (results.any { it.awaitingApproval }) {
-                    waitingApproval = true
                 }
 
                 // Feed tool results back as data (untrusted outputs wrapped) and mark as cache breakpoint for next step.
@@ -426,9 +455,23 @@ class Orchestrator(
                 }
                 conversation += InferenceMessage(MessageRole.TOOL, resultParts, cacheBreakpoint = true)
 
-                if (step == limits.maxSteps) {
-                    emit(InferenceEvent.TextDelta("\n\n[Run stopped: step limit reached]"))
-                    finalStop = StopReason.MAX_TOKENS
+                if (results.any { it.awaitingApproval }) {
+                    waitingApproval = true
+                    if (stepText.isNotEmpty()) {
+                        // Already explained to the user; stop immediately so we never re-propose or loop.
+                        break
+                    }
+                    // Allow at most ONE tool-less acknowledgment step so the user sees a concise note alongside
+                    // the approval card without any possibility of invoking or duplicating more tools.
+                    finalToollessPass = AWAITING_APPROVAL_WRAPUP_INSTRUCTION
+                    continue
+                }
+
+                if (step == effectiveMaxSteps) {
+                    // Instead of dumping a raw error string, run one short tool-less wrap-up so Kira summarizes
+                    // progress cleanly and the UI renders a 1-tap Continue action.
+                    finalToollessPass = STEP_LIMIT_WRAPUP_INSTRUCTION
+                    continue
                 }
             }
 
@@ -469,6 +512,7 @@ class Orchestrator(
         stepAllowedWebUrls: Set<String>,
         stateLock: SimpleLock,
         callCache: MutableMap<String, String>,
+        failedCallKeys: MutableMap<String, Int>,
         toolErrors: MutableMap<String, Int>,
         unknownWriteTools: MutableSet<String>,
         allowedWebUrls: MutableSet<String>,
@@ -490,6 +534,18 @@ class Orchestrator(
             stateLock.withLock { callCache[cacheKey] }?.let { cached ->
                 return ToolExecResult(call.callId, call.name, cached, isError = false)
             }
+        }
+        val priorSameFailure = stateLock.withLock { failedCallKeys[cacheKey] ?: 0 }
+        if (priorSameFailure >= 2) {
+            return ToolExecResult(
+                callId = call.callId,
+                toolName = call.name,
+                wrappedContent = errorJson(
+                    "duplicate_failed_call",
+                    "This exact ${call.name} call already failed $priorSameFailure times in this run. Try a different approach, take a fresh snapshot, or explain the obstacle to the user instead of repeating it.",
+                ),
+                isError = true,
+            )
         }
 
         val rawParsedArgs = runCatching { json.parseToJsonElement(rawArgs).jsonObject }.getOrNull()
@@ -614,6 +670,39 @@ class Orchestrator(
                     ToolExecResult(call.callId, call.name, wrapped, isError = false)
                 }
                 is ToolOutcome.ProposedEffect -> {
+                    // Deduplicate identical effects already executed or pending for this same user turn across
+                    // continuation runs so tapping Approve never triggers duplicate approval cards or 3x execution.
+                    val existing = findExistingEffectForUserTurn(
+                        chatId = chatId,
+                        triggerMessageId = userMessage.id.value,
+                        request = outcome.request,
+                    )
+                    if (existing != null) {
+                        val duration = clock.nowMillis() - t0
+                        store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.SUCCEEDED.wire, existing.id, duration)
+                        val alreadyDone = existing.state == EffectState.SUCCEEDED.wire ||
+                            existing.state == EffectState.RECONCILED_SUCCEEDED.wire
+                        val dedupJson = buildJsonObject {
+                            put("status", if (alreadyDone) "already_executed" else "awaiting_approval")
+                            put("effect_id", existing.id)
+                            if (alreadyDone) {
+                                existing.last_error?.takeIf { it.isNotBlank() }?.let { put("result", it.take(3_000)) }
+                                put(
+                                    "note",
+                                    "This exact approved action already succeeded for this user message. Do NOT propose or repeat it; use the result above and respond to the user.",
+                                )
+                            } else {
+                                put("note", "This exact action is already awaiting user approval.")
+                            }
+                        }.toString()
+                        return ToolExecResult(
+                            callId = call.callId,
+                            toolName = call.name,
+                            wrappedContent = dedupJson,
+                            isError = false,
+                            awaitingApproval = !alreadyDone,
+                        )
+                    }
                     val proposalOutcome = effectBroker.propose(outcome.request)
                     val duration = clock.nowMillis() - t0
                     when (proposalOutcome) {
@@ -683,7 +772,10 @@ class Orchestrator(
                     }
                 }
                 is ToolOutcome.Error -> {
-                    stateLock.withLock { toolErrors[call.name] = (toolErrors[call.name] ?: 0) + 1 }
+                    stateLock.withLock {
+                        toolErrors[call.name] = (toolErrors[call.name] ?: 0) + 1
+                        failedCallKeys[cacheKey] = (failedCallKeys[cacheKey] ?: 0) + 1
+                    }
                     store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.FAILED.wire, null, clock.nowMillis() - t0)
                     val errJson = buildJsonObject {
                         put("error", outcome.code)
@@ -715,6 +807,52 @@ class Orchestrator(
                 isError = true,
             )
         }
+    }
+
+    private fun findExistingEffectForUserTurn(
+        chatId: ChatId,
+        triggerMessageId: String,
+        request: EffectRequest,
+    ): dev.kira.core.database.db.Effect? {
+        val triggerRunIds = store.runs.forChat(chatId.value)
+            .filter { it.trigger_message_id == triggerMessageId }
+            .mapTo(HashSet()) { it.id }
+        if (triggerRunIds.isEmpty()) return null
+        val targetKey = canonicalEffectDedupKey(request.kind, request.target, request.args)
+        val states = listOf(
+            EffectState.SUCCEEDED.wire,
+            EffectState.RECONCILED_SUCCEEDED.wire,
+            EffectState.AWAITING_APPROVAL.wire,
+            EffectState.APPROVED.wire,
+            EffectState.DISPATCHING.wire,
+        )
+        for (state in states) {
+            val match = store.effects.inState(state).firstOrNull { eff ->
+                eff.run_id != null &&
+                    eff.run_id in triggerRunIds &&
+                    eff.kind == request.kind &&
+                    eff.target == request.target &&
+                    runCatching {
+                        val existingArgs = json.parseToJsonElement(eff.ceo_json).jsonObject["args"]?.jsonObject ?: JsonObject(emptyMap())
+                        canonicalEffectDedupKey(eff.kind, eff.target, existingArgs) == targetKey
+                    }.getOrDefault(false)
+            }
+            if (match != null) return match
+        }
+        return null
+    }
+
+    private fun canonicalEffectDedupKey(kind: String, target: String, args: JsonObject): String {
+        val ignoredKeys = setOf("snapshot_id", "summary", "domain", "element_label", "sensitive", "chat_id")
+        val normalized = args.entries
+            .filter { it.key !in ignoredKeys }
+            .sortedBy { it.key }
+            .joinToString("&") { (k, v) ->
+                val rawVal = (v as? JsonPrimitive)?.contentOrNull ?: v.toString()
+                val normVal = if (k == "ref") rawVal.trim().removePrefix("@").lowercase() else rawVal.trim()
+                "$k=$normVal"
+            }
+        return "$kind|$target|$normalized"
     }
 
     private fun errorJson(code: String, message: String): String = buildJsonObject {
@@ -799,7 +937,16 @@ class Orchestrator(
             "\n\n## Vision Extraction Hint",
             "\n\n## Current Time",
             "\n\n## Approved External Web Results",
+            "\n\n## Approved Actions Already Executed",
+            "\n\n## Step-Budget Continuation",
+            "\n\n## Encrypted Browser Secret Saved",
         )
+
+        internal const val AWAITING_APPROVAL_WRAPUP_INSTRUCTION: String =
+            "## Approval Pending\nOne or more proposed actions are now awaiting the user's explicit approval card. Briefly tell the user in 1-2 clear sentences what is ready for their approval. Do NOT call any tools or repeat any action."
+
+        internal const val STEP_LIMIT_WRAPUP_INSTRUCTION: String =
+            "## Step Budget Reached\nYou reached the step budget for this turn. Briefly and helpfully summarize what you accomplished so far and what remains, and let the user know they can tap Continue to keep going. Do NOT call any tools and do NOT output raw bracketed error tags."
 
         internal fun insertBeforeVolatileSections(systemPrompt: String?, note: String): String {
             val base = systemPrompt?.takeIf { it.isNotBlank() } ?: return note

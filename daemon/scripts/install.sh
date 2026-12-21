@@ -52,33 +52,73 @@ fetch() {
   fi
 }
 
-fetch "$RELEASE_BASE/SHA256SUMS" "$TMP_DIR/SHA256SUMS"
-fetch "$RELEASE_BASE/$ASSET" "$TMP_DIR/kira-daemon.new"
+stop_existing_daemon() {
+  if [ "$(uname -s)" = "Darwin" ] && [ -f "$HOME/Library/LaunchAgents/dev.kira.daemon.plist" ]; then
+    launchctl unload "$HOME/Library/LaunchAgents/dev.kira.daemon.plist" 2>/dev/null || true
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    if systemctl --user status kira-daemon.service >/dev/null 2>&1; then
+      systemctl --user stop kira-daemon.service 2>/dev/null || true
+    fi
+    if [ -d /run/systemd/system ] && [ "$(id -u)" = "0" ] && systemctl status kira-daemon.service >/dev/null 2>&1; then
+      systemctl stop kira-daemon.service 2>/dev/null || true
+    fi
+  fi
+  if [ -f "$KIRA_DATA_DIR/daemon.pid" ]; then
+    OLD_PID="$(cat "$KIRA_DATA_DIR/daemon.pid" 2>/dev/null || true)"
+    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+      kill "$OLD_PID" 2>/dev/null || true
+      WAIT_I=0
+      while [ "$WAIT_I" -lt 30 ] && kill -0 "$OLD_PID" 2>/dev/null; do
+        sleep 0.1
+        WAIT_I=$((WAIT_I + 1))
+      done
+      if kill -0 "$OLD_PID" 2>/dev/null; then
+        kill -9 "$OLD_PID" 2>/dev/null || true
+      fi
+    fi
+  fi
+}
 
+fetch "$RELEASE_BASE/SHA256SUMS" "$TMP_DIR/SHA256SUMS"
 EXPECTED_SHA="$(awk -v f="$ASSET" '$2 == f || $2 == ("*" f) { print $1; exit }' "$TMP_DIR/SHA256SUMS")"
 if [ -z "$EXPECTED_SHA" ]; then
   echo "Error: $ASSET not found in SHA256SUMS" >&2
   exit 4
 fi
 
-if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL_SHA="$(sha256sum "$TMP_DIR/kira-daemon.new" | awk '{ print $1 }')"
-else
-  ACTUAL_SHA="$(shasum -a 256 "$TMP_DIR/kira-daemon.new" | awk '{ print $1 }')"
+hash_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{ print $1 }'
+  else
+    shasum -a 256 "$1" | awk '{ print $1 }'
+  fi
+}
+
+NEED_DOWNLOAD="1"
+if [ -x "$BIN_PATH" ] && [ "${KIRA_FORCE_REINSTALL:-0}" != "1" ]; then
+  CURRENT_SHA="$(hash_file "$BIN_PATH" 2>/dev/null || true)"
+  if [ "$CURRENT_SHA" = "$EXPECTED_SHA" ] && "$BIN_PATH" --self-check >/dev/null 2>&1; then
+    echo "kira-daemon is already up to date ($("$BIN_PATH" --version 2>/dev/null || echo verified)); skipping download."
+    NEED_DOWNLOAD="0"
+  fi
 fi
 
-if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
-  echo "Error: SHA-256 checksum mismatch! expected=$EXPECTED_SHA actual=$ACTUAL_SHA" >&2
-  exit 5
+if [ "$NEED_DOWNLOAD" = "1" ]; then
+  fetch "$RELEASE_BASE/$ASSET" "$TMP_DIR/kira-daemon.new"
+  ACTUAL_SHA="$(hash_file "$TMP_DIR/kira-daemon.new")"
+  if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+    echo "Error: SHA-256 checksum mismatch! expected=$EXPECTED_SHA actual=$ACTUAL_SHA" >&2
+    exit 5
+  fi
+  chmod 755 "$TMP_DIR/kira-daemon.new"
+  "$TMP_DIR/kira-daemon.new" --self-check >/dev/null
+  stop_existing_daemon
+  if [ -f "$BIN_PATH" ]; then
+    mv -f "$BIN_PATH" "$BIN_PATH.prev"
+  fi
+  mv -f "$TMP_DIR/kira-daemon.new" "$BIN_PATH"
 fi
-
-chmod 755 "$TMP_DIR/kira-daemon.new"
-"$TMP_DIR/kira-daemon.new" --self-check >/dev/null
-
-if [ -f "$BIN_PATH" ]; then
-  mv -f "$BIN_PATH" "$BIN_PATH.prev"
-fi
-mv -f "$TMP_DIR/kira-daemon.new" "$BIN_PATH"
 
 TS_ARGS=""
 TS_IP=""

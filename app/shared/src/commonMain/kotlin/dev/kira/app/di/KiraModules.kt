@@ -82,6 +82,7 @@ import dev.kira.domain.notifications.TodayBuilder
 import dev.kira.domain.notifications.registerNotificationTools
 import dev.kira.domain.orchestrator.AssistantAndRoutineService
 import dev.kira.domain.orchestrator.BROWSER_TOOL_NAMES
+import dev.kira.domain.orchestrator.BrowserSecretsStore
 import dev.kira.domain.orchestrator.BrowserSessionPort
 import dev.kira.domain.orchestrator.CompositeBrowserSessionPort
 import dev.kira.domain.orchestrator.ConsultDecisionModelTool
@@ -324,6 +325,7 @@ class KiraRuntime(
     val browser: BrowserSessionPort,
     val compositeBrowser: CompositeBrowserSessionPort,
     val remoteTakeover: RemoteBrowserTakeoverPort,
+    val browserSecrets: BrowserSecretsStore,
     val skills: SkillService,
 ) {
     /** Encrypted backup export and restore from Settings (AT-BACKUP-01). */
@@ -1188,11 +1190,13 @@ class KiraRuntime(
             )
             registerNotificationTools(toolRegistry, reminderService, platform.calendar, clock)
             registerPhase3Tools(toolRegistry, knowledgeIndex, assistants, routineEngine, routeSelector, dialects)
+            val browserSecrets = BrowserSecretsStore(store, secrets, clock)
             registerLiveBrowserTools(
                 registry = toolRegistry,
                 browserPort = compositeBrowser,
                 cache = browserSnapshotCache,
                 fullAutonomyEnabled = { store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true" },
+                secretsStore = browserSecrets,
             )
             registerSkillTools(toolRegistry, skillService)
             mcpService.registerToolsInto(toolRegistry)
@@ -1470,6 +1474,7 @@ class KiraRuntime(
                 browser = compositeBrowser,
                 compositeBrowser = compositeBrowser,
                 remoteTakeover = daemonBrowser,
+                browserSecrets = browserSecrets,
                 skills = skillService,
             )
             return runtimeRef

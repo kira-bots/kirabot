@@ -35,6 +35,7 @@ data class BrowserSessionState(
     val incognito: Boolean = false,
     val lastStepLabel: String? = null,
     val daemonId: String? = null,
+    val ownerChatId: String? = null,
 )
 
 @Serializable
@@ -58,6 +59,7 @@ data class BrowserRefElement(
 data class BrowserSnapshotOptions(
     val maxElements: Int = 80,
     val offset: Int = 0,
+    val batch: Int? = null,
     val query: String? = null,
     val selector: String? = null,
 )
@@ -77,6 +79,9 @@ data class BrowserPageSnapshot(
     val activeModalTitle: String? = null,
     val totalElements: Int = 0,
     val offset: Int = 0,
+    val batch: Int = 1,
+    val totalBatches: Int = 1,
+    val batchIndex: List<String> = emptyList(),
 )
 
 sealed interface BrowserAction {
@@ -142,6 +147,9 @@ interface BrowserSessionPort {
     fun dismissInteractive()
 
     fun setUserControl(active: Boolean)
+
+    /** Associates the currently active live browser session with [chatId] so it does not leak into other chats. */
+    fun setOwnerChatId(chatId: String?) = Unit
 
     suspend fun clearPersistentSessionData(): Outcome<Unit>
 

@@ -910,4 +910,83 @@ class ConversationEngineTest {
             assertEquals(stablePrefixTurn13, stablePrefixTurn14, "stableSystem must stay byte-identical across turns between rollovers")
         }
     }
+
+    @Test fun mainKiraPairsSpawnedThreadPromptWithHandoffReceiptSoLaterTurnNeverReExecutesIt() = runTest {
+        val captured = mutableListOf<InferenceRequest>()
+        withEnv(
+            onStream = { req ->
+                captured += req
+                flow {
+                    emit(InferenceEvent.TextDelta("Bitcoin is trading around $100,000."))
+                    emit(InferenceEvent.Completed(StopReason.END_TURN))
+                }
+            },
+        ) { store, spaceId, _, engine, _ ->
+            val homeChat = store.chats.ensureHomeChat(spaceId.value)
+            val homeId = ChatId(homeChat.id)
+            // Simulate an earlier prompt in Main Kira that spawned a child thread (no inline assistant row in Main Kira).
+            val spawnedUser = store.messages.insertUserMessage(homeId.value, "cm-x", "Check my X notifications and reply to Ahmed").message
+            store.messages.transition(spawnedUser.id, "sending", "complete")
+            val childThread = store.chats.createThread(
+                spaceId = spaceId.value,
+                parentChatId = homeId.value,
+                spawnSourceMessageId = spawnedUser.id,
+                title = "X Notifications & DM",
+                threadStatus = "completed",
+            )
+            store.chats.updateThreadMeta(childThread.id, "completed", "Checked X notifications and drafted reply.")
+
+            // Send an unrelated prompt in Main Kira (Bitcoin price).
+            val sent = engine.send(spaceId, homeId, "What is Bitcoin price today?", allowSpawn = false)
+            assertIs<Outcome.Success<SendResult>>(sent)
+            engine.awaitTurn(homeId)
+
+            val msgs = captured.single().messages
+            // Expected history: [User(X task), Synthetic Assistant(Delegated handoff receipt), User(Bitcoin price)]
+            assertEquals(3, msgs.size, "spawned user prompt must be paired with a synthetic assistant handoff receipt")
+            assertEquals(MessageRole.USER, msgs[0].role)
+            assertEquals(MessageRole.ASSISTANT, msgs[1].role)
+            val receiptText = msgs[1].parts.filterIsInstance<dev.kira.domain.providers.InferencePart.Text>().joinToString("") { it.text }
+            assertTrue("X Notifications & DM" in receiptText)
+            assertTrue("do NOT re-execute" in receiptText)
+            assertEquals(MessageRole.USER, msgs[2].role)
+        }
+    }
+
+    @Test fun stepLimitPersistsContinueCodeAndContinueAfterStepLimitResumesCleanly() = runTest {
+        val captured = mutableListOf<InferenceRequest>()
+        var turnNum = 0
+        withEnv(
+            onStream = { req ->
+                captured += req
+                turnNum++
+                flow {
+                    if (turnNum == 1) {
+                        emit(InferenceEvent.TextDelta("Completed steps 1-5 so far."))
+                        emit(InferenceEvent.Completed(StopReason.MAX_TOKENS))
+                    } else {
+                        emit(InferenceEvent.TextDelta("Finished remaining steps 6-8!"))
+                        emit(InferenceEvent.Completed(StopReason.END_TURN))
+                    }
+                }
+            },
+        ) { store, spaceId, chatId, engine, _ ->
+            val sent = assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Do multi-step research"))
+            engine.awaitTurn(chatId)
+            val pausedId = sent.value.assistantMessage!!.id
+            val pausedMsg = store.messages.get(pausedId.value)!!
+            assertEquals("complete", pausedMsg.state)
+            assertEquals(ConversationEngine.STEP_LIMIT_CONTINUE_CODE, pausedMsg.error_code)
+
+            val continued = assertIs<Outcome.Success<dev.kira.core.model.Message>>(
+                engine.continueAfterStepLimit(spaceId, chatId, pausedId),
+            )
+            engine.awaitTurn(chatId)
+            val finalMsg = store.messages.get(continued.value.id.value)!!
+            assertEquals("complete", finalMsg.state)
+            assertEquals(null, finalMsg.error_code)
+            assertTrue("Step-Budget Continuation" in captured.last().systemPrompt.orEmpty())
+            assertTrue("Completed steps 1-5 so far." in captured.last().systemPrompt.orEmpty())
+        }
+    }
 }

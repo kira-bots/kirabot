@@ -401,11 +401,13 @@ class ChatPresentationTest {
                     }
                 }
             }
-            // Collapsible reasoning & tool work log expands on tap
+            // Collapsible reasoning & tool work log expands on tap to crisp 1-line human summary; tapping row reveals raw JSON
             onNodeWithTag("chat.msg.m-asst.worklog").assertIsDisplayed().performClick()
             waitForIdle()
             onNodeWithTag("chat.msg.m-asst.reasoning", useUnmergedTree = true).assertIsDisplayed()
-            onNodeWithText("memory_search", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("Memory · drawer", useUnmergedTree = true).assertIsDisplayed().performClick()
+            waitForIdle()
+            onNodeWithText("""memory_search {"query":"drawer"}""", useUnmergedTree = true).assertIsDisplayed()
 
             // Rich markdown table + code copy & artifact preview
             onNodeWithText("ColA", useUnmergedTree = true).assertIsDisplayed()

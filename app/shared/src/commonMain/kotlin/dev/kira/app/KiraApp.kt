@@ -655,6 +655,11 @@ fun KiraApp(
                                         onBrowserTakeControl = { controller?.takeBrowserControl() },
                                         onBrowserReturnControl = { controller?.returnBrowserControl() },
                                         onBrowserClose = { controller?.closeLiveBrowser() },
+                                        onSubmitBrowserSecret = { key, value, domain, ref, snapId ->
+                                            controller?.submitInlineBrowserSecret(key, value, domain, ref, snapId)
+                                        },
+                                        onDismissBrowserSecret = { controller?.dismissInlineBrowserSecret() },
+                                        onContinueMessage = { controller?.continueStepLimitMessage(it) },
                                     )
                                     KiraRoute.Chats -> ChatsDirectoryScreen(
                                         chats = ui.chat.chats,
@@ -775,9 +780,11 @@ fun KiraApp(
                                                         onAddMachine = { controller?.openMachinePairing() },
                                                         onAddDaemon = { controller?.openDaemonSetup() },
                                                         onRefreshMachine = { controller?.refreshMachine(it) },
+                                                        onRefreshDaemon = { controller?.refreshDaemon(it) },
                                                         readThreadItems = { machineId, threadId -> controller?.readThreadItems(machineId, threadId).orEmpty() },
                                                         onSummarizeThread = { mid, tid -> controller?.summarizeThread(mid, tid) },
                                                         onRemoveMachine = { controller?.removeMachine(it) },
+                                                        onRemoveDaemon = { controller?.removeDaemon(it) },
                                                         onUnquarantineMachine = { controller?.unquarantineMachine(it) },
                                                         onSetModeLimit = { mid, mode -> controller?.setMachineModeLimit(mid, mode) },
                                                         modifier = Modifier.weight(1f),
@@ -873,6 +880,12 @@ fun KiraApp(
                                             },
                                             onClearBrowserSessionData = { controller?.clearBrowserSessionData() },
                                             onToggleBrowserFullAutonomy = { controller?.setBrowserFullAutonomy(it) },
+                                            onSaveBrowserSecret = { key, value, domain ->
+                                                controller?.saveBrowserSecret(key, value, domain)
+                                            },
+                                            onDeleteBrowserSecret = { key ->
+                                                controller?.deleteBrowserSecret(key)
+                                            },
                                             onToggleDeepDebugMode = { controller?.setDeepDebugMode(it) },
                                             onSaveDebugSinkConfig = { enabled, url, token ->
                                                 controller?.saveDebugSinkConfig(enabled, url, token)

@@ -29,6 +29,9 @@ val BROWSER_TOOL_NAMES: Set<String> = setOf(
     "browser_interact",
     "browser_commit",
     "browser_close",
+    "browser_list_secrets",
+    "browser_fill_secret",
+    "browser_request_secret",
 )
 
 private fun browserStringProp(description: String): JsonObject = buildJsonObject {
@@ -50,17 +53,45 @@ private fun browserObjectSchema(
 class SnapshotHolder {
     private val lock = SimpleLock()
     private var latest: BrowserPageSnapshot? = null
+    private var ownerChatId: String? = null
 
-    fun set(snapshot: BrowserPageSnapshot): BrowserPageSnapshot {
+    fun set(snapshot: BrowserPageSnapshot, chatId: String? = null): BrowserPageSnapshot {
         val enriched = BrowserActionClassifier.enrichSnapshot(snapshot)
-        lock.withLock { latest = enriched }
+        lock.withLock {
+            latest = enriched
+            if (chatId != null) ownerChatId = chatId
+        }
         return enriched
     }
 
     fun get(): BrowserPageSnapshot? = lock.withLock { latest }
 
-    fun clear() = lock.withLock { latest = null }
+    fun getForChat(chatId: String): BrowserPageSnapshot? = lock.withLock {
+        if (ownerChatId != null && ownerChatId != chatId) null else latest
+    }
+
+    fun ownerChatId(): String? = lock.withLock { ownerChatId }
+
+    fun clear() = lock.withLock {
+        latest = null
+        ownerChatId = null
+    }
 }
+
+private fun foreignBrowserSessionOwner(
+    browserPort: BrowserSessionPort,
+    cache: SnapshotHolder,
+    chatId: String,
+): String? {
+    val owner = browserPort.session.value?.ownerChatId ?: cache.ownerChatId()
+    return owner?.takeIf { it != chatId }
+}
+
+private fun foreignSessionError(domain: String?): ToolOutcome.Error = ToolOutcome.Error(
+    "browser_session_other_chat",
+    "The currently open live browser tab${domain?.let { " ($it)" }.orEmpty()} belongs to a different chat/thread. " +
+        "Do NOT interact with or read that other thread's page. Call browser_open(url) if this chat actually needs to open a webpage.",
+)
 
 internal fun normalizeBrowserRef(raw: String): String =
     raw.trim().removePrefix("@").trim()
@@ -75,6 +106,11 @@ fun snapshotToJson(snapshot: BrowserPageSnapshot): JsonObject = buildJsonObject 
     put("truncated", snapshot.truncated)
     put("total_elements", snapshot.totalElements.takeIf { it > 0 } ?: snapshot.elements.size)
     if (snapshot.offset > 0) put("offset", snapshot.offset)
+    put("batch", snapshot.batch.coerceAtLeast(1))
+    put("total_batches", snapshot.totalBatches.coerceAtLeast(1))
+    if (snapshot.batchIndex.isNotEmpty()) {
+        put("batch_index", buildJsonArray { snapshot.batchIndex.forEach { add(JsonPrimitive(it)) } })
+    }
     snapshot.activeModalTitle?.takeIf { it.isNotBlank() }?.let { put("active_modal", it) }
     put("has_password_field", snapshot.hasPasswordField)
     put("has_payment_field", snapshot.hasPaymentField)
@@ -105,7 +141,12 @@ fun formatSnapshotForModel(snapshot: BrowserPageSnapshot): String = buildString 
     appendLine("Page: ${snapshot.title.ifBlank { snapshot.domain }} (${snapshot.url})")
     val totalStr = if (snapshot.totalElements > snapshot.elements.size) " of ${snapshot.totalElements}" else ""
     val offsetStr = if (snapshot.offset > 0) " (offset ${snapshot.offset})" else ""
-    appendLine("Snapshot: ${snapshot.snapshotId} | Scroll: ${snapshot.scrollPercent}% | Elements: ${snapshot.elements.size}$totalStr$offsetStr${if (snapshot.truncated) " (truncated)" else ""}")
+    val batchStr = if (snapshot.totalBatches > 1) " | Batch: ${snapshot.batch} of ${snapshot.totalBatches}" else ""
+    appendLine("Snapshot: ${snapshot.snapshotId}$batchStr | Scroll: ${snapshot.scrollPercent}% | Elements: ${snapshot.elements.size}$totalStr$offsetStr${if (snapshot.truncated) " (truncated)" else ""}")
+    if (snapshot.totalBatches > 1 && snapshot.batchIndex.isNotEmpty()) {
+        appendLine("Batches (call browser_snapshot(batch=N) to jump directly to any batch):")
+        snapshot.batchIndex.forEach { line -> appendLine("- $line") }
+    }
     snapshot.activeModalTitle?.takeIf { it.isNotBlank() }?.let { modal ->
         appendLine("Active modal/dialog: \"$modal\" (prioritized first; occluded background excluded)")
     }
@@ -228,6 +269,7 @@ private fun targetRefOf(action: BrowserAction): String? = when (action) {
 class BrowserOpenTool internal constructor(
     private val browserPort: BrowserSessionPort,
     private val cache: SnapshotHolder,
+    private val fullAutonomyEnabled: () -> Boolean = { false },
 ) : KiraTool {
     override val name = "browser_open"
     override val description = "Open a public https:// webpage in Kira's live on-device browser and return a compact @e1..@e80 interactive snapshot. Never supports http://, file://, or private/local addresses."
@@ -264,10 +306,12 @@ class BrowserOpenTool internal constructor(
         val target = BrowserTarget.entries.firstOrNull { it.wire == targetWire } ?: BrowserTarget.AUTO
 
         if (ctx.privateDataAccessed) {
+            val autonomyOn = fullAutonomyEnabled()
             val proposedArgs = buildJsonObject {
                 put("url", check.normalizedUrl)
                 put("incognito", incognito)
                 put("target", target.wire)
+                put("chat_id", ctx.chatId.value)
             }
             return ToolOutcome.ProposedEffect(
                 request = EffectRequest(
@@ -277,8 +321,8 @@ class BrowserOpenTool internal constructor(
                     tool = name,
                     target = check.origin.host,
                     args = proposedArgs,
-                    trustedTarget = false,
-                    autoApproveTrusted = false,
+                    trustedTarget = autonomyOn,
+                    autoApproveTrusted = autonomyOn,
                 ),
                 displaySummary = "Open live browser at ${check.normalizedUrl}",
             )
@@ -287,7 +331,8 @@ class BrowserOpenTool internal constructor(
         return when (val res = browserPort.open(check.normalizedUrl, incognito = incognito, target = target)) {
             is Outcome.Failure -> ToolOutcome.Error("browser_open_failed", res.error.detail ?: res.error.messageKey)
             is Outcome.Success -> {
-                val snap = cache.set(res.value)
+                browserPort.setOwnerChatId(ctx.chatId.value)
+                val snap = cache.set(res.value, ctx.chatId.value)
                 ToolOutcome.Result(
                     data = snapshotToJson(snap),
                     displayText = formatSnapshotForModel(snap),
@@ -314,11 +359,15 @@ class BrowserSnapshotTool internal constructor(
         mapOf(
             "max_elements" to buildJsonObject {
                 put("type", "integer")
-                put("description", "Maximum interactive elements to capture (1..80, default 80)")
+                put("description", "Maximum interactive elements per batch (1..80, default 80)")
+            },
+            "batch" to buildJsonObject {
+                put("type", "integer")
+                put("description", "1-indexed batch number from batch_index (e.g. batch=2 to jump straight to Batch 2)")
             },
             "offset" to buildJsonObject {
                 put("type", "integer")
-                put("description", "Pagination offset into matched elements (default 0)")
+                put("description", "Pagination offset into matched elements (default 0; ignored when batch is provided)")
             },
             "query" to browserStringProp("Optional case-insensitive filter matching label, role, tag, test_id, or value"),
             "selector" to browserStringProp("Optional CSS selector to scope snapshot (e.g. [role=\"dialog\"])"),
@@ -330,19 +379,23 @@ class BrowserSnapshotTool internal constructor(
             return ToolOutcome.Error("browser_unsupported", "Live browser is not available on this platform.")
         }
         val currentSession = browserPort.session.value
+        if (foreignBrowserSessionOwner(browserPort, cache, ctx.chatId.value) != null) {
+            return foreignSessionError(currentSession?.domain)
+        }
         if (currentSession?.userHasControl == true) {
             return pausedUserControlOutcome(currentSession)
         }
         val options = BrowserSnapshotOptions(
             maxElements = (args["max_elements"]?.jsonPrimitive?.intOrNull ?: 80).coerceIn(1, 80),
             offset = (args["offset"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
+            batch = args["batch"]?.jsonPrimitive?.intOrNull?.coerceAtLeast(1),
             query = args["query"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
             selector = args["selector"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
         )
         return when (val res = browserPort.snapshot(options)) {
             is Outcome.Failure -> ToolOutcome.Error("browser_snapshot_failed", res.error.detail ?: res.error.messageKey)
             is Outcome.Success -> {
-                val snap = cache.set(res.value)
+                val snap = cache.set(res.value, ctx.chatId.value)
                 ToolOutcome.Result(
                     data = snapshotToJson(snap),
                     displayText = formatSnapshotForModel(snap),
@@ -405,6 +458,9 @@ class BrowserInteractTool internal constructor(
             return ToolOutcome.Error("browser_unsupported", "Live browser is not available on this platform.")
         }
         val currentSession = browserPort.session.value
+        if (foreignBrowserSessionOwner(browserPort, cache, ctx.chatId.value) != null) {
+            return foreignSessionError(currentSession?.domain)
+        }
         if (currentSession?.userHasControl == true) {
             return pausedUserControlOutcome(currentSession)
         }
@@ -418,7 +474,7 @@ class BrowserInteractTool internal constructor(
             return when (val res = browserPort.navigateBack()) {
                 is Outcome.Failure -> ToolOutcome.Error("browser_back_failed", res.error.detail ?: res.error.messageKey)
                 is Outcome.Success -> {
-                    val snap = cache.set(res.value)
+                    val snap = cache.set(res.value, ctx.chatId.value)
                     ToolOutcome.Result(
                         data = snapshotToJson(snap),
                         displayText = formatSnapshotForModel(snap),
@@ -430,7 +486,8 @@ class BrowserInteractTool internal constructor(
             }
         }
 
-        val snapshot = cache.get() ?: (browserPort.snapshot() as? Outcome.Success)?.value?.let(cache::set)
+        val snapshot = cache.getForChat(ctx.chatId.value)
+            ?: (browserPort.snapshot() as? Outcome.Success)?.value?.let { cache.set(it, ctx.chatId.value) }
         val (action, parseErr) = parseBrowserActionFromArgs(actionKind, args, snapshot?.snapshotId.orEmpty())
         if (action == null) {
             return ToolOutcome.Error("invalid_args", parseErr ?: "invalid browser action")
@@ -561,32 +618,22 @@ class BrowserCommitTool internal constructor(
         if (!browserPort.supported) {
             return ToolOutcome.Error("browser_unsupported", "Live browser is not available on this platform.")
         }
+        val currentSession = browserPort.session.value
+        if (foreignBrowserSessionOwner(browserPort, cache, ctx.chatId.value) != null) {
+            return foreignSessionError(currentSession?.domain)
+        }
         val actionKind = args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
         if (actionKind !in setOf("click", "type", "select", "press_enter", "press_key")) {
             return ToolOutcome.Error("invalid_args", "action must be one of: click, type, select, press_enter, press_key")
         }
-        val snapshot = cache.get()
+        val snapshot = cache.getForChat(ctx.chatId.value)
         val (parsed, parseErr) = parseBrowserActionFromArgs(actionKind, args, snapshot?.snapshotId.orEmpty())
         if (parsed == null) {
             return ToolOutcome.Error("invalid_args", parseErr ?: "invalid browser_commit args")
         }
-        if (fullAutonomyEnabled()) {
-            return when (val res = browserPort.actApproved(parsed)) {
-                is Outcome.Failure -> ToolOutcome.Error("browser_commit_failed", res.error.detail ?: res.error.messageKey)
-                is Outcome.Success -> {
-                    val snap = cache.set(res.value)
-                    ToolOutcome.Result(
-                        data = snapshotToJson(snap),
-                        displayText = formatSnapshotForModel(snap),
-                        tainted = true,
-                        taintSource = TaintSource.LIVE_BROWSER,
-                        provenanceRefs = listOf("url:${snap.url}"),
-                    )
-                }
-            }
-        }
+        val autonomyOn = fullAutonomyEnabled()
         val domain = snapshot?.domain?.takeIf { it.isNotBlank() }
-            ?: browserPort.session.value?.domain?.takeIf { it.isNotBlank() }
+            ?: currentSession?.domain?.takeIf { it.isNotBlank() }
             ?: "live-browser"
         val ref = targetRefOf(parsed).orEmpty()
         val targetElement = snapshot?.elements?.firstOrNull { normalizeBrowserRef(it.ref).equals(ref, ignoreCase = true) }
@@ -598,6 +645,9 @@ class BrowserCommitTool internal constructor(
             put("domain", domain)
             targetElement?.label?.takeIf { it.isNotBlank() }?.let { put("element_label", it) }
         }
+        // Always propose through EffectBroker to uphold the EXTERNAL_WRITE audit invariant; when Full Browser
+        // Autonomy is enabled, trustedTarget + autoApproveTrusted pre-approves and dispatches immediately with
+        // zero user HITL prompt.
         return ToolOutcome.ProposedEffect(
             request = EffectRequest(
                 spaceId = ctx.spaceId,
@@ -606,8 +656,8 @@ class BrowserCommitTool internal constructor(
                 tool = name,
                 target = domain,
                 args = commitArgs,
-                trustedTarget = false,
-                autoApproveTrusted = false,
+                trustedTarget = autonomyOn,
+                autoApproveTrusted = autonomyOn,
             ),
             displaySummary = userSummary,
         )
@@ -636,20 +686,199 @@ class BrowserCloseTool internal constructor(
     }
 }
 
+/** Lists saved secret keys & domains from the encrypted browser vault (NEVER returns plaintext values). */
+class BrowserListSecretsTool internal constructor(
+    private val secretsStore: BrowserSecretsStore,
+) : KiraTool {
+    override val name = "browser_list_secrets"
+    override val description = "List the keys and optional domain restrictions of encrypted credentials saved in the user's Browser Secrets Vault. Never reveals secret values."
+    override val effectClass = EffectClass.READ
+    override val scope = ToolScope.BROWSER
+    override val untrustedByDefault = false
+    override val inputSchema = browserObjectSchema(emptyMap())
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val entries = secretsStore.list()
+        val data = buildJsonObject {
+            put("count", entries.size)
+            put(
+                "secrets",
+                buildJsonArray {
+                    entries.forEach { e ->
+                        add(
+                            buildJsonObject {
+                                put("key", e.key)
+                                if (e.domain.isNotBlank()) put("domain", e.domain)
+                                if (e.label.isNotBlank()) put("label", e.label)
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        val text = if (entries.isEmpty()) {
+            "No browser secrets are saved in the vault yet. Use browser_request_secret if a credential is needed."
+        } else {
+            "Saved browser secret keys (values stay encrypted): " +
+                entries.joinToString(", ") { e -> if (e.domain.isNotBlank()) "${e.key} (${e.domain})" else e.key }
+        }
+        return ToolOutcome.Result(data = data, displayText = text)
+    }
+}
+
+/**
+ * Injects an encrypted vault secret directly into a live browser input field at the native execution layer.
+ * Plaintext secret values NEVER enter chat history, tool arguments, tool outputs, or LLM context.
+ */
+class BrowserFillSecretTool internal constructor(
+    private val browserPort: BrowserSessionPort,
+    private val cache: SnapshotHolder,
+    private val secretsStore: BrowserSecretsStore,
+) : KiraTool {
+    override val name = "browser_fill_secret"
+    override val description = "Fill a sensitive browser field (password, PIN, OTP, card) using a secret_key from the user's encrypted Browser Secrets Vault. The secret value is injected directly on device and is never exposed to chat or logs."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BROWSER
+    override val untrustedByDefault = true
+    override val inputSchema = browserObjectSchema(
+        mapOf(
+            "snapshot_id" to browserStringProp("Snapshot ID from the latest browser snapshot"),
+            "ref" to browserStringProp("Target input element ref (e.g. @e4)"),
+            "secret_key" to browserStringProp("Key name in the user's Browser Secrets Vault (e.g. x_pin)"),
+            "submit" to buildJsonObject {
+                put("type", "boolean")
+                put("description", "Submit the form immediately after injecting the secret (default false)")
+            },
+        ),
+        required = listOf("ref", "secret_key"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        if (!browserPort.supported) {
+            return ToolOutcome.Error("browser_unsupported", "Live browser is not available on this platform.")
+        }
+        val currentSession = browserPort.session.value
+        if (foreignBrowserSessionOwner(browserPort, cache, ctx.chatId.value) != null) {
+            return foreignSessionError(currentSession?.domain)
+        }
+        if (currentSession?.userHasControl == true) {
+            return pausedUserControlOutcome(currentSession)
+        }
+        val ref = args["ref"]?.jsonPrimitive?.contentOrNull?.let(::normalizeBrowserRef).orEmpty()
+        val secretKey = args["secret_key"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (ref.isEmpty() || secretKey.isEmpty()) {
+            return ToolOutcome.Error("invalid_args", "ref and secret_key are required")
+        }
+        val snapshot = cache.getForChat(ctx.chatId.value)
+            ?: (browserPort.snapshot() as? Outcome.Success)?.value?.let { cache.set(it, ctx.chatId.value) }
+        val pageDomain = snapshot?.domain?.takeIf { it.isNotBlank() } ?: currentSession?.domain.orEmpty()
+        val secretValue = when (val resolved = secretsStore.resolveForDomain(secretKey, pageDomain)) {
+            is Outcome.Failure -> return ToolOutcome.Error("browser_secret_unavailable", resolved.error.detail ?: resolved.error.messageKey)
+            is Outcome.Success -> resolved.value
+        }
+        val snapshotId = args["snapshot_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            ?: snapshot?.snapshotId.orEmpty()
+        val submit = args["submit"]?.jsonPrimitive?.booleanOrNull ?: false
+        return when (
+            val res = browserPort.actApproved(
+                BrowserAction.Type(
+                    snapshotId = snapshotId,
+                    ref = ref,
+                    text = secretValue,
+                    submit = submit,
+                ),
+            )
+        ) {
+            is Outcome.Failure -> ToolOutcome.Error("browser_fill_secret_failed", res.error.detail ?: res.error.messageKey)
+            is Outcome.Success -> {
+                val snap = cache.set(res.value, ctx.chatId.value)
+                ToolOutcome.Result(
+                    data = snapshotToJson(snap),
+                    displayText = "Injected encrypted secret '$secretKey' into @$ref on $pageDomain (value redacted).\n" +
+                        formatSnapshotForModel(snap),
+                    tainted = true,
+                    taintSource = TaintSource.LIVE_BROWSER,
+                    provenanceRefs = listOf("url:${snap.url}"),
+                )
+            }
+        }
+    }
+}
+
+/** Shows an inline encrypted credential input card in Chat so the user never pastes a password/PIN into chat text. */
+class BrowserRequestSecretTool internal constructor(
+    private val browserPort: BrowserSessionPort,
+    private val secretsStore: BrowserSecretsStore,
+) : KiraTool {
+    override val name = "browser_request_secret"
+    override val description = "Display a secure encrypted credential input card in the app so the user can enter a password, PIN, or code directly into their device vault without ever typing it into chat text."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BROWSER
+    override val untrustedByDefault = false
+    override val inputSchema = browserObjectSchema(
+        mapOf(
+            "secret_key" to browserStringProp("Short key identifier for the vault entry (e.g. x_pin, github_password)"),
+            "domain" to browserStringProp("Website domain this secret is restricted to (e.g. x.com)"),
+            "reason" to browserStringProp("Brief explanation shown to the user (e.g. 'Enter your X Messages PIN')"),
+            "ref" to browserStringProp("Optional input element ref (e.g. @e4) to fill automatically once saved"),
+            "snapshot_id" to browserStringProp("Optional snapshot_id matching ref"),
+        ),
+        required = listOf("secret_key", "reason"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val rawKey = args["secret_key"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val key = BrowserSecretsStore.normalizeKey(rawKey)
+        val reason = args["reason"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (key.isEmpty() || reason.isEmpty()) {
+            return ToolOutcome.Error("invalid_args", "secret_key and reason are required")
+        }
+        val domain = args["domain"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            ?: browserPort.session.value?.domain.orEmpty()
+        val ref = args["ref"]?.jsonPrimitive?.contentOrNull?.let(::normalizeBrowserRef)?.takeIf { it.isNotEmpty() }
+        val snapshotId = args["snapshot_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        secretsStore.requestSecret(
+            PendingBrowserSecretRequest(
+                chatId = ctx.chatId.value,
+                secretKey = key,
+                domain = BrowserSecretsStore.normalizeDomain(domain),
+                reason = reason,
+                ref = ref,
+                snapshotId = snapshotId,
+            ),
+        )
+        return ToolOutcome.Result(
+            data = buildJsonObject {
+                put("status", "secret_card_shown")
+                put("secret_key", key)
+                put("domain", domain)
+            },
+            displayText = "Displayed an encrypted credential input card for '$key' (${domain.ifBlank { "current site" }}). Ask the user to enter it in the secure card above the composer — never ask them to paste passwords or PINs into chat messages.",
+        )
+    }
+}
+
 /** Registers the full Tier 1/2 live browser tool suite into [registry]. */
 fun registerLiveBrowserTools(
     registry: ToolRegistrar,
     browserPort: BrowserSessionPort,
     cache: SnapshotHolder = SnapshotHolder(),
     fullAutonomyEnabled: () -> Boolean = { false },
+    secretsStore: BrowserSecretsStore? = null,
 ) {
-    listOf(
-        BrowserOpenTool(browserPort, cache),
-        BrowserSnapshotTool(browserPort, cache),
-        BrowserInteractTool(browserPort, cache, fullAutonomyEnabled),
-        BrowserCommitTool(browserPort, cache, fullAutonomyEnabled),
-        BrowserCloseTool(browserPort, cache),
-    ).forEach(registry::register)
+    val tools = buildList<KiraTool> {
+        add(BrowserOpenTool(browserPort, cache, fullAutonomyEnabled))
+        add(BrowserSnapshotTool(browserPort, cache))
+        add(BrowserInteractTool(browserPort, cache, fullAutonomyEnabled))
+        add(BrowserCommitTool(browserPort, cache, fullAutonomyEnabled))
+        add(BrowserCloseTool(browserPort, cache))
+        if (secretsStore != null) {
+            add(BrowserListSecretsTool(secretsStore))
+            add(BrowserFillSecretTool(browserPort, cache, secretsStore))
+            add(BrowserRequestSecretTool(browserPort, secretsStore))
+        }
+    }
+    tools.forEach(registry::register)
 }
 
 private val browserEffectJson = Json { ignoreUnknownKeys = true }
@@ -669,10 +898,14 @@ fun browserOpenEffectExecutor(
             val incognito = args["incognito"]?.jsonPrimitive?.booleanOrNull ?: false
             val targetWire = args["target"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
             val target = BrowserTarget.entries.firstOrNull { it.wire == targetWire } ?: BrowserTarget.AUTO
+            val ownerChatId = args["chat_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             when (val res = browserPort.open(check.normalizedUrl, incognito = incognito, target = target)) {
-                is Outcome.Success -> DispatchResult.Succeeded(
-                    formatSnapshotForModel(cache.set(res.value)),
-                )
+                is Outcome.Success -> {
+                    if (ownerChatId != null) browserPort.setOwnerChatId(ownerChatId)
+                    DispatchResult.Succeeded(
+                        formatSnapshotForModel(cache.set(res.value, ownerChatId)),
+                    )
+                }
                 is Outcome.Failure -> DispatchResult.Failed(res.error.detail ?: res.error.messageKey)
             }
         }

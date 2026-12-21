@@ -4,12 +4,15 @@ package dev.kira.ui.machines
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -26,6 +29,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -40,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
@@ -246,8 +252,22 @@ fun DaemonSetupSheet(
         tofuConfirmed = false
     }
 
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val hideKeyboard: () -> Unit = {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
+    val doneKeyboardOptions = KeyboardOptions(
+        capitalization = KeyboardCapitalization.None,
+        autoCorrectEnabled = false,
+        keyboardType = KeyboardType.Uri,
+        imeAction = ImeAction.Done,
+    )
+
     KiraSheet(
         onDismiss = onDismiss,
+        preferHalfHeight = false,
         modifier = Modifier.testTag("daemon.setup.sheet"),
     ) { close ->
         Column(
@@ -255,26 +275,42 @@ fun DaemonSetupSheet(
                 .fillMaxWidth()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = stringResource(Res.string.daemon_setup_title),
-                style = Kira.typography.title,
-                color = Kira.colors.onSurface,
-                modifier = Modifier.semantics { heading() },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(Res.string.daemon_setup_title),
+                    style = Kira.typography.title,
+                    color = Kira.colors.onSurface,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = strings.cancel,
+                    onClick = {
+                        hideKeyboard()
+                        close()
+                    },
+                    modifier = Modifier.testTag("daemon.setup.close"),
+                )
+            }
             Text(
                 text = stringResource(Res.string.daemon_setup_subtitle),
                 style = Kira.typography.body,
                 color = Kira.colors.onSurfaceVariant,
             )
 
-            // Onboarding method tabs
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.fillMaxWidth(),
+            // Single horizontal scrollable mode pill strip (zero 2nd-row wrap)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
             ) {
                 DaemonSetupTab.entries.forEach { tab ->
                     KiraChip(
@@ -288,7 +324,12 @@ fun DaemonSetupSheet(
                             },
                         ),
                         selected = activeTab == tab,
-                        onClick = { if (!state.busy) activeTab = tab },
+                        onClick = {
+                            if (!state.busy) {
+                                hideKeyboard()
+                                activeTab = tab
+                            }
+                        },
                         modifier = Modifier.testTag("daemon.setup.tab.${tab.tag}"),
                     )
                 }
@@ -325,7 +366,7 @@ fun DaemonSetupSheet(
                                     sshHost = raw
                                 }
                             },
-                            placeholder = "ssh.oblien.com",
+                            placeholder = "server.example.com",
                             singleLine = true,
                             enabled = !state.busy,
                             textDirection = TextDirection.Ltr,
@@ -418,6 +459,12 @@ fun DaemonSetupSheet(
                             password = true,
                             enabled = !state.busy,
                             textDirection = TextDirection.Ltr,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                             inputModifier = Modifier.testTag("daemon.ssh.password"),
                         )
@@ -477,6 +524,7 @@ fun DaemonSetupSheet(
                     KiraButton(
                         text = stringResource(Res.string.daemon_ssh_install_pair),
                         onClick = {
+                            hideKeyboard()
                             val fp = matchingFingerprint?.sha256Fingerprint ?: return@KiraButton
                             onInstallViaSsh(
                                 DaemonSshInstallInput(
@@ -494,7 +542,7 @@ fun DaemonSetupSheet(
                             sshUser.isNotBlank() && hasCreds && matchingFingerprint != null && tofuConfirmed,
                         busy = state.busy,
                         icon = KiraIconKind.TERMINAL,
-                        modifier = Modifier.testTag("daemon.ssh.install"),
+                        modifier = Modifier.fillMaxWidth().testTag("daemon.ssh.install"),
                     )
                 }
 
@@ -542,6 +590,7 @@ fun DaemonSetupSheet(
                         singleLine = true,
                         enabled = !state.busy,
                         textDirection = TextDirection.Ltr,
+                        keyboardOptions = doneKeyboardOptions,
                         modifier = Modifier.fillMaxWidth(),
                         inputModifier = Modifier.testTag("daemon.tailscale.nonce"),
                     )
@@ -549,6 +598,7 @@ fun DaemonSetupSheet(
                     KiraButton(
                         text = stringResource(Res.string.daemon_tailscale_connect),
                         onClick = {
+                            hideKeyboard()
                             onConnectTailscale(
                                 DaemonTailscaleInput(
                                     host = tsHost.trim(),
@@ -561,7 +611,7 @@ fun DaemonSetupSheet(
                         enabled = !state.busy && tsHost.isNotBlank() && parsedTsPort in 1..65_535,
                         busy = state.busy,
                         icon = KiraIconKind.GLOBE,
-                        modifier = Modifier.testTag("daemon.tailscale.connect"),
+                        modifier = Modifier.fillMaxWidth().testTag("daemon.tailscale.connect"),
                     )
                 }
 
@@ -637,7 +687,7 @@ fun DaemonSetupSheet(
                         maxLines = 3,
                         enabled = !state.busy,
                         textDirection = TextDirection.Ltr,
-                        keyboardOptions = ltrUriKeyboard,
+                        keyboardOptions = doneKeyboardOptions,
                         modifier = Modifier.fillMaxWidth(),
                         inputModifier = Modifier.testTag("daemon.qr.url"),
                     )
@@ -660,11 +710,14 @@ fun DaemonSetupSheet(
                     }
                     KiraButton(
                         text = stringResource(Res.string.daemon_qr_claim_action),
-                        onClick = { onClaimPairingUrl(pairingUrl.trim()) },
+                        onClick = {
+                            hideKeyboard()
+                            onClaimPairingUrl(pairingUrl.trim())
+                        },
                         enabled = !state.busy && preview != null,
                         busy = state.busy,
                         icon = KiraIconKind.CHECK,
-                        modifier = Modifier.testTag("daemon.qr.claim"),
+                        modifier = Modifier.fillMaxWidth().testTag("daemon.qr.claim"),
                     )
                 }
 
@@ -708,31 +761,43 @@ fun DaemonSetupSheet(
             }
 
             if (state.busy) {
-                Text(
-                    text = state.statusMessage ?: stringResource(Res.string.daemon_setup_working),
-                    style = Kira.typography.body,
-                    color = Kira.colors.onSurface,
-                    modifier = Modifier.testTag("daemon.setup.busy").semantics { liveRegion = LiveRegionMode.Polite },
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Kira.colors.surfaceVariant, RoundedCornerShape(KiraRadius.m))
+                        .border(1.dp, Kira.colors.outline, RoundedCornerShape(KiraRadius.m))
+                        .padding(12.dp)
+                        .testTag("daemon.setup.busy")
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = state.statusMessage ?: stringResource(Res.string.daemon_setup_working),
+                        style = Kira.typography.body,
+                        color = Kira.colors.onSurface,
+                    )
+                }
             }
             state.errorMessage?.takeIf { it.isNotBlank() && !state.busy }?.let { err ->
                 val friendlyErr = formatFriendlyDaemonError(err)
-                Text(
-                    text = friendlyErr,
-                    style = Kira.typography.body,
-                    color = Kira.colors.danger,
-                    modifier = Modifier.testTag("daemon.setup.error").semantics { liveRegion = LiveRegionMode.Polite },
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Kira.colors.danger.copy(alpha = 0.12f), RoundedCornerShape(KiraRadius.m))
+                        .border(1.dp, Kira.colors.danger.copy(alpha = 0.35f), RoundedCornerShape(KiraRadius.m))
+                        .padding(12.dp)
+                        .testTag("daemon.setup.error")
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                ) {
+                    Text(
+                        text = friendlyErr,
+                        style = Kira.typography.body,
+                        color = Kira.colors.danger,
+                    )
+                }
             }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                KiraButton(
-                    text = strings.cancel,
-                    onClick = { close() },
-                    style = KiraButtonStyle.Secondary,
-                    modifier = Modifier.testTag("daemon.setup.close"),
-                )
-            }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
@@ -835,7 +900,7 @@ const val DEFAULT_CURL_INSTALL_COMMAND: String =
     "curl -fsSL https://raw.githubusercontent.com/kira-bots/kirabot/main/daemon/scripts/install.sh | sh"
 
 const val DEFAULT_PROXY_CURL_INSTALL_COMMAND: String =
-    "KIRA_PUBLIC_HOST=https://<id>.preview.oblien.com KIRA_BEHIND_PROXY=1 curl -fsSL https://raw.githubusercontent.com/kira-bots/kirabot/main/daemon/scripts/install.sh | sh"
+    "KIRA_PUBLIC_HOST=https://daemon.example.com KIRA_BEHIND_PROXY=1 curl -fsSL https://raw.githubusercontent.com/kira-bots/kirabot/main/daemon/scripts/install.sh | sh"
 
 val DEFAULT_DOCKER_COMPOSE_YAML: String = """
 services:

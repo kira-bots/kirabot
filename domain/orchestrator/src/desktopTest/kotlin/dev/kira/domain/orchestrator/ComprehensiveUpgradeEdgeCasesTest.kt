@@ -181,17 +181,38 @@ class ComprehensiveUpgradeEdgeCasesTest {
             put("millis", 200)
         }))
 
-        // 5. Full Browser Autonomy ON: irreversible Post click & Control+Enter execute directly via actApproved
+        // 5. Full Browser Autonomy ON: browser_interact executes directly via actApproved, while EXTERNAL_WRITE
+        // browser_commit proposes a pre-approved audited effect (trustedTarget + autoApproveTrusted) that dispatches
+        // immediately via Orchestrator/EffectBroker with zero HITL prompt.
         fullAutonomy = true
         assertIs<ToolOutcome.Result>(interactTool.invoke(ctx, buildJsonObject {
             put("action", "click")
             put("ref", "@e2")
         }))
-        assertIs<ToolOutcome.Result>(commitTool.invoke(ctx, buildJsonObject {
+        val autoCommit = assertIs<ToolOutcome.ProposedEffect>(commitTool.invoke(ctx, buildJsonObject {
             put("action", "press_key")
             put("ref", "@e1")
             put("key", "Control+Enter")
         }))
+        assertTrue(autoCommit.request.trustedTarget && autoCommit.request.autoApproveTrusted)
+        val commitExec = browserCommitEffectExecutor(port, cache)
+        val fakeEffect = dev.kira.core.model.Effect(
+            id = dev.kira.core.model.EffectId("eff-auto-1"),
+            spaceId = ctx.spaceId,
+            runId = ctx.runId,
+            kind = autoCommit.request.kind,
+            target = autoCommit.request.target,
+            state = dev.kira.core.model.EffectState.DISPATCHING,
+            ceoJson = buildJsonObject { put("args", autoCommit.request.args) }.toString(),
+            ceoHash = "h",
+            clientRequestId = "req-1",
+            attempt = 1,
+            lastError = null,
+            supersedes = null,
+            createdAt = 1L,
+            updatedAt = 1L,
+        )
+        assertIs<dev.kira.domain.tools.effects.DispatchResult.Succeeded>(commitExec.execute(fakeEffect))
         assertTrue(port.executedActions.any { it.first is BrowserAction.Click && it.second })
         assertTrue(port.executedActions.any { it.first is BrowserAction.PressKey && it.second })
 

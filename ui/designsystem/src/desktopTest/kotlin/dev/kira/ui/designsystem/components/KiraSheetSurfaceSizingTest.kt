@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -195,28 +196,23 @@ class KiraSheetSurfaceSizingTest {
             }
         }
 
-        // Expand the accordion to inspect the rendered tool call cards.
+        // Expand the accordion to inspect the rendered sleek 1-line tool rows.
         onNodeWithTag("chat.msg.m-tool-1.worklog").performClick()
         waitForIdle()
 
-        val pillBounds = onNodeWithText("Untrusted context").getBoundsInRoot()
-        val durationBounds = onNodeWithText("1717ms").getBoundsInRoot()
-        val pillHeight = (pillBounds.bottom - pillBounds.top).value
-        val pillWidth = (pillBounds.right - pillBounds.left).value
+        val shieldBounds = onNodeWithContentDescription("External data", useUnmergedTree = true).getBoundsInRoot()
+        val durationBounds = onNodeWithText("1.7s", useUnmergedTree = true).getBoundsInRoot()
+        val rowHeight = (durationBounds.bottom - durationBounds.top).value
 
         assertTrue(
-            pillHeight < 30f,
-            "Untrusted context pill must stay single-line horizontal (height=$pillHeight dp, width=$pillWidth dp)",
+            rowHeight < 28f,
+            "Duration text must stay compact single-line (height=$rowHeight dp)",
         )
-        assertTrue(
-            pillWidth > 70f,
-            "Untrusted context pill must not squeeze vertically (width=$pillWidth dp)",
-        )
-        val overlaps = pillBounds.left < durationBounds.right &&
-            pillBounds.right > durationBounds.left &&
-            pillBounds.top < durationBounds.bottom &&
-            pillBounds.bottom > durationBounds.top
-        assertFalse(overlaps, "Untrusted context ($pillBounds) must never overlap duration ($durationBounds)")
+        val overlaps = shieldBounds.left < durationBounds.right &&
+            shieldBounds.right > durationBounds.left &&
+            shieldBounds.top < durationBounds.bottom &&
+            shieldBounds.bottom > durationBounds.top
+        assertFalse(overlaps, "Shield icon ($shieldBounds) must never overlap duration ($durationBounds)")
 
         val proofPath = System.getenv("KIRA_PROOF_DIR")
         if (!proofPath.isNullOrBlank()) {

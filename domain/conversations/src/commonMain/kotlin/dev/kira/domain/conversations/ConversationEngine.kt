@@ -12,6 +12,7 @@ import dev.kira.core.model.ClientMessageId
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Message
 import dev.kira.core.model.MessageId
+import dev.kira.core.model.MessagePart
 import dev.kira.core.model.MessageRole
 import dev.kira.core.model.MessageState
 import dev.kira.core.model.Outcome
@@ -987,6 +988,44 @@ class ConversationEngine(
     }
 
     /**
+     * Continues an assistant turn that paused gracefully after reaching the step budget (`STEP_LIMIT_CONTINUE_CODE`).
+     * Reuses the original user prompt without adding a synthetic user bubble and injects the paused assistant's
+     * progress summary so the model picks up directly from where it left off.
+     */
+    suspend fun continueAfterStepLimit(
+        spaceId: SpaceId,
+        chatId: ChatId,
+        pausedAssistantMessageId: MessageId,
+        explicitRouteId: RouteId? = null,
+    ): Outcome<Message> = withContext(io) {
+        val pausedRow = store.messages.get(pausedAssistantMessageId.value)
+            ?.takeIf { it.chat_id == chatId.value && it.space_id == spaceId.value && it.role == MessageRole.ASSISTANT.wire }
+            ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("paused assistant message not found"))
+        val userMsgId = pausedRow.parent_id?.let(::MessageId)
+            ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("paused message has no parent user message"))
+        val pausedText = store.messages.parts(pausedRow.id)
+            .filter { it.kind == PartKind.TEXT.wire }
+            .joinToString("\n") { it.body }
+            .trim()
+        val continuationBlock = buildString {
+            appendLine("## Step-Budget Continuation (User Tapped Continue)")
+            appendLine("The user tapped Continue to resume the task from where you paused after the previous step budget. Do NOT repeat steps already completed; pick up cleanly from your progress below and finish the remaining work:")
+            if (pausedText.isNotEmpty()) {
+                appendLine("<previous_progress>")
+                appendLine(pausedText.take(3_000))
+                appendLine("</previous_progress>")
+            }
+        }.trim()
+        continueAfterEffects(
+            spaceId = spaceId,
+            chatId = chatId,
+            userMessageId = userMsgId,
+            approvedResultsBlock = continuationBlock,
+            explicitRouteId = explicitRouteId,
+        )
+    }
+
+    /**
      * Cancels any active stream in [chatId], closes the HTTP stream, and guarantees every stuck
      * `streaming` / `sending` message row in [chatId] transitions to `stopped` even if the job is
      * slow to unwind or was already dropped from [activeTurns].
@@ -1155,15 +1194,57 @@ class ConversationEngine(
             .any { it.sha256 in refs && it.mime.startsWith("image/", ignoreCase = true) }
     }
 
-    private fun loadActiveBranch(chatId: ChatId, leafUserMessageId: MessageId): List<Message> {
+    private fun loadActiveBranch(spaceId: SpaceId, chatId: ChatId, leafUserMessageId: MessageId): List<Message> {
         // One parts query for the whole chat, not one per message: the per-message reads made every turn slower as
         // the chat grew, before the provider saw the request (AT-ORCH-06).
-        val all = store.read {
+        val (all, childBySourceMsgId) = store.read {
             val partsByMessage = store.messages.partsForChat(chatId.value).groupBy { it.message_id }
-            store.messages.list(chatId.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
-        }.filter { it.state == MessageState.COMPLETE || it.id == leafUserMessageId }
-        val branch = ActiveBranchResolver.resolve(all, leafUserMessageId)
-        return branch.filter { m -> m.id == leafUserMessageId || !isMessageExcludedFromContext(m.id) }
+            val messages = store.messages.list(chatId.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
+            val children = store.chats.listChildThreads(spaceId.value, chatId.value)
+                .mapNotNull { child -> child.spawn_source_message_id?.let { it to child } }
+                .toMap()
+            messages to children
+        }
+        val filteredAll = all.filter { it.state == MessageState.COMPLETE || it.id == leafUserMessageId }
+        val branch = ActiveBranchResolver.resolve(filteredAll, leafUserMessageId)
+            .filter { m -> m.id == leafUserMessageId || !isMessageExcludedFromContext(m.id) }
+        if (childBySourceMsgId.isEmpty()) return branch
+        // Pair any unanswered Main Kira prompt that branched into a child thread with a synthetic assistant handoff
+        // receipt so later unrelated prompts never re-execute the spawned thread's task in Main Kira.
+        val paired = mutableListOf<Message>()
+        for (i in branch.indices) {
+            val msg = branch[i]
+            paired += msg
+            if (msg.role == MessageRole.USER && msg.id != leafUserMessageId) {
+                val next = branch.getOrNull(i + 1)
+                val spawned = childBySourceMsgId[msg.id.value]
+                if (spawned != null && next?.role != MessageRole.ASSISTANT) {
+                    val title = spawned.title?.takeIf { it.isNotBlank() } ?: "Focused Thread"
+                    val summaryPart = spawned.summary_receipt?.trim()?.takeIf { it.isNotEmpty() }
+                        ?.let { " Summary: ${it.take(280)}." }.orEmpty()
+                    val handoffText =
+                        "[Delegated to focused thread \"$title\" (id=${spawned.id}, status=${spawned.thread_status}).$summaryPart " +
+                            "Already handled in that separate thread — do NOT re-execute or continue that task in Main Kira unless the user explicitly asks to repeat it here.]"
+                    paired += Message(
+                        id = MessageId("spawn-handoff:${spawned.id}"),
+                        spaceId = spaceId,
+                        chatId = chatId,
+                        parentId = msg.id,
+                        branchRootId = null,
+                        versionOf = null,
+                        role = MessageRole.ASSISTANT,
+                        state = MessageState.COMPLETE,
+                        routeId = null,
+                        clientMessageId = ClientMessageId("spawn-handoff:${spawned.id}"),
+                        errorCode = null,
+                        parts = listOf(MessagePart(0, PartKind.TEXT, handoffText, null)),
+                        createdAt = spawned.created_at,
+                        updatedAt = spawned.updated_at,
+                    )
+                }
+            }
+        }
+        return paired
     }
 
     private data class PreparedTurn(
@@ -1615,6 +1696,7 @@ class ConversationEngine(
             var finalUsage: TokenUsage? = null
             var failedError: KiraError? = null
             var terminalState = MessageState.COMPLETE
+            var stepLimitContinue = false
             var nextExtraPartIdx = 2L
             var servedRoute = initialPrimary
             var estimatedInputTokens = ((userMessage.text.length + (spaceInstructions?.length ?: 0)) / 4L).coerceAtLeast(100L)
@@ -1726,7 +1808,7 @@ class ConversationEngine(
                     runCatching { store.messages.setRouteId(assistantId.value, primary.route.id.value) }
                 }
 
-                val activeHistory = loadActiveBranch(chatId, userMessage.id)
+                val activeHistory = loadActiveBranch(spaceId, chatId, userMessage.id)
                     .filter { it.id != assistantId }
                 val hasImg = hasImageAttachment(spaceId, chatId, userMessage)
                 var prepared = prepareTurnContext(
@@ -1818,6 +1900,7 @@ class ConversationEngine(
                                 }
                                 is InferenceEvent.Usage -> finalUsage = event.usage
                                 is InferenceEvent.Completed -> {
+                                    stepLimitContinue = event.stopReason == StopReason.MAX_TOKENS
                                     terminalState = when (event.stopReason) {
                                         StopReason.CANCELLED -> MessageState.STOPPED
                                         else -> MessageState.COMPLETE
@@ -1877,7 +1960,12 @@ class ConversationEngine(
                         lastFailureDetails.remove(chatId)
                     }
                 }
-                store.messages.transition(assistantId.value, MessageState.STREAMING.wire, terminalState.wire, failedError?.messageKey)
+                val persistedErrorCode = when {
+                    failedError != null -> failedError?.messageKey
+                    terminalState == MessageState.COMPLETE && stepLimitContinue -> STEP_LIMIT_CONTINUE_CODE
+                    else -> null
+                }
+                store.messages.transition(assistantId.value, MessageState.STREAMING.wire, terminalState.wire, persistedErrorCode)
                 updateThreadTerminalMeta(terminalState, failedError?.detail)
                 recordTerminalUsage()
             } catch (e: CancellationException) {
@@ -1950,6 +2038,9 @@ class ConversationEngine(
         internal fun contextAnchorKey(chatId: ChatId): String = "chat.context_anchor.${chatId.value}"
         internal fun rollingSummaryKey(chatId: ChatId): String = "chat.summary.${chatId.value}"
         internal fun compactedUpToKey(chatId: ChatId): String = "chat.compacted_upto.${chatId.value}"
+
+        /** Stored on completed assistant messages that paused cleanly at the step budget so Chat renders a 1-tap Continue button. */
+        const val STEP_LIMIT_CONTINUE_CODE = "step_limit_continue"
 
         /** [KiraError.InvalidRequest] detail: the turn has a file the model can't read. */
         const val ATTACHMENT_NOT_SUPPORTED = "attachment_not_supported_by_model"

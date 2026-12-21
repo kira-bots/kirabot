@@ -50,6 +50,9 @@ pub enum Commands {
         /// Listen on plain HTTP behind a TLS-terminating reverse proxy (e.g. Oblien Preview URL, Cloudflare Tunnel, nginx). Ed25519 auth & E2EE remain enforced.
         #[arg(long, env = "KIRA_BEHIND_PROXY")]
         behind_proxy: bool,
+        /// Optional Kira Link E2EE relay base URL (e.g. https://relay.kira.dev or self-hosted `kira-daemon relay`) for zero-inbound-port NAT traversal.
+        #[arg(long, env = "KIRA_RELAY_URL")]
+        relay_url: Option<String>,
         #[arg(long, env = "KIRA_DAEMON_DEBUG_LOGS_TOKEN")]
         debug_logs_token: Option<String>,
         #[arg(long, default_value = DEFAULT_OLLAMA_URL, env = "KIRA_OLLAMA_URL")]
@@ -78,6 +81,9 @@ pub enum Commands {
         /// Emit a CA-verified reverse-proxy pairing bundle (`tlsMode=ca`, `&tls=ca`) for Oblien/Cloudflare/nginx frontends.
         #[arg(long, env = "KIRA_BEHIND_PROXY")]
         behind_proxy: bool,
+        /// Optional Kira Link E2EE relay base URL embedded in the pairing URI (`&relay=`) for zero-inbound-port NAT traversal.
+        #[arg(long, env = "KIRA_RELAY_URL")]
+        relay_url: Option<String>,
         #[arg(long, default_value = DEFAULT_OLLAMA_URL, env = "KIRA_OLLAMA_URL")]
         ollama_url: String,
         /// Optional passphrase env var name to initialize an Argon2id-wrapped vault (`vault.json`).
@@ -93,6 +99,12 @@ pub enum Commands {
         passphrase_env: Option<String>,
         #[arg(long)]
         passphrase_stdin: bool,
+    },
+
+    /// Runs the built-in self-hosted zero-knowledge Kira Link E2EE relay (`kira-link-v1`).
+    Relay {
+        #[arg(long, default_value = "0.0.0.0:8787", env = "KIRA_RELAY_BIND")]
+        bind: SocketAddr,
     },
 
     /// Runs built-in self-checks (equivalent to `--self-check`).
@@ -112,6 +124,8 @@ pub struct BootstrapBundle {
     pub os_arch: String,
     pub endpoint_url: String,
     pub tailscale_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<String>,
     pub spki_sha256: String,
     #[serde(default = "default_tls_mode")]
     pub tls_mode: String,
@@ -129,6 +143,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
 
     match cli.command {
         Some(Commands::SelfCheck) => run_self_check(),
+        Some(Commands::Relay { bind }) => crate::relay::serve_relay(bind).await,
         Some(Commands::Init {
             bootstrap_json,
             bind,
@@ -137,10 +152,13 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
             sans,
             public_host,
             behind_proxy,
+            relay_url,
             ollama_url,
             passphrase_env,
         }) => {
             let norm_public = normalize_optional_string(public_host);
+            let norm_relay = normalize_optional_string(relay_url)
+                .map(|r| r.trim_end_matches('/').to_string());
             let effective_proxy = behind_proxy
                 || norm_public
                     .as_deref()
@@ -154,6 +172,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
                 extra_sans: sans,
                 public_host: norm_public,
                 behind_proxy: effective_proxy,
+                relay_url: norm_relay,
                 debug_logs_token: None,
                 ollama_base_url: ollama_url,
                 release_pubkey_hex: None,
@@ -168,6 +187,9 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
                 println!("  Endpoint:    {}", bundle.endpoint_url);
                 if let Some(ts) = &bundle.tailscale_url {
                     println!("  Tailscale:   {ts}");
+                }
+                if let Some(relay) = &bundle.relay_url {
+                    println!("  Kira Link:   {relay}");
                 }
                 println!("  SPKI SHA256: {}", bundle.spki_sha256);
                 println!("  Pairing URL: {}", bundle.pairing_url);
@@ -207,6 +229,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
             sans,
             public_host,
             behind_proxy,
+            relay_url,
             debug_logs_token,
             ollama_url,
             release_pubkey,
@@ -220,6 +243,8 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
                 extra_sans: sans,
                 public_host: normalize_optional_string(public_host),
                 behind_proxy,
+                relay_url: normalize_optional_string(relay_url)
+                    .map(|r| r.trim_end_matches('/').to_string()),
                 debug_logs_token: normalize_optional_string(debug_logs_token),
                 ollama_base_url: ollama_url,
                 release_pubkey_hex: release_pubkey,
@@ -342,9 +367,15 @@ pub async fn init_daemon(
         .or_else(|| ts_addrs.first().cloned())
         .or_else(detect_primary_lan_ip)
         .unwrap_or_else(|| "127.0.0.1".to_string());
-    if !used_public_or_tailscale && is_rfc1918_or_loopback(&primary_host) {
+    let norm_relay = cfg
+        .relay_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/').to_string());
+    if !used_public_or_tailscale && norm_relay.is_none() && is_rfc1918_or_loopback(&primary_host) {
         eprintln!(
-            "WARNING: kira-daemon chose private/loopback host '{primary_host}'. Phones outside this LAN will time out unless you configure --public-host / KIRA_PUBLIC_HOST (with port {port} reachable) or Tailscale."
+            "WARNING: kira-daemon chose private/loopback host '{primary_host}'. Phones outside this LAN will time out unless you configure --relay-url / KIRA_RELAY_URL (recommended for NAT/Oblien), --public-host / KIRA_PUBLIC_HOST, or Tailscale."
         );
     }
     let endpoint_url = if primary_host.starts_with("https://") || primary_host.starts_with("http://") {
@@ -368,6 +399,9 @@ pub async fn init_daemon(
         if tls_mode == "ca" {
             qp.append_pair("tls", "ca");
         }
+        if let Some(ref relay) = norm_relay {
+            qp.append_pair("relay", relay);
+        }
     }
 
     Ok(BootstrapBundle {
@@ -377,6 +411,7 @@ pub async fn init_daemon(
         os_arch: DaemonConfig::os_arch(),
         endpoint_url,
         tailscale_url,
+        relay_url: norm_relay,
         spki_sha256: tls.spki_sha256,
         tls_mode,
         host_pubkey_hex: identity.pubkey_hex,
@@ -484,6 +519,7 @@ mod tests {
             extra_sans: vec!["100.64.0.9".into()],
             public_host: Some("203.0.113.42".into()),
             behind_proxy: false,
+            relay_url: None,
             debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
             release_pubkey_hex: None,
@@ -522,6 +558,7 @@ mod tests {
             extra_sans: vec![],
             public_host: Some("https://a1b2c3.preview.oblien.com/".into()),
             behind_proxy: true,
+            relay_url: Some("https://relay.kira.dev/".into()),
             debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
             release_pubkey_hex: None,
@@ -530,7 +567,9 @@ mod tests {
         let bundle = init_daemon(&cfg, None).await.expect("init behind proxy");
         assert_eq!(bundle.endpoint_url, "https://a1b2c3.preview.oblien.com");
         assert_eq!(bundle.tls_mode, "ca");
+        assert_eq!(bundle.relay_url.as_deref(), Some("https://relay.kira.dev"));
         assert!(bundle.pairing_url.contains("tls=ca"));
+        assert!(bundle.pairing_url.contains("relay=https%3A%2F%2Frelay.kira.dev"));
         assert!(bundle.pairing_url.contains("a1b2c3.preview.oblien.com"));
         assert!(!bundle.pairing_url.contains("8443"));
     }

@@ -1272,6 +1272,7 @@ class ConversationEngine(
         hasImageAttachment: Boolean = false,
         trailingVolatileBlock: String? = null,
     ): PreparedTurn {
+        val tStart = kotlin.time.TimeSource.Monotonic.markNow()
         // Ephemeral/incognito chats never read personal memories or write rolling summaries (Phase 3C).
         val profileBlock = if (incognito) {
             ""
@@ -1281,6 +1282,8 @@ class ConversationEngine(
                 .map { it.toDomain() }
             ProfileBlockBuilder.build(activeMemories)
         }
+        val profileMs = tStart.elapsedNow().inWholeMilliseconds
+        val tRet = kotlin.time.TimeSource.Monotonic.markNow()
         val retrieval = precomputedRetrieval ?: if (incognito) {
             Retrieval(emptyList())
         } else {
@@ -1289,6 +1292,8 @@ class ConversationEngine(
         val docExcerpts = if (incognito || !retrieval.spaceDocs) emptyList() else knowledgeSearch?.invoke(spaceId, userText).orEmpty()
         val lifeHubBlock = if (incognito || !retrieval.lifeHub) null else lifeHubContextProvider?.invoke(spaceId, userText, clock.nowMillis())
         val skillBlock = spaceSkillsProvider?.invoke(spaceId)?.takeIf { it.isNotBlank() }
+        val retrievalMs = tRet.elapsedNow().inWholeMilliseconds
+        val tAsm = kotlin.time.TimeSource.Monotonic.markNow()
         val effectiveSpaceInstructions = listOfNotNull(
             spaceInstructions?.trim()?.takeIf { it.isNotEmpty() },
             skillBlock,
@@ -1379,19 +1384,27 @@ class ConversationEngine(
                 append("\n\n")
                 append(VISION_RECEIPT_LIFE_HUB_HINT)
             }
-            // Last, after the cache-stable prefix: without today's date the model guessed one for "tomorrow at 9am"
-            // and the reminder was refused as past (live OpenAI qualification, 2026-12-05).
+            // Last, after the cache-stable prefix: keep systemPrompt day-stable across normal turns so
+            // provider prompt caches stay warm for 24h; only inject minute-level HH:MM on time/reminder turns.
             append("\n\n")
-            append(currentTimeLine(clock.nowMillis(), timeZoneProvider()))
+            append(currentTimeLine(clock.nowMillis(), timeZoneProvider(), includeClockTime = isTimeSensitiveTurn(userText)))
             trailingVolatileBlock?.takeIf { it.isNotBlank() }?.let { extra ->
                 append("\n\n")
                 append(extra)
             }
         }
         val trimmedHistory = assembled.historyMessages
+        val estTokens = estimatePromptTokens(finalSystemPrompt, trimmedHistory)
+        if (dev.kira.core.logging.KiraLog.deepDebugEnabled) {
+            val assembleMs = tAsm.elapsedNow().inWholeMilliseconds
+            dev.kira.core.logging.KiraLog.d(
+                "Perf",
+                "prepare_turn chat=${chatId.value} profile_ms=$profileMs retrieval_ms=$retrievalMs assemble_ms=$assembleMs prompt_chars=${finalSystemPrompt.length} history_msgs=${trimmedHistory.size} est_input_tokens=$estTokens compacted=${assembled.evictedMessages.isNotEmpty()}",
+            )
+        }
         return PreparedTurn(
             context = PreparedTurnContext(systemPrompt = finalSystemPrompt, historyMessages = trimmedHistory),
-            estimatedInputTokens = estimatePromptTokens(finalSystemPrompt, trimmedHistory),
+            estimatedInputTokens = estTokens,
         )
     }
 
@@ -2074,14 +2087,38 @@ class ConversationEngine(
     }
 }
 
-/** The per-turn line that tells the model the user's local date, weekday, time and IANA timezone. */
+private val TIME_SENSITIVE_CUES = listOf(
+    "remind", "reminder", "alarm", "schedule", "calendar", "meeting", "appointment",
+    "today", "tomorrow", "tonight", "this morning", "this afternoon", "this evening",
+    "what time", "current time", "right now", "in 1 ", "in 2 ", "in 3 ", "in 5 ", "in 10 ", "in 15 ", "in 30 ",
+    "am", "pm", "o'clock", "deadline", "due ", "hour", "minute",
+    "فكرني", "ذكرني", "تذكير", "موعد", "ميعاد", "اجتماع", "تقويم", "النهارده", "بكره", "بكرا", "غدا",
+    "الساعة", "الساعه", "الوقت", "كام الساعة", "كمان ", "دقيقه", "دقائق", "ساعة", "جدول", "سجدجوال",
+)
+
+internal fun isTimeSensitiveTurn(userText: String): Boolean {
+    val lower = userText.trim().lowercase()
+    if (lower.isEmpty()) return false
+    return TIME_SENSITIVE_CUES.any { cue -> cue in lower }
+}
+
+/**
+ * Day-stable date & timezone line for the system prompt (maximizing 24h provider prompt-cache hits).
+ * Minute-level `HH:MM` is included only when [includeClockTime] is true (e.g. reminder/schedule turns)
+ * so normal multi-turn chats never bust Gemini / OpenCode / OpenAI prefix caches every minute.
+ */
 @OptIn(ExperimentalTime::class)
-internal fun currentTimeLine(nowMillis: Long, tz: TimeZone): String {
+internal fun currentTimeLine(nowMillis: Long, tz: TimeZone, includeClockTime: Boolean = false): String {
     val local = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(tz)
     val day = local.dayOfWeek.name.lowercase().replaceFirstChar { it.uppercase() }
-    val hh = local.hour.toString().padStart(2, '0')
-    val mm = local.minute.toString().padStart(2, '0')
-    return "## Current Time\nThe user's local date and time is $day ${local.date}, $hh:$mm (timezone ${tz.id}). " +
+    val stamp = if (includeClockTime) {
+        val hh = local.hour.toString().padStart(2, '0')
+        val mm = local.minute.toString().padStart(2, '0')
+        "$day ${local.date}, $hh:$mm (timezone ${tz.id})"
+    } else {
+        "$day ${local.date} (timezone ${tz.id})"
+    }
+    return "## Current Time\nThe user's local date and time is $stamp. " +
         "Use this date for relative times such as \"tomorrow at 9\". It is not a reason to compute by hand: for days " +
         "until a date or a date's weekday, call the datetime tool with that date; do other arithmetic with the calculator, " +
         "when they are offered."

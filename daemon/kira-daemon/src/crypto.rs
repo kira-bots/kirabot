@@ -104,6 +104,31 @@ impl HostIdentity {
     pub fn verifying_key(&self) -> VerifyingKey {
         self.signing_key.verifying_key()
     }
+
+    /// Returns the canonical X25519 clamped scalar matching libsodium `crypto_sign_ed25519_sk_to_curve25519`.
+    pub fn x25519_secret_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.signing_key.to_scalar_bytes())
+    }
+}
+
+/// Converts a 32-byte Ed25519 public key into its canonical Montgomery X25519 u-coordinate
+/// (byte-for-byte identical to libsodium `crypto_sign_ed25519_pk_to_curve25519`).
+pub fn ed25519_pk_to_x25519(pubkey_bytes: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
+    let vk = VerifyingKey::from_bytes(pubkey_bytes)
+        .map_err(|e| CryptoError::InvalidKey(format!("ed25519 verifying key: {e}")))?;
+    Ok(vk.to_montgomery().to_bytes())
+}
+
+/// Computes RFC 7748 X25519 shared secret `sk * pk` (matching libsodium `crypto_scalarmult`).
+pub fn x25519_shared_secret(sk: &[u8; 32], pk: &[u8; 32]) -> [u8; 32] {
+    curve25519_dalek::montgomery::MontgomeryPoint(*pk)
+        .mul_clamped(*sk)
+        .to_bytes()
+}
+
+/// Computes X25519 public key `sk * basepoint` (matching libsodium `crypto_scalarmult_base`).
+pub fn x25519_public_key(sk: &[u8; 32]) -> [u8; 32] {
+    curve25519_dalek::montgomery::MontgomeryPoint::mul_base_clamped(*sk).to_bytes()
 }
 
 /// Self-signed TLS certificate + SPKI SHA-256 fingerprint for SPKI-pinned TLS (`EgressPurpose.DAEMON`).

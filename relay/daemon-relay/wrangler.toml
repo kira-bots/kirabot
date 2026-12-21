@@ -1,0 +1,16 @@
+name = "kira-daemon-relay"
+main = "src/index.ts"
+compatibility_date = "2026-03-01"
+
+[durable_objects]
+bindings = [
+  { name = "DAEMON_RELAY_ROOM", class_name = "DaemonRelayRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DaemonRelayRoom"]
+
+[vars]
+RATE_LIMIT_MAX_PER_MIN = "120"
+RELAY_TIMEOUT_MS = "35000"

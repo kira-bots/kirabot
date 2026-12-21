@@ -164,7 +164,12 @@ class DaemonScheduleCreateTool(
             "cron_expr" to daemonStrProp("For recurring schedules: 5-field cron expression (e.g. '0 7 * * *' for daily at 7 AM)"),
             "timezone" to daemonStrProp("IANA timezone name (defaults to device timezone, e.g. Africa/Cairo or UTC)"),
             "fetch_url" to daemonStrProp("Optional public https:// API URL to fetch live data when the schedule fires (e.g. https://api.coinbase.com/v2/prices/BTC-USD/spot); output is available as {{prev}}"),
-            "message" to daemonStrProp("Template text to deliver when the schedule runs (can include {{prev}} from fetch_url or prior step)"),
+            "script_id" to daemonStrProp("Optional saved daemon script_id (from kira_script_save target='daemon') to run deterministically when the schedule fires; output is available as {{prev}}"),
+            "script_args" to buildJsonObject {
+                put("type", "object")
+                put("description", "Optional JSON arguments passed to script_id when the schedule fires")
+            },
+            "message" to daemonStrProp("Template text to deliver when the schedule runs (can include {{prev}} from fetch_url, script_id, or prior step)"),
             "prompt" to daemonStrProp("Optional LLM prompt to run on the daemon (uses vaulted BYOK/Ollama grant if configured; can include {{prev}})"),
             "provider" to daemonStrProp("Optional LLM provider for prompt step: gemini | openai | anthropic | ollama"),
             "model" to daemonStrProp("Optional LLM model ID for prompt step"),
@@ -267,18 +272,28 @@ class DaemonScheduleCreateTool(
         if (explicitSteps != null && explicitSteps.isNotEmpty()) return explicitSteps
 
         val fetchUrl = args["fetch_url"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val scriptId = args["script_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val scriptArgs = (args["script_args"] as? JsonObject) ?: JsonObject(emptyMap())
         val message = args["message"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val prompt = args["prompt"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val provider = args["provider"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val model = args["model"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
 
         return buildJsonArray {
+            if (scriptId != null) {
+                add(buildJsonObject {
+                    put("kind", "script")
+                    put("script_id", scriptId)
+                    put("arguments", scriptArgs)
+                })
+            }
             if (fetchUrl != null) {
                 add(buildJsonObject {
                     put("kind", "http_fetch")
                     put("url", fetchUrl)
                 })
             }
+            val hasDataStep = scriptId != null || fetchUrl != null
             if (prompt != null && provider != null) {
                 add(buildJsonObject {
                     put("kind", "llm")
@@ -291,7 +306,7 @@ class DaemonScheduleCreateTool(
                     put("kind", "template")
                     put("prompt", message)
                 })
-            } else if (prompt != null && fetchUrl != null) {
+            } else if (prompt != null && hasDataStep) {
                 add(buildJsonObject {
                     put("kind", "template")
                     put("prompt", "$prompt\n\nLive result:\n{{prev}}")
@@ -301,7 +316,7 @@ class DaemonScheduleCreateTool(
                     put("kind", "template")
                     put("prompt", prompt)
                 })
-            } else if (fetchUrl != null) {
+            } else if (hasDataStep) {
                 add(buildJsonObject {
                     put("kind", "template")
                     put("prompt", "$fallbackName:\n{{prev}}")

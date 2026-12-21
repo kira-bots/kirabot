@@ -3,6 +3,7 @@ package dev.kira.integrations.daemon
 import dev.kira.core.common.KiraClock
 import dev.kira.core.common.SecureRandomSource
 import dev.kira.core.crypto.Ed25519
+import dev.kira.core.crypto.KiraLinkCrypto
 import dev.kira.core.crypto.Sha256
 import dev.kira.core.crypto.Sha256.toHex
 import dev.kira.core.database.KiraStore
@@ -30,6 +31,7 @@ import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -42,6 +44,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -67,6 +70,7 @@ class KiraDaemonClient(
     private val keyMutex = Mutex()
     private val tunnelMutex = Mutex()
     private val activeTunnels = mutableMapOf<String, SshTunnelInfo>()
+    private val relayPreferredDaemons = mutableSetOf<String>()
 
     @Serializable
     private data class StoredDeviceIdentity(
@@ -75,19 +79,68 @@ class KiraDaemonClient(
         val secretKeyHex: String,
     )
 
+    private data class DaemonHttpResponse(
+        val status: Int,
+        val body: String,
+    )
+
     override val supported: Boolean = true
 
-    /** Recomputes `EgressPurpose.DAEMON` destinations from enabled paired daemons and active SSH tunnels. */
+    fun relayUrlFor(daemonId: String): String? =
+        store.settings.get(relayUrlSettingKey(daemonId))
+            ?.trim()
+            ?.trimEnd('/')
+            ?.takeIf { it.isNotEmpty() }
+
+    fun setRelayUrl(daemonId: String, relayUrl: String?) {
+        val clean = relayUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        if (clean == null) {
+            store.settings.delete(relayUrlSettingKey(daemonId))
+            relayPreferredDaemons.remove(daemonId)
+        } else {
+            store.settings.put(relayUrlSettingKey(daemonId), clean)
+        }
+        syncDestinations()
+    }
+
+    fun defaultRelayUrl(): String? =
+        store.settings.get(DEFAULT_RELAY_URL_SETTING_KEY)
+            ?.trim()
+            ?.trimEnd('/')
+            ?.takeIf { it.isNotEmpty() }
+
+    fun setDefaultRelayUrl(relayUrl: String?) {
+        val clean = relayUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        if (clean == null) {
+            store.settings.delete(DEFAULT_RELAY_URL_SETTING_KEY)
+        } else {
+            store.settings.put(DEFAULT_RELAY_URL_SETTING_KEY, clean)
+        }
+        syncDestinations()
+    }
+
+    /** Recomputes `EgressPurpose.DAEMON` destinations from enabled paired daemons, Kira Link relays, and active SSH tunnels. */
     fun syncDestinations() {
-        val daemonEntries = store.daemons.list()
-            .filter { it.enabled != 0L }
-            .mapNotNull { row ->
-                Origin.parse(row.endpoint_url)?.let { origin ->
+        val enabledDaemons = store.daemons.list().filter { it.enabled != 0L }
+        val daemonEntries = enabledDaemons.mapNotNull { row ->
+            Origin.parse(row.endpoint_url)?.let { origin ->
+                AllowedDestination(
+                    origin = origin,
+                    purposes = setOf(EgressPurpose.DAEMON),
+                    allowCleartext = origin.isCleartext && isLocalOrTailscaleHost(origin.host),
+                    label = row.label.ifBlank { row.id },
+                )
+            }
+        }
+        val relayEntries = (enabledDaemons.mapNotNull { relayUrlFor(it.id) } + listOfNotNull(defaultRelayUrl()))
+            .distinct()
+            .mapNotNull { url ->
+                Origin.parse(url)?.let { origin ->
                     AllowedDestination(
                         origin = origin,
                         purposes = setOf(EgressPurpose.DAEMON),
-                        allowCleartext = origin.isCleartext && origin.host in LOCAL_HOSTS,
-                        label = row.label.ifBlank { row.id },
+                        allowCleartext = origin.isCleartext && isLocalOrTailscaleHost(origin.host),
+                        label = "kira-link-relay",
                     )
                 }
             }
@@ -101,28 +154,33 @@ class KiraDaemonClient(
                 )
             }
         }
-        egressPolicy.replaceForPurposes(setOf(EgressPurpose.DAEMON), (daemonEntries + tunnelEntries).distinctBy { it.origin })
+        egressPolicy.replaceForPurposes(
+            setOf(EgressPurpose.DAEMON),
+            (daemonEntries + relayEntries + tunnelEntries).distinctBy { it.origin },
+        )
     }
 
-    /** Stops and removes any active SSH tunnel and stored tunnel credentials for [daemonId]. */
+    /** Stops and removes any active SSH tunnel and stored tunnel/relay credentials for [daemonId]. */
     suspend fun disconnectTunnel(daemonId: String, clearSavedConfig: Boolean = false) {
         tunnelMutex.withLock {
             activeTunnels.remove(daemonId)?.let { sshTransport.stopTunnel(it.tunnelId) }
         }
         if (clearSavedConfig) {
             secrets.delete(tunnelSecretRef(daemonId))
+            store.settings.delete(relayUrlSettingKey(daemonId))
+            relayPreferredDaemons.remove(daemonId)
         }
         syncDestinations()
     }
 
-    /** Best-effort reconnect of all enabled SSH-tunneled daemons (called on app resume / foreground). */
+    /** Best-effort reconnect and health check for all enabled paired daemons (direct + Kira Link relay + legacy tunnels). */
     suspend fun reconnectTunnels() {
-        if (!sshTransport.supported) return
         val enabledDaemons = store.daemons.list().filter { it.enabled != 0L }
         for (daemon in enabledDaemons) {
-            if (loadTunnelConfig(daemon.id) != null) {
+            if (sshTransport.supported && loadTunnelConfig(daemon.id) != null) {
                 resolveActiveEndpoint(daemon)
             }
+            runCatching { health(daemon.id) }
         }
     }
 
@@ -192,24 +250,46 @@ class KiraDaemonClient(
         pairingUri: DaemonPairingUri,
         deviceLabel: String = "Kira Client",
     ): Outcome<Kira_daemon> {
-        val origin = Origin.parse(pairingUri.endpointUrl)
-            ?: return Outcome.Failure(KiraError.InvalidRequest("invalid daemon endpoint URL"))
-        if (origin.isCleartext && origin.host !in LOCAL_HOSTS) {
+        val directOrigin = pairingUri.endpointUrl.takeIf { it.isNotBlank() }?.let { Origin.parse(it) }
+        val cleanRelayUrl = pairingUri.relayUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        val relayOrigin = cleanRelayUrl?.let { Origin.parse(it) }
+        if (directOrigin == null && relayOrigin == null) {
+            return Outcome.Failure(KiraError.InvalidRequest("invalid daemon endpoint or relay URL"))
+        }
+        if (directOrigin != null && directOrigin.isCleartext && !isLocalOrTailscaleHost(directOrigin.host)) {
             return Outcome.Failure(KiraError.Policy("remote kira-daemon endpoints must use https"))
         }
+        if (relayOrigin != null && relayOrigin.isCleartext && !isLocalOrTailscaleHost(relayOrigin.host)) {
+            return Outcome.Failure(KiraError.Policy("remote Kira Link relay URLs must use https"))
+        }
 
-        // Temporarily allowlist this daemon origin for pairing handshake; restored via syncDestinations() in finally.
+        // Temporarily allowlist direct & relay origins for the pairing handshake; restored via syncDestinations() in finally.
+        val tempAllowed = buildList {
+            if (directOrigin != null) {
+                add(
+                    AllowedDestination(
+                        origin = directOrigin,
+                        purposes = setOf(EgressPurpose.DAEMON),
+                        allowCleartext = directOrigin.isCleartext && isLocalOrTailscaleHost(directOrigin.host),
+                        label = pairingUri.label.ifBlank { directOrigin.host },
+                    ),
+                )
+            }
+            if (relayOrigin != null) {
+                add(
+                    AllowedDestination(
+                        origin = relayOrigin,
+                        purposes = setOf(EgressPurpose.DAEMON),
+                        allowCleartext = relayOrigin.isCleartext && isLocalOrTailscaleHost(relayOrigin.host),
+                        label = "kira-link-relay",
+                    ),
+                )
+            }
+        }
+        val tempOrigins = tempAllowed.map { it.origin }.toSet()
         val existingDaemonEntries = egressPolicy.destinations.value
-            .filter { EgressPurpose.DAEMON in it.purposes && it.origin != origin }
-        egressPolicy.replaceForPurposes(
-            setOf(EgressPurpose.DAEMON),
-            existingDaemonEntries + AllowedDestination(
-                origin = origin,
-                purposes = setOf(EgressPurpose.DAEMON),
-                allowCleartext = origin.isCleartext && origin.host in LOCAL_HOSTS,
-                label = pairingUri.label.ifBlank { origin.host },
-            ),
-        )
+            .filter { EgressPurpose.DAEMON in it.purposes && it.origin !in tempOrigins }
+        egressPolicy.replaceForPurposes(setOf(EgressPurpose.DAEMON), existingDaemonEntries + tempAllowed)
 
         return try {
             val identity = ensureDeviceIdentity()
@@ -226,17 +306,52 @@ class KiraDaemonClient(
             }.toString()
 
             val storedPin = DaemonPairingUri.encodeStoredSpkiPin(pairingUri.spkiSha256, pairingUri.tlsMode)
-            val httpClient = when (val c = daemonHttpClient(origin, storedPin)) {
-                is Outcome.Failure -> return c
-                is Outcome.Success -> c.value
-            }
-            val resp = httpClient
-                .post("${pairingUri.endpointUrl.trimEnd('/')}/v1/pairing/claim") {
-                    contentType(ContentType.Application.Json)
-                    setBody(body)
+            var usedRelay = false
+            val rawResp: DaemonHttpResponse = run {
+                var directAttempt: Outcome<DaemonHttpResponse>? = null
+                if (directOrigin != null) {
+                    val clientOut = daemonHttpClient(directOrigin, storedPin)
+                    directAttempt = when (clientOut) {
+                        is Outcome.Failure -> clientOut
+                        is Outcome.Success -> try {
+                            val r = clientOut.value.post("${pairingUri.endpointUrl.trimEnd('/')}/v1/pairing/claim") {
+                                contentType(ContentType.Application.Json)
+                                setBody(body)
+                            }
+                            Outcome.Success(DaemonHttpResponse(r.status.value, r.bodyAsText()))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            Outcome.Failure(t.toKiraError())
+                        }
+                    }
                 }
-            val text = resp.bodyAsText()
-            resp.statusToKiraError()?.let { err ->
+                when {
+                    directAttempt is Outcome.Success -> directAttempt.value
+                    cleanRelayUrl != null && (directAttempt == null || isTransportConnectivityError((directAttempt as Outcome.Failure).error)) -> {
+                        usedRelay = true
+                        when (
+                            val relayed = sendViaRelay(
+                                nodeId = pairingUri.nodeId,
+                                hostPubkeyHex = pairingUri.hostPubkeyHex,
+                                relayUrl = cleanRelayUrl,
+                                method = "POST",
+                                pathAndQuery = "/v1/pairing/claim",
+                                headers = mapOf("Content-Type" to "application/json"),
+                                body = body,
+                            )
+                        ) {
+                            is Outcome.Success -> relayed.value
+                            is Outcome.Failure -> return relayed
+                        }
+                    }
+                    directAttempt is Outcome.Failure -> return directAttempt
+                    else -> return Outcome.Failure(KiraError.Network("no reachable daemon endpoint or relay"))
+                }
+            }
+
+            val text = rawResp.body
+            httpStatusToKiraError(rawResp.status)?.let { err ->
                 return Outcome.Failure(withDetail(err, text))
             }
 
@@ -270,15 +385,16 @@ class KiraDaemonClient(
             }
 
             val label = pairingUri.label.ifBlank {
-                obj["label"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { origin.host }
+                obj["label"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { directOrigin?.host ?: respNode }
             }
             val version = obj["version"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val osArch = obj["osArch"]?.jsonPrimitive?.contentOrNull.orEmpty()
 
+            val persistedEndpoint = pairingUri.endpointUrl.trimEnd('/').ifBlank { cleanRelayUrl.orEmpty() }
             val saved = store.daemons.upsert(
                 id = respNode,
                 label = label,
-                endpointUrl = pairingUri.endpointUrl.trimEnd('/'),
+                endpointUrl = persistedEndpoint,
                 spkiSha256 = DaemonPairingUri.encodeStoredSpkiPin(respSpki, pairingUri.tlsMode),
                 hostPubkeyHex = respHostPk,
                 status = "online",
@@ -287,6 +403,10 @@ class KiraDaemonClient(
                 lastSeenAt = clock.nowMillis(),
                 enabled = true,
             )
+            if (cleanRelayUrl != null) {
+                store.settings.put(relayUrlSettingKey(respNode), cleanRelayUrl)
+                if (usedRelay) relayPreferredDaemons.add(respNode) else relayPreferredDaemons.remove(respNode)
+            }
             Outcome.Success(saved)
         } catch (e: CancellationException) {
             throw e
@@ -300,22 +420,25 @@ class KiraDaemonClient(
     override suspend fun health(daemonId: String): Outcome<DaemonHostInfo> {
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
-        val (baseUrl, origin, effectivePin) = when (val ep = resolveActiveEndpoint(daemon)) {
+        val resp = when (
+            val r = executeDaemonHttp(
+                daemon = daemon,
+                method = "GET",
+                pathAndQuery = "/v1/host",
+                headers = emptyMap(),
+                body = "",
+                probeDirectFirst = true,
+            )
+        ) {
             is Outcome.Failure -> {
                 store.daemons.updateStatus(daemonId, status = "offline")
-                return ep
+                return r
             }
-            is Outcome.Success -> ep.value
-        }
-        val httpClient = when (val c = daemonHttpClient(origin, effectivePin)) {
-            is Outcome.Failure -> return c
-            is Outcome.Success -> c.value
+            is Outcome.Success -> r.value
         }
         return try {
-            val resp = httpClient
-                .get("${baseUrl.trimEnd('/')}/v1/host")
-            val text = resp.bodyAsText()
-            resp.statusToKiraError()?.let { err ->
+            val text = resp.body
+            httpStatusToKiraError(resp.status)?.let { err ->
                 store.daemons.updateStatus(daemonId, status = "error")
                 return Outcome.Failure(withDetail(err, text))
             }
@@ -368,37 +491,26 @@ class KiraDaemonClient(
     ): Outcome<JsonObject> {
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
-        val (baseUrl, origin, effectivePin) = when (val ep = resolveActiveEndpoint(daemon)) {
-            is Outcome.Failure -> return ep
-            is Outcome.Success -> ep.value
-        }
-
         val bodyText = buildJsonObject {
             put("method", method)
             put("params", params)
         }.toString()
-
-        val httpClient = when (val c = daemonHttpClient(origin, effectivePin)) {
-            is Outcome.Failure -> return c
-            is Outcome.Success -> c.value
+        val headers = signHttpRequest("POST", "/v1/rpc", bodyText.encodeToByteArray()) +
+            ("Content-Type" to "application/json")
+        val resp = when (val r = executeDaemonHttp(daemon, "POST", "/v1/rpc", headers, bodyText)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value
         }
         return try {
-            val headers = signHttpRequest("POST", "/v1/rpc", bodyText.encodeToByteArray())
-            val resp = httpClient
-                .post("${baseUrl.trimEnd('/')}/v1/rpc") {
-                    contentType(ContentType.Application.Json)
-                    headers.forEach { (k, v) -> header(k, v) }
-                    setBody(bodyText)
-                }
-            val respText = resp.bodyAsText()
+            val respText = resp.body
             val parsed = runCatching { json.parseToJsonElement(respText).jsonObject }.getOrNull()
             val rpcError = parsed?.get("error") as? JsonObject
             if (rpcError != null) {
                 val code = rpcError["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val msg = rpcError["message"]?.jsonPrimitive?.contentOrNull ?: respText
-                return Outcome.Failure(mapRpcError(code, msg, resp.status.value))
+                return Outcome.Failure(mapRpcError(code, msg, resp.status))
             }
-            resp.statusToKiraError()?.let { err ->
+            httpStatusToKiraError(resp.status)?.let { err ->
                 return Outcome.Failure(withDetail(err, respText))
             }
             val resultObj = (parsed?.get("result") as? JsonObject) ?: JsonObject(emptyMap())
@@ -417,25 +529,16 @@ class KiraDaemonClient(
     ): Outcome<List<DaemonEventRecord>> {
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
-        val (baseUrl, origin, effectivePin) = when (val ep = resolveActiveEndpoint(daemon)) {
-            is Outcome.Failure -> return ep
-            is Outcome.Success -> ep.value
-        }
         val clamped = limit.coerceIn(1, 1000)
         val pathAndQuery = "/v1/events?after=$afterSeq&limit=$clamped"
-
-        val httpClient = when (val c = daemonHttpClient(origin, effectivePin)) {
-            is Outcome.Failure -> return c
-            is Outcome.Success -> c.value
+        val headers = signHttpRequest("GET", pathAndQuery, ByteArray(0))
+        val resp = when (val r = executeDaemonHttp(daemon, "GET", pathAndQuery, headers, "")) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value
         }
         return try {
-            val headers = signHttpRequest("GET", pathAndQuery, ByteArray(0))
-            val resp = httpClient
-                .get("${baseUrl.trimEnd('/')}$pathAndQuery") {
-                    headers.forEach { (k, v) -> header(k, v) }
-                }
-            val text = resp.bodyAsText()
-            resp.statusToKiraError()?.let { err ->
+            val text = resp.body
+            httpStatusToKiraError(resp.status)?.let { err ->
                 return Outcome.Failure(withDetail(err, text))
             }
             val root = json.parseToJsonElement(text).jsonObject
@@ -469,31 +572,21 @@ class KiraDaemonClient(
     ): Outcome<String> {
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
-        val (baseUrl, origin, effectivePin) = when (val ep = resolveActiveEndpoint(daemon)) {
-            is Outcome.Failure -> return ep
-            is Outcome.Success -> ep.value
-        }
         val bodyText = buildJsonObject {
             put("targetVersion", request.targetVersion)
             put("artifactUrl", request.artifactUrl)
             put("expectedSha256", request.expectedSha256)
             put("releaseSignatureHex", request.releaseSignatureHex)
         }.toString()
-
-        val httpClient = when (val c = daemonHttpClient(origin, effectivePin)) {
-            is Outcome.Failure -> return c
-            is Outcome.Success -> c.value
+        val headers = signHttpRequest("POST", "/v1/ota/update", bodyText.encodeToByteArray()) +
+            ("Content-Type" to "application/json")
+        val resp = when (val r = executeDaemonHttp(daemon, "POST", "/v1/ota/update", headers, bodyText)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value
         }
         return try {
-            val headers = signHttpRequest("POST", "/v1/ota/update", bodyText.encodeToByteArray())
-            val resp = httpClient
-                .post("${baseUrl.trimEnd('/')}/v1/ota/update") {
-                    contentType(ContentType.Application.Json)
-                    headers.forEach { (k, v) -> header(k, v) }
-                    setBody(bodyText)
-                }
-            val text = resp.bodyAsText()
-            resp.statusToKiraError()?.let { err ->
+            val text = resp.body
+            httpStatusToKiraError(resp.status)?.let { err ->
                 return Outcome.Failure(withDetail(err, text))
             }
             val status = runCatching {
@@ -521,10 +614,6 @@ class KiraDaemonClient(
         }
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
-        val (baseUrl, origin, effectivePin) = when (val ep = resolveActiveEndpoint(daemon)) {
-            is Outcome.Failure -> return ep
-            is Outcome.Success -> ep.value
-        }
         val bodyText = buildJsonObject {
             put("scope", scope)
             put("label", label)
@@ -532,21 +621,15 @@ class KiraDaemonClient(
             put("secretValue", secretValue)
             if (expiresAtMillis != null) put("expiresAt", expiresAtMillis)
         }.toString()
-
-        val httpClient = when (val c = daemonHttpClient(origin, effectivePin)) {
-            is Outcome.Failure -> return c
-            is Outcome.Success -> c.value
+        val headers = signHttpRequest("POST", "/v1/vault/grants", bodyText.encodeToByteArray()) +
+            ("Content-Type" to "application/json")
+        val resp = when (val r = executeDaemonHttp(daemon, "POST", "/v1/vault/grants", headers, bodyText)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value
         }
         return try {
-            val headers = signHttpRequest("POST", "/v1/vault/grants", bodyText.encodeToByteArray())
-            val resp = httpClient
-                .post("${baseUrl.trimEnd('/')}/v1/vault/grants") {
-                    contentType(ContentType.Application.Json)
-                    headers.forEach { (k, v) -> header(k, v) }
-                    setBody(bodyText)
-                }
-            val text = resp.bodyAsText()
-            resp.statusToKiraError()?.let { err ->
+            val text = resp.body
+            httpStatusToKiraError(resp.status)?.let { err ->
                 return Outcome.Failure(withDetail(err, text))
             }
             val grantId = json.parseToJsonElement(text).jsonObject["grantId"]?.jsonPrimitive?.contentOrNull
@@ -567,10 +650,6 @@ class KiraDaemonClient(
     ): Outcome<JsonObject> {
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
-        val (baseUrl, origin, effectivePin) = when (val ep = resolveActiveEndpoint(daemon)) {
-            is Outcome.Failure -> return ep
-            is Outcome.Success -> ep.value
-        }
         val identity = ensureDeviceIdentity()
         val decision = if (approved) "approve" else "deny"
         val tsSecs = clock.nowMillis() / 1000L
@@ -583,21 +662,15 @@ class KiraDaemonClient(
             put("timestampSecs", tsSecs)
             put("decisionSignatureHex", decisionSigHex)
         }.toString()
-
-        val httpClient = when (val c = daemonHttpClient(origin, effectivePin)) {
-            is Outcome.Failure -> return c
-            is Outcome.Success -> c.value
+        val headers = signHttpRequest("POST", path, bodyText.encodeToByteArray()) +
+            ("Content-Type" to "application/json")
+        val resp = when (val r = executeDaemonHttp(daemon, "POST", path, headers, bodyText)) {
+            is Outcome.Failure -> return r
+            is Outcome.Success -> r.value
         }
         return try {
-            val headers = signHttpRequest("POST", path, bodyText.encodeToByteArray())
-            val resp = httpClient
-                .post("${baseUrl.trimEnd('/')}$path") {
-                    contentType(ContentType.Application.Json)
-                    headers.forEach { (k, v) -> header(k, v) }
-                    setBody(bodyText)
-                }
-            val text = resp.bodyAsText()
-            resp.statusToKiraError()?.let { err ->
+            val text = resp.body
+            httpStatusToKiraError(resp.status)?.let { err ->
                 return Outcome.Failure(withDetail(err, text))
             }
             Outcome.Success(json.parseToJsonElement(text).jsonObject)
@@ -606,6 +679,202 @@ class KiraDaemonClient(
         } catch (t: Throwable) {
             Outcome.Failure(t.toKiraError())
         }
+    }
+
+    /**
+     * Direct-first + automatic Kira Link (`kira-link-v1`) zero-knowledge E2EE relay transport.
+     *
+     * When a daemon has a configured `relayUrl` and direct HTTPS failed on an earlier call, we route
+     * directly over the E2EE relay (`relayPreferredDaemons`) to avoid paying repeated TCP timeouts on
+     * firewalled NAT hosts (Oblien, Docker, home routers). Explicit health checks re-probe direct first.
+     */
+    private suspend fun executeDaemonHttp(
+        daemon: Kira_daemon,
+        method: String,
+        pathAndQuery: String,
+        headers: Map<String, String>,
+        body: String,
+        probeDirectFirst: Boolean = false,
+    ): Outcome<DaemonHttpResponse> {
+        val relayUrl = relayUrlFor(daemon.id)
+        val hasSeparateDirect = daemon.endpoint_url.isNotBlank() &&
+            !daemon.endpoint_url.trimEnd('/').equals(relayUrl, ignoreCase = true)
+
+        if (relayUrl != null && (!hasSeparateDirect || (daemon.id in relayPreferredDaemons && !probeDirectFirst))) {
+            val relayed = sendViaRelay(
+                nodeId = daemon.id,
+                hostPubkeyHex = daemon.host_pubkey_hex,
+                relayUrl = relayUrl,
+                method = method,
+                pathAndQuery = pathAndQuery,
+                headers = headers,
+                body = body,
+            )
+            if (relayed is Outcome.Success || !hasSeparateDirect) return relayed
+        }
+
+        val directOutcome: Outcome<DaemonHttpResponse> = when (val ep = resolveActiveEndpoint(daemon)) {
+            is Outcome.Failure -> ep
+            is Outcome.Success -> {
+                val (baseUrl, origin, effectivePin) = ep.value
+                when (val clientOut = daemonHttpClient(origin, effectivePin)) {
+                    is Outcome.Failure -> clientOut
+                    is Outcome.Success -> try {
+                        val httpResp = if (method.equals("GET", ignoreCase = true)) {
+                            clientOut.value.get("${baseUrl.trimEnd('/')}$pathAndQuery") {
+                                headers.forEach { (k, v) -> if (!k.equals("Content-Type", true)) header(k, v) }
+                            }
+                        } else {
+                            clientOut.value.post("${baseUrl.trimEnd('/')}$pathAndQuery") {
+                                contentType(ContentType.Application.Json)
+                                headers.forEach { (k, v) -> if (!k.equals("Content-Type", true)) header(k, v) }
+                                setBody(body)
+                            }
+                        }
+                        Outcome.Success(DaemonHttpResponse(httpResp.status.value, httpResp.bodyAsText()))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Outcome.Failure(t.toKiraError())
+                    }
+                }
+            }
+        }
+
+        if (directOutcome is Outcome.Success) {
+            relayPreferredDaemons.remove(daemon.id)
+            return directOutcome
+        }
+
+        if (relayUrl != null && isTransportConnectivityError((directOutcome as Outcome.Failure).error)) {
+            val relayed = sendViaRelay(
+                nodeId = daemon.id,
+                hostPubkeyHex = daemon.host_pubkey_hex,
+                relayUrl = relayUrl,
+                method = method,
+                pathAndQuery = pathAndQuery,
+                headers = headers,
+                body = body,
+            )
+            if (relayed is Outcome.Success) {
+                relayPreferredDaemons.add(daemon.id)
+            }
+            return relayed
+        }
+        return directOutcome
+    }
+
+    /**
+     * Seals an inner daemon HTTP request end-to-end with `KiraLinkCrypto` (`kira-link-v1`) and forwards
+     * the opaque ciphertext envelope through `POST <relayUrl>/v1/relay/<nodeId>`.
+     */
+    private suspend fun sendViaRelay(
+        nodeId: String,
+        hostPubkeyHex: String,
+        relayUrl: String,
+        method: String,
+        pathAndQuery: String,
+        headers: Map<String, String>,
+        body: String,
+    ): Outcome<DaemonHttpResponse> {
+        val cleanRelay = relayUrl.trim().trimEnd('/')
+        val relayOrigin = Origin.parse(cleanRelay)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("invalid Kira Link relay URL"))
+        val identity = ensureDeviceIdentity()
+        val innerJson = buildJsonObject {
+            put("method", method.uppercase())
+            put("path", pathAndQuery)
+            put(
+                "headers",
+                buildJsonObject {
+                    headers.forEach { (k, v) -> put(k, v) }
+                },
+            )
+            put("body", body)
+        }.toString()
+
+        val sealed = KiraLinkCrypto.sealRequest(
+            nodeId = nodeId,
+            hostEd25519PubkeyHex = hostPubkeyHex,
+            deviceId = identity.deviceId,
+            devicePubkeyHex = identity.publicKeyHex,
+            deviceSecretKey = identity.secretKeyHex.hexToBytes(),
+            plaintext = innerJson.encodeToByteArray(),
+            timestampSecs = clock.nowMillis() / 1000L,
+        )
+        return try {
+            val envelopeBody = buildJsonObject {
+                put("reqId", sealed.reqId)
+                put("nodeId", sealed.nodeId)
+                put("deviceId", sealed.deviceId)
+                put("devicePubkeyHex", sealed.devicePubkeyHex)
+                put("timestampSecs", sealed.timestampSecs)
+                put("ephPubHex", sealed.ephPubHex)
+                put("sealedB64", sealed.sealedB64)
+                put("signatureHex", sealed.signatureHex)
+            }.toString()
+
+            val resp = broker.client(EgressPurpose.DAEMON, relayOrigin)
+                .post("$cleanRelay/v1/relay/$nodeId") {
+                    contentType(ContentType.Application.Json)
+                    setBody(envelopeBody)
+                }
+            val respText = resp.bodyAsText()
+            if (resp.status == HttpStatusCode.ServiceUnavailable || resp.status == HttpStatusCode.GatewayTimeout) {
+                return Outcome.Failure(KiraError.ProviderUnavailable("Daemon is currently offline on Kira Link relay ($respText)"))
+            }
+            resp.statusToKiraError()?.let { err ->
+                return Outcome.Failure(withDetail(err, respText))
+            }
+            val envObj = json.parseToJsonElement(respText).jsonObject
+            val errMsg = envObj["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            if (errMsg != null) {
+                return Outcome.Failure(KiraError.ProviderUnavailable(errMsg))
+            }
+            val respSealedB64 = envObj["sealedB64"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val respSigHex = envObj["signatureHex"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val openedBytes = KiraLinkCrypto.openResponse(
+                nodeId = nodeId,
+                reqId = sealed.reqId,
+                hostEd25519PubkeyHex = hostPubkeyHex,
+                respKey = sealed.respKey,
+                sealedB64 = respSealedB64,
+                signatureHex = respSigHex,
+            ) ?: return Outcome.Failure(KiraError.Auth("Kira Link E2EE response authentication failed"))
+
+            val innerResp = json.parseToJsonElement(openedBytes.decodeToString()).jsonObject
+            val innerStatus = innerResp["status"]?.jsonPrimitive?.intOrNull ?: 502
+            val innerBody = innerResp["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            Outcome.Success(DaemonHttpResponse(innerStatus, innerBody))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        } finally {
+            sealed.zeroize()
+        }
+    }
+
+    private fun isTransportConnectivityError(error: KiraError): Boolean = when (error) {
+        is KiraError.Network,
+        is KiraError.ProviderUnavailable,
+        -> true
+        is KiraError.Unknown -> {
+            val lower = error.detail?.lowercase().orEmpty()
+            "refused" in lower || "connect" in lower || "unreachable" in lower || "timeout" in lower ||
+                "timed out" in lower || "nsurlerrordomain" in lower || "kcfstreamerrorcodekey" in lower ||
+                "reset" in lower || "broken pipe" in lower || "eof" in lower
+        }
+        else -> false
+    }
+
+    private fun httpStatusToKiraError(status: Int): KiraError? = when {
+        status in 200..299 -> null
+        status == 401 || status == 403 -> KiraError.Auth("HTTP $status")
+        status == 408 || status == 504 -> KiraError.Network("HTTP $status")
+        status == 429 -> KiraError.RateLimit()
+        status in 400..499 -> KiraError.InvalidRequest("HTTP $status")
+        else -> KiraError.ProviderUnavailable("HTTP $status")
     }
 
     internal suspend fun signHttpRequest(
@@ -746,8 +1015,22 @@ class KiraDaemonClient(
 
     companion object {
         val DEVICE_IDENTITY_SECRET_REF: SecretRef = SecretRef("daemon/device_ed25519")
+        const val DEFAULT_RELAY_URL_SETTING_KEY: String = "daemon.default_relay_url"
+        fun relayUrlSettingKey(daemonId: String): String = "daemon.relay_url.$daemonId"
         fun tunnelSecretRef(daemonId: String): SecretRef = SecretRef("daemon/ssh_tunnel/$daemonId")
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")
+
+        internal fun isLocalOrTailscaleHost(host: String): Boolean {
+            val clean = host.trim().lowercase().trim('[', ']')
+            if (clean in LOCAL_HOSTS || clean.endsWith(".ts.net")) return true
+            val parts = clean.split('.')
+            if (parts.size == 4) {
+                val a = parts[0].toIntOrNull()
+                val b = parts[1].toIntOrNull()
+                if (a == 100 && b != null && b in 64..127) return true
+            }
+            return false
+        }
 
         internal fun String.hexToBytes(): ByteArray {
             val clean = trim()

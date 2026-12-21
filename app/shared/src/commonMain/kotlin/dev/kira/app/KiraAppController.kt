@@ -129,6 +129,7 @@ import dev.kira.ui.mcp.McpLocalInput
 import dev.kira.ui.mcp.McpScreenState
 import dev.kira.ui.mcp.McpServerUi
 import dev.kira.ui.mcp.McpToolUi
+import dev.kira.ui.mcp.SavedScriptUi
 import dev.kira.ui.memory.ChecklistItemUi
 import dev.kira.ui.memory.KnowledgeDocUi
 import dev.kira.ui.memory.LifeItemUi
@@ -595,6 +596,10 @@ class KiraAppController(
         // Memories saved while memory search was off, or before an update, are embedded in the background.
         scope.launch { rt.syncMemoryEmbeddings() }
         scope.launch { reconcileGeminiRoutes(rt) }
+        scope.launch {
+            runCatching { rt.daemonClient.reconnectTunnels() }
+            refreshAll()
+        }
         memoryExtraction = PostTurnMemoryExtraction(rt, scope, debounceMillis = memoryDebounceMillis, onSaved = {
             scope.launch {
                 refreshAll()
@@ -719,14 +724,29 @@ class KiraAppController(
         koin.getOrNull<ShareIntakeBridge>()?.let { bridge ->
             scope.launch { bridge.pending.collect { if (it.isNotEmpty()) receiveShared(bridge.consumeAll()) } }
         }
-        // Streamed text reaches the store only at its durability checkpoints; the chat shows it as it arrives.
+        // Streamed text reaches the store only at its durability checkpoints; coalesce rapid token deltas
+        // to ~30fps (~32ms) after emitting the very first non-blank token with 0ms delay to cut Compose churn.
         scope.launch {
+            var lastEmitMs = 0L
+            var lastSeenLiveIds = emptySet<String>()
             rt.conversationEngine.liveReplies.collect { live ->
-                if (live.isEmpty()) return@collect
+                if (live.isEmpty()) {
+                    lastSeenLiveIds = emptySet()
+                    return@collect
+                }
+                val now = rt.clock.nowMillis()
+                val isFirstForMessage = live.keys.any { it !in lastSeenLiveIds && !live[it].isNullOrBlank() }
+                if (!isFirstForMessage && now - lastEmitMs < 32L) {
+                    delay((32L - (now - lastEmitMs)).coerceAtLeast(1L))
+                }
+                val latestLive = rt.conversationEngine.liveReplies.value
+                if (latestLive.isEmpty()) return@collect
+                lastEmitMs = rt.clock.nowMillis()
+                lastSeenLiveIds = latestLive.entries.filter { it.value.isNotBlank() }.map { it.key }.toSet()
                 val streamingChatIds = rt.conversationEngine.streamingChats.value
                 _ui.update { ui ->
                     val activeStreaming = ui.chat.activeChatId?.let(::ChatId) in streamingChatIds
-                    val messages = withLiveText(ui.chat.messages, live, allowSyntheticStreaming = activeStreaming)
+                    val messages = withLiveText(ui.chat.messages, latestLive, allowSyntheticStreaming = activeStreaming)
                     val streaming = ui.chat.streaming || activeStreaming
                     if (messages == ui.chat.messages && streaming == ui.chat.streaming) {
                         ui
@@ -3412,10 +3432,31 @@ class KiraAppController(
 
     fun openDaemonSetup() {
         val rt = runtime ?: return
+        val savedRelay = rt.daemonClient.defaultRelayUrl().orEmpty()
         _ui.update {
             it.copy(
                 daemonSetup = DaemonSetupUiState(
                     sshSupported = rt.daemonSshBootstrap.nativeSshSupported,
+                    relayUrl = savedRelay,
+                    curlCommand = dev.kira.integrations.daemon.DaemonInstallSnippets.oneLineCurlCommand(
+                        relayUrl = savedRelay.takeIf { r -> r.isNotBlank() },
+                    ),
+                ),
+            )
+        }
+    }
+
+    fun setDaemonDefaultRelayUrl(rawUrl: String) {
+        val rt = runtime ?: return
+        val trimmed = rawUrl.trim()
+        rt.daemonClient.setDefaultRelayUrl(trimmed.takeIf { it.isNotEmpty() })
+        _ui.update { s ->
+            s.copy(
+                daemonSetup = s.daemonSetup?.copy(
+                    relayUrl = trimmed,
+                    curlCommand = dev.kira.integrations.daemon.DaemonInstallSnippets.oneLineCurlCommand(
+                        relayUrl = trimmed.takeIf { it.isNotEmpty() },
+                    ),
                 ),
             )
         }
@@ -3472,9 +3513,10 @@ class KiraAppController(
                 password = if (input.authKind == DaemonSshAuthKind.PASSWORD) input.password else null,
                 privateKeyPem = if (input.authKind == DaemonSshAuthKind.SSH_KEY) input.privateKeyPem else null,
             )
+            val configuredRelay = rt.daemonClient.defaultRelayUrl()
             val res = rt.daemonSshBootstrap.installAndPair(
                 spec = spec,
-                options = SshBootstrapOptions(),
+                options = SshBootstrapOptions(relayUrl = configuredRelay),
                 onStage = { stage ->
                     val label = when (stage) {
                         dev.kira.integrations.daemon.SshBootstrapStage.PROBING_HOST_KEY -> "Verifying SSH host key…"
@@ -3544,6 +3586,7 @@ class KiraAppController(
     }
 
     fun claimDaemonPairingUrl(rawUrl: String) {
+        val rt = runtime
         val parsed = DaemonPairingUri.parse(rawUrl)
         if (parsed == null) {
             _ui.update { s ->
@@ -3551,7 +3594,13 @@ class KiraAppController(
             }
             return
         }
-        claimParsedDaemonPairing(parsed)
+        val effective = if (parsed.relayUrl.isNullOrBlank()) {
+            val fallbackRelay = rt?.daemonClient?.defaultRelayUrl()
+            if (!fallbackRelay.isNullOrBlank()) parsed.copy(relayUrl = fallbackRelay) else parsed
+        } else {
+            parsed
+        }
+        claimParsedDaemonPairing(effective)
     }
 
     private fun claimParsedDaemonPairing(uri: DaemonPairingUri) {
@@ -3587,6 +3636,53 @@ class KiraAppController(
                     }
                 }
             }
+        }
+    }
+
+    fun runSavedScript(scriptId: String) {
+        val rt = runtime ?: return
+        val script = rt.scripts.getScript(scriptId) ?: return
+        _ui.update { s ->
+            s.copy(
+                mcp = s.mcp.copy(
+                    savedScripts = s.mcp.savedScripts.map { if (it.id == scriptId) it.copy(busy = true) else it },
+                    lastScriptMessage = null,
+                ),
+            )
+        }
+        scope.launch {
+            val sid = conversationSelection.value.spaceId ?: SpaceId("default")
+            val cid = conversationSelection.value.chatId ?: ChatId("script-ui")
+            val ctx = dev.kira.domain.orchestrator.ToolContext(
+                spaceId = sid,
+                chatId = cid,
+                runId = dev.kira.core.model.RunId("script_ui_${rt.clock.nowMillis()}"),
+                isTainted = false,
+            )
+            val report = rt.scripts.executeScript(script, ctx, kotlinx.serialization.json.JsonObject(emptyMap()))
+            val msg = if (report.ok) {
+                "${script.name} (${report.durationMs}ms): ${report.output.take(360)}"
+            } else {
+                "${script.name} failed: ${report.error ?: "unknown error"}"
+            }
+            refreshAll()
+            _ui.update { s -> s.copy(mcp = s.mcp.copy(lastScriptMessage = msg)) }
+        }
+    }
+
+    fun setSavedScriptTrusted(scriptId: String, trusted: Boolean) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.scripts.setAutoRunTrusted(scriptId, trusted)
+            refreshAll()
+        }
+    }
+
+    fun deleteSavedScript(scriptId: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.scripts.deleteScript(scriptId)
+            refreshAll()
         }
     }
 
@@ -5024,22 +5120,28 @@ class KiraAppController(
                 val m = rt.store.messages.list(cid.value).map { it.toModel(p[it.id].orEmpty()) }
                 val runs = rt.store.runs.forChat(cid.value)
                 val usageRows = rt.store.usage.forChat(cid.value)
-                val toolsByTrigger = buildMap<String, List<WorkLogToolItem>> {
-                    runs.forEach { run ->
-                        val items = rt.store.runs.toolCalls(run.id).map { tc ->
-                            WorkLogToolItem(
-                                id = tc.id,
-                                tool = tc.tool,
-                                status = tc.status,
-                                durationMs = tc.duration_ms,
-                                tainted = tc.tainted != 0L,
-                                argsPreview = tc.args_json.take(120).takeIf { it != "{}" }.orEmpty(),
-                            )
-                        }
-                        if (items.isNotEmpty()) put(run.trigger_message_id, items)
+                // Pair each assistant reply 1-to-1 with its own Run so Retry/Regenerate siblings never
+                // mix or double-count costs or tool calls across attempts sharing the same parent user message.
+                val runByAssistantMsgId = mapAssistantMessagesToRuns(m, runs)
+                val toolsByRunId = runs.associate { run ->
+                    run.id to rt.store.runs.toolCalls(run.id).map { tc ->
+                        WorkLogToolItem(
+                            id = tc.id,
+                            tool = tc.tool,
+                            status = tc.status,
+                            durationMs = tc.duration_ms,
+                            tainted = tc.tainted != 0L,
+                            argsPreview = tc.args_json.take(120).takeIf { it != "{}" }.orEmpty(),
+                        )
                     }
                 }
-                val (costByTrigger, breakdownByTrigger) = buildTurnCostMap(rt, runs, usageRows)
+                val toolsByMsgId = buildMap<String, List<WorkLogToolItem>> {
+                    runByAssistantMsgId.forEach { (msgId, runId) ->
+                        val items = toolsByRunId[runId].orEmpty()
+                        if (items.isNotEmpty()) put(msgId, items)
+                    }
+                }
+                val (costByMsgId, breakdownByMsgId) = buildTurnCostMapByMessage(rt, m, runs, runByAssistantMsgId, usageRows)
                 val spawned = if (isHomeActive) {
                     rt.store.chats.listChildThreads(sid.value, cid.value)
                         .filter { it.state == "active" && it.spawn_source_message_id != null }
@@ -5077,10 +5179,10 @@ class KiraAppController(
                         )
                     }
                 }
-                Triple(Triple(a, m, toolsByTrigger), costByTrigger to breakdownByTrigger, spawned to surfacedByTrigger)
+                Triple(Triple(a, m, toolsByMsgId), costByMsgId to breakdownByMsgId, spawned to surfacedByTrigger)
             }
-            val (attachmentBytes, messages, toolCallsByTrigger) = msgSnapshot
-            val (costByTrigger, breakdownByTrigger) = runSnapshot
+            val (attachmentBytes, messages, toolCallsByMsgId) = msgSnapshot
+            val (costByMsgId, breakdownByMsgId) = runSnapshot
             val (spawnedBySourceMsg, surfacedByTriggerMsg) = spawnedBySourceMsgPair
             val versions = ActiveBranchResolver.versions(messages)
             val visibleMessages = ActiveBranchResolver.visible(messages, resolved.branch)
@@ -5094,9 +5196,9 @@ class KiraAppController(
                     .filter { it.kind == PartKind.REASONING_SUMMARY }
                     .joinToString("\n\n") { it.body.trim() }
                     .takeIf { it.isNotBlank() }
-                val toolCalls = if (m.role.wire == "user") emptyList() else m.parentId?.value?.let(toolCallsByTrigger::get).orEmpty()
-                val costMicros = if (m.role.wire == "user") null else m.parentId?.value?.let(costByTrigger::get)
-                val costBreakdown = if (m.role.wire == "user") emptyList() else m.parentId?.value?.let(breakdownByTrigger::get).orEmpty()
+                val toolCalls = if (m.role.wire == "user") emptyList() else toolCallsByMsgId[m.id.value].orEmpty()
+                val costMicros = if (m.role.wire == "user") null else costByMsgId[m.id.value]
+                val costBreakdown = if (m.role.wire == "user") emptyList() else breakdownByMsgId[m.id.value].orEmpty()
                 val answered = if (m.role.wire == "user") null else modelPicker?.answeredBy(m.routeId)
                 // Voice messages are recorded by Kira as 16 kHz mono WAV, so the stored size gives the length.
                 val voiceMillis = m.parts.firstOrNull { it.kind == PartKind.AUDIO }?.ref?.let(attachmentBytes::get)
@@ -5531,7 +5633,23 @@ class KiraAppController(
                     rt.store.chats.list(sid.value, state = "active", limit = 200).any { it.title == "KMP Architecture Review" } ||
                     rt.store.t3.listMachines().any { it.id == "mac-studio-1" },
                 machines = MachinesScreenState(machineUis, threadUis, daemonUis),
-                mcp = McpScreenState(servers = mcpServers, stdioSupported = rt.mcpService.stdioSupported),
+                mcp = McpScreenState(
+                    servers = mcpServers,
+                    stdioSupported = rt.mcpService.stdioSupported,
+                    savedScripts = rt.scripts.listScripts().map { s ->
+                        SavedScriptUi(
+                            id = s.id,
+                            name = s.name,
+                            description = s.description,
+                            target = s.target,
+                            autoRunTrusted = s.autoRunTrusted,
+                            runCount = s.runCount,
+                            lastStatus = s.lastStatus,
+                            lastError = s.lastError,
+                        )
+                    },
+                    lastScriptMessage = prev.mcp.lastScriptMessage,
+                ),
                 inbox = InboxScreenState(
                     todayCalendarSummary = todayCalendarSummary,
                     upcomingReminderCount = today.upcomingReminders.size,
@@ -5848,13 +5966,43 @@ private suspend fun buildTrashedItemsUi(
     return out.sortedByDescending { it.deletedAt }.map { it.ui }
 }
 
-private fun buildTurnCostMap(
-    rt: KiraRuntime,
+private fun mapAssistantMessagesToRuns(
+    messages: List<dev.kira.core.model.Message>,
     runs: List<dev.kira.core.database.db.Run>,
+): Map<String, String> {
+    val runsByTrigger = runs.groupBy { it.trigger_message_id }
+        .mapValues { (_, list) -> list.sortedWith(compareBy({ it.created_at }, { it.id })) }
+    val repliesByTrigger = messages
+        .filter { it.role.wire == "assistant" && it.parentId != null }
+        .groupBy { it.parentId!!.value }
+        .mapValues { (_, list) -> list.sortedWith(compareBy({ it.createdAt }, { it.id.value })) }
+
+    val result = mutableMapOf<String, String>()
+    for ((triggerId, replies) in repliesByTrigger) {
+        val trigRuns = runsByTrigger[triggerId].orEmpty()
+        if (trigRuns.isEmpty()) continue
+        // Align chronologically from the tail so the latest reply always binds to the latest run even if
+        // an earlier pre-stream failure created a run without an assistant row.
+        val count = minOf(replies.size, trigRuns.size)
+        val replyStart = replies.size - count
+        val runStart = trigRuns.size - count
+        for (i in 0 until count) {
+            result[replies[replyStart + i].id.value] = trigRuns[runStart + i].id
+        }
+    }
+    return result
+}
+
+private fun buildTurnCostMapByMessage(
+    rt: KiraRuntime,
+    messages: List<dev.kira.core.model.Message>,
+    runs: List<dev.kira.core.database.db.Run>,
+    runByAssistantMsgId: Map<String, String>,
     usageRows: List<dev.kira.core.database.db.Usage_record>,
 ): Pair<Map<String, Long>, Map<String, List<TurnCostItemUi>>> {
-    val runTriggerById = runs.associate { it.id to it.trigger_message_id }
-    val runStepsByTrigger = runs.associate { it.trigger_message_id to it.steps.toInt().coerceAtLeast(1) }
+    val runsById = runs.associateBy { it.id }
+    val runsByTrigger = runs.groupBy { it.trigger_message_id }
+        .mapValues { (_, list) -> list.sortedWith(compareBy({ it.created_at }, { it.id })) }
     val routesById = rt.routes.listCached().associateBy { it.id.value }
     val accountsById = rt.accounts.listCached().associateBy { it.id.value }
 
@@ -5875,53 +6023,65 @@ private fun buildTurnCostMap(
         else -> 5
     }
 
-    val rowsByTrigger = mutableMapOf<String, MutableList<dev.kira.core.database.db.Usage_record>>()
+    val rowsByRunId = mutableMapOf<String, MutableList<dev.kira.core.database.db.Usage_record>>()
     usageRows.forEach { row ->
-        val trigger = row.trigger_message_id?.takeIf { it.isNotBlank() }
-            ?: row.run_id?.let(runTriggerById::get)
-            ?: return@forEach
-        rowsByTrigger.getOrPut(trigger) { mutableListOf() }.add(row)
+        val explicitRunId = row.run_id?.takeIf { it.isNotBlank() }
+        val targetRunId = explicitRunId ?: run {
+            val trig = row.trigger_message_id?.takeIf { it.isNotBlank() } ?: return@forEach
+            val trigRuns = runsByTrigger[trig].orEmpty()
+            if (trigRuns.isEmpty()) return@forEach
+            // Attribute background (decision/routing/embedding) calls to the run that started right after
+            // (or concurrently with) the background call; fallback to the latest run for this trigger.
+            trigRuns.firstOrNull { it.created_at >= row.created_at - 1_500L }?.id ?: trigRuns.last().id
+        }
+        rowsByRunId.getOrPut(targetRunId) { mutableListOf() }.add(row)
     }
 
     val totals = mutableMapOf<String, Long>()
     val breakdowns = mutableMapOf<String, List<TurnCostItemUi>>()
 
-    for ((triggerId, rows) in rowsByTrigger) {
-        val grouped = rows.groupBy { row -> roleKeyFor(row.purpose) to row.model_id }
-        val entries = grouped.entries.map { (key, list) ->
-            val (roleKey, modelId) = key
-            val first = list.first()
-            val accLabel = accountsById[first.account_id]?.label
-            val routeDisplay = routesById[first.route_id]?.displayName?.takeIf { it.isNotBlank() }
-            val catalogDisplay = accountsById[first.account_id]?.dialect?.let { d -> rt.catalog.lookup(d, modelId)?.displayName }
-            val baseModelName = routeDisplay ?: catalogDisplay ?: modelId
-            val modelLabel = if (accLabel != null && !baseModelName.startsWith(accLabel)) "$accLabel · $baseModelName" else baseModelName
-            val rawCalls = list.size
-            val callCount = if (roleKey == "main") maxOf(rawCalls, runStepsByTrigger[triggerId] ?: rawCalls) else rawCalls
-            TurnCostItemUi(
-                modelId = modelId,
-                modelLabel = modelLabel,
-                roleKey = roleKey,
-                callCount = callCount,
-                tokensIn = list.sumOf { it.tokens_in },
-                tokensCached = list.sumOf { it.tokens_cached },
-                tokensReasoning = list.sumOf { it.tokens_reasoning },
-                tokensOut = list.sumOf { it.tokens_out },
-                latencyMs = list.sumOf { it.latency_ms },
-                costMicros = list.sumOf { it.cost_micros },
-                estimated = list.any { it.estimated != 0L },
-            )
-        }.sortedWith(compareBy<TurnCostItemUi> { roleOrder(it.roleKey) }.thenByDescending { it.costMicros })
-
-        breakdowns[triggerId] = entries
-        totals[triggerId] = entries.sumOf { it.costMicros }
+    for ((msgId, runId) in runByAssistantMsgId) {
+        val run = runsById[runId]
+        val rows = rowsByRunId[runId].orEmpty()
+        if (rows.isNotEmpty()) {
+            val grouped = rows.groupBy { row -> roleKeyFor(row.purpose) to row.model_id }
+            val entries = grouped.entries.map { (key, list) ->
+                val (roleKey, modelId) = key
+                val first = list.first()
+                val accLabel = accountsById[first.account_id]?.label
+                val routeDisplay = routesById[first.route_id]?.displayName?.takeIf { it.isNotBlank() }
+                val catalogDisplay = accountsById[first.account_id]?.dialect?.let { d -> rt.catalog.lookup(d, modelId)?.displayName }
+                val baseModelName = routeDisplay ?: catalogDisplay ?: modelId
+                val modelLabel = if (accLabel != null && !baseModelName.startsWith(accLabel)) "$accLabel · $baseModelName" else baseModelName
+                val rawCalls = list.size
+                val runSteps = run?.steps?.toInt()?.coerceAtLeast(1) ?: rawCalls
+                val callCount = if (roleKey == "main") maxOf(rawCalls, runSteps) else rawCalls
+                TurnCostItemUi(
+                    modelId = modelId,
+                    modelLabel = modelLabel,
+                    roleKey = roleKey,
+                    callCount = callCount,
+                    tokensIn = list.sumOf { it.tokens_in },
+                    tokensCached = list.sumOf { it.tokens_cached },
+                    tokensReasoning = list.sumOf { it.tokens_reasoning },
+                    tokensOut = list.sumOf { it.tokens_out },
+                    latencyMs = list.sumOf { it.latency_ms },
+                    costMicros = list.sumOf { it.cost_micros },
+                    estimated = list.any { it.estimated != 0L },
+                )
+            }.sortedWith(compareBy<TurnCostItemUi> { roleOrder(it.roleKey) }.thenByDescending { it.costMicros })
+            breakdowns[msgId] = entries
+            totals[msgId] = entries.sumOf { it.costMicros }
+        } else if (run != null && run.cost_micros > 0L) {
+            totals[msgId] = run.cost_micros
+        }
     }
 
-    // Fallback for legacy pre-v4 turns that recorded cost on `run.cost_micros` without `usage_record.trigger_message_id`.
-    runs.forEach { run ->
-        if (run.trigger_message_id !in totals && run.cost_micros > 0L) {
-            totals[run.trigger_message_id] = run.cost_micros
-        }
+    // Legacy fallback if an assistant reply has no matching run row at all.
+    messages.filter { it.role.wire == "assistant" && it.id.value !in totals }.forEach { m ->
+        val trig = m.parentId?.value ?: return@forEach
+        val legacyCost = runsByTrigger[trig]?.lastOrNull()?.cost_micros ?: 0L
+        if (legacyCost > 0L) totals[m.id.value] = legacyCost
     }
 
     return totals to breakdowns

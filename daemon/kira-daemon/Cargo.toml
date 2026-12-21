@@ -31,6 +31,7 @@ chrono.workspace = true
 chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 croner = "5"
+curve25519-dalek = "4"
 ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
 futures-util.workspace = true
 hex.workspace = true
@@ -48,6 +49,8 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+tower = { version = "0.5", features = ["util"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
@@ -56,4 +59,3 @@ zeroize.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
-tower = { version = "0.5", features = ["util"] }

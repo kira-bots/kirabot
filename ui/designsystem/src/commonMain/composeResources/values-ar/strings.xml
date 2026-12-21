@@ -879,4 +879,10 @@
     <string name="chat_continue_action">متابعة</string>
     <string name="chat_continue_until_finished">إكمال للنهاية بدون توقف</string>
     <string name="chat_continue_hint">توقف مؤقتاً بعد إكمال مجموعة من الخطوات</string>
+    <string name="saved_scripts_title">السكربتات المحفوظة</string>
+    <string name="saved_scripts_subtitle">أدوات قابلة لإعادة الاستخدام أنشأتها Kira للتنفيذ السريع بأقل تكلفة</string>
+    <string name="saved_scripts_run">تشغيل</string>
+    <string name="saved_scripts_auto_run">تشغيل تلقائي موثوق</string>
+    <string name="saved_scripts_runs_fmt">%1$d مرة تشغيل</string>
+    <string name="saved_scripts_delete">حذف السكربت</string>
 </resources>

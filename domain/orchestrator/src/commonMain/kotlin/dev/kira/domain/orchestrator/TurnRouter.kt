@@ -165,7 +165,14 @@ class TurnRouter(
             is T0Decision.ProceedToModel -> {
                 val spaceHasMem = hasMemories(spaceId)
                 val spaceHasDocs = hasSpaceDocs(spaceId)
-                val decisionOutcome = if (decisionClassifier != null && t0.plannerUseful) {
+                val fastPathSkipDecision = isTrivialFastPath(
+                    userText = userText,
+                    isHomeChat = isHomeChat,
+                    hasMemories = spaceHasMem,
+                    hasSpaceDocs = spaceHasDocs,
+                    t0 = t0,
+                )
+                val decisionOutcome = if (decisionClassifier != null && t0.plannerUseful && !fastPathSkipDecision) {
                     decisionClassifier.classify(
                         spaceId = spaceId,
                         chatId = chatId,
@@ -246,6 +253,38 @@ class TurnRouter(
 
     private companion object {
         const val MAX_ROUTES = 200
+
+        /**
+         * Zero-LLM fast path: skips the 300–800ms `DecisionTurnClassifier` network round-trip when
+         * deterministic local signals already settle routing (short acknowledgements/continuations,
+         * or brief follow-ups inside an already-spawned focused thread with no personal memories/docs).
+         */
+        private val TRIVIAL_CONTINUATIONS = setOf(
+            "ok", "okay", "yes", "yep", "yeah", "no", "nope", "sure", "continue", "go ahead",
+            "proceed", "do it", "sounds good", "got it", "understood", "retry", "try again",
+            "تمام", "ماشي", "كمل", "كملي", "نعم", "اه", "ايوه", "ايوا", "لا", "حاضر", "جرب تاني",
+        )
+
+        fun isTrivialFastPath(
+            userText: String,
+            isHomeChat: Boolean,
+            hasMemories: Boolean,
+            hasSpaceDocs: Boolean,
+            t0: T0Decision.ProceedToModel,
+        ): Boolean {
+            if (t0.needsPlanner) return false
+            val trimmed = userText.trim()
+            if (trimmed.isEmpty()) return true
+            val lower = trimmed.lowercase().trimEnd('.', '!', '?', '؟')
+            if (lower in TRIVIAL_CONTINUATIONS) return true
+            val words = lower.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            // Inside an already-focused thread with no space memories or docs, short non-question continuations
+            // don't need a remote Decision classifier call.
+            if (!isHomeChat && !hasMemories && !hasSpaceDocs && words.size <= 6 && !DeterministicRouter.isQuestion(trimmed)) {
+                return true
+            }
+            return false
+        }
 
         /** Planner fallbacks after which the hard-case rewrite is not asked: its route is paused, broken or off. */
         val REWRITE_BLOCKED = setOf(

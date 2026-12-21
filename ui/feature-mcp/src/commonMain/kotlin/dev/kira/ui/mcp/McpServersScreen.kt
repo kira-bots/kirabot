@@ -77,6 +77,12 @@ import dev.kira.ui.designsystem.resources.mcp_trusted_label
 import dev.kira.ui.designsystem.resources.no_external_tools_connected
 import dev.kira.ui.designsystem.resources.off
 import dev.kira.ui.designsystem.resources.paused
+import dev.kira.ui.designsystem.resources.saved_scripts_auto_run
+import dev.kira.ui.designsystem.resources.saved_scripts_delete
+import dev.kira.ui.designsystem.resources.saved_scripts_run
+import dev.kira.ui.designsystem.resources.saved_scripts_runs_fmt
+import dev.kira.ui.designsystem.resources.saved_scripts_subtitle
+import dev.kira.ui.designsystem.resources.saved_scripts_title
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraRadius
 import dev.kira.ui.designsystem.theme.KiraSpacing
@@ -107,12 +113,27 @@ data class McpServerUi(
 )
 
 @Immutable
+data class SavedScriptUi(
+    val id: String,
+    val name: String,
+    val description: String,
+    val target: String,
+    val autoRunTrusted: Boolean,
+    val runCount: Int = 0,
+    val lastStatus: String? = null,
+    val lastError: String? = null,
+    val busy: Boolean = false,
+)
+
+@Immutable
 data class McpScreenState(
     val servers: List<McpServerUi> = emptyList(),
     val stdioSupported: Boolean = false,
+    val savedScripts: List<SavedScriptUi> = emptyList(),
+    val lastScriptMessage: String? = null,
 )
 
-/** Clean connected external tools manager with per-tool Allow / Ask / Deny controls (T-R1-UI-09). */
+/** Clean connected external tools & saved scripts manager with per-tool Allow / Ask / Deny controls (T-R1-UI-09). */
 @Composable
 fun McpServersScreen(
     state: McpScreenState,
@@ -126,6 +147,9 @@ fun McpServersScreen(
     onUnquarantineServer: ((String) -> Unit)? = null,
     onSetServerTrusted: ((String, Boolean) -> Unit)? = null,
     onDisable: (String) -> Unit = {},
+    onRunSavedScript: ((String) -> Unit)? = null,
+    onSetSavedScriptTrusted: ((String, Boolean) -> Unit)? = null,
+    onDeleteSavedScript: ((String) -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var serverToDisconnect by remember { mutableStateOf<String?>(null) }
@@ -446,6 +470,131 @@ fun McpServersScreen(
                         if (idx < state.servers.lastIndex) {
                             Spacer(Modifier.height(4.dp))
                             KiraDivider()
+                        }
+                    }
+                }
+            }
+
+            if (state.savedScripts.isNotEmpty()) {
+                item {
+                    KiraDivider()
+                    Spacer(Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = stringResource(Res.string.saved_scripts_title),
+                            style = Kira.typography.title,
+                            color = Kira.colors.onSurface,
+                            modifier = Modifier.testTag("scripts.section.title"),
+                        )
+                        Text(
+                            text = stringResource(Res.string.saved_scripts_subtitle),
+                            style = Kira.typography.caption,
+                            color = Kira.colors.onSurfaceVariant,
+                        )
+                    }
+                }
+                state.lastScriptMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                    item {
+                        KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                            Text(
+                                text = msg,
+                                style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                                color = Kira.colors.onSurface,
+                                modifier = Modifier.testTag("scripts.last.output"),
+                            )
+                        }
+                    }
+                }
+                itemsIndexed(state.savedScripts, key = { _, s -> "script_${s.id}" }) { _, script ->
+                    KiraCard(
+                        modifier = Modifier.fillMaxWidth().testTag("scripts.item.${script.id}"),
+                        containerColor = Kira.colors.surfaceVariant,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = script.name,
+                                    style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Kira.colors.onSurface,
+                                )
+                                KiraStatusPill(
+                                    text = script.target,
+                                    tone = when (script.target) {
+                                        "daemon" -> KiraPillTone.ACCENT
+                                        "browser" -> KiraPillTone.WARNING
+                                        else -> KiraPillTone.SUCCESS
+                                    },
+                                )
+                                KiraStatusPill(
+                                    text = stringResource(Res.string.saved_scripts_runs_fmt, script.runCount),
+                                )
+                                if (script.lastStatus == "failed") {
+                                    KiraStatusPill(stringResource(Res.string.paused), tone = KiraPillTone.DANGER, showDot = true)
+                                }
+                            }
+                            if (script.description.isNotBlank()) {
+                                Text(
+                                    text = script.description,
+                                    style = Kira.typography.caption,
+                                    color = Kira.colors.onSurfaceVariant,
+                                )
+                            }
+                            if (!script.lastError.isNullOrBlank()) {
+                                Text(
+                                    text = script.lastError,
+                                    style = Kira.typography.caption,
+                                    color = Kira.colors.danger,
+                                )
+                            }
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (onRunSavedScript != null) {
+                                    KiraButton(
+                                        text = stringResource(Res.string.saved_scripts_run),
+                                        icon = KiraIconKind.REFRESH,
+                                        onClick = { onRunSavedScript(script.id) },
+                                        busy = script.busy,
+                                        style = KiraButtonStyle.Secondary,
+                                        modifier = Modifier.testTag("scripts.run.${script.id}"),
+                                    )
+                                }
+                                if (onSetSavedScriptTrusted != null) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(Res.string.saved_scripts_auto_run),
+                                            style = Kira.typography.caption,
+                                            color = Kira.colors.onSurfaceVariant,
+                                        )
+                                        KiraSwitch(
+                                            checked = script.autoRunTrusted,
+                                            onCheckedChange = { onSetSavedScriptTrusted(script.id, it) },
+                                            enabled = !script.busy,
+                                            label = stringResource(Res.string.saved_scripts_auto_run),
+                                            modifier = Modifier.testTag("scripts.trusted.${script.id}"),
+                                        )
+                                    }
+                                }
+                                if (onDeleteSavedScript != null) {
+                                    KiraCircleIconButton(
+                                        icon = KiraIconKind.DELETE,
+                                        contentDescriptionText = stringResource(Res.string.saved_scripts_delete),
+                                        onClick = { onDeleteSavedScript(script.id) },
+                                        enabled = !script.busy,
+                                        modifier = Modifier.testTag("scripts.delete.${script.id}"),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

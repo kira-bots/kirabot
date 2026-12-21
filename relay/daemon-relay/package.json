@@ -1,0 +1,12 @@
+{
+  "name": "kira-daemon-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-knowledge Hibernating Durable Object rendezvous relay for Kira Link (kira-link-v1)",
+  "scripts": {
+    "test": "node --test test/relay.test.ts",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  }
+}

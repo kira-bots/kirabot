@@ -1,0 +1,924 @@
+package dev.kira.domain.orchestrator
+
+import dev.kira.core.common.KiraClock
+import dev.kira.core.database.KiraStore
+import dev.kira.core.model.KiraError
+import dev.kira.core.model.Outcome
+import dev.kira.core.net.EgressBroker
+import dev.kira.domain.memory.CredentialFilter
+import dev.kira.domain.tools.daemon.DaemonBridgePort
+import dev.kira.domain.tools.effects.DispatchResult
+import dev.kira.domain.tools.effects.EffectExecutor
+import dev.kira.domain.tools.effects.EffectRequest
+import dev.kira.domain.tools.effects.TaintSource
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+const val KIND_SCRIPT_RUN = "script.run"
+
+@Serializable
+data class SavedScriptTool(
+    val id: String,
+    val name: String,
+    val description: String,
+    /** `"local"` (HTTP/extract/assert), `"browser"` (local/daemon browser pipeline), or `"daemon"` (remote script on kira-daemon). */
+    val target: String = "local",
+    val inputSchemaJson: String = """{"type":"object","properties":{}}""",
+    /** JSON array of deterministic steps for `local` / `browser` targets. */
+    val stepsJson: String = "[]",
+    /** Script source code for `target == "daemon"`. */
+    val daemonSource: String? = null,
+    /** Runtime for `target == "daemon"`: `sh` | `bash` | `python3` | `node`. */
+    val daemonRuntime: String = "sh",
+    val autoRunTrusted: Boolean = false,
+    val runCount: Int = 0,
+    val lastRunAt: Long? = null,
+    val lastStatus: String? = null,
+    val lastError: String? = null,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+data class ScriptExecutionReport(
+    val ok: Boolean,
+    val scriptId: String,
+    val target: String,
+    val output: String,
+    val extracted: JsonObject = JsonObject(emptyMap()),
+    val stepsExecuted: Int = 0,
+    val durationMs: Long = 0L,
+    val failedStep: Int? = null,
+    val failedStepKind: String? = null,
+    val error: String? = null,
+    val snapshot: String? = null,
+    val tainted: Boolean = false,
+) {
+    fun toJsonObject(): JsonObject = buildJsonObject {
+        put("ok", ok)
+        put("script_id", scriptId)
+        put("target", target)
+        put("output", output)
+        if (extracted.isNotEmpty()) put("extracted", extracted)
+        put("steps_executed", stepsExecuted)
+        put("duration_ms", durationMs)
+        if (failedStep != null) put("failed_step", failedStep)
+        if (failedStepKind != null) put("failed_step_kind", failedStepKind)
+        if (error != null) put("error", error)
+        if (snapshot != null) put("snapshot", snapshot)
+        if (!ok) {
+            put("hint", "Inspect failed_step/error/snapshot and call kira_script_update to repair the script.")
+        }
+    }
+}
+
+/**
+ * Reusable parameterized agent script tools (`kira_script_*`).
+ *
+ * Persists saved scripts in encrypted `store.settings` (`kira.saved_scripts.v1`), syncs daemon-targeted
+ * scripts to the paired `kira-daemon` (`scripts.save` / `scripts.run` / `scripts.delete`), and executes
+ * multi-step on-device `local` / `browser` pipelines deterministically in ONE tool invocation without
+ * intermediate LLM calls.
+ */
+class ScriptToolService(
+    private val store: KiraStore,
+    private val broker: EgressBroker,
+    private val daemonBridge: DaemonBridgePort? = null,
+    private val toolLookup: (String) -> KiraTool? = { null },
+    private val fullAutonomyEnabled: () -> Boolean = { false },
+    private val clock: KiraClock = KiraClock.System,
+) {
+    private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+
+    fun listScripts(): List<SavedScriptTool> {
+        val raw = store.settings.get(SETTINGS_KEY)?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        return runCatching { json.decodeFromString<List<SavedScriptTool>>(raw) }
+            .getOrDefault(emptyList())
+            .sortedBy { it.id }
+    }
+
+    fun getScript(idOrName: String): SavedScriptTool? {
+        val clean = idOrName.trim()
+        if (clean.isEmpty()) return null
+        val all = listScripts()
+        return all.firstOrNull { it.id.equals(clean, ignoreCase = true) }
+            ?: all.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+    }
+
+    fun setAutoRunTrusted(id: String, trusted: Boolean): Boolean {
+        val all = listScripts().toMutableList()
+        val idx = all.indexOfFirst { it.id == id }
+        if (idx < 0) return false
+        all[idx] = all[idx].copy(autoRunTrusted = trusted, updatedAt = clock.nowMillis())
+        persistScripts(all)
+        return true
+    }
+
+    suspend fun saveScript(
+        id: String,
+        name: String,
+        description: String,
+        target: String,
+        stepsJson: String = "[]",
+        inputSchemaJson: String = """{"type":"object","properties":{}}""",
+        daemonSource: String? = null,
+        daemonRuntime: String = "sh",
+        autoRunTrusted: Boolean? = null,
+        daemonId: String? = null,
+    ): Outcome<SavedScriptTool> {
+        val cleanId = normalizeScriptId(id)
+        if (!ID_REGEX.matches(cleanId)) {
+            return Outcome.Failure(KiraError.InvalidRequest("script id must match ^[a-z0-9][a-z0-9_-]{1,47}$"))
+        }
+        val cleanTarget = target.trim().lowercase()
+        if (cleanTarget !in setOf("local", "browser", "daemon")) {
+            return Outcome.Failure(KiraError.InvalidRequest("target must be one of: local, browser, daemon"))
+        }
+        val cleanName = name.trim().ifEmpty { cleanId }.take(80)
+        val cleanDesc = description.trim().take(280)
+
+        if (CredentialFilter.containsCredential(stepsJson) || (!daemonSource.isNullOrBlank() && CredentialFilter.containsCredential(daemonSource))) {
+            return Outcome.Failure(
+                KiraError.Policy("Refused to save script containing a raw credential/API key. Use browser_fill_secret or daemon vault instead."),
+            )
+        }
+
+        if (cleanTarget == "daemon") {
+            val src = daemonSource?.trim().orEmpty()
+            if (src.isEmpty() || src.length > 64 * 1024) {
+                return Outcome.Failure(KiraError.InvalidRequest("daemon target requires non-empty source (<= 64 KiB)"))
+            }
+            val rt = daemonRuntime.trim().lowercase()
+            if (rt !in setOf("sh", "bash", "python3", "node")) {
+                return Outcome.Failure(KiraError.InvalidRequest("daemon runtime must be sh, bash, python3, or node"))
+            }
+            val targetDaemon = resolvePairedDaemon(daemonId)
+            if (daemonBridge != null && daemonBridge.supported && targetDaemon != null) {
+                val rpc = daemonBridge.callRpc(
+                    targetDaemon.id,
+                    "scripts.save",
+                    buildJsonObject {
+                        put("script_id", cleanId)
+                        put("name", cleanName)
+                        put("description", cleanDesc)
+                        put("runtime", rt)
+                        put("source", src)
+                    },
+                )
+                if (rpc is Outcome.Failure) {
+                    return Outcome.Failure(KiraError.ProviderUnavailable("Failed to sync script to daemon: ${rpc.error.detail ?: rpc.error.messageKey}"))
+                }
+            }
+        } else {
+            val parsedSteps = runCatching { json.parseToJsonElement(stepsJson).jsonArray }.getOrNull()
+                ?: return Outcome.Failure(KiraError.InvalidRequest("steps must be a valid JSON array"))
+            if (parsedSteps.isEmpty() || parsedSteps.size > MAX_PIPELINE_STEPS) {
+                return Outcome.Failure(KiraError.InvalidRequest("steps must contain 1..$MAX_PIPELINE_STEPS steps"))
+            }
+        }
+
+        val now = clock.nowMillis()
+        val all = listScripts().toMutableList()
+        val existingIdx = all.indexOfFirst { it.id == cleanId }
+        val existing = all.getOrNull(existingIdx)
+        val defaultTrusted = when (cleanTarget) {
+            "local" -> true
+            else -> false
+        }
+        val saved = SavedScriptTool(
+            id = cleanId,
+            name = cleanName,
+            description = cleanDesc,
+            target = cleanTarget,
+            inputSchemaJson = inputSchemaJson.trim().ifEmpty { """{"type":"object","properties":{}}""" },
+            stepsJson = stepsJson,
+            daemonSource = if (cleanTarget == "daemon") daemonSource else null,
+            daemonRuntime = daemonRuntime.trim().lowercase().ifEmpty { "sh" },
+            autoRunTrusted = autoRunTrusted ?: existing?.autoRunTrusted ?: defaultTrusted,
+            runCount = existing?.runCount ?: 0,
+            lastRunAt = existing?.lastRunAt,
+            lastStatus = existing?.lastStatus,
+            lastError = existing?.lastError,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+        )
+        if (existingIdx >= 0) all[existingIdx] = saved else all.add(saved)
+        persistScripts(all)
+        return Outcome.Success(saved)
+    }
+
+    suspend fun deleteScript(id: String, daemonId: String? = null): Boolean {
+        val all = listScripts().toMutableList()
+        val targetScript = all.firstOrNull { it.id == id } ?: return false
+        all.removeAll { it.id == id }
+        persistScripts(all)
+        val bridge = daemonBridge
+        if (targetScript.target == "daemon" && bridge != null && bridge.supported) {
+            val targetDaemon = resolvePairedDaemon(daemonId)
+            if (targetDaemon != null) {
+                runCatching {
+                    bridge.callRpc(targetDaemon.id, "scripts.delete", buildJsonObject { put("script_id", id) })
+                }
+            }
+        }
+        return true
+    }
+
+    fun requiresUserApproval(script: SavedScriptTool, ctx: ToolContext): Boolean {
+        if (fullAutonomyEnabled()) return false
+        if (script.autoRunTrusted && !ctx.isTainted) return false
+        return script.target == "daemon" || script.target == "browser" || ctx.isTainted
+    }
+
+    /** Executes [script] deterministically in ONE call (local/browser pipeline OR remote daemon RPC). */
+    suspend fun executeScript(
+        script: SavedScriptTool,
+        ctx: ToolContext,
+        args: JsonObject,
+        daemonId: String? = null,
+    ): ScriptExecutionReport {
+        val started = clock.nowMillis()
+        val report = if (script.target == "daemon") {
+            executeDaemonScript(script, args, daemonId, started)
+        } else {
+            executeLocalOrBrowserPipeline(script, ctx, args, started)
+        }
+        recordRunStats(script.id, report)
+        return report
+    }
+
+    private suspend fun executeDaemonScript(
+        script: SavedScriptTool,
+        args: JsonObject,
+        daemonId: String?,
+        startedMs: Long,
+    ): ScriptExecutionReport {
+        val bridge = daemonBridge
+        if (bridge == null || !bridge.supported) {
+            return ScriptExecutionReport(
+                ok = false,
+                scriptId = script.id,
+                target = "daemon",
+                output = "",
+                durationMs = (clock.nowMillis() - startedMs).coerceAtLeast(0L),
+                failedStep = 0,
+                failedStepKind = "daemon",
+                error = "Daemon bridge is not available",
+            )
+        }
+        val targetDaemon = resolvePairedDaemon(daemonId)
+            ?: return ScriptExecutionReport(
+                ok = false,
+                scriptId = script.id,
+                target = "daemon",
+                output = "",
+                durationMs = (clock.nowMillis() - startedMs).coerceAtLeast(0L),
+                failedStep = 0,
+                failedStepKind = "daemon",
+                error = "No enabled paired kira-daemon server found",
+            )
+        // Ensure script exists on daemon (idempotent sync before run if daemon was freshly paired).
+        if (!script.daemonSource.isNullOrBlank()) {
+            bridge.callRpc(
+                targetDaemon.id,
+                "scripts.save",
+                buildJsonObject {
+                    put("script_id", script.id)
+                    put("name", script.name)
+                    put("description", script.description)
+                    put("runtime", script.daemonRuntime)
+                    put("source", script.daemonSource)
+                },
+            )
+        }
+        return when (
+            val res = bridge.callRpc(
+                targetDaemon.id,
+                "scripts.run",
+                buildJsonObject {
+                    put("script_id", script.id)
+                    put("args", args)
+                },
+            )
+        ) {
+            is Outcome.Failure -> ScriptExecutionReport(
+                ok = false,
+                scriptId = script.id,
+                target = "daemon",
+                output = "",
+                durationMs = (clock.nowMillis() - startedMs).coerceAtLeast(0L),
+                failedStep = 0,
+                failedStepKind = "daemon.scripts.run",
+                error = res.error.detail ?: res.error.messageKey,
+            )
+            is Outcome.Success -> {
+                val exitCode = res.value["exitCode"]?.jsonPrimitive?.intOrNull ?: -1
+                val stdout = res.value["stdout"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val stderr = res.value["stderr"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val ok = exitCode == 0
+                ScriptExecutionReport(
+                    ok = ok,
+                    scriptId = script.id,
+                    target = "daemon",
+                    output = if (stdout.isNotEmpty()) stdout else stderr,
+                    extracted = res.value,
+                    stepsExecuted = 1,
+                    durationMs = (clock.nowMillis() - startedMs).coerceAtLeast(0L),
+                    failedStep = if (ok) null else 0,
+                    failedStepKind = if (ok) null else "daemon.scripts.run",
+                    error = if (ok) null else "exitCode=$exitCode ${stderr.take(400)}".trim(),
+                    tainted = true,
+                )
+            }
+        }
+    }
+
+    private suspend fun executeLocalOrBrowserPipeline(
+        script: SavedScriptTool,
+        ctx: ToolContext,
+        args: JsonObject,
+        startedMs: Long,
+    ): ScriptExecutionReport {
+        val steps = runCatching { json.parseToJsonElement(script.stepsJson).jsonArray }.getOrNull()
+            ?: return ScriptExecutionReport(
+                ok = false,
+                scriptId = script.id,
+                target = script.target,
+                output = "",
+                durationMs = (clock.nowMillis() - startedMs).coerceAtLeast(0L),
+                failedStep = 0,
+                failedStepKind = "parse",
+                error = "Corrupt script stepsJson",
+            )
+
+        val vars = linkedMapOf<String, String>()
+        args.forEach { (k, v) ->
+            vars[k] = (v as? JsonPrimitive)?.contentOrNull ?: v.toString()
+        }
+        var prev = ""
+        var prevJson: JsonElement? = null
+        var lastSnapshot: String? = null
+        var tainted = false
+        var executedCount = 0
+
+        for ((index, rawStep) in steps.withIndex()) {
+            val step = rawStep as? JsonObject ?: continue
+            val kind = step["kind"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+
+            // Optional conditional gate: `"if_var": "foo"` or `"if_contains": "needle"`
+            val ifVar = step["if_var"]?.jsonPrimitive?.contentOrNull?.trim()
+            if (!ifVar.isNullOrEmpty() && vars[ifVar].isNullOrBlank()) continue
+            val ifContains = step["if_contains"]?.jsonPrimitive?.contentOrNull
+            if (ifContains != null && !prev.contains(interpolate(ifContains, vars, prev), ignoreCase = true)) continue
+
+            executedCount++
+            when (kind) {
+                "http_get" -> {
+                    val rawUrl = interpolate(step["url"]?.jsonPrimitive?.contentOrNull.orEmpty(), vars, prev)
+                    if (!rawUrl.startsWith("https://", ignoreCase = true) && !rawUrl.startsWith("http://127.0.0.1") && !rawUrl.startsWith("http://localhost")) {
+                        return failReport(script, index, kind, "http_get only allows https:// URLs (got '$rawUrl')", startedMs, executedCount, lastSnapshot, tainted)
+                    }
+                    val reader = broker.urlReader(maxRedirects = 3, maxBodyBytes = 512L * 1024L)
+                    when (val fetched = reader.read(rawUrl)) {
+                        is Outcome.Failure -> {
+                            return failReport(script, index, kind, fetched.error.detail ?: fetched.error.messageKey, startedMs, executedCount, lastSnapshot, tainted)
+                        }
+                        is Outcome.Success -> {
+                            tainted = true
+                            prev = fetched.value.body.decodeToString().take(32_768)
+                            prevJson = runCatching { json.parseToJsonElement(prev) }.getOrNull()
+                        }
+                    }
+                }
+                "browser_open", "browser_wait", "browser_interact", "browser_fill_secret", "browser_snapshot" -> {
+                    val tool = toolLookup(kind)
+                        ?: return failReport(script, index, kind, "Tool '$kind' is not available on this device", startedMs, executedCount, lastSnapshot, tainted)
+                    val rawToolArgs = (step["args"] as? JsonObject)
+                        ?: buildJsonObject {
+                            step.forEach { (k, v) -> if (k !in META_STEP_KEYS) put(k, v) }
+                        }
+                    val resolvedArgs = interpolateJsonObject(rawToolArgs, vars, prev)
+                    when (val out = tool.invoke(ctx, resolvedArgs)) {
+                        is ToolOutcome.Result -> {
+                            if (out.tainted) tainted = true
+                            prevJson = out.data
+                            prev = out.displayText.ifBlank { out.data.toString() }.take(16_384)
+                            if (kind == "browser_snapshot") lastSnapshot = prev.take(4_000)
+                        }
+                        is ToolOutcome.Error -> {
+                            return failReport(script, index, kind, "${out.code}: ${out.message}", startedMs, executedCount, lastSnapshot, tainted)
+                        }
+                        is ToolOutcome.ProposedEffect -> {
+                            return failReport(script, index, kind, "Step requires interactive user approval: ${out.displaySummary}", startedMs, executedCount, lastSnapshot, tainted)
+                        }
+                    }
+                }
+                "extract" -> {
+                    val saveAs = step["save_as"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val jsonPath = step["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val regexStr = step["regex"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val extractedVal: String? = when {
+                        jsonPath.isNotEmpty() -> {
+                            val root = prevJson ?: runCatching { json.parseToJsonElement(prev) }.getOrNull()
+                            val hit = root?.let { JsonProjection.selectPath(it, jsonPath) }
+                            when (hit) {
+                                null -> null
+                                is JsonPrimitive -> hit.contentOrNull ?: hit.toString()
+                                else -> hit.toString()
+                            }
+                        }
+                        regexStr.isNotEmpty() -> {
+                            val match = runCatching { Regex(regexStr).find(prev) }.getOrNull()
+                            if (match != null) {
+                                if (match.groupValues.size > 1) match.groupValues[1] else match.value
+                            } else {
+                                null
+                            }
+                        }
+                        else -> prev
+                    }
+                    if (extractedVal == null) {
+                        return failReport(script, index, kind, "Extraction matched nothing (path='$jsonPath' regex='$regexStr')", startedMs, executedCount, lastSnapshot, tainted)
+                    }
+                    if (saveAs.isNotEmpty()) vars[saveAs] = extractedVal
+                    prev = extractedVal
+                    prevJson = runCatching { json.parseToJsonElement(prev) }.getOrNull()
+                }
+                "assert" -> {
+                    val contains = step["contains"]?.jsonPrimitive?.contentOrNull
+                    val notEmpty = step["not_empty"]?.jsonPrimitive?.booleanOrNull == true
+                    val equalsExpected = step["equals"]?.jsonPrimitive?.contentOrNull
+                    if (notEmpty && prev.isBlank()) {
+                        return failReport(script, index, kind, "Assertion failed: output was empty", startedMs, executedCount, lastSnapshot, tainted)
+                    }
+                    if (contains != null) {
+                        val needle = interpolate(contains, vars, prev)
+                        if (!prev.contains(needle, ignoreCase = true)) {
+                            return failReport(script, index, kind, "Assertion failed: expected output to contain '$needle'", startedMs, executedCount, lastSnapshot, tainted)
+                        }
+                    }
+                    if (equalsExpected != null) {
+                        val expected = interpolate(equalsExpected, vars, prev)
+                        if (prev.trim() != expected.trim()) {
+                            return failReport(script, index, kind, "Assertion failed: expected '$expected', got '${prev.take(200)}'", startedMs, executedCount, lastSnapshot, tainted)
+                        }
+                    }
+                }
+                "format" -> {
+                    val template = step["template"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    prev = interpolate(template, vars, prev)
+                    prevJson = runCatching { json.parseToJsonElement(prev) }.getOrNull()
+                    step["save_as"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        vars[it] = prev
+                    }
+                }
+                else -> {
+                    return failReport(script, index, kind, "Unsupported script step kind '$kind'", startedMs, executedCount, lastSnapshot, tainted)
+                }
+            }
+            step["save_as"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && kind != "extract" && kind != "format" }?.let {
+                vars[it] = prev
+            }
+        }
+
+        val extractedObj = buildJsonObject {
+            vars.forEach { (k, v) -> put(k, v.take(2_000)) }
+        }
+        return ScriptExecutionReport(
+            ok = true,
+            scriptId = script.id,
+            target = script.target,
+            output = prev.take(8_000),
+            extracted = extractedObj,
+            stepsExecuted = executedCount,
+            durationMs = (clock.nowMillis() - startedMs).coerceAtLeast(0L),
+            tainted = tainted,
+        )
+    }
+
+    private fun failReport(
+        script: SavedScriptTool,
+        stepIndex: Int,
+        stepKind: String,
+        error: String,
+        startedMs: Long,
+        executedCount: Int,
+        snapshot: String?,
+        tainted: Boolean,
+    ): ScriptExecutionReport = ScriptExecutionReport(
+        ok = false,
+        scriptId = script.id,
+        target = script.target,
+        output = "",
+        stepsExecuted = executedCount,
+        durationMs = (clock.nowMillis() - startedMs).coerceAtLeast(0L),
+        failedStep = stepIndex,
+        failedStepKind = stepKind,
+        error = error,
+        snapshot = snapshot,
+        tainted = tainted,
+    )
+
+    /**
+     * Compact, prompt-cache-safe index of saved reusable scripts. Returns empty string when no scripts
+     * exist so zero extra tokens are added on fresh installs.
+     */
+    fun buildSavedScriptsPromptBlock(): String {
+        val scripts = listScripts()
+        if (scripts.isEmpty()) return ""
+        return buildString {
+            appendLine("<saved_scripts>")
+            appendLine("Reusable deterministic scripts already saved by the user/Kira. Prefer calling `kira_script_run` in 1 step instead of repeating multi-step browsing/fetching:")
+            scripts.take(24).forEach { s ->
+                append("- ")
+                append(s.id)
+                append(" [")
+                append(s.target)
+                append("]: ")
+                appendLine(s.description.ifBlank { s.name })
+            }
+            append("</saved_scripts>")
+        }.trim()
+    }
+
+    private fun recordRunStats(scriptId: String, report: ScriptExecutionReport) {
+        val all = listScripts().toMutableList()
+        val idx = all.indexOfFirst { it.id == scriptId }
+        if (idx < 0) return
+        val cur = all[idx]
+        all[idx] = cur.copy(
+            runCount = cur.runCount + 1,
+            lastRunAt = clock.nowMillis(),
+            lastStatus = if (report.ok) "ok" else "failed",
+            lastError = report.error?.take(240),
+        )
+        persistScripts(all)
+    }
+
+    private fun persistScripts(scripts: List<SavedScriptTool>) {
+        store.settings.put(SETTINGS_KEY, json.encodeToString(scripts.sortedBy { it.id }))
+    }
+
+    private fun resolvePairedDaemon(requestedId: String?) =
+        store.daemons.list().filter { it.enabled != 0L }.let { enabled ->
+            val trimmed = requestedId?.trim().orEmpty()
+            if (trimmed.isNotEmpty()) {
+                enabled.firstOrNull { it.id == trimmed || it.label.equals(trimmed, ignoreCase = true) }
+            } else {
+                enabled.firstOrNull { it.status.equals("online", ignoreCase = true) } ?: enabled.firstOrNull()
+            }
+        }
+
+    private fun interpolate(template: String, vars: Map<String, String>, prev: String): String {
+        var out = template.replace("{{prev}}", prev)
+        vars.forEach { (k, v) ->
+            out = out.replace("{{$k}}", v).replace("{{vars.$k}}", v)
+        }
+        return out
+    }
+
+    private fun interpolateJsonElement(el: JsonElement, vars: Map<String, String>, prev: String): JsonElement = when (el) {
+        is JsonPrimitive -> if (el.isString) JsonPrimitive(interpolate(el.content, vars, prev)) else el
+        is JsonArray -> JsonArray(el.map { interpolateJsonElement(it, vars, prev) })
+        is JsonObject -> interpolateJsonObject(el, vars, prev)
+    }
+
+    private fun interpolateJsonObject(obj: JsonObject, vars: Map<String, String>, prev: String): JsonObject =
+        JsonObject(obj.mapValues { (_, v) -> interpolateJsonElement(v, vars, prev) })
+
+    companion object {
+        const val SETTINGS_KEY = "kira.saved_scripts.v1"
+        const val MAX_PIPELINE_STEPS = 20
+        private val ID_REGEX = Regex("^[a-z0-9][a-z0-9_-]{1,47}$")
+        private val META_STEP_KEYS = setOf("kind", "save_as", "if_var", "if_contains")
+
+        fun normalizeScriptId(raw: String): String = raw.trim().lowercase()
+            .replace(Regex("[^a-z0-9_-]+"), "_")
+            .trim('_', '-')
+            .take(48)
+    }
+}
+
+private fun scriptStrProp(description: String): JsonObject = buildJsonObject {
+    put("type", "string")
+    put("description", description)
+}
+
+private fun scriptObjSchema(
+    properties: Map<String, JsonObject>,
+    required: List<String> = emptyList(),
+): JsonObject = buildJsonObject {
+    put("type", "object")
+    put("properties", JsonObject(properties))
+    if (required.isNotEmpty()) put("required", JsonArray(required.map(::JsonPrimitive)))
+}
+
+class KiraScriptSaveTool(private val service: ScriptToolService) : KiraTool {
+    override val name = "kira_script_save"
+    override val description = "Save a reusable parameterized deterministic script so future requests run in 1 fast tool call instead of repeating multi-step browsing/fetching. Supports target='local' (http_get/extract/assert/format), target='browser' (browser_open/wait/interact/fill_secret/snapshot/extract/assert/format), or target='daemon' (sh/bash/python3/node script on paired kira-daemon)."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BASE
+    override val untrustedByDefault = false
+    override val inputSchema = scriptObjSchema(
+        mapOf(
+            "id" to scriptStrProp("Stable slug ID, e.g. 'btc_spot_price' or 'x_check_dms'"),
+            "name" to scriptStrProp("Human-readable script title"),
+            "description" to scriptStrProp("Short 1-line description of what this script does and its inputs"),
+            "target" to scriptStrProp("Execution target: local | browser | daemon"),
+            "steps" to buildJsonObject {
+                put("type", "array")
+                put("description", "For local/browser targets: ordered array of step objects ({kind, ...}). Supports {{arg}} and {{prev}} interpolation.")
+            },
+            "source" to scriptStrProp("For daemon target: script source code (receives KIRA_ARG_<NAME> env vars & KIRA_ARGS_JSON)"),
+            "runtime" to scriptStrProp("For daemon target: sh | bash | python3 | node (default sh)"),
+            "input_schema" to buildJsonObject {
+                put("type", "object")
+                put("description", "Optional JSON schema describing script parameters")
+            },
+            "daemon_id" to scriptStrProp("Optional paired daemon ID when target='daemon'"),
+        ),
+        required = listOf("id", "name", "description", "target"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val id = args["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val title = args["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val desc = args["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val target = args["target"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val stepsJson = (args["steps"] as? JsonArray)?.toString() ?: "[]"
+        val inputSchemaJson = (args["input_schema"] as? JsonObject)?.toString() ?: """{"type":"object","properties":{}}"""
+        val source = args["source"]?.jsonPrimitive?.contentOrNull
+        val runtime = args["runtime"]?.jsonPrimitive?.contentOrNull ?: "sh"
+        val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
+
+        return when (
+            val res = service.saveScript(
+                id = id,
+                name = title,
+                description = desc,
+                target = target,
+                stepsJson = stepsJson,
+                inputSchemaJson = inputSchemaJson,
+                daemonSource = source,
+                daemonRuntime = runtime,
+                daemonId = daemonId,
+            )
+        ) {
+            is Outcome.Failure -> ToolOutcome.Error("script_save_failed", res.error.detail ?: res.error.messageKey)
+            is Outcome.Success -> ToolOutcome.Result(
+                data = buildJsonObject {
+                    put("saved", true)
+                    put("id", res.value.id)
+                    put("name", res.value.name)
+                    put("target", res.value.target)
+                    put("auto_run_trusted", res.value.autoRunTrusted)
+                },
+                displayText = "Saved reusable script '${res.value.id}' (${res.value.target}).",
+            )
+        }
+    }
+}
+
+class KiraScriptRunTool(private val service: ScriptToolService) : KiraTool {
+    override val name = "kira_script_run"
+    override val description = "Run a saved reusable script by id in 1 deterministic step. Returns structured output, extracted variables, and step diagnostics (so failed steps can be repaired via kira_script_update)."
+    override val effectClass = EffectClass.EXTERNAL_READ
+    override val scope = ToolScope.BASE
+    override val untrustedByDefault = true
+    override val inputSchema = scriptObjSchema(
+        mapOf(
+            "id" to scriptStrProp("Saved script ID (or name)"),
+            "args" to buildJsonObject {
+                put("type", "object")
+                put("description", "Optional key-value arguments interpolated into {{key}} placeholders or KIRA_ARG_<KEY>")
+            },
+            "daemon_id" to scriptStrProp("Optional paired daemon ID when running a daemon script"),
+        ),
+        required = listOf("id"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val script = service.getScript(id)
+            ?: return ToolOutcome.Error("script_not_found", "No saved script found with id '$id'. Call kira_script_list to inspect available scripts.")
+        val scriptArgs = (args["args"] as? JsonObject) ?: JsonObject(emptyMap())
+        val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
+
+        if (service.requiresUserApproval(script, ctx)) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = KIND_SCRIPT_RUN,
+                    tool = name,
+                    target = "${script.target}/${script.id}",
+                    args = buildJsonObject {
+                        put("id", script.id)
+                        put("args", scriptArgs)
+                        if (daemonId != null) put("daemon_id", daemonId)
+                    },
+                    trustedTarget = script.autoRunTrusted && !ctx.isTainted,
+                    autoApproveTrusted = script.autoRunTrusted && !ctx.isTainted,
+                ),
+                displaySummary = "Run saved script '${script.name}' (${script.target})",
+            )
+        }
+
+        val report = service.executeScript(script, ctx, scriptArgs, daemonId)
+        return ToolOutcome.Result(
+            data = report.toJsonObject(),
+            displayText = if (report.ok) {
+                "Script '${script.id}' succeeded (${report.stepsExecuted} steps, ${report.durationMs}ms)."
+            } else {
+                "Script '${script.id}' failed at step ${report.failedStep}: ${report.error}"
+            },
+            tainted = report.tainted,
+            taintSource = if (report.tainted) TaintSource.URL_READ else null,
+        )
+    }
+}
+
+class KiraScriptListTool(private val service: ScriptToolService) : KiraTool {
+    override val name = "kira_script_list"
+    override val description = "List all saved reusable Kira scripts with their target, description, run count, and last status."
+    override val effectClass = EffectClass.READ
+    override val scope = ToolScope.BASE
+    override val untrustedByDefault = false
+    override val inputSchema = scriptObjSchema(emptyMap())
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val list = service.listScripts()
+        val arr = buildJsonArray {
+            list.forEach { s ->
+                add(buildJsonObject {
+                    put("id", s.id)
+                    put("name", s.name)
+                    put("description", s.description)
+                    put("target", s.target)
+                    put("auto_run_trusted", s.autoRunTrusted)
+                    put("run_count", s.runCount)
+                    s.lastStatus?.let { put("last_status", it) }
+                })
+            }
+        }
+        return ToolOutcome.Result(
+            data = buildJsonObject { put("scripts", arr); put("count", list.size) },
+            displayText = "${list.size} saved script(s).",
+        )
+    }
+}
+
+class KiraScriptInspectTool(private val service: ScriptToolService) : KiraTool {
+    override val name = "kira_script_inspect"
+    override val description = "Inspect the full definition, steps/source, input schema, and last error of a saved script."
+    override val effectClass = EffectClass.READ
+    override val scope = ToolScope.BASE
+    override val untrustedByDefault = false
+    override val inputSchema = scriptObjSchema(
+        mapOf("id" to scriptStrProp("Saved script ID")),
+        required = listOf("id"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val s = service.getScript(id)
+            ?: return ToolOutcome.Error("script_not_found", "No saved script '$id'")
+        return ToolOutcome.Result(
+            data = buildJsonObject {
+                put("id", s.id)
+                put("name", s.name)
+                put("description", s.description)
+                put("target", s.target)
+                put("input_schema_json", s.inputSchemaJson)
+                put("steps_json", s.stepsJson)
+                s.daemonSource?.let { put("source", it) }
+                put("runtime", s.daemonRuntime)
+                put("auto_run_trusted", s.autoRunTrusted)
+                put("run_count", s.runCount)
+                s.lastStatus?.let { put("last_status", it) }
+                s.lastError?.let { put("last_error", it) }
+            },
+            displayText = "Inspected script '${s.id}'.",
+        )
+    }
+}
+
+class KiraScriptUpdateTool(private val service: ScriptToolService) : KiraTool {
+    override val name = "kira_script_update"
+    override val description = "Update or self-heal an existing saved script's steps, source, or description while preserving its id and run history."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BASE
+    override val untrustedByDefault = false
+    override val inputSchema = scriptObjSchema(
+        mapOf(
+            "id" to scriptStrProp("Existing script ID to update"),
+            "name" to scriptStrProp("Optional updated title"),
+            "description" to scriptStrProp("Optional updated description"),
+            "target" to scriptStrProp("Optional updated target: local | browser | daemon"),
+            "steps" to buildJsonObject {
+                put("type", "array")
+                put("description", "Optional updated steps array for local/browser targets")
+            },
+            "source" to scriptStrProp("Optional updated script source for daemon target"),
+            "runtime" to scriptStrProp("Optional updated runtime for daemon target"),
+            "daemon_id" to scriptStrProp("Optional paired daemon ID"),
+        ),
+        required = listOf("id"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val existing = service.getScript(id)
+            ?: return ToolOutcome.Error("script_not_found", "No saved script '$id' to update")
+        val res = service.saveScript(
+            id = existing.id,
+            name = args["name"]?.jsonPrimitive?.contentOrNull ?: existing.name,
+            description = args["description"]?.jsonPrimitive?.contentOrNull ?: existing.description,
+            target = args["target"]?.jsonPrimitive?.contentOrNull ?: existing.target,
+            stepsJson = (args["steps"] as? JsonArray)?.toString() ?: existing.stepsJson,
+            inputSchemaJson = (args["input_schema"] as? JsonObject)?.toString() ?: existing.inputSchemaJson,
+            daemonSource = args["source"]?.jsonPrimitive?.contentOrNull ?: existing.daemonSource,
+            daemonRuntime = args["runtime"]?.jsonPrimitive?.contentOrNull ?: existing.daemonRuntime,
+            autoRunTrusted = existing.autoRunTrusted,
+            daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull,
+        )
+        return when (res) {
+            is Outcome.Failure -> ToolOutcome.Error("script_update_failed", res.error.detail ?: res.error.messageKey)
+            is Outcome.Success -> ToolOutcome.Result(
+                data = buildJsonObject { put("updated", true); put("id", res.value.id) },
+                displayText = "Updated saved script '${res.value.id}'.",
+            )
+        }
+    }
+}
+
+class KiraScriptDeleteTool(private val service: ScriptToolService) : KiraTool {
+    override val name = "kira_script_delete"
+    override val description = "Delete a saved reusable script by id (also removes it from paired kira-daemon if daemon-targeted)."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BASE
+    override val untrustedByDefault = false
+    override val inputSchema = scriptObjSchema(
+        mapOf(
+            "id" to scriptStrProp("Saved script ID to delete"),
+            "daemon_id" to scriptStrProp("Optional paired daemon ID"),
+        ),
+        required = listOf("id"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val deleted = service.deleteScript(id, args["daemon_id"]?.jsonPrimitive?.contentOrNull)
+        return ToolOutcome.Result(
+            data = buildJsonObject { put("deleted", deleted); put("id", id) },
+            displayText = if (deleted) "Deleted script '$id'." else "Script '$id' was not found.",
+        )
+    }
+}
+
+private val scriptEffectJson = Json { ignoreUnknownKeys = true }
+
+fun scriptRunEffectExecutor(service: ScriptToolService): EffectExecutor = EffectExecutor { eff ->
+    val root = runCatching { scriptEffectJson.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject }.getOrNull()
+        ?: return@EffectExecutor DispatchResult.Failed("missing script.run args")
+    val id = root["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val script = service.getScript(id)
+        ?: return@EffectExecutor DispatchResult.Failed("saved script '$id' not found")
+    val scriptArgs = (root["args"] as? JsonObject) ?: JsonObject(emptyMap())
+    val daemonId = root["daemon_id"]?.jsonPrimitive?.contentOrNull
+    val ctx = ToolContext(
+        spaceId = eff.spaceId,
+        chatId = dev.kira.core.model.ChatId("script-effect"),
+        runId = eff.runId ?: dev.kira.core.model.RunId("script_effect"),
+        isTainted = false,
+    )
+    val report = service.executeScript(script, ctx, scriptArgs, daemonId)
+    if (report.ok) {
+        DispatchResult.Succeeded(report.toJsonObject().toString().take(3_500))
+    } else {
+        DispatchResult.Failed(report.error ?: "script failed")
+    }
+}
+
+fun registerScriptTools(registry: ToolRegistrar, service: ScriptToolService) {
+    registry.register(KiraScriptSaveTool(service))
+    registry.register(KiraScriptRunTool(service))
+    registry.register(KiraScriptListTool(service))
+    registry.register(KiraScriptInspectTool(service))
+    registry.register(KiraScriptUpdateTool(service))
+    registry.register(KiraScriptDeleteTool(service))
+}

@@ -33,12 +33,14 @@ pub enum SchedulerError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoutineStep {
-    /// "llm" | "mcp_read" | "mcp_write" | "webhook" | "template" | "http_fetch"
+    /// "llm" | "mcp_read" | "mcp_write" | "webhook" | "template" | "http_fetch" | "script"
     pub kind: String,
     #[serde(default)]
     pub prompt: String,
     #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
+    pub script_id: Option<String>,
     #[serde(default)]
     pub provider: Option<String>, // "ollama" | "openai" | "anthropic" | "gemini" | "openai_compat"
     #[serde(default)]
@@ -350,7 +352,7 @@ impl RoutineScheduler {
 
         for (idx, step) in steps.iter().enumerate().skip(start_step) {
             let is_write_kind = matches!(step.kind.as_str(), "mcp_write" | "webhook");
-            let requires_hitl = is_write_kind || step.consequential || (tainted && step.kind != "template" && step.kind != "llm" && step.kind != "http_fetch");
+            let requires_hitl = is_write_kind || step.consequential || (tainted && step.kind != "template" && step.kind != "llm" && step.kind != "http_fetch" && step.kind != "script");
 
             if requires_hitl {
                 let effect_id = format!("eff_{}", random_hex(12));
@@ -444,6 +446,29 @@ impl RoutineScheduler {
                     self.run_http_fetch_step(&target_url)
                         .await
                         .map(|out| (out, true))
+                }
+                "script" => {
+                    let script_id = step
+                        .script_id
+                        .as_deref()
+                        .or_else(|| step.arguments.get("script_id").and_then(Value::as_str))
+                        .ok_or_else(|| {
+                            SchedulerError::InvalidSteps("script step requires script_id".into())
+                        })?;
+                    let args = substitute_prev_json(&step.arguments, &prev_output);
+                    let res = crate::server::run_saved_script_on_db(&self.db, script_id, &args, 30)
+                        .await
+                        .map_err(|(_, _, msg)| SchedulerError::Execution(msg))?;
+                    let exit_code = res.get("exitCode").and_then(Value::as_i64).unwrap_or(-1);
+                    let stdout = res.get("stdout").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                    let stderr = res.get("stderr").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                    if exit_code != 0 {
+                        Err(SchedulerError::Execution(format!(
+                            "script '{script_id}' exited with {exit_code}: {stderr}"
+                        )))
+                    } else {
+                        Ok((if stdout.is_empty() { res.to_string() } else { stdout }, true))
+                    }
                 }
                 "mcp_read" => {
                     let server_id = step.server_id.as_deref().ok_or_else(|| {

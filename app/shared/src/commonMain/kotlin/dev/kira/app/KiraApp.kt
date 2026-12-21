@@ -459,6 +459,8 @@ fun KiraApp(
                     onClaimPairingUrl = { url -> controller?.claimDaemonPairingUrl(url) },
                     onCopyText = { text -> clipboard.setText(AnnotatedString(text)) },
                     onDismiss = { controller?.dismissDaemonSetup() },
+                    initialTab = dev.kira.ui.machines.DaemonSetupTab.QR_URL,
+                    onRelayUrlChange = { url -> controller?.setDaemonDefaultRelayUrl(url) },
                 )
             }
             val storeRecovery = ui.storeRecovery
@@ -802,6 +804,9 @@ fun KiraApp(
                                                         onUnquarantineServer = { controller?.unquarantineMcpServer(it) },
                                                         onSetServerTrusted = { sid, trusted -> controller?.setMcpServerTrusted(sid, trusted) },
                                                         onDisable = { controller?.disableMcpServer(it) },
+                                                        onRunSavedScript = { controller?.runSavedScript(it) },
+                                                        onSetSavedScriptTrusted = { id, trusted -> controller?.setSavedScriptTrusted(id, trusted) },
+                                                        onDeleteSavedScript = { controller?.deleteSavedScript(it) },
                                                         modifier = Modifier.weight(1f),
                                                     )
                                                 }

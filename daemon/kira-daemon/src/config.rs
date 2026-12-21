@@ -16,6 +16,8 @@ pub struct DaemonConfig {
     pub extra_sans: Vec<String>,
     pub public_host: Option<String>,
     #[serde(default)]
+    pub relay_url: Option<String>,
+    #[serde(default)]
     pub behind_proxy: bool,
     pub debug_logs_token: Option<String>,
     pub ollama_base_url: String,

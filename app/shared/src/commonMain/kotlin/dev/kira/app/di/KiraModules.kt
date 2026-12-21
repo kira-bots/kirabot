@@ -92,11 +92,17 @@ import dev.kira.domain.orchestrator.DecisionModelConfigResolver
 import dev.kira.domain.orchestrator.DecisionTurnClassifier
 import dev.kira.domain.orchestrator.KIND_BROWSER_COMMIT
 import dev.kira.domain.orchestrator.KIND_BROWSER_OPEN
+import dev.kira.domain.orchestrator.DomainHintService
 import dev.kira.domain.orchestrator.KIND_DAEMON_EXEC
 import dev.kira.domain.orchestrator.KIND_DAEMON_MCP_CALL
 import dev.kira.domain.orchestrator.KIND_DAEMON_ROUTINE_RUN
 import dev.kira.domain.orchestrator.KIND_DAEMON_SCHEDULE_CREATE
 import dev.kira.domain.orchestrator.KIND_DAEMON_SCHEDULE_DELETE
+import dev.kira.domain.orchestrator.KIND_SCRIPT_RUN
+import dev.kira.domain.orchestrator.ScriptToolService
+import dev.kira.domain.orchestrator.registerAgentEfficiencyTools
+import dev.kira.domain.orchestrator.registerScriptTools
+import dev.kira.domain.orchestrator.scriptRunEffectExecutor
 import dev.kira.domain.orchestrator.KIND_WEBHOOK
 import dev.kira.domain.orchestrator.LifeHubContextBuilder
 import dev.kira.domain.orchestrator.Orchestrator
@@ -338,6 +344,7 @@ class KiraRuntime(
     val remoteTakeover: RemoteBrowserTakeoverPort,
     val browserSecrets: BrowserSecretsStore,
     val skills: SkillService,
+    val scripts: ScriptToolService,
 ) {
     /** Encrypted backup export and restore from Settings (AT-BACKUP-01). */
     val backupVault: LocalBackupVault by lazy { LocalBackupVault(blobs, backupService, store) }
@@ -1238,6 +1245,22 @@ class KiraRuntime(
                 clock = clock,
                 onLocalWakeScheduled = scheduleLocalDaemonWake,
             )
+            val scriptService = ScriptToolService(
+                store = store,
+                broker = broker,
+                daemonBridge = daemonClient,
+                toolLookup = { toolName -> toolRegistry.get(toolName) },
+                fullAutonomyEnabled = { store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true" },
+                clock = clock,
+            )
+            registerScriptTools(toolRegistry, scriptService)
+            effectDispatcher.registerExecutor(KIND_SCRIPT_RUN, scriptRunEffectExecutor(scriptService))
+            val domainHintService = DomainHintService(store = store, clock = clock)
+            registerAgentEfficiencyTools(
+                registry = toolRegistry,
+                toolLookup = { toolName -> toolRegistry.get(toolName) },
+                hints = domainHintService,
+            )
             mcpService.registerToolsInto(toolRegistry)
             registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
 
@@ -1295,6 +1318,10 @@ class KiraRuntime(
                         )
                     val hasDecisionModel = decisionModelResolver.resolve() != null
                     val hasSkills = skillService.hasSkills(space)
+                    val hasSavedScripts = scriptService.listScripts().isNotEmpty()
+                    val hasAutomationSurface = compositeBrowser.supported ||
+                        store.daemons.list().any { it.enabled != 0L } ||
+                        store.mcp.listServers().any { it.enabled != 0L && it.quarantined == 0L }
                     val browserSupported = compositeBrowser.supported
                     defs.filter { def ->
                         when (def.name) {
@@ -1305,7 +1332,9 @@ class KiraRuntime(
                             "chat_attachment_upload" -> hasUploadTarget
                             ConsultDecisionModelTool.TOOL_NAME -> hasDecisionModel
                             SkillLoadTool.TOOL_NAME -> hasSkills
-                            in BROWSER_TOOL_NAMES -> browserSupported
+                            in BROWSER_TOOL_NAMES, "domain_hint_save", "domain_hint_get" -> browserSupported
+                            "kira_script_save" -> hasSavedScripts || hasAutomationSurface
+                            "kira_script_run", "kira_script_list", "kira_script_inspect", "kira_script_update", "kira_script_delete" -> hasSavedScripts
                             else -> true
                         }
                     }
@@ -1348,7 +1377,12 @@ class KiraRuntime(
                     LifeHubContextBuilder.build(store, space, text, now)
                 },
                 spaceSkillsProvider = { space ->
-                    skillService.buildCachedSystemSkillBlock(space)
+                    val skillsBlock = skillService.buildCachedSystemSkillBlock(space)
+                    val scriptsBlock = scriptService.buildSavedScriptsPromptBlock()
+                    listOfNotNull(skillsBlock, scriptsBlock)
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n\n")
+                        .takeIf { it.isNotBlank() }
                 },
                 contextCompactor = { space, chat, prevSummary, evicted ->
                     // Use a dedicated FAST route for rolling compaction so we never stall or contend with the MAIN model on single-route setups.
@@ -1517,6 +1551,7 @@ class KiraRuntime(
                 remoteTakeover = daemonBrowser,
                 browserSecrets = browserSecrets,
                 skills = skillService,
+                scripts = scriptService,
             )
             return runtimeRef
         }

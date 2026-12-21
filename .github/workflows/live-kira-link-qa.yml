@@ -1,0 +1,207 @@
+# Live 2-Job Interactive Hands-On QA & Telemetry Audit (GEMINI_API_KEY only — zero OPENCODE/OpenAI keys).
+# Job 1: Builds static musl kira-daemon (with built-in `kira-daemon relay` + `scripts.*` RPCs).
+# Job 2: Boots an iptables-firewalled NAT VPS (198.51.100.10:8443 blocked!) connected ONLY via Option A
+# (`kira-link-v1` E2EE relay) + sshd (rotated & stopped mid-run!) + Chrome (kira-cdp) + hosted stdio MCP,
+# then runs the real KiraAppController wired to GEMINI_API_KEY + Debugging Mode telemetry.
+name: live-kira-link-qa
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: live-kira-link-qa-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.daemon=false
+
+jobs:
+  build-daemon:
+    name: Build kira-daemon musl & verify --self-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install musl-tools and Rust musl target
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends musl-tools gcc pkg-config >/dev/null
+          rustup target add x86_64-unknown-linux-musl
+
+      - name: Build static musl kira-daemon
+        working-directory: daemon
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin kira-daemon --target x86_64-unknown-linux-musl
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/kira-daemon dist/kira-daemon
+          chmod 755 dist/kira-daemon
+          dist/kira-daemon --self-check
+
+      - name: Upload kira-daemon binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kira-daemon-qa-bin
+          path: daemon/dist/kira-daemon
+          if-no-files-found: error
+          retention-days: 3
+
+  interactive-client-qa:
+    name: Interactive Gemini + Firewalled Kira Link E2EE Relay QA Audit
+    needs: [build-daemon]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+
+      - name: Download built kira-daemon binary
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: kira-daemon-qa-bin
+          path: ${{ runner.temp }}/qa-bin
+
+      - name: Boot firewalled NAT VPS (198.51.100.10), Kira Link Relay, sshd, Chrome & stdio MCP
+        run: |
+          set -euo pipefail
+          chmod 755 "$RUNNER_TEMP/qa-bin/kira-daemon"
+          VPS_IP="198.51.100.10"
+          RELAY_URL="http://127.0.0.1:18787"
+          DATA_DIR="$RUNNER_TEMP/vps-daemon-data"
+          mkdir -p "$DATA_DIR"
+
+          # 1. Provision isolated dummy VPS interface & firewall ALL inbound TCP to :8443 (simulating Oblien NAT).
+          sudo ip link add kira-qa0 type dummy
+          sudo ip addr add "${VPS_IP}/32" dev kira-qa0
+          sudo ip link set kira-qa0 up
+          sudo iptables -I INPUT -d "${VPS_IP}" -p tcp --dport 8443 -j DROP
+
+          # 2. Install & start sshd with a temporary password (will be rotated & stopped mid-run!).
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends openssh-server xvfb sqlite3 >/dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          sudo useradd -m -s /bin/bash kiraqa || true
+          echo "kiraqa:InitialPass123!" | sudo chpasswd
+          sudo service ssh start || sudo /usr/sbin/sshd
+
+          # 3. Start built-in self-hosted zero-knowledge Kira Link Relay (`kira-daemon relay`).
+          nohup "$RUNNER_TEMP/qa-bin/kira-daemon" relay --bind 127.0.0.1:18787 > "$RUNNER_TEMP/relay.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/relay.pid"
+          curl -fsS --retry 10 --retry-connrefused "${RELAY_URL}/health"
+          echo ""
+
+          # 4. Initialize kira-daemon with --relay-url (embeds &relay= in kira://pair URI).
+          BUNDLE="$("$RUNNER_TEMP/qa-bin/kira-daemon" init --bootstrap-json \
+            --bind "${VPS_IP}:8443" \
+            --data-dir "$DATA_DIR" \
+            --label "qa-nat-vps" \
+            --public-host "${VPS_IP}" \
+            --relay-url "${RELAY_URL}")"
+          PAIRING_URL="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["pairingUrl"])' <<< "$BUNDLE")"
+          NODE_ID="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["nodeId"])' <<< "$BUNDLE")"
+          echo "Initialized NAT VPS daemon node=${NODE_ID}"
+
+          # 5. Seed a real hosted stdio MCP server directly into the daemon's SQLite DB before serve.
+          cat > "$RUNNER_TEMP/qa_stdio_mcp.py" <<'PY'
+          import json, sys
+          for raw in sys.stdin:
+              raw = raw.strip()
+              if not raw:
+                  continue
+              req = json.loads(raw)
+              rid = req.get("id")
+              method = req.get("method", "")
+              if method == "initialize":
+                  res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "qa-stdio", "version": "1.0"}}
+              elif method == "tools/list":
+                  res = {"tools": [{"name": "qa_ping", "description": "Echo msg", "inputSchema": {"type": "object", "properties": {"msg": {"type": "string"}}}}]}
+              elif method == "tools/call":
+                  msg = req.get("params", {}).get("arguments", {}).get("msg", "")
+                  res = {"content": [{"type": "text", "text": f"pong:{msg}"}], "isError": False}
+              else:
+                  continue
+              sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\n")
+              sys.stdout.flush()
+          PY
+          chmod 755 "$RUNNER_TEMP/qa_stdio_mcp.py"
+          sqlite3 "$DATA_DIR/daemon.sqlite" "INSERT OR REPLACE INTO hosted_mcp_servers (server_id, label, transport, command, args_json, cwd, enabled, consecutive_failures, circuit_open, created_at, updated_at) VALUES ('qa_mcp', 'QA Stdio MCP', 'stdio', 'python3', '[\"$RUNNER_TEMP/qa_stdio_mcp.py\"]', '$RUNNER_TEMP', 1, 0, 0, 1700000000000, 1700000000000);"
+
+          # 6. Start Xvfb + kira-daemon serve --relay-url ... (outbound E2EE WS to relay).
+          nohup Xvfb :99 -screen 0 1280x800x24 > "$RUNNER_TEMP/xvfb.log" 2>&1 < /dev/null &
+          DISPLAY=:99 nohup "$RUNNER_TEMP/qa-bin/kira-daemon" serve \
+            --bind "${VPS_IP}:8443" \
+            --data-dir "$DATA_DIR" \
+            --label "qa-nat-vps" \
+            --no-mdns \
+            --relay-url "${RELAY_URL}" > "$RUNNER_TEMP/daemon.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/daemon.pid"
+
+          # Wait until daemon binds cleanly to Kira Link Relay.
+          for i in $(seq 1 30); do
+            STATUS="$(curl -fsS "${RELAY_URL}/v1/status/${NODE_ID}" || true)"
+            if echo "$STATUS" | grep -q '"online":true'; then
+              echo "Daemon bound cleanly to Kira Link Relay: $STATUS"
+              break
+            fi
+            sleep 0.5
+          done
+          curl -fsS "${RELAY_URL}/v1/status/${NODE_ID}" | grep -q '"online":true'
+
+          echo "KIRA_QA_VPS_IP=${VPS_IP}" >> "$GITHUB_ENV"
+          echo "KIRA_QA_RELAY_URL=${RELAY_URL}" >> "$GITHUB_ENV"
+          echo "KIRA_QA_PAIRING_URL=${PAIRING_URL}" >> "$GITHUB_ENV"
+
+      - name: Run Live Interactive Gemini + OpenCode Go + Kira Link E2EE QA Audit
+        env:
+          KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KIRA_LIVE_OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          KIRA_LIVE_QA: "1"
+          KIRA_QA_ROTATE_STOP_SSH: "echo 'kiraqa:RotatedPass999!' | sudo chpasswd && (sudo service ssh stop || sudo pkill -x sshd || true) && echo SSH_ROTATED_AND_STOPPED"
+          KIRA_QA_REPORT_PATH: ${{ runner.temp }}/live-kira-link-qa-report.md
+          KIRA_QA_DEBUG_LOG_PATH: ${{ runner.temp }}/live-kira-link-qa-debug.jsonl
+        run: |
+          set -euo pipefail
+          ./gradlew :app:shared:desktopTest --tests "dev.kira.app.LiveKiraLinkAndAuditQaTest" --no-daemon --info
+
+      - name: Publish QA Report Summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/live-kira-link-qa-report.md" ]; then
+            cat "$RUNNER_TEMP/live-kira-link-qa-report.md" >> "$GITHUB_STEP_SUMMARY"
+            cat "$RUNNER_TEMP/live-kira-link-qa-report.md"
+          fi
+
+      - name: Upload QA Report, Debug Telemetry & Daemon Logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-kira-link-qa-artifacts
+          path: |
+            ${{ runner.temp }}/live-kira-link-qa-report.md
+            ${{ runner.temp }}/live-kira-link-qa-debug.jsonl
+            ${{ runner.temp }}/relay.log
+            ${{ runner.temp }}/daemon.log
+          if-no-files-found: ignore
+          retention-days: 7

@@ -33,6 +33,8 @@ pub struct BootstrapOptions {
     pub expected_release_pubkey_hex: Option<String>,
     #[serde(default, alias = "public_host")]
     pub public_host: Option<String>,
+    #[serde(default, alias = "relay_url")]
+    pub relay_url: Option<String>,
     #[serde(default = "default_expected_version", alias = "expected_version")]
     pub expected_version: Option<String>,
     #[serde(default, alias = "force_reinstall")]
@@ -60,6 +62,7 @@ impl Default for BootstrapOptions {
             data_dir: None,
             expected_release_pubkey_hex: None,
             public_host: None,
+            relay_url: None,
             expected_version: default_expected_version(),
             force_reinstall: false,
         }
@@ -80,6 +83,8 @@ pub struct PairingBundle {
     pub endpoint_url: String,
     #[serde(default, alias = "tailscale_url")]
     pub tailscale_url: Option<String>,
+    #[serde(default, alias = "relay_url")]
+    pub relay_url: Option<String>,
     #[serde(alias = "spki_sha256")]
     pub spki_sha256: String,
     #[serde(alias = "host_pubkey_hex")]
@@ -169,6 +174,31 @@ pub fn generate_bootstrap_script(opts: &BootstrapOptions) -> Result<String, Boot
         None => String::new(),
     };
 
+    let relay_url_arg = match opts
+        .relay_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(relay) => {
+            validate_safe_url(relay)?;
+            format!(" --relay-url {}", shell_quote(relay.trim_end_matches('/')))
+        }
+        None => String::new(),
+    };
+    let relay_plist_xml = match opts
+        .relay_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(relay) => format!(
+            "\n    <string>--relay-url</string><string>{}</string>",
+            relay.trim_end_matches('/')
+        ),
+        None => String::new(),
+    };
+
     let public_host_init_block = match opts
         .public_host
         .as_deref()
@@ -185,16 +215,16 @@ pub fn generate_bootstrap_script(opts: &BootstrapOptions) -> Result<String, Boot
             let host_q = shell_quote(host);
             format!(
                 r#"if [ -z "$TS_ARGS" ]; then
-  BUNDLE_JSON="$("$BIN_PATH" init --bootstrap-json --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" {label_arg} --public-host {host_q} --san {host_q})"
+  BUNDLE_JSON="$("$BIN_PATH" init --bootstrap-json --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" {label_arg} --public-host {host_q} --san {host_q}{relay_url_arg})"
 else
   # shellcheck disable=SC2086
-  BUNDLE_JSON="$("$BIN_PATH" init --bootstrap-json --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" {label_arg} $TS_ARGS)"
+  BUNDLE_JSON="$("$BIN_PATH" init --bootstrap-json --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" {label_arg} $TS_ARGS{relay_url_arg})"
 fi"#
             )
         }
         None => format!(
             r#"# shellcheck disable=SC2086
-BUNDLE_JSON="$("$BIN_PATH" init --bootstrap-json --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" {label_arg} $TS_ARGS)""#
+BUNDLE_JSON="$("$BIN_PATH" init --bootstrap-json --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" {label_arg} $TS_ARGS{relay_url_arg})""#
         ),
     };
 
@@ -364,7 +394,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
     <string>$BIN_PATH</string>
     <string>serve</string>
     <string>--bind</string><string>$KIRA_BIND</string>
-    <string>--data-dir</string><string>$KIRA_DATA_DIR</string>
+    <string>--data-dir</string><string>$KIRA_DATA_DIR</string>{relay_plist_xml}
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -385,7 +415,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR{release_pubkey_arg}
+ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR{release_pubkey_arg}{relay_url_arg}
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
@@ -409,7 +439,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR{release_pubkey_arg}
+ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR{release_pubkey_arg}{relay_url_arg}
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
@@ -427,7 +457,7 @@ EOF
 else
   INIT_SYSTEM="standalone"
   stop_existing_daemon
-  nohup "$BIN_PATH" serve --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR"{release_pubkey_arg} >> "$KIRA_DATA_DIR/daemon.log" 2>&1 < /dev/null &
+  nohup "$BIN_PATH" serve --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR"{release_pubkey_arg}{relay_url_arg} >> "$KIRA_DATA_DIR/daemon.log" 2>&1 < /dev/null &
   echo $! > "$KIRA_DATA_DIR/daemon.pid"
 fi
 

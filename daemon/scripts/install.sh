@@ -143,6 +143,7 @@ is_valid_ipv4() {
 }
 
 PUBLIC_HOST="$(printf '%s' "${KIRA_PUBLIC_HOST:-}" | tr -d '[:space:]')"
+RELAY_URL="$(printf '%s' "${KIRA_RELAY_URL:-}" | tr -d '[:space:]')"
 BEHIND_PROXY="${KIRA_BEHIND_PROXY:-0}"
 case "$PUBLIC_HOST" in
   https://*) BEHIND_PROXY="1" ;;
@@ -171,6 +172,12 @@ if [ "$BEHIND_PROXY" = "1" ]; then
   SERVE_SAN_ARGS="$SERVE_SAN_ARGS --behind-proxy"
   PLIST_SAN_XML="${PLIST_SAN_XML}
     <string>--behind-proxy</string>"
+fi
+if [ -n "$RELAY_URL" ]; then
+  INIT_HOST_ARGS="$INIT_HOST_ARGS --relay-url $RELAY_URL"
+  SERVE_SAN_ARGS="$SERVE_SAN_ARGS --relay-url $RELAY_URL"
+  PLIST_SAN_XML="${PLIST_SAN_XML}
+    <string>--relay-url</string><string>$RELAY_URL</string>"
 fi
 
 # shellcheck disable=SC2086
@@ -316,14 +323,16 @@ case "$ENDPOINT_HOST" in
 esac
 echo ""
 echo "Endpoint: ${DISPLAY_ENDPOINT}"
-if [ -n "$PUBLIC_HOST" ] && command -v curl >/dev/null 2>&1; then
+if [ -n "$RELAY_URL" ]; then
+  echo "Kira Link Relay: ${RELAY_URL} (zero-knowledge E2EE active — works behind NAT/firewalls without opening inbound ports)."
+elif [ -n "$PUBLIC_HOST" ] && command -v curl >/dev/null 2>&1; then
   sleep 1
   if curl -sk --max-time 3 "${DISPLAY_ENDPOINT}/v1/host" >/dev/null 2>&1; then
     echo "Reachability: OK — ${DISPLAY_ENDPOINT} is directly reachable from the internet."
   else
     echo "Warning: kira-daemon is listening on port ${KIRA_PORT}, but ${DISPLAY_ENDPOINT} was not directly reachable."
-    echo "If this VPS has an external cloud firewall / security group (AWS/Hetzner/Oracle) or runs behind a NAT sandbox (e.g. Oblien), expose port ${KIRA_PORT} as an HTTPS preview URL (KIRA_PUBLIC_HOST=https://<id>.preview.oblien.com KIRA_BEHIND_PROXY=1) or pair via Kira's built-in SSH tab."
+    echo "If this host is behind NAT or a cloud firewall (e.g. Oblien, Docker, home router), re-run with KIRA_RELAY_URL=<your-relay-url> for zero-inbound-port Kira Link E2EE connectivity."
   fi
 else
-  echo "Firewall: ensure inbound TCP port ${KIRA_PORT} is allowed by your cloud provider if pairing over the public internet."
+  echo "Firewall: ensure inbound TCP port ${KIRA_PORT} is allowed, or set KIRA_RELAY_URL=<your-relay-url> for NAT-friendly Kira Link E2EE connectivity."
 fi

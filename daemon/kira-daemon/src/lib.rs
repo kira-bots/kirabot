@@ -5,5 +5,6 @@ pub mod crypto;
 pub mod db;
 pub mod mcp_supervisor;
 pub mod ota;
+pub mod relay;
 pub mod scheduler;
 pub mod server;

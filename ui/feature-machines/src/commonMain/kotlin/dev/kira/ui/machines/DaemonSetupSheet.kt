@@ -140,6 +140,7 @@ data class DaemonSetupUiState(
     val discoveredHosts: List<DaemonLanHostUi> = emptyList(),
     val statusMessage: String? = null,
     val errorMessage: String? = null,
+    val relayUrl: String = "",
     val curlCommand: String = DEFAULT_CURL_INSTALL_COMMAND,
     val proxyCurlCommand: String = DEFAULT_PROXY_CURL_INSTALL_COMMAND,
     val dockerComposeYaml: String = DEFAULT_DOCKER_COMPOSE_YAML,
@@ -179,6 +180,7 @@ private val numericKeyboard = KeyboardOptions(
 internal data class ParsedPairingPreview(
     val nodeId: String,
     val spkiPrefix: String,
+    val hasRelay: Boolean = false,
 )
 
 internal fun parsePairingUrlPreview(raw: String): ParsedPairingPreview? {
@@ -195,9 +197,10 @@ internal fun parsePairingUrlPreview(raw: String): ParsedPairingPreview? {
     val pubkey = params["pubkey"]?.lowercase()?.takeIf { it.length == 64 && it.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } }
         ?: return null
     val nonce = params["nonce"]?.takeIf { it.isNotBlank() } ?: return null
-    val url = params["url"]?.takeIf { it.isNotBlank() } ?: return null
-    if (pubkey.isEmpty() || nonce.isEmpty() || url.isEmpty()) return null
-    return ParsedPairingPreview(nodeId = node, spkiPrefix = spki.take(16))
+    val url = params["url"]?.takeIf { it.isNotBlank() }.orEmpty()
+    val relay = params["relay"]?.takeIf { it.isNotBlank() }.orEmpty()
+    if (pubkey.isEmpty() || nonce.isEmpty() || (url.isEmpty() && relay.isEmpty())) return null
+    return ParsedPairingPreview(nodeId = node, spkiPrefix = spki.take(16), hasRelay = relay.isNotEmpty())
 }
 
 /**
@@ -218,6 +221,7 @@ fun DaemonSetupSheet(
     onDismiss: () -> Unit,
     initialTab: DaemonSetupTab = DaemonSetupTab.SSH,
     onScanQr: (() -> Unit)? = null,
+    onRelayUrlChange: ((String) -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var activeTab by rememberSaveable { mutableStateOf(initialTab) }
@@ -669,6 +673,19 @@ fun DaemonSetupSheet(
                 }
 
                 DaemonSetupTab.QR_URL -> {
+                    if (onRelayUrlChange != null) {
+                        KiraTextField(
+                            value = state.relayUrl,
+                            onValueChange = onRelayUrlChange,
+                            placeholder = "Kira Link Relay URL (optional, e.g. https://relay.example.com)",
+                            singleLine = true,
+                            enabled = !state.busy,
+                            textDirection = TextDirection.Ltr,
+                            keyboardOptions = ltrUriKeyboard,
+                            modifier = Modifier.fillMaxWidth(),
+                            inputModifier = Modifier.testTag("daemon.relay.url"),
+                        )
+                    }
                     if (onScanQr != null) {
                         KiraButton(
                             text = stringResource(Res.string.daemon_qr_scan_button),
@@ -727,6 +744,19 @@ fun DaemonSetupSheet(
                         style = Kira.typography.body,
                         color = Kira.colors.onSurfaceVariant,
                     )
+                    if (onRelayUrlChange != null) {
+                        KiraTextField(
+                            value = state.relayUrl,
+                            onValueChange = onRelayUrlChange,
+                            placeholder = "Kira Link Relay URL (optional, for NAT / Oblien / Docker)",
+                            singleLine = true,
+                            enabled = !state.busy,
+                            textDirection = TextDirection.Ltr,
+                            keyboardOptions = ltrUriKeyboard,
+                            modifier = Modifier.fillMaxWidth(),
+                            inputModifier = Modifier.testTag("daemon.manual.relay.url"),
+                        )
+                    }
                     CommandCopyCard(
                         heading = stringResource(Res.string.daemon_manual_curl_heading),
                         command = state.curlCommand,

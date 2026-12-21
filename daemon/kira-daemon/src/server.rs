@@ -91,6 +91,8 @@ impl AppState {
             "ws.multiplex".to_string(),
             "workspace.fs".to_string(),
             "workspace.exec".to_string(),
+            "workspace.scripts".to_string(),
+            "link.relay".to_string(),
         ];
         capabilities.extend(self.browser_handler.capabilities());
         capabilities.sort();
@@ -294,6 +296,11 @@ pub async fn serve(state: Arc<AppState>) -> Result<(), Box<dyn std::error::Error
     };
 
     let _scheduler_handle = state.scheduler.clone().spawn_background();
+
+    let _relay_handle = state.config.relay_url.clone().map(|relay_url| {
+        tracing::info!(relay_url = %relay_url, node_id = %state.identity.node_id, "starting outbound Kira Link E2EE relay connector");
+        crate::relay::spawn_outbound_relay_connector(state.clone(), relay_url)
+    });
 
     let addr = state.config.bind_addr;
     let router = build_router(state.clone());
@@ -778,6 +785,105 @@ async fn dispatch_rpc(
             }
         }
 
+        // --- Reusable Parameterized Daemon Scripts (`kira_script_*` remote backend) ---
+        "scripts.list" => {
+            let scripts = load_daemon_scripts(&state.db).await?;
+            let list: Vec<Value> = scripts
+                .values()
+                .map(|s| {
+                    json!({
+                        "scriptId": s.script_id,
+                        "name": s.name,
+                        "description": s.description,
+                        "runtime": s.runtime,
+                        "updatedAt": s.updated_at,
+                    })
+                })
+                .collect();
+            Ok(json!({ "scripts": list }))
+        }
+        "scripts.save" => {
+            let script_id = validate_sync_segment(
+                required_str(&params, "script_id", "scriptId")?,
+                "script_id",
+            )?;
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(&script_id)
+                .trim()
+                .to_string();
+            let description = params
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let runtime = params
+                .get("runtime")
+                .and_then(Value::as_str)
+                .unwrap_or("sh")
+                .trim()
+                .to_ascii_lowercase();
+            if !matches!(runtime.as_str(), "sh" | "bash" | "python3" | "node") {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "invalid_runtime",
+                    "runtime must be one of: sh, bash, python3, node".into(),
+                ));
+            }
+            let source = required_str(&params, "source", "source")?.to_string();
+            if source.len() > 64 * 1024 {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "script_too_large",
+                    "script source exceeds 64 KiB limit".into(),
+                ));
+            }
+            let mut scripts = load_daemon_scripts(&state.db).await?;
+            let now = now_unix_millis();
+            scripts.insert(
+                script_id.clone(),
+                DaemonScriptRecord {
+                    script_id: script_id.clone(),
+                    name,
+                    description,
+                    runtime,
+                    source,
+                    updated_at: now,
+                },
+            );
+            save_daemon_scripts(&state.db, &scripts).await?;
+            Ok(json!({ "scriptId": script_id, "saved": true }))
+        }
+        "scripts.delete" => {
+            let script_id = validate_sync_segment(
+                required_str(&params, "script_id", "scriptId")?,
+                "script_id",
+            )?;
+            let mut scripts = load_daemon_scripts(&state.db).await?;
+            let deleted = scripts.remove(&script_id).is_some();
+            save_daemon_scripts(&state.db, &scripts).await?;
+            Ok(json!({ "deleted": deleted }))
+        }
+        "scripts.run" => {
+            let script_id = validate_sync_segment(
+                required_str(&params, "script_id", "scriptId")?,
+                "script_id",
+            )?;
+            let args = params
+                .get("args")
+                .or_else(|| params.get("arguments"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let timeout_secs = params
+                .get("timeout_secs")
+                .or_else(|| params.get("timeoutSecs"))
+                .and_then(Value::as_u64)
+                .unwrap_or(30)
+                .clamp(1, 120);
+            run_saved_script_on_db(&state.db, &script_id, &args, timeout_secs).await
+        }
+
         // --- Hosted MCP Management & Dispatch ---
         "mcp.list_servers" => {
             let rows = state
@@ -1146,6 +1252,154 @@ async fn dispatch_rpc(
             "method_not_found",
             format!("unknown RPC method '{method}'"),
         )),
+    }
+}
+
+const DAEMON_SCRIPTS_META_KEY: &str = "daemon_scripts_v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DaemonScriptRecord {
+    pub script_id: String,
+    pub name: String,
+    pub description: String,
+    pub runtime: String,
+    pub source: String,
+    pub updated_at: i64,
+}
+
+async fn load_daemon_scripts(
+    db: &DaemonDb,
+) -> Result<std::collections::BTreeMap<String, DaemonScriptRecord>, (StatusCode, &'static str, String)> {
+    let raw = db
+        .get_meta(DAEMON_SCRIPTS_META_KEY.to_string())
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+    match raw {
+        Some(text) if !text.trim().is_empty() => serde_json::from_str(&text)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", format!("corrupt scripts store: {e}"))),
+        _ => Ok(std::collections::BTreeMap::new()),
+    }
+}
+
+async fn save_daemon_scripts(
+    db: &DaemonDb,
+    scripts: &std::collections::BTreeMap<String, DaemonScriptRecord>,
+) -> Result<(), (StatusCode, &'static str, String)> {
+    let json_text = serde_json::to_string(scripts)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "serialize_error", e.to_string()))?;
+    db.upsert_meta(DAEMON_SCRIPTS_META_KEY.to_string(), json_text)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))
+}
+
+pub(crate) async fn run_saved_script_on_db(
+    db: &DaemonDb,
+    script_id: &str,
+    args: &Value,
+    timeout_secs: u64,
+) -> Result<Value, (StatusCode, &'static str, String)> {
+    let scripts = load_daemon_scripts(db).await?;
+    let script = scripts.get(script_id).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            "script_not_found",
+            format!("saved script '{script_id}' not found on daemon"),
+        )
+    })?;
+    let cwd = default_workspace_root();
+    let started = std::time::Instant::now();
+    let mut cmd = match script.runtime.as_str() {
+        "bash" => {
+            let mut c = tokio::process::Command::new("bash");
+            c.arg("-c").arg(&script.source);
+            c
+        }
+        "python3" => {
+            let mut c = tokio::process::Command::new("python3");
+            c.arg("-c").arg(&script.source);
+            c
+        }
+        "node" => {
+            let mut c = tokio::process::Command::new("node");
+            c.arg("-e").arg(&script.source);
+            c
+        }
+        _ => {
+            let mut c = tokio::process::Command::new("sh");
+            c.arg("-c").arg(&script.source);
+            c
+        }
+    };
+    cmd.current_dir(&cwd)
+        .env("KIRA_SCRIPT_ID", &script.script_id)
+        .env("KIRA_ARGS_JSON", args.to_string())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(obj) = args.as_object() {
+        for (k, v) in obj {
+            let sanitized_key: String = k
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect::<String>()
+                .to_ascii_uppercase();
+            if !sanitized_key.is_empty() && sanitized_key.len() <= 48 {
+                let val_str = match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                cmd.env(format!("KIRA_ARG_{sanitized_key}"), val_str);
+            }
+        }
+    }
+
+    let mut child = cmd.spawn().map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "script_spawn_failed",
+            format!("failed to spawn {} script: {e}", script.runtime),
+        )
+    })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt;
+        let _ = stdin.write_all(args.to_string().as_bytes()).await;
+    }
+
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        child.wait_with_output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) => {
+            let stdout_full = String::from_utf8_lossy(&out.stdout);
+            let stderr_full = String::from_utf8_lossy(&out.stderr);
+            Ok(json!({
+                "scriptId": script.script_id,
+                "runtime": script.runtime,
+                "exitCode": out.status.code().unwrap_or(-1),
+                "timedOut": false,
+                "durationMs": started.elapsed().as_millis() as u64,
+                "stdout": stdout_full.chars().take(16_384).collect::<String>(),
+                "stderr": stderr_full.chars().take(8_192).collect::<String>(),
+            }))
+        }
+        Ok(Err(e)) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "script_exec_failed",
+            format!("script wait failed: {e}"),
+        )),
+        Err(_) => Ok(json!({
+            "scriptId": script.script_id,
+            "runtime": script.runtime,
+            "exitCode": -1,
+            "timedOut": true,
+            "durationMs": started.elapsed().as_millis() as u64,
+            "stdout": "",
+            "stderr": format!("script timed out after {timeout_secs}s"),
+        })),
     }
 }
 
@@ -1971,6 +2225,7 @@ mod tests {
             extra_sans: vec![],
             public_host: None,
             behind_proxy: false,
+            relay_url: None,
             debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
             release_pubkey_hex: None,
@@ -2146,6 +2401,7 @@ mod tests {
             extra_sans: vec![],
             public_host: None,
             behind_proxy: false,
+            relay_url: None,
             debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
             release_pubkey_hex: None,
@@ -2177,6 +2433,7 @@ mod tests {
             extra_sans: vec![],
             public_host: None,
             behind_proxy: false,
+            relay_url: None,
             debug_logs_token: Some("s3cr3t-debug-token".into()),
             ollama_base_url: "http://127.0.0.1:11434".into(),
             release_pubkey_hex: None,

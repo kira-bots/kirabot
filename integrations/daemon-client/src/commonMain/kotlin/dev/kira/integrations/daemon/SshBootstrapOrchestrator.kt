@@ -41,6 +41,7 @@ data class SshBootstrapOptions(
     val label: String? = null,
     val dataDir: String? = null,
     val publicHost: String? = null,
+    val relayUrl: String? = null,
 )
 
 @Serializable
@@ -87,6 +88,7 @@ data class SshBootstrapBundle(
     val osArch: String,
     val endpointUrl: String,
     val tailscaleUrl: String? = null,
+    val relayUrl: String? = null,
     val spkiSha256: String,
     val tlsMode: String = DaemonPairingUri.TLS_MODE_SPKI,
     val hostPubkeyHex: String,
@@ -103,6 +105,7 @@ data class SshBootstrapBundle(
         pairingNonce = pairingNonce,
         label = label,
         tlsMode = tlsMode,
+        relayUrl = relayUrl,
     )
 }
 
@@ -220,13 +223,20 @@ class SshBootstrapOrchestrator(
         }
 
         onStage(SshBootstrapStage.CLAIMING_PAIRING)
-        val pairingUri = bundle.toPairingUri(preferTailscale = preferTailscale)
+        val pairingUri = bundle.toPairingUri(preferTailscale = preferTailscale).let { uri ->
+            if (uri.relayUrl.isNullOrBlank() && !effectiveOptions.relayUrl.isNullOrBlank()) {
+                uri.copy(relayUrl = effectiveOptions.relayUrl.trim().trimEnd('/'))
+            } else {
+                uri
+            }
+        }
+        // Option A (Kira Link E2EE Relay) & Direct HTTPS: never save SSH credentials at runtime when
+        // direct or Kira Link Relay succeeds — SSH is strictly a one-time installer.
         val paired = when (val claimed = daemonClient.claimPairing(pairingUri, deviceLabel)) {
             is Outcome.Success -> claimed.value
             is Outcome.Failure -> {
-                // Automatic Option B fallback: if direct HTTPS to port 8443 is blocked (e.g. Oblien NAT sandbox
-                // or cloud security group), establish a built-in SSH tunnel to 127.0.0.1:<port> over the verified SSH host.
-                if (shouldFallbackToSshTunnel(claimed.error)) {
+                // Only fall back to legacy SSH tunnel if no Kira Link relay URL was configured.
+                if (pairingUri.relayUrl.isNullOrBlank() && shouldFallbackToSshTunnel(claimed.error)) {
                     val tunnelCfg = provisionTunnelConfig(spec, effectiveOptions.port)
                     when (val tunneled = daemonClient.claimPairingViaSshTunnel(pairingUri, tunnelCfg, deviceLabel)) {
                         is Outcome.Success -> tunneled.value

@@ -25,6 +25,8 @@ data class DaemonPairingUri(
     val label: String = "",
     /** `"spki"` for direct SPKI-pinned self-signed TLS (default) or `"ca"` for CA-verified reverse proxies (Oblien/Cloudflare/nginx). */
     val tlsMode: String = TLS_MODE_SPKI,
+    /** Optional Kira Link zero-knowledge E2EE relay base URL (`&relay=...`) for NAT/firewall traversal. */
+    val relayUrl: String? = null,
 ) {
     val isCaProxyMode: Boolean get() = tlsMode.equals(TLS_MODE_CA, ignoreCase = true)
 
@@ -36,6 +38,9 @@ data class DaemonPairingUri(
         parameters.append("pubkey", hostPubkeyHex.lowercase())
         parameters.append("nonce", pairingNonce)
         if (isCaProxyMode) parameters.append("tls", TLS_MODE_CA)
+        relayUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }?.let {
+            parameters.append("relay", it)
+        }
     }.buildString()
 
     companion object {
@@ -71,18 +76,29 @@ data class DaemonPairingUri(
             val tlsMode = parsed.parameters["tls"]?.trim()?.lowercase()
                 ?.takeIf { it == TLS_MODE_CA || it == TLS_MODE_SPKI }
                 ?: TLS_MODE_SPKI
-            if (endpoint.isEmpty() || node.isEmpty() || nonce.isEmpty()) return null
+            val rawRelay = parsed.parameters["relay"]?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+            if (rawRelay != null) {
+                val relayParsed = runCatching { Url(rawRelay) }.getOrNull() ?: return null
+                if (relayParsed.protocol.name.lowercase() !in setOf("https", "http")) return null
+            }
+            if ((endpoint.isEmpty() && rawRelay == null) || node.isEmpty() || nonce.isEmpty()) return null
             if (!HEX_64.matches(spki) || !HEX_64.matches(pubkey)) return null
-            val epUrl = runCatching { Url(endpoint) }.getOrNull() ?: return null
-            if (epUrl.protocol.name.lowercase() !in setOf("https", "http")) return null
+            val epUrl = if (endpoint.isNotEmpty()) {
+                val u = runCatching { Url(endpoint) }.getOrNull() ?: return null
+                if (u.protocol.name.lowercase() !in setOf("https", "http")) return null
+                u
+            } else {
+                null
+            }
             return DaemonPairingUri(
                 endpointUrl = endpoint.trimEnd('/'),
                 nodeId = node,
                 spkiSha256 = spki,
                 hostPubkeyHex = pubkey,
                 pairingNonce = nonce,
-                label = label.ifBlank { epUrl.host },
+                label = label.ifBlank { epUrl?.host ?: node },
                 tlsMode = tlsMode,
+                relayUrl = rawRelay,
             )
         }
     }
@@ -110,8 +126,17 @@ object DaemonInstallSnippets {
     const val DEFAULT_INSTALL_SCRIPT_URL: String =
         "https://raw.githubusercontent.com/kira-bots/kirabot/main/daemon/scripts/install.sh"
 
-    fun oneLineCurlCommand(installScriptUrl: String = DEFAULT_INSTALL_SCRIPT_URL): String =
-        "curl -fsSL $installScriptUrl | sh"
+    fun oneLineCurlCommand(
+        installScriptUrl: String = DEFAULT_INSTALL_SCRIPT_URL,
+        relayUrl: String? = null,
+    ): String {
+        val cleanRelay = relayUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        return if (cleanRelay != null) {
+            "KIRA_RELAY_URL=$cleanRelay curl -fsSL $installScriptUrl | sh"
+        } else {
+            "curl -fsSL $installScriptUrl | sh"
+        }
+    }
 
     fun behindProxyCurlCommand(
         publicHttpsUrl: String = "https://<id>.preview.oblien.com",

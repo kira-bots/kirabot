@@ -334,6 +334,16 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/kira-ui/evidence"
           timeout 15 adb -s emulator-5554 logcat -b crash -d -t 200 > "$RUNNER_TEMP/kira-ui/evidence/android-crash.log" || true
+          if [[ -f "$RUNNER_TEMP/emulator.log" ]]; then
+            cp "$RUNNER_TEMP/emulator.log" "$RUNNER_TEMP/kira-ui/evidence/emulator.log" || true
+            echo "=== Tail of emulator.log ==="
+            tail -n 120 "$RUNNER_TEMP/emulator.log" || true
+          fi
+          echo "=== Host memory & emulator processes ==="
+          free -h || true
+          ps aux | grep -iE 'qemu|emulator' | grep -v grep || true
+          echo "=== Kernel OOM / segfault tail ==="
+          sudo dmesg -T 2>/dev/null | grep -iE 'oom|killed|qemu|segfault|general protection' | tail -n 30 || true
       - name: Capture Kira in the light and dark emulator app drawer
         if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && steps.android_observer.outcome == 'success' }}
         timeout-minutes: 3
@@ -366,6 +376,7 @@ jobs:
             ${{ runner.temp }}/kira-provider-requests.jsonl
             ${{ runner.temp }}/kira-android-build.log
             ${{ runner.temp }}/kira-android-locked.png
+            ${{ runner.temp }}/emulator.log
           retention-days: 14
 
   ios:

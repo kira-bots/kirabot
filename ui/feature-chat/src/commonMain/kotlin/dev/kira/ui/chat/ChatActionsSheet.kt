@@ -294,61 +294,6 @@ fun ChatActionsSheet(
                 }
             }
 
-            // Grouped Export Actions
-            SectionTitle(stringResource(Res.string.chat_actions_section_export))
-            saved?.let { outcome ->
-                Text(
-                    text = stringResource(
-                        if (outcome == FileSaveOutcome.SAVED) Res.string.chat_actions_saved else Res.string.chat_actions_save_failed,
-                    ),
-                    style = Kira.typography.caption,
-                    color = if (outcome == FileSaveOutcome.SAVED) Kira.colors.success else Kira.colors.danger,
-                    modifier = Modifier.testTag("chat.actions.saved"),
-                )
-            }
-            copied?.let { (markdown, length) ->
-                Text(
-                    text = stringResource(
-                        if (markdown) Res.string.chat_actions_copied_md else Res.string.chat_actions_copied_json,
-                        length,
-                    ),
-                    style = Kira.typography.caption,
-                    color = Kira.colors.success,
-                    modifier = Modifier.testTag("chat.actions.copied"),
-                )
-            }
-            KiraCard(containerColor = Kira.colors.surfaceVariant) {
-                SheetActionRow(
-                    label = stringResource(Res.string.chat_actions_export_md),
-                    icon = KiraIconKind.COPY,
-                    onClick = { actions.export(markdown = true) },
-                    modifier = Modifier.testTag("chat.actions.export.md"),
-                )
-                KiraDivider()
-                SheetActionRow(
-                    label = stringResource(Res.string.chat_actions_export_json),
-                    icon = KiraIconKind.COPY,
-                    onClick = { actions.export(markdown = false) },
-                    modifier = Modifier.testTag("chat.actions.export.json"),
-                )
-                if (fileSaver != null) {
-                    KiraDivider()
-                    SheetActionRow(
-                        label = stringResource(Res.string.chat_actions_save_md),
-                        icon = KiraIconKind.DOWNLOAD,
-                        onClick = { actions.export(markdown = true, toFile = true) },
-                        modifier = Modifier.testTag("chat.actions.save.md"),
-                    )
-                    KiraDivider()
-                    SheetActionRow(
-                        label = stringResource(Res.string.chat_actions_save_json),
-                        icon = KiraIconKind.DOWNLOAD,
-                        onClick = { actions.export(markdown = false, toFile = true) },
-                        modifier = Modifier.testTag("chat.actions.save.json"),
-                    )
-                }
-            }
-
             if (organize.archived.isNotEmpty()) {
                 SectionTitle(stringResource(Res.string.chat_actions_archived))
                 KiraCard(containerColor = Kira.colors.surfaceVariant) {
@@ -418,6 +363,66 @@ fun ChatActionsSheet(
                             }
                         }
                     }
+                }
+            }
+
+            // Compact Export Actions
+            SectionTitle(stringResource(Res.string.chat_actions_section_export))
+            saved?.let { outcome ->
+                Text(
+                    text = stringResource(
+                        if (outcome == FileSaveOutcome.SAVED) Res.string.chat_actions_saved else Res.string.chat_actions_save_failed,
+                    ),
+                    style = Kira.typography.caption,
+                    color = if (outcome == FileSaveOutcome.SAVED) Kira.colors.success else Kira.colors.danger,
+                    modifier = Modifier.testTag("chat.actions.saved"),
+                )
+            }
+            copied?.let { (markdown, length) ->
+                Text(
+                    text = stringResource(
+                        if (markdown) Res.string.chat_actions_copied_md else Res.string.chat_actions_copied_json,
+                        length,
+                    ),
+                    style = Kira.typography.caption,
+                    color = Kira.colors.success,
+                    modifier = Modifier.testTag("chat.actions.copied"),
+                )
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KiraButton(
+                    text = stringResource(Res.string.chat_actions_export_md),
+                    icon = KiraIconKind.COPY,
+                    style = KiraButtonStyle.Secondary,
+                    onClick = { actions.export(markdown = true) },
+                    modifier = Modifier.testTag("chat.actions.export.md"),
+                )
+                KiraButton(
+                    text = stringResource(Res.string.chat_actions_export_json),
+                    icon = KiraIconKind.COPY,
+                    style = KiraButtonStyle.Secondary,
+                    onClick = { actions.export(markdown = false) },
+                    modifier = Modifier.testTag("chat.actions.export.json"),
+                )
+                if (fileSaver != null) {
+                    KiraButton(
+                        text = stringResource(Res.string.chat_actions_save_md),
+                        icon = KiraIconKind.DOWNLOAD,
+                        style = KiraButtonStyle.Secondary,
+                        onClick = { actions.export(markdown = true, toFile = true) },
+                        modifier = Modifier.testTag("chat.actions.save.md"),
+                    )
+                    KiraButton(
+                        text = stringResource(Res.string.chat_actions_save_json),
+                        icon = KiraIconKind.DOWNLOAD,
+                        style = KiraButtonStyle.Secondary,
+                        onClick = { actions.export(markdown = false, toFile = true) },
+                        modifier = Modifier.testTag("chat.actions.save.json"),
+                    )
                 }
             }
 

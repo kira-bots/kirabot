@@ -31,6 +31,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +42,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
@@ -188,6 +191,8 @@ fun MachinesScreen(
     var machineToRemove by remember { mutableStateOf<String?>(null) }
     var daemonToRemove by remember { mutableStateOf<String?>(null) }
     var showConnectChooser by remember { mutableStateOf(false) }
+    var pendingConnectAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val chooserScope = rememberCoroutineScope()
     val overlay = LocalKiraOverlayInsets.current
     val totalPairedCount = state.machines.size + state.daemons.size
     val onlineCount = state.machines.count { it.status == "connected" } +
@@ -494,7 +499,21 @@ fun MachinesScreen(
         }
     }
     if (showConnectChooser && onAddDaemon != null) {
-        KiraSheet(onDismiss = { showConnectChooser = false }, modifier = Modifier.testTag("machines.connect.sheet")) { close ->
+        KiraSheet(
+            onDismiss = {
+                showConnectChooser = false
+                val action = pendingConnectAction
+                pendingConnectAction = null
+                if (action != null) {
+                    // Wait for UIKit's UISheetPresentationController dismissal animation to finish before presenting the next sheet.
+                    chooserScope.launch {
+                        delay(260)
+                        action()
+                    }
+                }
+            },
+            modifier = Modifier.testTag("machines.connect.sheet"),
+        ) { close ->
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -522,8 +541,8 @@ fun MachinesScreen(
                 KiraCard(
                     containerColor = Kira.colors.surfaceVariant,
                     onClick = {
+                        pendingConnectAction = onAddDaemon
                         close()
-                        onAddDaemon()
                     },
                     modifier = Modifier.testTag("machines.add_daemon"),
                 ) {
@@ -541,8 +560,8 @@ fun MachinesScreen(
                 KiraCard(
                     containerColor = Kira.colors.surfaceVariant,
                     onClick = {
+                        pendingConnectAction = onAddMachine
                         close()
-                        onAddMachine()
                     },
                     modifier = Modifier.testTag("machines.add_t3"),
                 ) {

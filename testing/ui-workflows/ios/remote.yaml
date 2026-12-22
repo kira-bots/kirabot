@@ -113,6 +113,17 @@
       }
     },
     {
+      "summary": "Let the Connect Workspace chooser finish presenting before tapping an option.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Choose T3 Code workstation: the pairing sheet opens (#55).",
       "action": {
         "selector": {

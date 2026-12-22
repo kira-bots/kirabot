@@ -684,7 +684,6 @@ fun MemoryScreen(
                                             contentDescriptionText = detailsDesc,
                                             onClick = openDetails,
                                         )
-                                        .kiraActionSemantics(detailsDesc, Role.Button, onClick = openDetails)
                                         .padding(vertical = 2.dp),
                                     contentAlignment = Alignment.CenterStart,
                                 ) {

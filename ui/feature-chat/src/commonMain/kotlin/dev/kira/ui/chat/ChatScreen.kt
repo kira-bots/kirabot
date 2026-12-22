@@ -1042,16 +1042,14 @@ fun ChatScreen(
                                                     ?: stringResource(Res.string.chat_answered_by_removed)
                                                 val a11yRoute = msg.routeLabel?.let { stringResource(Res.string.chat_answered_by, it) }
                                                     ?: stringResource(Res.string.chat_answered_by_removed)
-                                                Box(modifier = Modifier.testTag("chat.reply.route")) {
-                                                    Text(
-                                                        text = displayRoute,
-                                                        style = Kira.typography.caption.copy(fontSize = 11.5.sp),
-                                                        color = colors.onSurfaceVariant.copy(alpha = 0.74f),
-                                                        modifier = Modifier
-                                                            .testTag("chat.msg.${msg.id}.route")
-                                                            .semantics { contentDescription = a11yRoute },
-                                                    )
-                                                }
+                                                Text(
+                                                    text = displayRoute,
+                                                    style = Kira.typography.caption.copy(fontSize = 11.5.sp),
+                                                    color = colors.onSurfaceVariant.copy(alpha = 0.74f),
+                                                    modifier = Modifier
+                                                        .testTag("chat.reply.route")
+                                                        .semantics { contentDescription = a11yRoute },
+                                                )
                                             }
                                             if (costMicros != null) {
                                                 val prefix = if (hasRouteMeta) "· " else ""

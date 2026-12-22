@@ -677,11 +677,8 @@ fun MemoryScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 28.dp)
-                                        .testTag("memory.details.${mem.id}")
                                         .kiraClickable(
                                             shape = RoundedCornerShape(8.dp),
-                                            role = Role.Button,
-                                            contentDescriptionText = detailsDesc,
                                             onClick = openDetails,
                                         )
                                         .padding(vertical = 2.dp),
@@ -734,6 +731,13 @@ fun MemoryScreen(
                                         onClick = { memoryToForget = mem.id },
                                         tint = Kira.colors.onSurfaceVariant.copy(alpha = 0.78f),
                                         modifier = Modifier.testTag("memory.forget.${mem.id}"),
+                                    )
+                                    MemoryPlainActionIcon(
+                                        icon = KiraIconKind.CHEVRON_RIGHT,
+                                        contentDescription = detailsDesc,
+                                        onClick = openDetails,
+                                        tint = Kira.colors.onSurfaceVariant.copy(alpha = 0.78f),
+                                        modifier = Modifier.testTag("memory.details.${mem.id}"),
                                     )
                                 }
                             }

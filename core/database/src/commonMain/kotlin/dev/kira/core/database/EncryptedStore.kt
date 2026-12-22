@@ -1,5 +1,6 @@
 package dev.kira.core.database
 
+import app.cash.sqldelight.TransacterImpl
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlSchema
@@ -53,11 +54,14 @@ object StoreVerifier {
         // SQLite WAL documented default (synchronous=NORMAL / 1): crash-safe against app termination while
         // avoiding 180-275ms per-commit F_FULLFSYNC stalls on iOS APFS (Forensic Audit P4).
         driver.execute(null, "PRAGMA synchronous=NORMAL", 0)
-        // Raise WAL autocheckpoint from 1000 pages (~4 MiB) to 4000 pages (~16 MiB) so multi-tool bursts
-        // don't stall every ~8 turns on synchronous full-WAL checkpoints.
+        // Run wal_autocheckpoint and PRAGMA synchronous verification inside a brief writer transaction so
+        // pooled drivers (iOS NativeSqliteDriver whose readerPool sets query_only=1) configure and verify
+        // the writer connection rather than a read-only reader.
         // Use queryString because SQLite/SQLCipher returns the resulting page count row, which Android execSQL rejects.
-        driver.queryString("PRAGMA wal_autocheckpoint=4000")
-        val synchronous = driver.queryString("PRAGMA synchronous")?.toIntOrNull() ?: -1
+        val synchronous = object : TransacterImpl(driver) {}.transactionWithResult {
+            driver.queryString("PRAGMA wal_autocheckpoint=4000")
+            driver.queryString("PRAGMA synchronous")?.toIntOrNull() ?: -1
+        }
         if (journal != "wal" || synchronous !in 1..2) {
             throw StoreOpenException(KiraError.Storage("durability settings rejected: journal=$journal synchronous=$synchronous"))
         }

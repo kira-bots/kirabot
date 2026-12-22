@@ -7,7 +7,6 @@ import app.cash.sqldelight.driver.native.NativeSqliteDriver
 import app.cash.sqldelight.driver.native.wrapConnection
 import co.touchlab.sqliter.DatabaseConfiguration
 import co.touchlab.sqliter.JournalMode
-import co.touchlab.sqliter.SynchronousFlag
 import co.touchlab.sqliter.stringForQuery
 import dev.kira.core.database.sqlite3mc.kira_register_sqlite_vec
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -33,14 +32,16 @@ class NativeEncryptedDriverFactory(private val basePath: String? = null) : Encry
                 wrapConnection(connection) { schema.migrate(it, old.toLong(), new.toLong()) }
             },
             journalMode = JournalMode.WAL,
+            // Do NOT set synchronousFlag here: SQLiter 1.3.3 runs updateSynchronousFlag() BEFORE
+            // setCipherKey() in NativeDatabaseManager.createConnection(), which breaks SQLCipher 4 keying.
+            // StoreVerifier.configureAndVerify applies PRAGMA synchronous=NORMAL on the keyed writer connection.
             extendedConfig = DatabaseConfiguration.Extended(
                 basePath = basePath,
                 busyTimeout = BUSY_TIMEOUT_MILLIS,
-                synchronousFlag = SynchronousFlag.NORMAL,
             ),
             encryptionConfig = DatabaseConfiguration.Encryption(key = key.rawKeyLiteral()),
             // Runs before SQLiter sends PRAGMA key on EVERY pooled reader and writer connection, so
-            // SQLCipher 4 mode, key, busy_timeout, and WAL synchronous=NORMAL apply uniformly to all 4 readers + writer.
+            // SQLCipher 4 mode and busy_timeout apply uniformly to all 4 readers + writer.
             lifecycleConfig = DatabaseConfiguration.Lifecycle(
                 onCreateConnection = { connection ->
                     connection.stringForQuery("PRAGMA cipher = 'sqlcipher'")

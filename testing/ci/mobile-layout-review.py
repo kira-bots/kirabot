@@ -315,6 +315,13 @@ class LayoutReview:
         # The Forget control's accessibility label also contains the memory body.
         saved = {"label" if self.target == "ios" else "text": "Prefers concise technical answers with runnable Kotlin Multiplatform examples."}
         self.command("Read the matching saved memory", "element.scroll_into_view", {"selector": saved}, on_screen(saved))
+        if not self.sidebar and self.target == "android" and scale > 1.0:
+            self.command(
+                "Reveal the top app bar on Memory",
+                "element.scroll",
+                {"selector": tag("memory.list"), "direction": "up", "distance": 0.6},
+                on_screen(tag("shell.more")),
+            )
         self.tab("tab_inbox", "nav.inbox", "inbox.root")
         self.tap("Open the reminder editor", tag("inbox.reminder.add"), tag("inbox.reminder.title"))
         self.type_text("inbox.reminder.title", "Layout review")

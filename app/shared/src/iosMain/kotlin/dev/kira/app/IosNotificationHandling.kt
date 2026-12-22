@@ -47,13 +47,15 @@ internal fun syncIosPushExtensionState(
     keyBytes: ByteArray?,
     redactLockScreen: Boolean,
 ) {
-    val defaults = sharedPushDefaults()
-    defaults.setBool(redactLockScreen, forKey = REDACT_LOCK_SCREEN_DEFAULTS_KEY)
-    val cleanHandle = pushHandle?.trim().orEmpty()
-    if (cleanHandle.isNotEmpty()) {
-        defaults.setObject(cleanHandle, forKey = PUSH_HANDLE_DEFAULTS_KEY)
+    runCatching {
+        val defaults = sharedPushDefaults()
+        defaults.setBool(redactLockScreen, forKey = REDACT_LOCK_SCREEN_DEFAULTS_KEY)
+        val cleanHandle = pushHandle?.trim().orEmpty()
+        if (cleanHandle.isNotEmpty()) {
+            defaults.setObject(cleanHandle, forKey = PUSH_HANDLE_DEFAULTS_KEY)
+        }
+        defaults.synchronize()
     }
-    defaults.synchronize()
 
     val cleanKid = kid?.trim().orEmpty()
     if (cleanKid.isNotEmpty() && keyBytes != null && keyBytes.size == 32) {
@@ -68,17 +70,17 @@ internal fun syncIosPushExtensionState(
  * Reads and clears any `eventId` entries written by `KiraNotificationService` while the app was closed
  * so reopen catch-up updates chat history without re-firing duplicate local notifications.
  */
-internal fun drainIosSeenPushEventIds(): Set<String> {
+internal fun drainIosSeenPushEventIds(): Set<String> = runCatching {
     val defaults = sharedPushDefaults()
     val raw = defaults.stringForKey(SEEN_EVENT_IDS_DEFAULTS_KEY).orEmpty()
-    if (raw.isBlank()) return emptySet()
+    if (raw.isBlank()) return@runCatching emptySet()
     defaults.removeObjectForKey(SEEN_EVENT_IDS_DEFAULTS_KEY)
     defaults.synchronize()
-    return raw.lineSequence()
+    raw.lineSequence()
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .toSet()
-}
+}.getOrDefault(emptySet())
 
 /**
  * Kira's [UNUserNotificationCenter] delegate. Without one, iOS drops a reminder that comes due while Kira is open,

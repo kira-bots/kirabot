@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -306,23 +307,47 @@ fun KiraMobileScaffold(
                 bottom = maxOf(inner.calculateBottomPadding(), navBottom),
             )
             val topInset = guaranteedOverlay.calculateTopPadding()
+            val bottomInset = guaranteedOverlay.calculateBottomPadding()
+            val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+            // On Android/Desktop the Material NavigationBar is opaque (not floating translucent glass like iOS UITabBar),
+            // so reserve its height on content when the IME is closed so scroll-into-view and TalkBack never park items under it.
+            val opaqueBottomBarPadding = if (!nativeBarsAreUIKit && destinations.isNotEmpty() && imeBottom == 0.dp) {
+                bottomInset
+            } else {
+                0.dp
+            }
+            val publishedOverlay = if (opaqueBottomBarPadding > 0.dp) {
+                PaddingValues(
+                    start = guaranteedOverlay.calculateStartPadding(layoutDirection),
+                    end = guaranteedOverlay.calculateEndPadding(layoutDirection),
+                    top = topInset,
+                    bottom = 0.dp,
+                )
+            } else {
+                guaranteedOverlay
+            }
             val toolbarVisible = showTopBar && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed
             val scrimAlpha by animateFloatAsState(
-                targetValue = if (toolbarVisible) 1f else if (statusTop > 0.dp) 0.82f else 0f,
-                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                targetValue = if (toolbarVisible) 1f else if (statusTop > 0.dp) 0.96f else 0f,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                 label = "top-bar-scrim",
             )
             val scrimHeight = when {
-                toolbarVisible -> topInset + 18.dp
-                statusTop > 0.dp -> statusTop + 14.dp
+                toolbarVisible -> topInset + 16.dp
+                statusTop > 0.dp -> statusTop + 20.dp
                 else -> 0.dp
             }
             CompositionLocalProvider(
-                LocalKiraOverlayInsets provides guaranteedOverlay,
+                LocalKiraOverlayInsets provides publishedOverlay,
                 LocalKiraChromeHidden provides (hiddenOnScroll || materialCollapsed),
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    content(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)))
+                    content(
+                        Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                            .padding(bottom = opaqueBottomBarPadding),
+                    )
                     if (scrimAlpha > 0.01f && scrimHeight > 0.dp) {
                         Box(
                             modifier = Modifier
@@ -331,10 +356,26 @@ fun KiraMobileScaffold(
                                 .height(scrimHeight)
                                 .background(
                                     Brush.verticalGradient(
-                                        0.0f to colors.surface.copy(alpha = 0.94f * scrimAlpha),
-                                        0.44f to colors.surface.copy(alpha = 0.72f * scrimAlpha),
-                                        0.78f to colors.surface.copy(alpha = 0.24f * scrimAlpha),
+                                        0.0f to colors.surface.copy(alpha = 0.96f * scrimAlpha),
+                                        0.52f to colors.surface.copy(alpha = 0.80f * scrimAlpha),
+                                        0.82f to colors.surface.copy(alpha = 0.28f * scrimAlpha),
                                         1.0f to Color.Transparent,
+                                    ),
+                                ),
+                        )
+                    }
+                    if (nativeBarsAreUIKit && destinations.isNotEmpty() && bottomInset > 0.dp) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(bottomInset + 18.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to Color.Transparent,
+                                        0.38f to colors.surface.copy(alpha = 0.72f),
+                                        0.76f to colors.surface.copy(alpha = 0.92f),
+                                        1.0f to colors.surface.copy(alpha = 0.98f),
                                     ),
                                 ),
                         )

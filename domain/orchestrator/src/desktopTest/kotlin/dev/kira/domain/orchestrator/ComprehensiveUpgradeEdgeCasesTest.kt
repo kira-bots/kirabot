@@ -349,4 +349,114 @@ class ComprehensiveUpgradeEdgeCasesTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun nestedThreadHierarchyPreservesParentLineageAndRelayAndMcpScriptExecution() = runTest {
+        val dir = Files.createTempDirectory("kira-nested-relay-script").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val space = store.spaces.list().first()
+            val chat1 = store.chats.ensureHomeChat(space.id)
+            val relayLog = mutableListOf<KiraThreadRelayRequest>()
+            val registry = ToolRegistry()
+            registerKiraThreadTools(
+                registry = registry,
+                store = store,
+                agentRelay = { req ->
+                    relayLog += req
+                    KiraThreadRelayResult(delivered = true, replyText = "Specialist reply from ${req.targetChatId.value}")
+                },
+            )
+
+            // 1. Chat 1 spawns Chat 2 -> parent_chat_id must be Chat 1
+            val ctx1 = ToolContext(SpaceId(space.id), ChatId(chat1.id), RunId("r1"), isTainted = false)
+            val spawn2 = assertIs<ToolOutcome.Result>(
+                registry.get("kira_thread_spawn")!!.invoke(ctx1, buildJsonObject { put("title", "Chat 2") }),
+            )
+            val chat2Id = spawn2.data["chat_id"]!!.jsonPrimitive.content
+            assertEquals(chat1.id, store.chats.get(chat2Id)!!.parent_chat_id)
+
+            // 2. Chat 2 spawns Chat 3 -> parent_chat_id must be Chat 2 (NOT flattened to Chat 1!)
+            val ctx2 = ToolContext(SpaceId(space.id), ChatId(chat2Id), RunId("r2"), isTainted = false)
+            val spawn3 = assertIs<ToolOutcome.Result>(
+                registry.get("kira_thread_spawn")!!.invoke(ctx2, buildJsonObject { put("title", "Chat 3") }),
+            )
+            val chat3Id = spawn3.data["chat_id"]!!.jsonPrimitive.content
+            assertEquals(chat2Id, store.chats.get(chat3Id)!!.parent_chat_id)
+
+            // 3. Chat 2 asks Chat 3 synchronously via kira_thread_ask; self-calls are blocked
+            val askRes = assertIs<ToolOutcome.Result>(
+                registry.get("kira_thread_ask")!!.invoke(
+                    ctx2,
+                    buildJsonObject {
+                        put("chat_id", chat3Id)
+                        put("message", "Summarize PR #808")
+                    },
+                ),
+            )
+            assertTrue(askRes.displayText.contains("Specialist reply from $chat3Id"))
+            assertEquals(1, relayLog.size)
+            assertTrue(relayLog.single().synchronous)
+
+            val selfAsk = assertIs<ToolOutcome.Error>(
+                registry.get("kira_thread_ask")!!.invoke(
+                    ctx2,
+                    buildJsonObject {
+                        put("chat_id", chat2Id)
+                        put("message", "Loop")
+                    },
+                ),
+            )
+            assertEquals("self_relay_blocked", selfAsk.code)
+
+            // 4. Register a fake MCP read tool and execute it inside ScriptToolService via short name "t3_thread_read"
+            val fakeMcpRead = object : KiraTool {
+                override val name = "mcp_t3srv_t3_thread_read"
+                override val description = "Read a thread"
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override val effectClass = EffectClass.EXTERNAL_READ
+                override val scope = ToolScope.MCP
+                override suspend fun invoke(ctx: ToolContext, args: kotlinx.serialization.json.JsonObject): ToolOutcome {
+                    val tid = args["threadId"]?.jsonPrimitive?.content.orEmpty()
+                    return ToolOutcome.Result(
+                        data = buildJsonObject { put("threadId", tid); put("latest", "All checks green") },
+                        displayText = """{"threadId":"$tid","latest":"All checks green"}""",
+                    )
+                }
+            }
+            registry.register(fakeMcpRead)
+
+            val broker = dev.kira.core.net.EgressBroker(
+                dev.kira.core.net.DestinationPolicy(),
+                dev.kira.core.net.EgressLogSink { _ -> },
+            )
+            val scriptService = ScriptToolService(
+                store = store,
+                broker = broker,
+                toolLookup = { registry.get(it) },
+                allToolsLookup = { registry.allTools() },
+            )
+            val saved = scriptService.saveScript(
+                id = "read_pos_thread",
+                name = "read_pos_thread",
+                description = "Reads latest message from a T3 thread via MCP",
+                target = "mcp",
+                stepsJson = """[{"kind":"mcp_call","tool":"t3_thread_read","args":{"threadId":"{{thread_id}}"}},{"kind":"extract","json_path":"latest"}]""",
+                inputSchemaJson = """{"type":"object","properties":{"thread_id":{"type":"string"}}}""",
+            ).let { assertIs<dev.kira.core.model.Outcome.Success<dev.kira.domain.orchestrator.SavedScriptTool>>(it).value }
+
+            val scriptOut = scriptService.executeScript(
+                script = saved,
+                args = buildJsonObject { put("thread_id", "pos-42") },
+                ctx = ctx2,
+            )
+            assertTrue(scriptOut.ok, "MCP script step failed: ${scriptOut.error}")
+            assertEquals("All checks green", scriptOut.output)
+            broker.close()
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

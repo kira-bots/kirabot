@@ -110,6 +110,30 @@ class KiraDaemonClient(
             ?.trimEnd('/')
             ?.takeIf { it.isNotEmpty() }
 
+    /** Effective Kira Link relay URL for [daemonId], falling back to the global default relay if set. */
+    fun effectiveRelayUrlFor(daemonId: String): String? =
+        relayUrlFor(daemonId) ?: defaultRelayUrl()
+
+    /**
+     * Reports the active transport mode for [daemonId] so Workspaces UI shows an honest transport badge
+     * (`"relay"`, `"ssh_tunnel"`, `"direct"`, or `"offline"`).
+     */
+    fun transportModeFor(daemonId: String, status: String): String {
+        val isOnline = status.equals("online", ignoreCase = true) || status.equals("connected", ignoreCase = true)
+        if (!isOnline) return "offline"
+        if (daemonId in relayPreferredDaemons) return "relay"
+        if (activeTunnels.containsKey(daemonId)) return "ssh_tunnel"
+        val storedRelay = relayUrlFor(daemonId)
+        val endpoint = store.daemons.get(daemonId)?.endpoint_url?.trimEnd('/')
+        if (storedRelay != null && (endpoint.isNullOrBlank() || endpoint.equals(storedRelay, ignoreCase = true))) {
+            return "relay"
+        }
+        return "direct"
+    }
+
+    /** True when [daemonId] has an active or saved SSH tunnel configuration. */
+    fun hasSavedTunnel(daemonId: String): Boolean = activeTunnels.containsKey(daemonId)
+
     fun setDefaultRelayUrl(relayUrl: String?) {
         val clean = relayUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
         if (clean == null) {
@@ -559,13 +583,21 @@ class KiraDaemonClient(
                 body = "",
             )
         ) {
-            is Outcome.Failure -> return r
+            is Outcome.Failure -> {
+                if (isTransportConnectivityError(r.error) && daemon.status.equals("online", ignoreCase = true)) {
+                    store.daemons.updateStatus(daemonId, status = "offline")
+                }
+                return r
+            }
             is Outcome.Success -> r.value
         }
         return try {
             val text = resp.body
             httpStatusToKiraError(resp.status)?.let { err ->
                 return Outcome.Failure(withDetail(err, text))
+            }
+            if (!daemon.status.equals("online", ignoreCase = true)) {
+                store.daemons.updateStatus(daemonId, status = "online", lastSeenAt = clock.nowMillis())
             }
             val root = json.parseToJsonElement(text).jsonObject
             val arr = root["events"] as? JsonArray ?: JsonArray(emptyList())
@@ -582,7 +614,9 @@ class KiraDaemonClient(
                 )
             }
             events.maxOfOrNull { it.seq }?.let { maxSeq ->
-                store.daemons.advanceEventSeq(daemonId, maxSeq)
+                if (maxSeq > daemon.last_event_seq) {
+                    store.daemons.advanceEventSeq(daemonId, maxSeq)
+                }
             }
             Outcome.Success(events)
         } catch (e: CancellationException) {
@@ -789,7 +823,7 @@ class KiraDaemonClient(
         // Recycle any potentially half-open SSH forward before retrying with a fresh Ed25519 nonce.
         invalidateTunnel(daemon.id)
         kotlinx.coroutines.delay(TRANSIENT_RETRY_BACKOFF_MS)
-        return executeDaemonHttpOnce(
+        val second = executeDaemonHttpOnce(
             daemon = daemon,
             method = method,
             pathAndQuery = pathAndQuery,
@@ -797,6 +831,21 @@ class KiraDaemonClient(
             body = body,
             probeDirectFirst = false,
         )
+        if (second is Outcome.Success) return second
+        // One final retry with longer backoff for NAT / cellular-handoff tunnel re-establishment.
+        if (isTransportConnectivityError((second as Outcome.Failure).error) && loadTunnelConfig(daemon.id) != null) {
+            invalidateTunnel(daemon.id)
+            kotlinx.coroutines.delay(850L)
+            return executeDaemonHttpOnce(
+                daemon = daemon,
+                method = method,
+                pathAndQuery = pathAndQuery,
+                headersProvider = headersProvider,
+                body = body,
+                probeDirectFirst = false,
+            )
+        }
+        return second
     }
 
     private suspend fun executeDaemonHttpOnce(
@@ -807,7 +856,7 @@ class KiraDaemonClient(
         body: String,
         probeDirectFirst: Boolean = false,
     ): Outcome<DaemonHttpResponse> {
-        val relayUrl = relayUrlFor(daemon.id)
+        val relayUrl = effectiveRelayUrlFor(daemon.id)
         val hasSeparateDirect = daemon.endpoint_url.isNotBlank() &&
             !daemon.endpoint_url.trimEnd('/').equals(relayUrl, ignoreCase = true)
 

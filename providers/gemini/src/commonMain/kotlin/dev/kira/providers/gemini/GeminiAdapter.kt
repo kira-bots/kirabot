@@ -114,6 +114,7 @@ class GeminiAdapter(
                     val lowerId = id.lowercase()
                     val isDecision = "decision" in lowerId || methods.any { "decide" in it || "decision" in it }
                     val isEmbedding = "embed" in lowerId || (methods.isNotEmpty() && methods.all { "embed" in it })
+                    val isImageGen = isGeminiImageModel(id)
                     val kind = when {
                         isDecision -> RemoteModelKind.DECISION
                         isEmbedding -> RemoteModelKind.EMBEDDING
@@ -125,8 +126,8 @@ class GeminiAdapter(
                         displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull ?: id,
                         ownedBy = "google",
                         contextWindow = ctx,
-                        capabilities = if (isDecision) {
-                            CapabilitySet(
+                        capabilities = when {
+                            isDecision -> CapabilitySet(
                                 vision = true,
                                 pdf = true,
                                 audioIn = true,
@@ -134,8 +135,14 @@ class GeminiAdapter(
                                 contextWindow = ctx ?: 262_144,
                                 maxOutputTokens = 0,
                             )
-                        } else {
-                            null
+                            isImageGen -> CapabilitySet(
+                                vision = true,
+                                imageOut = true,
+                                tools = false,
+                                contextWindow = ctx ?: 32_768,
+                                maxOutputTokens = 8_192,
+                            )
+                            else -> null
                         },
                         kind = kind,
                         recommendedApi = if (isDecision) "google-decisions" else null,
@@ -171,11 +178,56 @@ class GeminiAdapter(
             is Outcome.Success -> c.value
         }
         val modelPath = normalizeModelPath(request.route.modelId)
+        val isImagenPredict = request.route.modelId.removePrefix("models/").lowercase().startsWith("imagen")
+        if (isImagenPredict) {
+            val promptText = request.messages
+                .lastOrNull { it.role == MessageRole.USER }
+                ?.parts
+                ?.filterIsInstance<InferencePart.Text>()
+                ?.joinToString("\n") { it.text }
+                ?.trim()
+                .orEmpty()
+            val predictUrl = ProviderHttp.endpoint(request.account.baseUrl, "/v1beta/$modelPath:predict")
+            val predictBody = buildJsonObject {
+                put("instances", buildJsonArray { add(buildJsonObject { put("prompt", promptText) }) })
+                put("parameters", buildJsonObject { put("sampleCount", 1) })
+            }.toString()
+            try {
+                val response = client.post(predictUrl) {
+                    contentType(ContentType.Application.Json)
+                    header("x-goog-api-key", apiKey)
+                    request.account.extraHeaders.forEach { (k, v) -> header(k, v) }
+                    setBody(predictBody)
+                }
+                val raw = response.bodyAsText()
+                if (response.status.value !in 200..299) {
+                    send(InferenceEvent.Failed(ProviderHttp.mapHttpError(response.status.value, raw, response.headers)))
+                    return@channelFlow
+                }
+                val root = json.parseToJsonElement(raw).jsonObject
+                var imgCount = 0
+                root["predictions"]?.jsonArray.orEmpty().forEach { el ->
+                    val pred = el as? JsonObject ?: return@forEach
+                    val b64 = pred["bytesBase64Encoded"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@forEach
+                    val mime = pred["mimeType"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "image/png"
+                    imgCount++
+                    send(InferenceEvent.GeneratedImage(mimeType = mime, base64Data = b64, altText = promptText.take(120)))
+                }
+                send(InferenceEvent.Usage(TokenUsage(generatedImageCount = imgCount)))
+                send(InferenceEvent.Completed(StopReason.END_TURN))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                send(InferenceEvent.Failed(t.toKiraError()))
+            }
+            return@channelFlow
+        }
+
         val url = ProviderHttp.endpoint(request.account.baseUrl, "/v1beta/$modelPath:streamGenerateContent?alt=sse")
         val payload = buildGenerateRequestBody(request).toString()
         KiraLog.i(
             "GeminiAdapter",
-            "stream start model=${request.route.modelId} messages=${request.messages.size} tools=${request.tools.size} webSearch=${request.enableWebSearch} responseSchema=${request.responseSchema != null}",
+            "stream start model=${request.route.modelId} messages=${request.messages.size} tools=${if (isGeminiImageModel(request.route.modelId)) 0 else request.tools.size} webSearch=${request.enableWebSearch} responseSchema=${request.responseSchema != null}",
         )
         var lastUsage: TokenUsage? = null
         var stopReason = StopReason.END_TURN
@@ -184,6 +236,7 @@ class GeminiAdapter(
         var callSeq = 0
         var failed = false
         var textChars = 0
+        var generatedImages = 0
 
         try {
             client.preparePost(url) {
@@ -240,6 +293,14 @@ class GeminiAdapter(
                                 send(InferenceEvent.TextDelta(text))
                             }
                         }
+                        ((part["inlineData"] ?: part["inline_data"]) as? JsonObject)?.let { inline ->
+                            val mime = (inline["mimeType"] ?: inline["mime_type"])?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val b64 = inline["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            if (mime.startsWith("image/", ignoreCase = true) && b64.isNotBlank()) {
+                                generatedImages++
+                                send(InferenceEvent.GeneratedImage(mimeType = mime, base64Data = b64))
+                            }
+                        }
                         (part["functionCall"] as? JsonObject)?.let { fc ->
                             val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@let
                             val callId = fc["id"]?.jsonPrimitive?.contentOrNull ?: "gemini_call_${++callSeq}"
@@ -280,8 +341,10 @@ class GeminiAdapter(
                     KiraLog.w("GeminiAdapter", "stream truncated model=${request.route.modelId} textChars=$textChars calls=$callSeq")
                     send(InferenceEvent.Failed(KiraError.Network("stream ended before completion")))
                 } else {
-                    KiraLog.i("GeminiAdapter", "stream done model=${request.route.modelId} stop=$stopReason textChars=$textChars calls=$callSeq")
-                    lastUsage?.let { send(InferenceEvent.Usage(it)) }
+                    KiraLog.i("GeminiAdapter", "stream done model=${request.route.modelId} stop=$stopReason textChars=$textChars images=$generatedImages calls=$callSeq")
+                    val finalUsage = lastUsage?.copy(generatedImageCount = generatedImages)
+                        ?: if (generatedImages > 0) TokenUsage(generatedImageCount = generatedImages) else null
+                    finalUsage?.let { send(InferenceEvent.Usage(it)) }
                     send(InferenceEvent.Completed(stopReason))
                 }
             }
@@ -505,6 +568,7 @@ class GeminiAdapter(
     }
 
     internal fun buildGenerateRequestBody(request: InferenceRequest): JsonObject = buildJsonObject {
+        val isImageModel = isGeminiImageModel(request.route.modelId)
         // Keep systemInstruction byte-stable across turns so Gemini's implicit prefix cache (up to 95% input discount)
         // hits on system + tools + earlier conversation turns. Any per-turn volatile suffix (Retrieved Memories,
         // Memory Note, Current Time with HH:mm) is moved onto the latest user message instead.
@@ -514,13 +578,15 @@ class GeminiAdapter(
         } else {
             request.systemPrompt to null
         }
-        stableSystem?.takeIf { it.isNotBlank() }?.let { sys ->
-            put(
-                "systemInstruction",
-                buildJsonObject {
-                    put("parts", buildJsonArray { add(buildJsonObject { put("text", sys) }) })
-                },
-            )
+        if (!isImageModel) {
+            stableSystem?.takeIf { it.isNotBlank() }?.let { sys ->
+                put(
+                    "systemInstruction",
+                    buildJsonObject {
+                        put("parts", buildJsonArray { add(buildJsonObject { put("text", sys) }) })
+                    },
+                )
+            }
         }
         put(
             "contents",
@@ -531,13 +597,13 @@ class GeminiAdapter(
                         MessageRole.USER, MessageRole.TOOL, MessageRole.SYSTEM -> "user"
                     }
                     val parts = buildJsonArray {
-                        if (msgIdx == lastUserIdx && !volatileTurnContext.isNullOrBlank()) {
+                        if (!isImageModel && msgIdx == lastUserIdx && !volatileTurnContext.isNullOrBlank()) {
                             add(buildJsonObject { put("text", volatileTurnContext) })
                         }
                         msg.parts.forEach { part ->
                             when (part) {
                                 is InferencePart.Text -> add(buildJsonObject { put("text", part.text) })
-                                is InferencePart.ToolCall -> {
+                                is InferencePart.ToolCall -> if (!isImageModel) {
                                     val argsObj = runCatching { json.parseToJsonElement(part.argsJson).jsonObject }
                                         .getOrDefault(JsonObject(emptyMap()))
                                     add(
@@ -554,7 +620,7 @@ class GeminiAdapter(
                                         },
                                     )
                                 }
-                                is InferencePart.ToolResult -> add(
+                                is InferencePart.ToolResult -> if (!isImageModel) add(
                                     buildJsonObject {
                                         put(
                                             "functionResponse",
@@ -591,7 +657,7 @@ class GeminiAdapter(
             },
         )
         val toolsArray = buildJsonArray {
-            if (request.tools.isNotEmpty()) {
+            if (!isImageModel && request.tools.isNotEmpty()) {
                 add(
                     buildJsonObject {
                         put(
@@ -616,7 +682,7 @@ class GeminiAdapter(
                     },
                 )
             }
-            if (request.enableWebSearch) {
+            if (!isImageModel && request.enableWebSearch) {
                 add(buildJsonObject { put("googleSearch", JsonObject(emptyMap())) })
             }
         }
@@ -634,13 +700,18 @@ class GeminiAdapter(
             put("toolConfig", buildJsonObject { put("functionCallingConfig", mode) })
         }
         val genConfig = buildJsonObject {
+            if (isImageModel) {
+                put("responseModalities", buildJsonArray { add(JsonPrimitive("TEXT")); add(JsonPrimitive("IMAGE")) })
+            }
             request.maxOutputTokens?.let { put("maxOutputTokens", it) }
             request.temperature?.let { put("temperature", it) }
-            request.responseSchema?.let { schema ->
-                put("responseMimeType", "application/json")
-                put("responseSchema", sanitizeForGeminiSchema(schema.schema))
+            if (!isImageModel) {
+                request.responseSchema?.let { schema ->
+                    put("responseMimeType", "application/json")
+                    put("responseSchema", sanitizeForGeminiSchema(schema.schema))
+                }
+                thinkingConfig(request)?.let { put("thinkingConfig", it) }
             }
-            thinkingConfig(request)?.let { put("thinkingConfig", it) }
         }
         if (genConfig.isNotEmpty()) put("generationConfig", genConfig)
     }
@@ -764,6 +835,14 @@ class GeminiAdapter(
 
         /** [InferenceRequest.options] key: Gemini 2.5 thinking budget in tokens (0 = off). */
         const val THINKING_BUDGET: String = "thinking_budget"
+
+        /** Identifies native Gemini/Imagen image-generation models that require `responseModalities = ["TEXT", "IMAGE"]` and no function declarations. */
+        fun isGeminiImageModel(modelId: String): Boolean {
+            val lower = modelId.removePrefix("models/").lowercase()
+            return "nano-banana" in lower ||
+                lower.startsWith("imagen") ||
+                ("image" in lower && ("gemini" in lower || "flash" in lower || "pro" in lower))
+        }
 
         private val GEMINI_UNSUPPORTED_SCHEMA_KEYS = setOf(
             "\$schema",

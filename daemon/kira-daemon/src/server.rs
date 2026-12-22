@@ -1062,6 +1062,14 @@ async fn dispatch_rpc(
                 .and_then(|v| v.as_str())
                 .unwrap_or("default")
                 .to_string();
+            let origin_chat_id = params
+                .get("origin_chat_id")
+                .or_else(|| params.get("originChatId"))
+                .or_else(|| params.get("chat_id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
             let name = required_str(&params, "name", "name")?.to_string();
             let cron_expr = required_str(&params, "cron_expr", "cronExpr")?.to_string();
             let timezone = params
@@ -1101,6 +1109,7 @@ async fn dispatch_rpc(
                 .upsert_routine(RoutineRow {
                     routine_id: routine_id.clone(),
                     space_id,
+                    origin_chat_id: origin_chat_id.clone(),
                     name,
                     cron_expr,
                     timezone,
@@ -1114,7 +1123,7 @@ async fn dispatch_rpc(
                 })
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
-            Ok(json!({ "routineId": routine_id, "saved": true }))
+            Ok(json!({ "routineId": routine_id, "originChatId": origin_chat_id, "saved": true }))
         }
         "routines.delete" => {
             let routine_id = required_str(&params, "routine_id", "routineId")?;
@@ -2737,9 +2746,9 @@ mod tests {
         .expect("valid http_fetch + template routine must save");
         assert_eq!(ok_res["saved"], json!(true));
 
-        // 3. host.info advertises workspace.fs, schedules.once, routines.http_fetch, routines.validate, push.e2ee, build_id, and version 0.2.0.
+        // 3. host.info advertises workspace.fs, schedules.once, routines.http_fetch, routines.validate, push.e2ee, build_id, and current crate version.
         let info = state.host_info();
-        assert_eq!(info.version, "0.2.0");
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
         assert!(!info.build_id.is_empty(), "build_id must be embedded");
         for cap in ["workspace.fs", "workspace.exec", "schedules.once", "routines.http_fetch", "routines.validate", "push.e2ee"] {
             assert!(info.capabilities.iter().any(|c| c == cap), "missing cap {cap}: {:?}", info.capabilities);

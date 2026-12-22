@@ -229,11 +229,7 @@ class AdaptiveLayoutA11yUiTest {
         for (destination in tabDestinations) {
             onNodeWithTag("nav.$destination").performClick()
             waitForIdle()
-            if (destination == "memory") {
-                val heading = hasText(localizedText(Res.string.memory_title, language.tag)) and hasAnyAncestor(hasTestTag("memory.list"))
-                checkPhoneTitle(onNode(heading, useUnmergedTree = true))
-            }
-            if (destination == "settings") {
+            if (destination == "memory" || destination == "settings") {
                 checkPhoneTitle()
             }
             problems += auditScreen(destination)

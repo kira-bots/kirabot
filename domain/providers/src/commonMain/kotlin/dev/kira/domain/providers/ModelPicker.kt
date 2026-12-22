@@ -462,10 +462,13 @@ class ModelPickerService(
     private fun ModelRole?.isChatRole(): Boolean = this == null || this == ModelRole.MAIN || this == ModelRole.FAST
 
     private fun CatalogModel.isChatModel(): Boolean =
-        !capabilities.embeddings && !capabilities.decision && !id.looksNonChat()
+        !capabilities.embeddings && !capabilities.decision && (capabilities.imageOut || !id.looksNonChat())
 
     private fun String.looksNonChat(): Boolean {
         val id = lowercase()
+        if ("nano-banana" in id || ("image" in id && ("gemini" in id || "flash" in id || "pro" in id))) {
+            return false
+        }
         return NON_CHAT_MARKERS.any { it in id }
     }
 

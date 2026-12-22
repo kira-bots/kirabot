@@ -82,6 +82,7 @@ import dev.kira.ui.chat.ChatMessageUi
 import dev.kira.ui.chat.ChatOrganizeUi
 import dev.kira.ui.chat.ChatScreenState
 import dev.kira.ui.chat.ChatSpaceUi
+import dev.kira.ui.chat.MessageAttachmentUi
 import dev.kira.ui.designsystem.components.WorkLogToolItem
 import dev.kira.ui.chat.ModelPickerUi
 import dev.kira.ui.chat.PendingAttachmentUi
@@ -339,6 +340,7 @@ class KiraAppController(
     private val chatDrafts = mutableMapOf<String, String>()
     private val queuedFollowUps = mutableMapOf<String, String>()
     private val activeSendJobs = mutableMapOf<String, Job>()
+    private val daemonScheduleDeadlines = mutableListOf<Long>()
     private val refreshSignals = Channel<Unit>(Channel.CONFLATED)
     private val mcpBusyServerIds = MutableStateFlow<Set<String>>(emptySet())
     @Volatile
@@ -619,6 +621,11 @@ class KiraAppController(
         rt.decisionBaseUrlLookup = { accId, modelId -> picker.service.decisionBaseUrlFor(accId, modelId) }
         rt.onDaemonWake = {
             if (pollDaemonEventsOnce(rt) > 0) refreshAll()
+        }
+        rt.onDaemonScheduleDeadline = { triggerAtMs ->
+            draftLock.withLock {
+                daemonScheduleDeadlines += triggerAtMs
+            }
         }
         scope.launch { picker.ui.collect { pickerUi -> _ui.update { it.copy(modelPicker = pickerUi) } } }
 
@@ -908,13 +915,19 @@ class KiraAppController(
 
     /**
      * Polls paired `kira-daemon` servers for completed/failed 24/7 scheduled routines so results
-     * land cleanly in Main Kira, Inbox, and immediate OS notifications.
+     * land cleanly in the originating chat (`origin_chat_id`), Inbox, and immediate OS notifications.
+     * Tightens polling to 2s right around active schedule deadlines for sub-3s delivery latency.
      */
     private fun watchDaemonEvents(rt: KiraRuntime) {
         scope.launch(Dispatchers.Default) {
             runCatching { pollDaemonEventsOnce(rt) }
             while (true) {
-                delay(15_000L)
+                val now = rt.clock.nowMillis()
+                val nearDeadline = draftLock.withLock {
+                    daemonScheduleDeadlines.removeAll { it < now - 60_000L }
+                    daemonScheduleDeadlines.any { it in (now - 15_000L)..(now + 45_000L) }
+                }
+                delay(if (nearDeadline) 2_000L else 10_000L)
                 try {
                     if (pollDaemonEventsOnce(rt) > 0) refreshAll()
                 } catch (e: CancellationException) {
@@ -955,30 +968,49 @@ class KiraAppController(
                 val spaceId = payload["space_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                     ?: withContext(storeDispatcher) { rt.store.spaces.list().firstOrNull()?.id }
                     ?: continue
+                val originChatId = ev.chatId?.takeIf { it.isNotBlank() }
+                    ?: payload["origin_chat_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 val preview = payload["output_preview"]?.jsonPrimitive?.contentOrNull
                     ?: payload["error"]?.jsonPrimitive?.contentOrNull
                     ?: ""
-                val title = if (ev.kind == "routine.completed") routineName else "$routineName (failed)"
+                val isFailed = ev.kind == "routine.failed"
+                val title = if (isFailed) "$routineName (failed)" else routineName
                 val body = preview.trim().ifBlank { "Completed on ${daemon.label}." }
-                withContext(storeDispatcher) {
-                    val homeChat = rt.store.chats.ensureHomeChat(spaceId)
-                    val lastMsgId = rt.store.messages.list(homeChat.id).lastOrNull()?.id
+                val finishedAt = payload["finished_at"]?.jsonPrimitive?.longOrNull
+                    ?: ev.createdAt.takeIf { it > 0L }
+                    ?: rt.clock.nowMillis()
+                val cleanDaemon = daemon.label.replace("|", "/").replace("]]", "")
+                val cleanTitle = routineName.replace("|", "/").replace("]]", "")
+                val statusTag = if (isFailed) "failed" else "completed"
+                val formattedText = "[[kira-schedule|daemon=$cleanDaemon|title=$cleanTitle|status=$statusTag|ts=$finishedAt]]\n$body"
+                val targetChatId = withContext(storeDispatcher) {
+                    val targetChat = originChatId
+                        ?.let { rt.store.chats.get(it) }
+                        ?.takeIf { it.state != "trashed" }
+                        ?: rt.store.chats.ensureHomeChat(spaceId)
+                    val lastMsgId = rt.store.messages.list(targetChat.id).lastOrNull()?.id
                     rt.store.messages.insertSpokenTurn(
-                        chatId = homeChat.id,
+                        chatId = targetChat.id,
                         clientMsgId = "daemon-event:${daemon.id}:${ev.seq}",
                         role = "assistant",
-                        text = "**$title** (${daemon.label})\n\n$body",
+                        text = formattedText,
                         parentId = lastMsgId,
                     )
-                    rt.store.notifications.postInboxItem(
-                        spaceId = spaceId,
-                        kind = "routine",
-                        title = title,
-                        body = body.take(240),
-                        deepLink = "kira://chat/${homeChat.id}",
-                        dedupeKey = "daemon:${daemon.id}:${ev.seq}",
-                        priority = "high",
-                    )
+                    // Notifications.sq enforces CHECK (kind IN ('reminder_due','reminder_missed','nudge','t3_milestone','approval_pending','system')).
+                    runCatching {
+                        rt.store.notifications.postInboxItem(
+                            spaceId = spaceId,
+                            kind = "system",
+                            title = title,
+                            body = body.take(240),
+                            deepLink = "kira://chat/${targetChat.id}",
+                            dedupeKey = "daemon:${daemon.id}:${ev.seq}",
+                            priority = "high",
+                        )
+                    }.onFailure { err ->
+                        rt.logs.log(LogLevel.WARN, "daemon", "inbox insert failed: ${err::class.simpleName}")
+                    }
+                    targetChat.id
                 }
                 runCatching {
                     rt.notifier.postImmediate(
@@ -988,15 +1020,19 @@ class KiraAppController(
                             triggerAtMillis = rt.clock.nowMillis(),
                             title = title,
                             body = body.take(220),
-                            deepLink = "kira://home",
+                            deepLink = "kira://chat/$targetChatId",
                             highPriority = true,
                         ),
                     )
+                }.onFailure { err ->
+                    rt.logs.log(LogLevel.WARN, "daemon", "OS notification failed: ${err::class.simpleName}")
                 }
                 delivered++
             }
-            withContext(storeDispatcher) {
-                rt.store.settings.put(seqKey, maxSeq.toString())
+            if (maxSeq > afterSeq) {
+                withContext(storeDispatcher) {
+                    rt.store.settings.put(seqKey, maxSeq.toString())
+                }
             }
         }
         delivered
@@ -1607,8 +1643,23 @@ class KiraAppController(
      */
     fun addAttachment(file: PickedFile): Job = addAttachments(listOf(file))
 
+    /** Marks the attachment tray busy immediately while the OS photo/file picker is returning media bytes. */
+    fun setAttachmentBusy(busy: Boolean) {
+        _ui.update { it.copy(chat = it.chat.copy(attachmentBusy = busy)) }
+    }
+
+    /** Loads decrypted attachment bytes off the main thread for visual chat image thumbnails and fullscreen preview. */
+    suspend fun loadAttachmentBytes(sha256: String): ByteArray? {
+        val rt = runtime ?: return null
+        val sid = conversationSelection.value.spaceId ?: return null
+        return withContext(storeDispatcher) {
+            (rt.attachmentStore.getBytes(sha256, sid.value) as? Outcome.Success)?.value
+        }
+    }
+
     /**
      * Stores a batch of picked files encrypted in the active space:
+     * - Immediately renders loading placeholder thumbnails above the composer so picking feels instant.
      * - Normalizes images upright (EXIF bake + downscale + HEIC->JPEG) BEFORE [AttachmentStore.put] strips EXIF.
      * - Deduplicates by content SHA-256 and caps pending attachments at [MAX_PENDING_ATTACHMENTS] (8).
      * - Refuses unsupported MIME types and oversized files before storing.
@@ -1617,7 +1668,26 @@ class KiraAppController(
         if (files.isEmpty()) return@launch
         val rt = runtime ?: return@launch
         val sid = conversationSelection.value.spaceId ?: return@launch
-        _ui.update { it.copy(chat = it.chat.copy(attachmentBusy = true, issue = null)) }
+        val batchPrefix = "loading-${++optimisticSeq}-"
+        val placeholders = files.mapIndexed { idx, f ->
+            PendingAttachmentUi(
+                id = "$batchPrefix$idx",
+                name = f.name,
+                mimeType = f.mimeType.trim().lowercase(),
+                isLoading = true,
+            )
+        }
+        _ui.update { prev ->
+            val existing = if (pendingSpace == sid) prev.chat.pendingAttachments else emptyList()
+            if (placeholders.isNotEmpty()) pendingSpace = sid
+            prev.copy(
+                chat = prev.chat.copy(
+                    pendingAttachments = (existing + placeholders).take(MAX_PENDING_ATTACHMENTS),
+                    attachmentBusy = true,
+                    issue = null,
+                ),
+            )
+        }
         var firstIssue: ChatIssue? = null
         val storedItems = mutableListOf<PendingAttachmentUi>()
         val docsToIndex = mutableListOf<Triple<String, String, Pair<String, ByteArray>>>()
@@ -1646,7 +1716,14 @@ class KiraAppController(
                 } else {
                     baseName
                 }
-                val item = PendingAttachmentUi(stored.value.sha256, finalName, normalizedMime)
+                val item = PendingAttachmentUi(
+                    id = stored.value.sha256,
+                    name = finalName,
+                    mimeType = normalizedMime,
+                    previewBytes = if (normalizedMime.startsWith("image/")) normalizedBytes else null,
+                    sizeBytes = normalizedBytes.size.toLong(),
+                    isLoading = false,
+                )
                 if (storedItems.none { it.id == item.id }) {
                     storedItems += item
                 }
@@ -1663,7 +1740,11 @@ class KiraAppController(
             if (conversationSelection.value.spaceId != sid) {
                 prev.copy(chat = chat)
             } else {
-                val existing = if (pendingSpace == sid) chat.pendingAttachments else emptyList()
+                val existing = if (pendingSpace == sid) {
+                    chat.pendingAttachments.filterNot { it.id.startsWith(batchPrefix) }
+                } else {
+                    emptyList()
+                }
                 val merged = LinkedHashMap<String, PendingAttachmentUi>()
                 existing.forEach { merged[it.id] = it }
                 for (item in storedItems) {
@@ -2163,6 +2244,23 @@ class KiraAppController(
         scope.launch { refreshAll() }
     }
 
+    /** Navigates up one level in a nested thread hierarchy (`Chat 3 -> Chat 2 -> Chat 1`), falling back to Home. */
+    fun openParentChat() {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        val cid = conversationSelection.value.chatId
+        val parentId = cid?.let { rt.store.chats.get(it.value)?.parent_chat_id }
+        val validParent = parentId
+            ?.takeIf { it != cid.value }
+            ?.let { rt.store.chats.get(it) }
+            ?.takeIf { it.space_id == sid.value && it.state != "trashed" }
+        if (validParent != null) {
+            selectChat(validParent.id)
+        } else {
+            openHomeChat()
+        }
+    }
+
     /** Brings a spawned child thread's reply inline into Main Kira (1-tap "Keep in Main"). */
     fun keepThreadInMain(threadChatId: String): Job = scope.launch {
         val rt = runtime ?: return@launch
@@ -2397,18 +2495,20 @@ class KiraAppController(
         }
     }
 
-    fun saveRoutine(name: String, step1Prompt: String, step2Prompt: String) {
+    fun saveRoutine(name: String, steps: List<String>) {
         val rt = runtime ?: return
-        val steps = buildList {
-            if (step1Prompt.isNotBlank()) add(RoutineStep("s1", "Step 1", step1Prompt.trim()))
-            if (step2Prompt.isNotBlank()) add(RoutineStep("s2", "Step 2", step2Prompt.trim()))
+        val builtSteps = steps.map { it.trim() }.filter { it.isNotEmpty() }.mapIndexed { idx, prompt ->
+            RoutineStep("s${idx + 1}", "Step ${idx + 1}", prompt)
         }
-        if (name.isBlank() || steps.isEmpty()) return
+        if (name.isBlank() || builtSteps.isEmpty()) return
         scope.launch {
-            rt.assistants.upsertRoutine(KiraRoutine(id = "", name = name.trim(), steps = steps))
+            rt.assistants.upsertRoutine(KiraRoutine(id = "", name = name.trim(), steps = builtSteps))
             refreshAll()
         }
     }
+
+    fun saveRoutine(name: String, step1Prompt: String, step2Prompt: String) =
+        saveRoutine(name, listOf(step1Prompt, step2Prompt))
 
     fun runRoutine(id: String) {
         val rt = runtime ?: return
@@ -2513,6 +2613,7 @@ class KiraAppController(
             emptyList()
         } else {
             _ui.value.chat.pendingAttachments.takeIf { pendingSpace == sid }.orEmpty()
+                .filter { !it.isLoading }
                 .map { OutgoingAttachment(sha256 = it.id, fileName = it.name, mimeType = it.mimeType) }
         }
         if (text.trim().equals("/compact", ignoreCase = true)) {
@@ -2855,7 +2956,12 @@ class KiraAppController(
             return
         }
         val trimmed = text.trim()
-        val hasPendingAttachments = _ui.value.chat.pendingAttachments.isNotEmpty() && pendingSpace == sid
+        val readyPending = if (pendingSpace == sid) {
+            _ui.value.chat.pendingAttachments.filter { !it.isLoading }
+        } else {
+            emptyList()
+        }
+        val hasPendingAttachments = readyPending.isNotEmpty()
         if (trimmed.isEmpty() && !hasPendingAttachments) return
         // Optimistic frame-1 feedback: clear any stale branch pin and render user bubble + streaming indicator immediately.
         if (cid != null) {
@@ -2867,10 +2973,15 @@ class KiraAppController(
                 staleJob.cancel()
             }
             val seq = ++optimisticSeq
-            val pendingNames = if (pendingSpace == sid) {
-                _ui.value.chat.pendingAttachments.map { it.name }
-            } else {
-                emptyList()
+            val pendingNames = readyPending.map { it.name }
+            val optimisticMedia = readyPending.map { p ->
+                MessageAttachmentUi(
+                    sha256 = p.id,
+                    name = p.name,
+                    mimeType = p.mimeType,
+                    sizeBytes = p.sizeBytes,
+                    inlinePreviewBytes = p.previewBytes,
+                )
             }
             KiraLog.trace(LogCategory.UI, "Chat", "send_optimistic") {
                 mapOf("chatId" to cid.value, "chars" to trimmed.length.toString(), "attachments" to pendingNames.size.toString())
@@ -2883,6 +2994,7 @@ class KiraAppController(
                     text = trimmed,
                     stateLabel = "sending",
                     attachments = pendingNames,
+                    mediaAttachments = optimisticMedia,
                 )
                 val optimisticReply = ChatMessageUi(
                     id = "optimistic-assistant-$seq",
@@ -5252,7 +5364,8 @@ class KiraAppController(
             val isHomeActive = activeChat.is_home != 0L
             val (msgSnapshot, costInputs, spawnedBySourceMsgPair) = rt.store.read {
                 val p = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
-                val a = rt.store.messages.attachmentsForChat(sid.value, cid.value).associate { it.sha256 to it.bytes }
+                val attachmentMetaRows = rt.store.messages.attachmentsForChat(sid.value, cid.value)
+                val a = attachmentMetaRows.associate { it.sha256 to (it.mime to it.bytes) }
                 val m = rt.store.messages.list(cid.value).map { it.toModel(p[it.id].orEmpty()) }
                 val runs = rt.store.runs.forChat(cid.value)
                 val usageRows = rt.store.usage.forChat(cid.value)
@@ -5277,20 +5390,16 @@ class KiraAppController(
                         if (items.isNotEmpty()) put(msgId, items)
                     }
                 }
-                val spawned = if (isHomeActive) {
-                    rt.store.chats.listChildThreads(sid.value, cid.value)
-                        .filter { it.state == "active" && it.spawn_source_message_id != null }
-                        .associate { child ->
-                            child.spawn_source_message_id!! to SpawnedThreadCardUi(
-                                threadId = child.id,
-                                title = child.title.orEmpty(),
-                                status = child.thread_status,
-                                summaryReceipt = child.summary_receipt,
-                            )
-                        }
-                } else {
-                    emptyMap()
-                }
+                val spawned = rt.store.chats.listChildThreads(sid.value, cid.value)
+                    .filter { it.state == "active" && it.spawn_source_message_id != null }
+                    .associate { child ->
+                        child.spawn_source_message_id!! to SpawnedThreadCardUi(
+                            threadId = child.id,
+                            title = child.title.orEmpty(),
+                            status = child.thread_status,
+                            summaryReceipt = child.summary_receipt?.let(::stripMarkdownPreview),
+                        )
+                    }
                 val surfacedByTrigger = buildMap<String, SpawnedThreadCardUi> {
                     val triggerIds = m.mapNotNull { msg ->
                         if (msg.role.wire == "assistant") msg.parentId?.value else null
@@ -5309,14 +5418,14 @@ class KiraAppController(
                                 threadId = target.id,
                                 title = target.title.orEmpty().ifBlank { "Thread" },
                                 status = target.thread_status,
-                                summaryReceipt = target.summary_receipt,
+                                summaryReceipt = target.summary_receipt?.let(::stripMarkdownPreview),
                             ),
                         )
                     }
                 }
                 Triple(Triple(a, m, toolsByMsgId), Triple(runs, runByAssistantMsgId, usageRows), spawned to surfacedByTrigger)
             }
-            val (attachmentBytes, messages, toolCallsByMsgId) = msgSnapshot
+            val (attachmentMetaBySha, messages, toolCallsByMsgId) = msgSnapshot
             val (runsForCost, runByAssistantMsgId, usageRowsForCost) = costInputs
             // Compute turn cost map outside `rt.store.read` so `routes/accounts.listCached()` never runs inside a WAL-pinned read snapshot.
             val (costByMsgId, breakdownByMsgId) = buildTurnCostMapByMessage(
@@ -5334,7 +5443,19 @@ class KiraAppController(
             }.toSet()
             visibleMessages.map { m ->
                 val citations = m.parts.filter { it.kind.wire == "citation" }.map { it.ref ?: it.body }
-                val attachments = m.parts.filter { it.kind.wire == "attachment" }.map { it.body.ifBlank { it.ref.orEmpty() } }
+                val attParts = m.parts.filter { it.kind.wire == "attachment" }
+                val attachments = attParts.map { it.body.ifBlank { it.ref.orEmpty() } }
+                val mediaAttachments = attParts.mapNotNull { part ->
+                    val sha = part.ref.orEmpty()
+                    val (mime, size) = attachmentMetaBySha[sha] ?: ("application/octet-stream" to 0L)
+                    if (mime.startsWith("audio/", ignoreCase = true)) return@mapNotNull null
+                    MessageAttachmentUi(
+                        sha256 = sha,
+                        name = part.body.ifBlank { sha.take(12) },
+                        mimeType = mime,
+                        sizeBytes = size,
+                    )
+                }
                 val reasoning = m.parts
                     .filter { it.kind == PartKind.REASONING_SUMMARY }
                     .joinToString("\n\n") { it.body.trim() }
@@ -5344,7 +5465,8 @@ class KiraAppController(
                 val costBreakdown = if (m.role.wire == "user") emptyList() else breakdownByMsgId[m.id.value].orEmpty()
                 val answered = if (m.role.wire == "user") null else modelPicker?.answeredBy(m.routeId)
                 // Voice messages are recorded by Kira as 16 kHz mono WAV, so the stored size gives the length.
-                val voiceMillis = m.parts.firstOrNull { it.kind == PartKind.AUDIO }?.ref?.let(attachmentBytes::get)
+                val voiceMillis = m.parts.firstOrNull { it.kind == PartKind.AUDIO }?.ref
+                    ?.let { attachmentMetaBySha[it]?.second }
                     ?.let { WavCodec.durationMillis((it - WAV_HEADER_BYTES).toInt().coerceAtLeast(0), VOICE_SAMPLE_RATE) }
                 ChatMessageUi(
                     id = m.id.value,
@@ -5355,6 +5477,8 @@ class KiraAppController(
                     stateLabel = m.state.takeUnless { it == MessageState.COMPLETE }?.wire,
                     citations = citations,
                     attachments = attachments,
+                    mediaAttachments = mediaAttachments,
+                    timestampLabel = formatLocalTimeLabel(m.createdAt),
                     voiceDurationMillis = voiceMillis,
                     reasoningSummary = reasoning,
                     toolCalls = toolCalls,
@@ -5511,6 +5635,7 @@ class KiraAppController(
         // Cache chat previews by (chat.id, chat.updated_at) to avoid N+1 latest/parts queries on every refresh (#182).
         val activeChatIds = chats.mapTo(HashSet()) { it.id }
         chatPreviewCache.keys.retainAll(activeChatIds)
+        val nowMillisForChats = rt.clock.nowMillis()
         val chatItems = rt.store.read {
             chats.map { c ->
                 val cached = chatPreviewCache[c.id]
@@ -5522,8 +5647,6 @@ class KiraAppController(
                         rt.store.messages.parts(lastMsg.id)
                             .firstOrNull { it.kind == "text" }
                             ?.body
-                            ?.lineSequence()
-                            ?.firstOrNull { it.isNotBlank() }
                             ?.let(::stripMarkdownPreview)
                             ?.take(72)
                     }.orEmpty()
@@ -5543,8 +5666,10 @@ class KiraAppController(
                     isHome = c.is_home != 0L,
                     parentChatId = c.parent_chat_id,
                     threadStatus = c.thread_status,
-                    summaryReceipt = c.summary_receipt,
+                    summaryReceipt = c.summary_receipt?.let(::stripMarkdownPreview),
                     isIncognito = c.incognito != 0L,
+                    updatedAt = c.updated_at,
+                    updatedLabel = formatRelativeChatTime(c.updated_at, nowMillisForChats),
                 )
             }
         }
@@ -5698,9 +5823,13 @@ class KiraAppController(
                 status = d.status,
                 version = d.version,
                 osArch = d.os_arch,
-                viaSshTunnel = d.endpoint_url.startsWith("ssh-tunnel://", ignoreCase = true),
+                viaSshTunnel = rt.daemonClient.hasSavedTunnel(d.id),
+                transportMode = rt.daemonClient.transportModeFor(d.id, d.status),
             )
         }
+        val parentChatRow = activeChat?.parent_chat_id
+            ?.takeIf { it != activeChat.id }
+            ?.let { pid -> chats.firstOrNull { it.id == pid } ?: rt.store.chats.get(pid)?.takeIf { it.state != "trashed" } }
         val liveBrowserUi = rt.browser.session.value
             ?.takeIf { it.ownerChatId == null || it.ownerChatId == cid?.value }
             ?.toLiveBrowserBarUi(chatApprovals)
@@ -5730,6 +5859,10 @@ class KiraAppController(
                     chats = chatItems,
                     activeChatId = cid?.value,
                     isHomeChat = activeChat?.is_home != 0L,
+                    parentChatId = parentChatRow?.id,
+                    parentChatTitle = parentChatRow?.let { p ->
+                        p.title?.takeIf { it.isNotBlank() } ?: if (p.is_home != 0L) "Main Kira" else null
+                    },
                     activeRouteLabel = activeRouteLabel.orEmpty(),
                     modelConfigured = anyRoute,
                     messages = withLiveText(msgUis, rt.conversationEngine.liveReplies.value),
@@ -6304,13 +6437,50 @@ private val RESUMABLE_WEB_EFFECT_KINDS = setOf("web.search", "web.url_read", KIN
 
 private val PREVIEW_LINK_REGEX = Regex("""\[([^\]]+)]\([^)]+\)""")
 private val PREVIEW_CITATION_REGEX = Regex("""\[(?:m|mem|doc):[^\]]+]""")
+private val PREVIEW_STRUCTURED_MARKER_REGEX = Regex("""\[\[kira-(?:schedule|handoff)\|[^\]]+]]\s*""")
 private val PREVIEW_MD_TOKENS_REGEX = Regex("""(\*\*|__|~~|[*`#>_]+)""")
 private val PREVIEW_WHITESPACE_REGEX = Regex("""\s+""")
 
-/** Strips inline Markdown markers and citation tags so recent-conversation previews never leak raw syntax. */
+/** Strips inline Markdown markers, structured delivery headers, and citation tags so previews stay clean. */
 internal fun stripMarkdownPreview(raw: String): String = raw
+    .replace(PREVIEW_STRUCTURED_MARKER_REGEX, "")
+    .lineSequence()
+    .firstOrNull { it.isNotBlank() }
+    .orEmpty()
     .replace(PREVIEW_CITATION_REGEX, "")
     .replace(PREVIEW_LINK_REGEX, "$1")
     .replace(PREVIEW_MD_TOKENS_REGEX, "")
     .replace(PREVIEW_WHITESPACE_REGEX, " ")
     .trim()
+
+@OptIn(ExperimentalTime::class)
+private fun formatLocalTimeLabel(epochMillis: Long): String? {
+    if (epochMillis <= 0L) return null
+    return runCatching {
+        val dt = Instant.fromEpochMilliseconds(epochMillis).toLocalDateTime(TimeZone.currentSystemDefault())
+        val hour12 = when {
+            dt.hour == 0 -> 12
+            dt.hour > 12 -> dt.hour - 12
+            else -> dt.hour
+        }
+        val amPm = if (dt.hour < 12) "AM" else "PM"
+        val min = dt.minute.toString().padStart(2, '0')
+        "$hour12:$min $amPm"
+    }.getOrNull()
+}
+
+@OptIn(ExperimentalTime::class)
+private fun formatRelativeChatTime(epochMillis: Long, nowMillis: Long): String? {
+    if (epochMillis <= 0L) return null
+    val diffSec = ((nowMillis - epochMillis) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "Now"
+        diffSec < 3600L -> "${diffSec / 60L}m"
+        diffSec < 86_400L -> formatLocalTimeLabel(epochMillis)
+        diffSec < 7L * 86_400L -> "${diffSec / 86_400L}d"
+        else -> runCatching {
+            val dt = Instant.fromEpochMilliseconds(epochMillis).toLocalDateTime(TimeZone.currentSystemDefault())
+            "${dt.monthNumber}/${dt.dayOfMonth}"
+        }.getOrNull()
+    }
+}

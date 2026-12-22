@@ -50,6 +50,8 @@ data class ToolContext(
      */
     val userMessageId: String? = null,
     val userMessageText: String = "",
+    /** The currently streaming assistant message id so media-generating tools can attach inline artifacts. */
+    val assistantMessageId: String? = null,
 )
 
 /**
@@ -160,6 +162,8 @@ class ToolRegistry(initial: Collection<KiraTool> = emptyList()) : ToolDirectory 
     }
 
     fun allNames(): List<String> = lock.withLock { tools.keys.sorted() }
+
+    fun allTools(): List<KiraTool> = lock.withLock { tools.values.sortedBy { it.name } }
 
     companion object {
         // Matches OpenAI & Anthropic tool name constraints (no dots, max 64 chars, Issue #27).

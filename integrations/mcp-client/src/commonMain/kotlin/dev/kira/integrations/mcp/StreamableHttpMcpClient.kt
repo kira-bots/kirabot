@@ -269,7 +269,18 @@ class StreamableHttpMcpClient(
                     return@execute Outcome.Failure(KiraError.Network("session expired"))
                 }
                 if (status !in 200..299) {
-                    return@execute Outcome.Failure(KiraError.ProviderUnavailable("MCP HTTP $status"))
+                    val errText = runCatching {
+                        when (val read = readBoundedBody(response, 16_384L)) {
+                            is Outcome.Success -> read.value.decodeToString().trim().take(500)
+                            is Outcome.Failure -> ""
+                        }
+                    }.getOrDefault("")
+                    val detail = if (errText.isNotEmpty()) "MCP HTTP $status: $errText" else "MCP HTTP $status"
+                    return@execute if (status == 400 || status == 422) {
+                        Outcome.Failure(KiraError.InvalidRequest(detail))
+                    } else {
+                        Outcome.Failure(KiraError.ProviderUnavailable(detail))
+                    }
                 }
                 val rawBytes = when (val read = readBoundedBody(response, maxResponseBytes)) {
                     is Outcome.Failure -> return@execute read
@@ -289,7 +300,23 @@ class StreamableHttpMcpClient(
                 if (rpcError != null) {
                     val msg = rpcError["message"]?.jsonPrimitive?.contentOrNull ?: "JSON-RPC error"
                     val code = rpcError["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    return@execute Outcome.Failure(KiraError.ProviderUnavailable("MCP error $code: $msg"))
+                    val dataSnippet = rpcError["data"]?.toString()?.trim()?.takeIf { it.isNotEmpty() && it != "null" }?.take(600)
+                    val fullDetail = buildString {
+                        append("MCP error ")
+                        append(code)
+                        append(": ")
+                        append(msg)
+                        if (dataSnippet != null) {
+                            append(" — ")
+                            append(dataSnippet)
+                        }
+                    }
+                    val codeInt = code.toIntOrNull()
+                    return@execute if (codeInt == -32602 || codeInt == -32600 || codeInt == -32601) {
+                        Outcome.Failure(KiraError.InvalidRequest(fullDetail))
+                    } else {
+                        Outcome.Failure(KiraError.ProviderUnavailable(fullDetail))
+                    }
                 }
                 Outcome.Success(bodyJson["result"] ?: JsonObject(emptyMap()))
             }

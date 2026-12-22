@@ -126,6 +126,10 @@ import dev.kira.domain.orchestrator.daemonScheduleDeleteEffectExecutor
 import dev.kira.domain.orchestrator.registerDaemonWorkspaceTools
 import dev.kira.domain.orchestrator.registerLifeHubTools
 import dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING
+import dev.kira.domain.orchestrator.GeneratedImageToolResult
+import dev.kira.domain.orchestrator.ImageGenerateTool
+import dev.kira.domain.orchestrator.KiraThreadRelayResult
+import dev.kira.domain.orchestrator.MAX_AGENT_RELAY_DEPTH
 import dev.kira.domain.orchestrator.SpawnedKiraThreadEvent
 import dev.kira.domain.orchestrator.registerKiraThreadTools
 import dev.kira.domain.orchestrator.registerLiveBrowserTools
@@ -463,6 +467,10 @@ class KiraRuntime(
     /** Optional callback wired by KiraAppController to pull & deliver daemon events immediately when a short schedule matures. */
     @kotlin.concurrent.Volatile
     var onDaemonWake: (suspend () -> Unit)? = null
+
+    /** Optional callback wired by KiraAppController to tighten daemon event polling right around scheduled deadlines. */
+    @kotlin.concurrent.Volatile
+    var onDaemonScheduleDeadline: ((Long) -> Unit)? = null
 
     /** Purges trashed Memories, Notes, Reminders, Life Hub items, and Skills older than 7 days. */
     suspend fun purgeSevenDayTrash(): Int {
@@ -1168,11 +1176,14 @@ class KiraRuntime(
             val scheduleLocalDaemonWake: suspend (String, String, Long) -> Unit = { _, _, triggerAtMs ->
                 // Trigger an on-time daemon event check when a short one-shot schedule matures (without
                 // clobbering existing reminder slots managed by NotificationReconciler).
-                val delayMs = (triggerAtMs - clock.nowMillis() + 3_000L).coerceIn(1_000L, 60L * 60L * 1_000L)
+                runCatching { runtimeRef.onDaemonScheduleDeadline?.invoke(triggerAtMs) }
+                val delayMs = (triggerAtMs - clock.nowMillis() + 2_200L).coerceIn(1_000L, 60L * 60L * 1_000L)
                 scope.launch(Dispatchers.Default) {
                     kotlinx.coroutines.delay(delayMs)
                     val wake = runCatching { runtimeRef.onDaemonWake }.getOrNull()
                     if (wake != null) {
+                        runCatching { wake() }
+                        kotlinx.coroutines.delay(3_000L)
                         runCatching { wake() }
                     }
                     runCatching { notificationReconciler.reconcile() }
@@ -1209,6 +1220,10 @@ class KiraRuntime(
                 usageSink = usageSink,
             )
             val spawnedKiraThreadsFlow = MutableSharedFlow<SpawnedKiraThreadEvent>(extraBufferCapacity = 8)
+            val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
+            val relayDepthLock = dev.kira.core.common.SimpleLock()
+            var activeRelayDepth = 0
+            val activeRelayChats = mutableSetOf<String>()
             val toolRegistry = ToolRegistry()
             registerNativeTools(
                 toolRegistry,
@@ -1221,9 +1236,191 @@ class KiraRuntime(
                 webSearchByokConfig = webSearchByokProvider,
                 webSearchGrounding = googleGroundingProvider,
             )
-            registerKiraThreadTools(toolRegistry, store, clock) { ev ->
-                spawnedKiraThreadsFlow.tryEmit(ev)
-            }
+            registerKiraThreadTools(
+                registry = toolRegistry,
+                store = store,
+                clock = clock,
+                onThreadSpawned = { ev -> spawnedKiraThreadsFlow.tryEmit(ev) },
+                agentRelay = agentRelay@{ req ->
+                    val entered = relayDepthLock.withLock {
+                        if (activeRelayDepth >= MAX_AGENT_RELAY_DEPTH || req.targetChatId.value in activeRelayChats) {
+                            false
+                        } else {
+                            activeRelayDepth++
+                            activeRelayChats += req.targetChatId.value
+                            true
+                        }
+                    }
+                    if (!entered) {
+                        return@agentRelay KiraThreadRelayResult(
+                            delivered = false,
+                            error = "Agent relay blocked by loop-depth guardrail (max depth $MAX_AGENT_RELAY_DEPTH).",
+                        )
+                    }
+                    try {
+                        val engine = runtimeRef.conversationEngine
+                        val modeTag = if (req.synchronous) "ask" else "send"
+                        val cleanTitle = req.sourceTitle.replace("|", "/").replace("]]", "").take(60)
+                        val wrappedPrompt = "[[kira-handoff|from=$cleanTitle|from_id=${req.sourceChatId.value}|mode=$modeTag]]\n${req.message}"
+                        val sendRes = engine.send(
+                            spaceId = req.spaceId,
+                            chatId = req.targetChatId,
+                            text = wrappedPrompt,
+                            clientMessageId = dev.kira.core.model.ClientMessageId(
+                                "relay:${req.sourceChatId.value}:${req.targetChatId.value}:${clock.nowMillis()}",
+                            ),
+                        )
+                        if (sendRes is Outcome.Failure) {
+                            return@agentRelay KiraThreadRelayResult(
+                                delivered = false,
+                                error = sendRes.error.detail ?: sendRes.error.messageKey,
+                            )
+                        }
+                        if (!req.synchronous) {
+                            return@agentRelay KiraThreadRelayResult(
+                                delivered = true,
+                                targetStatus = "running",
+                            )
+                        }
+                        val finished = kotlinx.coroutines.withTimeoutOrNull(req.timeoutMillis) {
+                            engine.awaitTurn(req.targetChatId)
+                            true
+                        } ?: false
+                        val latestReply = store.messages.list(req.targetChatId.value)
+                            .lastOrNull { it.role == "assistant" }
+                        val replyText = latestReply?.let { msg ->
+                            store.messages.parts(msg.id)
+                                .filter { it.kind == "text" }
+                                .joinToString("") { it.body }
+                                .trim()
+                        }
+                        KiraThreadRelayResult(
+                            delivered = true,
+                            replyText = replyText?.take(3_000),
+                            targetStatus = if (finished) latestReply?.state ?: "complete" else "running",
+                        )
+                    } finally {
+                        relayDepthLock.withLock {
+                            activeRelayDepth = (activeRelayDepth - 1).coerceAtLeast(0)
+                            activeRelayChats -= req.targetChatId.value
+                        }
+                    }
+                },
+            )
+            toolRegistry.register(
+                ImageGenerateTool { spaceId, chatId, assistantMessageId, triggerMessageId, prompt, aspectRatio ->
+                    val geminiAccount = accounts.listCached().firstOrNull { acc ->
+                        acc.enabled && acc.dialect == Dialect.GEMINI && acc.secretRef != null
+                    } ?: return@ImageGenerateTool Outcome.Failure(
+                        KiraError.Auth("Add a Google Gemini API key in Settings to generate images."),
+                    )
+                    val port = (dialects.requirePort(Dialect.GEMINI) as? Outcome.Success)?.value
+                        ?: return@ImageGenerateTool Outcome.Failure(KiraError.ProviderUnavailable("Gemini adapter unavailable"))
+                    val existingImageRoute = routes.listCached().firstOrNull { r ->
+                        r.accountId == geminiAccount.id && r.enabled && (
+                            "nano-banana" in r.modelId.lowercase() ||
+                                ("image" in r.modelId.lowercase() && "gemini" in r.modelId.lowercase()) ||
+                                r.modelId.lowercase().startsWith("imagen")
+                            )
+                    }
+                    val modelId = existingImageRoute?.modelId ?: "gemini-nano-banana-3"
+                    val entry = catalog.lookup(Dialect.GEMINI, modelId)
+                    val route = existingImageRoute ?: ProviderRoute(
+                        id = dev.kira.core.model.RouteId("image-gen:${geminiAccount.id.value}:$modelId"),
+                        accountId = geminiAccount.id,
+                        modelId = modelId,
+                        displayName = entry?.displayName ?: "Nano Banana 3",
+                        role = null,
+                        priority = 0,
+                        enabled = true,
+                        createdAt = 0L,
+                        updatedAt = 0L,
+                    )
+                    val resolved = ResolvedRoute(
+                        account = geminiAccount,
+                        route = route,
+                        capabilities = entry?.capabilities ?: dev.kira.domain.providers.CapabilitySet(vision = true, imageOut = true, tools = false),
+                        pricing = entry?.pricing,
+                    )
+                    val fullPrompt = buildString {
+                        append(prompt)
+                        if (!aspectRatio.isNullOrBlank()) append("\nAspect ratio: $aspectRatio")
+                    }
+                    val req = InferenceRequest(
+                        route = route,
+                        account = geminiAccount,
+                        messages = listOf(
+                            InferenceMessage(
+                                role = dev.kira.core.model.MessageRole.USER,
+                                parts = listOf(InferencePart.Text(fullPrompt)),
+                            ),
+                        ),
+                        tools = emptyList(),
+                        toolChoice = ToolChoice.None,
+                    )
+                    val started = kotlin.time.TimeSource.Monotonic.markNow()
+                    var generatedImage: InferenceEvent.GeneratedImage? = null
+                    val captionBuf = StringBuilder()
+                    var usage: TokenUsage? = null
+                    var streamError: KiraError? = null
+                    port.stream(req).collect { ev ->
+                        when (ev) {
+                            is InferenceEvent.GeneratedImage -> if (generatedImage == null) generatedImage = ev
+                            is InferenceEvent.TextDelta -> captionBuf.append(ev.text)
+                            is InferenceEvent.Usage -> usage = ev.usage
+                            is InferenceEvent.Failed -> streamError = ev.error
+                            else -> Unit
+                        }
+                    }
+                    val latencyMs = started.elapsedNow().inWholeMilliseconds
+                    val img = generatedImage ?: return@ImageGenerateTool Outcome.Failure(
+                        streamError ?: KiraError.ProviderUnavailable("Image model returned no image bytes."),
+                    )
+                    val decoded = runCatching { Base64.decode(img.base64Data) }.getOrNull()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: return@ImageGenerateTool Outcome.Failure(KiraError.Storage("Failed to decode generated image."))
+                    val stored = when (val put = attachmentStore.put(spaceId = spaceId.value, mimeType = img.mimeType, rawBytes = decoded)) {
+                        is Outcome.Success -> put.value
+                        is Outcome.Failure -> return@ImageGenerateTool put
+                    }
+                    val ext = when {
+                        img.mimeType.contains("jpeg", ignoreCase = true) || img.mimeType.contains("jpg", ignoreCase = true) -> "jpg"
+                        img.mimeType.contains("webp", ignoreCase = true) -> "webp"
+                        else -> "png"
+                    }
+                    val fileName = "kira-image-${stored.sha256.take(8)}.$ext"
+                    if (!assistantMessageId.isNullOrBlank()) {
+                        runCatching {
+                            store.messages.attachPart(assistantMessageId, dev.kira.core.model.PartKind.ATTACHMENT.wire, fileName, stored.sha256)
+                        }
+                    }
+                    val finalUsage = (usage ?: TokenUsage()).let { u ->
+                        if (u.generatedImageCount > 0) u else u.copy(generatedImageCount = 1)
+                    }
+                    runCatching {
+                        usageSink.record(
+                            BackgroundCall(
+                                purpose = "image_generate",
+                                route = resolved,
+                                usage = finalUsage,
+                                chatId = chatId,
+                                spaceId = spaceId,
+                                triggerMessageId = triggerMessageId?.let { dev.kira.core.model.MessageId(it) },
+                                latencyMs = latencyMs,
+                            ),
+                        )
+                    }
+                    Outcome.Success(
+                        GeneratedImageToolResult(
+                            sha256 = stored.sha256,
+                            fileName = fileName,
+                            mimeType = img.mimeType,
+                            modelLabel = route.displayName.ifBlank { modelId },
+                            caption = captionBuf.toString().trim().takeIf { it.isNotBlank() },
+                        ),
+                    )
+                },
+            )
             registerLifeHubTools(toolRegistry, store, clock)
             toolRegistry.register(
                 ConsultDecisionModelTool(
@@ -1255,6 +1452,7 @@ class KiraRuntime(
                 broker = broker,
                 daemonBridge = daemonClient,
                 toolLookup = { toolName -> toolRegistry.get(toolName) },
+                allToolsLookup = { toolRegistry.allTools() },
                 fullAutonomyEnabled = { store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true" },
                 clock = clock,
             )
@@ -1293,7 +1491,6 @@ class KiraRuntime(
                 browserSupported = { compositeBrowser.supported },
                 activeBrowserSession = { compositeBrowser.session.value != null },
             )
-            val attachmentStore = AttachmentStore(store, masterKey, platform.blobs, clock = clock)
             effectDispatcher.registerExecutor(
                 KIND_CHAT_ATTACHMENT_UPLOAD,
                 chatAttachmentUploadExecutor(attachmentStore, broker, mcpService, t3Machines),
@@ -1322,6 +1519,7 @@ class KiraRuntime(
                             store.mcp.listServers().any { it.enabled != 0L && it.quarantined == 0L }
                         )
                     val hasDecisionModel = decisionModelResolver.resolve() != null
+                    val hasGeminiImageBackend = accounts.listCached().any { it.enabled && it.dialect == Dialect.GEMINI && it.secretRef != null }
                     val hasSkills = skillService.hasSkills(space)
                     val hasSavedScripts = scriptService.listScripts().isNotEmpty()
                     val hasAutomationSurface = compositeBrowser.supported ||
@@ -1336,6 +1534,7 @@ class KiraRuntime(
                             "chat_attachments_list" -> hasChatAttachments
                             "chat_attachment_upload" -> hasUploadTarget
                             ConsultDecisionModelTool.TOOL_NAME -> hasDecisionModel
+                            ImageGenerateTool.TOOL_NAME -> hasGeminiImageBackend
                             SkillLoadTool.TOOL_NAME -> hasSkills
                             in BROWSER_TOOL_NAMES, "domain_hint_save", "domain_hint_get" -> browserSupported
                             "kira_script_save" -> hasSavedScripts || hasAutomationSurface
@@ -1449,6 +1648,12 @@ class KiraRuntime(
                         }
                     }
                     out.toString().trim().takeIf { it.isNotBlank() }
+                },
+                generatedImageSaver = { space, mimeType, bytes ->
+                    when (val res = attachmentStore.put(spaceId = space.value, mimeType = mimeType, rawBytes = bytes)) {
+                        is Outcome.Success -> res.value.sha256
+                        is Outcome.Failure -> null
+                    }
                 },
             )
 

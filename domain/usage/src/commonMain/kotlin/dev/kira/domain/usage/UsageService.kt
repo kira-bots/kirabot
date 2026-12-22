@@ -35,6 +35,7 @@ data class CostCalculation(
  */
 object CostCalculator {
     private const val ONE_MILLION = 1_000_000L
+    internal const val DEFAULT_GENERATED_IMAGE_MICROS = 39_000L
 
     fun calculate(
         usage: TokenUsage?,
@@ -43,7 +44,8 @@ object CostCalculator {
         priceStale: Boolean = false,
     ): CostCalculation {
         if (usage == null || pricing == null) {
-            return CostCalculation(costMicros = 0L, estimated = true, priceVersion = priceVersion)
+            val fallbackImageCost = (usage?.generatedImageCount ?: 0).coerceAtLeast(0).toLong() * DEFAULT_GENERATED_IMAGE_MICROS
+            return CostCalculation(costMicros = fallbackImageCost, estimated = true, priceVersion = priceVersion)
         }
         val uncachedIn = maxOf(0L, usage.inputTokens - usage.cachedInputTokens)
         val tokenCost =
@@ -54,9 +56,16 @@ object CostCalculator {
         val audioCost =
             ((usage.audioInputSeconds / 60.0) * pricing.audioInputMicrosPerMinute).roundToLong() +
                 ((usage.audioOutputSeconds / 60.0) * pricing.audioOutputMicrosPerMinute).roundToLong()
+        val imgCount = usage.generatedImageCount.coerceAtLeast(0).toLong()
+        val imageCost = if (imgCount > 0L) {
+            val perImg = pricing.imageOutputMicrosPerImage.takeIf { it > 0L } ?: DEFAULT_GENERATED_IMAGE_MICROS
+            if (tokenCost >= imgCount * perImg / 2L) 0L else imgCount * perImg
+        } else {
+            0L
+        }
         return CostCalculation(
-            costMicros = maxOf(0L, tokenCost + audioCost),
-            estimated = priceStale,
+            costMicros = maxOf(0L, tokenCost + audioCost + imageCost),
+            estimated = priceStale || (imgCount > 0L && pricing.imageOutputMicrosPerImage <= 0L),
             priceVersion = priceVersion,
         )
     }
@@ -160,6 +169,7 @@ data class UsageRecordPayload(
     val tokensReasoning: Long = 0,
     val audioInSeconds: Double = 0.0,
     val audioOutSeconds: Double = 0.0,
+    val generatedImageCount: Int = 0,
     val usageMissing: Boolean = false,
     val atMillis: Long,
     val triggerMessageId: String? = null,
@@ -241,6 +251,7 @@ class UsageService(
                 tokensReasoning = usage?.reasoningTokens ?: 0L,
                 audioInSeconds = usage?.audioInputSeconds ?: 0.0,
                 audioOutSeconds = usage?.audioOutputSeconds ?: 0.0,
+                generatedImageCount = usage?.generatedImageCount ?: 0,
                 usageMissing = usage == null,
                 atMillis = clock.nowMillis(),
                 triggerMessageId = triggerMessageId,
@@ -272,6 +283,7 @@ class UsageService(
                 reasoningTokens = payload.tokensReasoning,
                 audioInputSeconds = payload.audioInSeconds,
                 audioOutputSeconds = payload.audioOutSeconds,
+                generatedImageCount = payload.generatedImageCount,
             )
         }
         val baseCalc = CostCalculator.calculate(

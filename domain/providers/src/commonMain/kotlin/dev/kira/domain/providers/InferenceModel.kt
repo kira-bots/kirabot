@@ -92,6 +92,7 @@ data class CapabilitySet(
     val tools: Boolean = false,
     val audioIn: Boolean = false,
     val audioOut: Boolean = false,
+    val imageOut: Boolean = false,
     val jsonSchema: Boolean = false,
     val webSearch: Boolean = false,
     val promptCaching: Boolean = false,
@@ -109,6 +110,7 @@ data class CapabilitySet(
         tools = o.tools ?: tools,
         audioIn = o.audioIn ?: audioIn,
         audioOut = o.audioOut ?: audioOut,
+        imageOut = imageOut,
         jsonSchema = o.jsonSchema ?: jsonSchema,
         webSearch = o.webSearch ?: webSearch,
         promptCaching = o.promptCaching ?: promptCaching,
@@ -315,11 +317,19 @@ data class TokenUsage(
     val reasoningTokens: Long = 0,
     val audioInputSeconds: Double = 0.0,
     val audioOutputSeconds: Double = 0.0,
+    val generatedImageCount: Int = 0,
 )
 
 /** Provider-neutral stream events emitted by [InferencePort.stream] (architecture §7.1). */
 sealed interface InferenceEvent {
     data class TextDelta(val text: String) : InferenceEvent
+
+    /** Inline generated image bytes (base64) returned by image-generation models (e.g. Nano Banana 3 / Imagen). */
+    data class GeneratedImage(
+        val mimeType: String,
+        val base64Data: String,
+        val altText: String? = null,
+    ) : InferenceEvent
 
     data class ReasoningSummaryDelta(val text: String) : InferenceEvent
 

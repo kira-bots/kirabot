@@ -436,6 +436,11 @@ class ConversationEngine(
      * the configured context window (or manually via `/compact`), preserving early facts & decisions.
      */
     private val contextCompactor: (suspend (spaceId: SpaceId, chatId: ChatId, previousSummary: String?, newlyEvicted: List<Message>) -> String?)? = null,
+    /**
+     * Optional encrypted attachment saver used when an image-generation model (e.g. Nano Banana 3)
+     * returns inline image bytes during a turn. Returns the stored attachment SHA-256 on success.
+     */
+    private val generatedImageSaver: (suspend (spaceId: SpaceId, mimeType: String, bytes: ByteArray) -> String?)? = null,
 ) {
     private val activeLock = SimpleLock()
     private val activeTurns = mutableMapOf<ChatId, ActiveTurn>()
@@ -1749,6 +1754,7 @@ class ConversationEngine(
             var terminalState = MessageState.COMPLETE
             var stepLimitContinue = false
             var nextExtraPartIdx = 2L
+            var generatedImagesInTurn = 0
             var servedRoute = initialPrimary
             var estimatedInputTokens = ((userMessage.text.length + (spaceInstructions?.length ?: 0)) / 4L).coerceAtLeast(100L)
 
@@ -1781,13 +1787,17 @@ class ConversationEngine(
 
             suspend fun recordTerminalUsage() {
                 // On cancelled/interrupted turns without a provider usage event, record a conservative estimate (Issue #21).
-                val effectiveUsage = finalUsage ?: if (textBuf.isNotEmpty() || reasoningBuf.isNotEmpty()) {
+                val baseUsage = finalUsage ?: if (textBuf.isNotEmpty() || reasoningBuf.isNotEmpty() || generatedImagesInTurn > 0) {
                     TokenUsage(
                         inputTokens = estimatedInputTokens,
                         outputTokens = ((textBuf.length + reasoningBuf.length) / 4L).coerceAtLeast(1L),
+                        generatedImageCount = generatedImagesInTurn,
                     )
                 } else {
                     null
+                }
+                val effectiveUsage = baseUsage?.let { u ->
+                    if (generatedImagesInTurn > u.generatedImageCount) u.copy(generatedImageCount = generatedImagesInTurn) else u
                 }
                 if (effectiveUsage == null && terminalState == MessageState.FAILED) return
                 val linkedRunId = runCatching {
@@ -1947,7 +1957,31 @@ class ConversationEngine(
                                 }
                                 is InferenceEvent.Citation -> {
                                     val body = "${event.title ?: event.url}\n${event.url}"
-                                    store.messages.checkpoint(assistantId.value, nextExtraPartIdx++, PartKind.CITATION.wire, body, event.url)
+                                    val idx = maxOf(nextExtraPartIdx, store.messages.nextPartIdx(assistantId.value))
+                                    nextExtraPartIdx = idx + 1
+                                    store.messages.checkpoint(assistantId.value, idx, PartKind.CITATION.wire, body, event.url)
+                                }
+                                is InferenceEvent.GeneratedImage -> {
+                                    val saver = generatedImageSaver
+                                    if (saver != null) {
+                                        @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+                                        val bytes = runCatching { kotlin.io.encoding.Base64.decode(event.base64Data) }.getOrNull()
+                                        if (bytes != null && bytes.isNotEmpty()) {
+                                            val sha = runCatching { saver(spaceId, event.mimeType, bytes) }.getOrNull()
+                                            if (!sha.isNullOrBlank()) {
+                                                generatedImagesInTurn++
+                                                val ext = when {
+                                                    event.mimeType.contains("jpeg", ignoreCase = true) || event.mimeType.contains("jpg", ignoreCase = true) -> "jpg"
+                                                    event.mimeType.contains("webp", ignoreCase = true) -> "webp"
+                                                    else -> "png"
+                                                }
+                                                val fileName = "generated-image-$generatedImagesInTurn.$ext"
+                                                val idx = maxOf(nextExtraPartIdx, store.messages.nextPartIdx(assistantId.value))
+                                                nextExtraPartIdx = idx + 1
+                                                store.messages.checkpoint(assistantId.value, idx, PartKind.ATTACHMENT.wire, fileName, sha)
+                                            }
+                                        }
+                                    }
                                 }
                                 is InferenceEvent.Usage -> finalUsage = event.usage
                                 is InferenceEvent.Completed -> {

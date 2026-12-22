@@ -66,6 +66,8 @@ pub struct VaultGrantSummary {
 pub struct RoutineRow {
     pub routine_id: String,
     pub space_id: String,
+    #[serde(default)]
+    pub origin_chat_id: Option<String>,
     pub name: String,
     pub cron_expr: String,
     pub timezone: String,
@@ -814,6 +816,7 @@ fn configure_and_migrate(
         CREATE TABLE IF NOT EXISTS routines (
             routine_id TEXT PRIMARY KEY NOT NULL,
             space_id TEXT NOT NULL,
+            origin_chat_id TEXT,
             name TEXT NOT NULL,
             cron_expr TEXT NOT NULL,
             timezone TEXT NOT NULL DEFAULT 'UTC',
@@ -900,11 +903,12 @@ fn configure_and_migrate(
         );
         CREATE INDEX IF NOT EXISTS idx_sync_batches_hub_dev ON sync_batches(hub_id, device_dir, file_name);",
     )?;
-    // Additive migration for pre-0.2.0 daemon databases that lack routine run-status columns.
+    // Additive migration for pre-0.2.0 / pre-0.2.1 daemon databases that lack routine status or origin_chat_id columns.
     for alter in [
         "ALTER TABLE routines ADD COLUMN last_run_at INTEGER",
         "ALTER TABLE routines ADD COLUMN last_status TEXT",
         "ALTER TABLE routines ADD COLUMN last_error TEXT",
+        "ALTER TABLE routines ADD COLUMN origin_chat_id TEXT",
     ] {
         let _ = conn.execute(alter, []);
     }
@@ -1120,10 +1124,11 @@ fn handle_command(
         DbCommand::UpsertRoutine { routine, reply } => {
             let res = conn
                 .execute(
-                    "INSERT INTO routines(routine_id, space_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at, last_run_at, last_status, last_error)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                    "INSERT INTO routines(routine_id, space_id, origin_chat_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at, last_run_at, last_status, last_error)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT(routine_id) DO UPDATE SET
                         space_id = excluded.space_id,
+                        origin_chat_id = COALESCE(excluded.origin_chat_id, routines.origin_chat_id),
                         name = excluded.name,
                         cron_expr = excluded.cron_expr,
                         timezone = excluded.timezone,
@@ -1137,6 +1142,7 @@ fn handle_command(
                     params![
                         routine.routine_id,
                         routine.space_id,
+                        routine.origin_chat_id,
                         routine.name,
                         routine.cron_expr,
                         routine.timezone,
@@ -1181,10 +1187,10 @@ fn handle_command(
         } => {
             let res = (|| -> Result<Vec<RoutineRow>, DbError> {
                 let sql = if only_enabled {
-                    "SELECT routine_id, space_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at, last_run_at, last_status, last_error
+                    "SELECT routine_id, space_id, origin_chat_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at, last_run_at, last_status, last_error
                      FROM routines WHERE enabled = 1 ORDER BY updated_at DESC"
                 } else {
-                    "SELECT routine_id, space_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at, last_run_at, last_status, last_error
+                    "SELECT routine_id, space_id, origin_chat_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at, last_run_at, last_status, last_error
                      FROM routines ORDER BY updated_at DESC"
                 };
                 let mut stmt = conn.prepare(sql)?;
@@ -1192,16 +1198,17 @@ fn handle_command(
                     Ok(RoutineRow {
                         routine_id: r.get(0)?,
                         space_id: r.get(1)?,
-                        name: r.get(2)?,
-                        cron_expr: r.get(3)?,
-                        timezone: r.get(4)?,
-                        missed_policy: r.get(5)?,
-                        steps_json: r.get(6)?,
-                        enabled: r.get::<_, i64>(7)? != 0,
-                        updated_at: r.get(8)?,
-                        last_run_at: r.get(9)?,
-                        last_status: r.get(10)?,
-                        last_error: r.get(11)?,
+                        origin_chat_id: r.get(2)?,
+                        name: r.get(3)?,
+                        cron_expr: r.get(4)?,
+                        timezone: r.get(5)?,
+                        missed_policy: r.get(6)?,
+                        steps_json: r.get(7)?,
+                        enabled: r.get::<_, i64>(8)? != 0,
+                        updated_at: r.get(9)?,
+                        last_run_at: r.get(10)?,
+                        last_status: r.get(11)?,
+                        last_error: r.get(12)?,
                     })
                 })?;
                 let mut out = Vec::new();

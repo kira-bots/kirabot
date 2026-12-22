@@ -56,10 +56,28 @@
       }
     },
     {
-      "summary": "Add a machine: the pairing sheet opens (#55).",
+      "summary": "Open the Connect Workspace chooser.",
       "action": {
         "selector": {
           "resource_id": "machines.add",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "machines.add_t3"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Choose T3 Code workstation: the pairing sheet opens (#55).",
+      "action": {
+        "selector": {
+          "resource_id": "machines.add_t3",
           "visible": true
         }
       },

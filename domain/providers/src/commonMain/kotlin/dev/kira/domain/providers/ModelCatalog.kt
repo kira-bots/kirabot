@@ -47,6 +47,7 @@ data class ModelPricing(
     val outputMicrosPerMillion: Long,
     val audioInputMicrosPerMinute: Long = 0,
     val audioOutputMicrosPerMinute: Long = 0,
+    val imageOutputMicrosPerImage: Long = 0,
     val currency: String = "USD",
 ) {
     /** Approximate blended cost per million tokens (3:1 input:output) for auto-cheapest route ranking. */
@@ -320,6 +321,51 @@ object BundledCatalog {
                     outputMicrosPerMillion = 5_000_000,
                 ),
                 evidenceDate = GEMINI_EVIDENCE_DATE,
+            ),
+            CatalogModel(
+                id = "gemini-nano-banana-3",
+                dialect = Dialect.GEMINI.wire,
+                displayName = "Nano Banana 3",
+                capabilities = CapabilitySet(
+                    vision = true, imageOut = true, tools = false,
+                    contextWindow = 32_768, maxOutputTokens = 8_192,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 300_000,
+                    outputMicrosPerMillion = 30_000_000,
+                    imageOutputMicrosPerImage = 39_000,
+                ),
+                evidenceDate = "2026-12-22",
+            ),
+            CatalogModel(
+                id = "gemini-2.5-flash-image-preview",
+                dialect = Dialect.GEMINI.wire,
+                displayName = "Gemini 2.5 Flash Image",
+                capabilities = CapabilitySet(
+                    vision = true, imageOut = true, tools = false,
+                    contextWindow = 32_768, maxOutputTokens = 8_192,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 300_000,
+                    outputMicrosPerMillion = 30_000_000,
+                    imageOutputMicrosPerImage = 39_000,
+                ),
+                evidenceDate = "2026-12-22",
+            ),
+            CatalogModel(
+                id = "gemini-2.0-flash-preview-image-generation",
+                dialect = Dialect.GEMINI.wire,
+                displayName = "Gemini 2.0 Flash Image",
+                capabilities = CapabilitySet(
+                    vision = true, imageOut = true, tools = false,
+                    contextWindow = 32_768, maxOutputTokens = 8_192,
+                ),
+                pricing = ModelPricing(
+                    inputMicrosPerMillion = 100_000,
+                    outputMicrosPerMillion = 30_000_000,
+                    imageOutputMicrosPerImage = 39_000,
+                ),
+                evidenceDate = "2026-12-22",
             ),
             CatalogModel(
                 id = "gemini-4-live",

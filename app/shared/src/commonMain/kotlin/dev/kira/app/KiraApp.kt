@@ -202,13 +202,23 @@ fun KiraApp(
     fun launchAttachmentPicker(picker: suspend () -> FilePickResult) {
         val ctrl = controller ?: return
         attachScope.launch {
+            ctrl.setAttachmentBusy(true)
             when (val picked = picker()) {
                 is FilePickResult.Picked -> ctrl.addAttachment(picked.file)
                 is FilePickResult.PickedMany -> ctrl.addAttachments(picked.files)
-                FilePickResult.PermissionDenied -> ctrl.reportCameraPermissionDenied()
-                FilePickResult.Unavailable -> ctrl.reportCameraUnavailable()
-                FilePickResult.Unreadable -> ctrl.reportUnreadableAttachment()
-                FilePickResult.Cancelled -> Unit
+                FilePickResult.PermissionDenied -> {
+                    ctrl.setAttachmentBusy(false)
+                    ctrl.reportCameraPermissionDenied()
+                }
+                FilePickResult.Unavailable -> {
+                    ctrl.setAttachmentBusy(false)
+                    ctrl.reportCameraUnavailable()
+                }
+                FilePickResult.Unreadable -> {
+                    ctrl.setAttachmentBusy(false)
+                    ctrl.reportUnreadableAttachment()
+                }
+                FilePickResult.Cancelled -> ctrl.setAttachmentBusy(false)
             }
         }
     }
@@ -311,8 +321,9 @@ fun KiraApp(
         controller?.start(seedPopulated = seedPopulated, seedVisualTour = seedVisualTour)
     }
     val hasReminders = ui.inbox.reminders.isNotEmpty()
-    LaunchedEffect(hasReminders, seedPopulated) {
-        if (hasReminders && !seedPopulated) requestNotifications?.invoke()
+    val hasDaemons = ui.machines.daemons.isNotEmpty()
+    LaunchedEffect(hasReminders, hasDaemons, seedPopulated) {
+        if ((hasReminders || hasDaemons) && !seedPopulated) requestNotifications?.invoke()
     }
     LaunchedEffect(deepLinks, ui.ready) {
         if (!ui.ready) return@LaunchedEffect
@@ -416,7 +427,7 @@ fun KiraApp(
                     state = ui.assistants,
                     onSaveAssistant = { h, n, p -> controller?.saveAssistant(h, n, p) },
                     onDeleteAssistant = { controller?.deleteAssistant(it) },
-                    onSaveRoutine = { n, s1, s2 -> controller?.saveRoutine(n, s1, s2) },
+                    onSaveRoutine = { n, steps -> controller?.saveRoutine(n, steps) },
                     onRunRoutine = { controller?.runRoutine(it) },
                     onDeleteRoutine = { controller?.deleteRoutine(it) },
                     onDismiss = { showAssistantsSheet = false },
@@ -605,7 +616,7 @@ fun KiraApp(
                                         onKeepThreadInMain = { threadId -> controller?.keepThreadInMain(threadId) },
                                         onBackToHome = if (controller != null) {
                                             {
-                                                controller.openHomeChat()
+                                                controller.openParentChat()
                                                 navigate(KiraRoute.Chat())
                                             }
                                         } else {
@@ -663,6 +674,7 @@ fun KiraApp(
                                         onDismissBrowserSecret = { controller?.dismissInlineBrowserSecret() },
                                         onContinueMessage = { controller?.continueStepLimitMessage(it, marathon = false) },
                                         onContinueUntilFinished = { controller?.continueStepLimitMessage(it, marathon = true) },
+                                        loadAttachmentBytes = { sha -> controller?.loadAttachmentBytes(sha) },
                                     )
                                     KiraRoute.Chats -> ChatsDirectoryScreen(
                                         chats = ui.chat.chats,

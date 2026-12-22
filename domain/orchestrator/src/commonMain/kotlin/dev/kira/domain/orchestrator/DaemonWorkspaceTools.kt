@@ -227,7 +227,8 @@ class DaemonScheduleCreateTool(
             "run_at_iso" to daemonStrProp("For one-shot schedules: ISO-8601 UTC timestamp (e.g. 2026-12-21T10:30:00Z)"),
             "cron_expr" to daemonStrProp("For recurring schedules: 5-field cron expression (e.g. '0 7 * * *' for daily at 7 AM)"),
             "timezone" to daemonStrProp("IANA timezone name (defaults to device timezone, e.g. Africa/Cairo or UTC)"),
-            "fetch_url" to daemonStrProp("Optional public https:// API URL to fetch live data when the schedule fires (e.g. https://api.coinbase.com/v2/prices/BTC-USD/spot); output is available as {{prev}}"),
+            "fetch_url" to daemonStrProp("Optional public https:// API URL to fetch live data when the schedule fires (e.g. https://api.coinbase.com/v2/prices/BTC-USD/spot); JSON responses are auto-formatted cleanly and available as {{prev}}"),
+            "json_path" to daemonStrProp("Optional dot path to extract a specific value from a JSON fetch_url response (e.g. 'data.amount')"),
             "script_id" to daemonStrProp("Optional saved daemon script_id (from kira_script_save target='daemon') to run deterministically when the schedule fires; output is available as {{prev}}"),
             "script_args" to buildJsonObject {
                 put("type", "object")
@@ -296,6 +297,7 @@ class DaemonScheduleCreateTool(
         val rpcParams = buildJsonObject {
             put("routine_id", routineId)
             put("space_id", ctx.spaceId.value)
+            put("origin_chat_id", ctx.chatId.value)
             put("name", scheduleName)
             put("cron_expr", effectiveCronExpr)
             put("timezone", timezone)
@@ -336,13 +338,14 @@ class DaemonScheduleCreateTool(
                         put("routine_id", routineId)
                         put("daemon_id", target.id)
                         put("daemon_label", target.label)
+                        put("origin_chat_id", ctx.chatId.value)
                         put("name", scheduleName)
                         put("schedule", effectiveCronExpr)
                         put("timezone", timezone)
                         oneShotTriggerMs?.let { put("trigger_at_ms", it) }
                         put("saved", true)
                     },
-                    displayText = "Scheduled '$scheduleName' ($effectiveCronExpr) on daemon ${target.label}.",
+                    displayText = "Scheduled '$scheduleName' ($effectiveCronExpr) on daemon ${target.label} (results will deliver back to this chat).",
                     tainted = false,
                 )
             }
@@ -370,9 +373,11 @@ class DaemonScheduleCreateTool(
                 })
             }
             if (fetchUrl != null) {
+                val jsonPath = args["json_path"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
                 add(buildJsonObject {
                     put("kind", "http_fetch")
                     put("url", fetchUrl)
+                    if (jsonPath != null) put("json_path", jsonPath)
                 })
             }
             val hasDataStep = scriptId != null || fetchUrl != null

@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
@@ -45,8 +46,10 @@ import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSectionActionHeader
+import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraSwitch
+import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.components.kiraClickable
@@ -70,6 +73,7 @@ import dev.kira.ui.designsystem.resources.mcp_policy_deny
 import dev.kira.ui.designsystem.resources.mcp_reconnect
 import dev.kira.ui.designsystem.resources.mcp_reenable
 import dev.kira.ui.designsystem.resources.mcp_refresh_tools
+import dev.kira.ui.designsystem.resources.mcp_search_tools_placeholder
 import dev.kira.ui.designsystem.resources.mcp_tools_section_fmt
 import dev.kira.ui.designsystem.resources.mcp_trusted_badge
 import dev.kira.ui.designsystem.resources.mcp_trusted_hint
@@ -165,20 +169,27 @@ fun McpServersScreen(
             contentPadding = PaddingValues(
                 start = KiraSpacing.l,
                 end = KiraSpacing.l,
-                top = overlay.calculateTopPadding() + KiraSpacing.s,
-                bottom = overlay.calculateBottomPadding() + KiraSpacing.l,
+                top = overlay.calculateTopPadding() + KiraSpacing.xs,
+                bottom = overlay.calculateBottomPadding() + KiraSpacing.xl,
             ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                KiraSectionActionHeader(
-                    title = strings.mcpTitle,
-                    subtitle = if (state.servers.isEmpty()) {
-                        stringResource(Res.string.external_tools_with_per_action_approval)
-                    } else {
-                        stringResource(Res.string.mcp_connected_count, state.servers.size)
-                    },
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Text(
+                        text = if (state.servers.isEmpty()) {
+                            stringResource(Res.string.external_tools_with_per_action_approval)
+                        } else {
+                            stringResource(Res.string.mcp_connected_count, state.servers.size)
+                        },
+                        style = Kira.typography.body,
+                        color = Kira.colors.onSurfaceVariant,
+                    )
                     KiraPrimaryPillButton(
                         text = strings.addMcpServer,
                         icon = KiraIconKind.PLUS,
@@ -201,40 +212,43 @@ fun McpServersScreen(
                     )
                 }
             } else {
-                itemsIndexed(state.servers, key = { _, srv -> srv.id }) { idx, srv ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("mcp.server.${srv.id}")
-                            .padding(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                itemsIndexed(state.servers, key = { _, srv -> srv.id }) { _, srv ->
+                    KiraCard(
+                        containerColor = Kira.colors.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth().testTag("mcp.server.${srv.id}"),
                     ) {
-                        FlowRow(
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
                                 text = srv.label,
                                 style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
                                 color = Kira.colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                KiraStatusPill(srv.transport)
-                                when {
-                                    srv.quarantined -> KiraStatusPill(stringResource(Res.string.paused), tone = KiraPillTone.DANGER, showDot = true)
-                                    srv.enabled -> KiraStatusPill(stringResource(Res.string.active), tone = KiraPillTone.SUCCESS, showDot = true)
-                                    else -> KiraStatusPill(stringResource(Res.string.off), tone = KiraPillTone.WARNING)
-                                }
-                                if (srv.trusted && !srv.quarantined) {
-                                    KiraStatusPill(stringResource(Res.string.mcp_trusted_badge), tone = KiraPillTone.ACCENT)
-                                }
+                            when {
+                                srv.quarantined -> KiraStatusPill(stringResource(Res.string.paused), tone = KiraPillTone.DANGER, showDot = true)
+                                srv.enabled -> KiraStatusPill(stringResource(Res.string.active), tone = KiraPillTone.SUCCESS, showDot = true)
+                                else -> KiraStatusPill(stringResource(Res.string.off), tone = KiraPillTone.WARNING)
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            KiraStatusPill(srv.transport)
+                            if (srv.trusted && !srv.quarantined) {
+                                KiraStatusPill(stringResource(Res.string.mcp_trusted_badge), tone = KiraPillTone.ACCENT)
                             }
                         }
                         Text(
                             text = srv.endpoint,
                             style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
                             color = Kira.colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                         if (!srv.enabled || !srv.lastError.isNullOrBlank()) {
                             val hasError = !srv.lastError.isNullOrBlank()
@@ -277,10 +291,10 @@ fun McpServersScreen(
                                 }
                             }
                         }
-                        FlowRow(
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            itemVerticalAlignment = Alignment.CenterVertically,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (srv.quarantined && onUnquarantineServer != null) {
                                 KiraButton(
@@ -300,15 +314,50 @@ fun McpServersScreen(
                                 style = KiraButtonStyle.Secondary,
                                 modifier = Modifier.testTag("mcp.refresh.${srv.id}"),
                             )
+                            Spacer(Modifier.weight(1f))
                             KiraCircleIconButton(
                                 icon = KiraIconKind.DELETE,
                                 contentDescriptionText = stringResource(Res.string.mcp_disconnect_named, srv.label),
                                 onClick = { serverToDisconnect = srv.id },
                                 enabled = !srv.busy,
+                                sizeDp = 32,
+                                compact = true,
                                 modifier = Modifier.testTag("mcp.remove.${srv.id}"),
                             )
                         }
-                        KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                        KiraDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(Res.string.mcp_enabled_label),
+                                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Kira.colors.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(Res.string.mcp_enabled_subtitle),
+                                    style = Kira.typography.caption,
+                                    color = Kira.colors.onSurfaceVariant,
+                                )
+                            }
+                            KiraSwitch(
+                                checked = srv.enabled,
+                                onCheckedChange = { enabled ->
+                                    if (enabled) onReEnableServer?.invoke(srv.id) else onDisable(srv.id)
+                                },
+                                enabled = !srv.quarantined && !srv.busy,
+                                label = stringResource(Res.string.mcp_enabled_label),
+                                modifier = Modifier.testTag("mcp.enabled.${srv.id}"),
+                            )
+                        }
+                        if (onSetServerTrusted != null) {
+                            KiraDivider()
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -319,157 +368,139 @@ fun McpServersScreen(
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = stringResource(Res.string.mcp_enabled_label),
+                                        text = stringResource(Res.string.mcp_trusted_label),
                                         style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
                                         color = Kira.colors.onSurface,
                                     )
                                     Text(
-                                        text = stringResource(Res.string.mcp_enabled_subtitle),
+                                        text = stringResource(Res.string.mcp_trusted_hint),
                                         style = Kira.typography.caption,
                                         color = Kira.colors.onSurfaceVariant,
                                     )
                                 }
                                 KiraSwitch(
-                                    checked = srv.enabled,
-                                    onCheckedChange = { enabled ->
-                                        if (enabled) onReEnableServer?.invoke(srv.id) else onDisable(srv.id)
-                                    },
+                                    checked = srv.trusted,
+                                    onCheckedChange = { onSetServerTrusted(srv.id, it) },
                                     enabled = !srv.quarantined && !srv.busy,
-                                    label = stringResource(Res.string.mcp_enabled_label),
-                                    modifier = Modifier.testTag("mcp.enabled.${srv.id}"),
+                                    label = stringResource(Res.string.mcp_trusted_label),
+                                    modifier = Modifier.testTag("mcp.trusted.${srv.id}"),
                                 )
-                            }
-                            if (onSetServerTrusted != null) {
-                                KiraDivider()
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = stringResource(Res.string.mcp_trusted_label),
-                                            style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Kira.colors.onSurface,
-                                        )
-                                        Text(
-                                            text = stringResource(Res.string.mcp_trusted_hint),
-                                            style = Kira.typography.caption,
-                                            color = Kira.colors.onSurfaceVariant,
-                                        )
-                                    }
-                                    KiraSwitch(
-                                        checked = srv.trusted,
-                                        onCheckedChange = { onSetServerTrusted(srv.id, it) },
-                                        enabled = !srv.quarantined && !srv.busy,
-                                        label = stringResource(Res.string.mcp_trusted_label),
-                                        modifier = Modifier.testTag("mcp.trusted.${srv.id}"),
-                                    )
-                                }
                             }
                         }
                         if (srv.tools.isNotEmpty()) {
                             var toolsExpanded by remember(srv.id) { mutableStateOf(srv.tools.size <= 4) }
+                            var toolSearch by remember(srv.id) { mutableStateOf("") }
                             val changedCount = srv.tools.count { it.digestChanged }
-                            KiraCard(containerColor = Kira.colors.surfaceVariant) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 44.dp)
-                                        .kiraClickable(
-                                            shape = RoundedCornerShape(KiraRadius.m),
-                                            role = Role.Button,
-                                            onClick = { toolsExpanded = !toolsExpanded },
-                                        )
-                                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                                        .testTag("mcp.tools.toggle.${srv.id}"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = stringResource(Res.string.mcp_tools_section_fmt, srv.tools.size),
-                                        style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
-                                        color = Kira.colors.onSurface,
-                                        modifier = Modifier.weight(1f),
+                            val visibleTools = remember(srv.tools, toolSearch) {
+                                val q = toolSearch.trim().lowercase()
+                                if (q.isEmpty()) srv.tools
+                                else srv.tools.filter { it.name.lowercase().contains(q) || it.description.lowercase().contains(q) }
+                            }
+                            KiraDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 42.dp)
+                                    .kiraClickable(
+                                        shape = RoundedCornerShape(KiraRadius.m),
+                                        role = Role.Button,
+                                        onClick = { toolsExpanded = !toolsExpanded },
                                     )
-                                    if (!toolsExpanded && changedCount > 0) {
-                                        KiraStatusPill(
-                                            text = stringResource(Res.string.changed),
-                                            tone = KiraPillTone.DANGER,
-                                            showDot = true,
-                                        )
-                                    }
-                                    KiraVectorIcon(
-                                        kind = if (toolsExpanded) KiraIconKind.CHEVRON_UP else KiraIconKind.CHEVRON_DOWN,
-                                        tint = Kira.colors.onSurfaceVariant,
-                                        size = 16.dp,
+                                    .padding(horizontal = 2.dp, vertical = 4.dp)
+                                    .testTag("mcp.tools.toggle.${srv.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(Res.string.mcp_tools_section_fmt, srv.tools.size),
+                                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Kira.colors.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (!toolsExpanded && changedCount > 0) {
+                                    KiraStatusPill(
+                                        text = stringResource(Res.string.changed),
+                                        tone = KiraPillTone.DANGER,
+                                        showDot = true,
                                     )
                                 }
-                                if (toolsExpanded) {
-                                    KiraDivider()
-                                    srv.tools.forEachIndexed { tIdx, t ->
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("mcp.tool.${srv.id}.${t.name}"),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                KiraVectorIcon(
+                                    kind = if (toolsExpanded) KiraIconKind.CHEVRON_UP else KiraIconKind.CHEVRON_DOWN,
+                                    tint = Kira.colors.onSurfaceVariant,
+                                    size = 16.dp,
+                                )
+                            }
+                            if (toolsExpanded) {
+                                if (srv.tools.size > 5) {
+                                    KiraTextField(
+                                        value = toolSearch,
+                                        onValueChange = { toolSearch = it },
+                                        placeholder = stringResource(Res.string.mcp_search_tools_placeholder, srv.tools.size),
+                                        leadingIcon = KiraIconKind.SEARCH,
+                                        singleLine = true,
+                                        inputModifier = Modifier.testTag("mcp.tools.search.${srv.id}"),
+                                    )
+                                }
+                                val policyLabels = listOf(
+                                    stringResource(Res.string.mcp_policy_allow),
+                                    stringResource(Res.string.mcp_policy_ask),
+                                    stringResource(Res.string.mcp_policy_deny),
+                                )
+                                val policyValues = listOf("allow", "ask", "deny")
+                                visibleTools.forEachIndexed { tIdx, t ->
+                                    if (tIdx > 0) KiraDivider()
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 2.dp)
+                                            .testTag("mcp.tool.${srv.id}.${t.name}"),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            FlowRow(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                Text(
-                                                    text = t.name,
-                                                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = Kira.colors.onSurface,
-                                                )
-                                                if (t.digestChanged) {
-                                                    KiraStatusPill(stringResource(Res.string.changed), tone = KiraPillTone.DANGER, showDot = true)
-                                                }
-                                            }
-                                            if (t.description.isNotBlank()) {
-                                                Text(
-                                                    text = t.description,
-                                                    style = Kira.typography.caption,
-                                                    color = Kira.colors.onSurfaceVariant,
-                                                )
-                                            }
-                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                listOf("allow", "ask", "deny").forEach { pol ->
-                                                    val polLabel = when (pol) {
-                                                        "allow" -> stringResource(Res.string.mcp_policy_allow)
-                                                        "ask" -> stringResource(Res.string.mcp_policy_ask)
-                                                        else -> stringResource(Res.string.mcp_policy_deny)
-                                                    }
-                                                    KiraChip(
-                                                        label = polLabel,
-                                                        selected = t.policy == pol,
-                                                        onClick = { onSetPolicy(srv.id, t.name, pol) },
-                                                    )
-                                                }
-                                                if (t.digestChanged) {
-                                                    KiraButton(
-                                                        text = stringResource(Res.string.approve_update),
-                                                        onClick = { onApproveDigest(srv.id, t.name) },
-                                                        style = KiraButtonStyle.Secondary,
-                                                    )
-                                                }
+                                            Text(
+                                                text = t.name,
+                                                style = Kira.typography.label.copy(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = Kira.colors.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (t.digestChanged) {
+                                                KiraStatusPill(stringResource(Res.string.changed), tone = KiraPillTone.DANGER, showDot = true)
                                             }
                                         }
-                                        if (tIdx < srv.tools.lastIndex) {
-                                            KiraDivider()
+                                        if (t.description.isNotBlank()) {
+                                            Text(
+                                                text = t.description,
+                                                style = Kira.typography.caption,
+                                                color = Kira.colors.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        KiraSegmentedControl(
+                                            options = policyLabels,
+                                            selectedIndex = policyValues.indexOf(t.policy).coerceAtLeast(0),
+                                            onSelect = { polIdx -> onSetPolicy(srv.id, t.name, policyValues[polIdx]) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        if (t.digestChanged) {
+                                            KiraButton(
+                                                text = stringResource(Res.string.approve_update),
+                                                onClick = { onApproveDigest(srv.id, t.name) },
+                                                style = KiraButtonStyle.Secondary,
+                                            )
                                         }
                                     }
                                 }
                             }
-                        }
-                        if (idx < state.servers.lastIndex) {
-                            Spacer(Modifier.height(4.dp))
-                            KiraDivider()
                         }
                     }
                 }

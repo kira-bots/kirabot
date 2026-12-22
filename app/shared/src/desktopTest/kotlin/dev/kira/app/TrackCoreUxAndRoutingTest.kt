@@ -365,4 +365,65 @@ class TrackCoreUxAndRoutingTest {
             }
         }
     }
+
+    @Test fun nestedBackNavigationAndMultiKeyPickerDeduplicationWork() = runTest {
+        val dir = Files.createTempDirectory("kira-nested-back-picker").toFile().apply { deleteOnExit() }
+        val koin = isolatedKira(testPlatform(dir, InMemorySecretStore())).koin
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val controller = KiraAppController(koin, scope)
+        try {
+            controller.start()
+            val rt = assertNotNull(controller.runtimeForTests)
+            val sid = rt.store.spaces.list().single().id
+            val chat1 = rt.store.chats.ensureHomeChat(sid)
+            val chat2 = rt.store.chats.create(sid, "Level 2", parentChatId = chat1.id)
+            val chat3 = rt.store.chats.create(sid, "Level 3", parentChatId = chat2.id)
+
+            // Back navigation walks Chat 3 -> Chat 2 -> Chat 1 cleanly!
+            controller.selectChat(chat3.id)
+            controller.refreshAll()
+            assertEquals(chat3.id, controller.ui.value.chat.activeChatId)
+            assertEquals(chat2.id, controller.ui.value.chat.parentChatId)
+            assertEquals("Level 2", controller.ui.value.chat.parentChatTitle)
+
+            controller.openParentChat()
+            controller.refreshAll()
+            assertEquals(chat2.id, controller.ui.value.chat.activeChatId)
+            assertEquals(chat1.id, controller.ui.value.chat.parentChatId)
+
+            controller.openParentChat()
+            controller.refreshAll()
+            assertEquals(chat1.id, controller.ui.value.chat.activeChatId)
+
+            // Two Gemini accounts with identical default label & host deduplicate into ONE Helium row with #1/#2 switchers
+            // and never show raw "generativelanguage.googleapis.com" hostnames!
+            val a1 = (rt.accounts.addAccount("Gemini", dev.kira.domain.providers.Dialect.GEMINI, dev.kira.domain.providers.AuthKind.API_KEY, "https://generativelanguage.googleapis.com", "k1") as dev.kira.core.model.Outcome.Success).value
+            val a2 = (rt.accounts.addAccount("Gemini", dev.kira.domain.providers.Dialect.GEMINI, dev.kira.domain.providers.AuthKind.API_KEY, "https://generativelanguage.googleapis.com", "k2") as dev.kira.core.model.Outcome.Success).value
+            rt.routes.addRoute(a1.id, "gemini-4-helium", "Gemini 4 Helium", dev.kira.domain.providers.ModelRole.MAIN)
+            rt.routes.addRoute(a2.id, "gemini-4-helium", "Gemini 4 Helium", null)
+            controller.modelPicker?.open()
+            controller.refreshAll()
+            val geminiSection = controller.ui.value.modelPicker.sections.first { it.id == "gemini" }
+            val heliumRows = geminiSection.models.filter { it.modelId == "gemini-4-helium" }
+            assertEquals(1, heliumRows.size, "Multi-key Gemini 4 Helium must deduplicate into one card")
+            assertEquals(2, heliumRows.single().alternateKeys.size, "Card must expose compact #1/#2 key switchers")
+            assertTrue(
+                geminiSection.accountsLabel.orEmpty().contains("generativelanguage.googleapis.com").not(),
+                "Raw hostname must be stripped from Gemini section header: ${geminiSection.accountsLabel}",
+            )
+            // Notifications table accepts kind="system" for daemon schedule inbox delivery without CHECK failure.
+            val posted = rt.store.notifications.postInboxItem(
+                spaceId = sid,
+                kind = "system",
+                title = "BTC Price",
+                body = "BTC/USD: $44,788.24",
+                deepLink = "kira://chat/${chat2.id}",
+                dedupeKey = "daemon:oblien:99",
+                priority = "high",
+            )
+            assertTrue(posted)
+        } finally {
+            controller.shutdown()
+        }
+    }
 }

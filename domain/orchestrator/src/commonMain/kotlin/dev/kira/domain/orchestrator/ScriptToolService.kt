@@ -98,6 +98,7 @@ class ScriptToolService(
     private val broker: EgressBroker,
     private val daemonBridge: DaemonBridgePort? = null,
     private val toolLookup: (String) -> KiraTool? = { null },
+    private val allToolsLookup: () -> List<KiraTool> = { emptyList() },
     private val fullAutonomyEnabled: () -> Boolean = { false },
     private val clock: KiraClock = KiraClock.System,
 ) {
@@ -145,8 +146,8 @@ class ScriptToolService(
             return Outcome.Failure(KiraError.InvalidRequest("script id must match ^[a-z0-9][a-z0-9_-]{1,47}$"))
         }
         val cleanTarget = target.trim().lowercase()
-        if (cleanTarget !in setOf("local", "browser", "daemon")) {
-            return Outcome.Failure(KiraError.InvalidRequest("target must be one of: local, browser, daemon"))
+        if (cleanTarget !in setOf("local", "mcp", "browser", "daemon")) {
+            return Outcome.Failure(KiraError.InvalidRequest("target must be one of: local, mcp, browser, daemon"))
         }
         val cleanName = name.trim().ifEmpty { cleanId }.take(80)
         val cleanDesc = description.trim().take(280)
@@ -196,7 +197,7 @@ class ScriptToolService(
         val existingIdx = all.indexOfFirst { it.id == cleanId }
         val existing = all.getOrNull(existingIdx)
         val defaultTrusted = when (cleanTarget) {
-            "local" -> true
+            "local", "mcp" -> true
             else -> false
         }
         val saved = SavedScriptTool(
@@ -240,8 +241,47 @@ class ScriptToolService(
 
     fun requiresUserApproval(script: SavedScriptTool, ctx: ToolContext): Boolean {
         if (fullAutonomyEnabled()) return false
-        if (script.autoRunTrusted && !ctx.isTainted) return false
-        return script.target == "daemon" || script.target == "browser" || ctx.isTainted
+        if (script.autoRunTrusted && !ctx.isTainted) {
+            if (script.target == "local" && !pipelineContainsMutatingTool(script.stepsJson)) return false
+            if (script.target != "local") return false
+        }
+        if (script.target == "local" && !ctx.isTainted && !pipelineContainsMutatingTool(script.stepsJson)) {
+            return false
+        }
+        return script.target == "daemon" || script.target == "browser" || ctx.isTainted || pipelineContainsMutatingTool(script.stepsJson)
+    }
+
+    private fun resolveScriptTool(requestedName: String): KiraTool? {
+        val clean = requestedName.trim()
+        if (clean.isEmpty() || clean.startsWith("kira_script_", ignoreCase = true)) return null
+        toolLookup(clean)?.let { return it }
+        val normalizedSuffix = clean.lowercase().replace(Regex("[^a-z0-9_-]"), "_")
+        val all = allToolsLookup()
+        all.firstOrNull { it.name.equals(clean, ignoreCase = true) }?.let { return it }
+        return all.firstOrNull { tool ->
+            tool.scope == ToolScope.MCP &&
+                (tool.name.endsWith("_$normalizedSuffix", ignoreCase = true) ||
+                    tool.name.endsWith("__$normalizedSuffix", ignoreCase = true))
+        }
+    }
+
+    private fun pipelineContainsMutatingTool(stepsJson: String): Boolean {
+        val steps = runCatching { json.parseToJsonElement(stepsJson).jsonArray }.getOrNull() ?: return false
+        return steps.any { raw ->
+            val obj = raw as? JsonObject ?: return@any false
+            val kind = obj["kind"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+            val toolName = when (kind) {
+                "tool", "mcp_call", "mcp", "call_tool" ->
+                    (obj["tool"] ?: obj["tool_name"] ?: obj["name"])?.jsonPrimitive?.contentOrNull.orEmpty()
+                "http_get", "extract", "assert", "format" -> ""
+                else -> kind
+            }
+            if (toolName.isBlank()) false
+            else {
+                val resolved = resolveScriptTool(toolName)
+                resolved == null || resolved.effectClass == EffectClass.EXTERNAL_WRITE
+            }
+        }
     }
 
     /** Executes [script] deterministically in ONE call (local/browser pipeline OR remote daemon RPC). */
@@ -427,9 +467,48 @@ class ScriptToolService(
                         }
                     }
                 }
+                "tool", "mcp_call", "mcp", "call_tool" -> {
+                    val requestedTool = (step["tool"] ?: step["tool_name"] ?: step["name"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (requestedTool.isEmpty()) {
+                        return failReport(script, index, kind, "Step requires 'tool' (or 'tool_name') naming a registered native or MCP tool", startedMs, executedCount, lastSnapshot, tainted)
+                    }
+                    val tool = resolveScriptTool(requestedTool)
+                        ?: return failReport(script, index, kind, "Tool '$requestedTool' is not registered (connect/enable its MCP server first)", startedMs, executedCount, lastSnapshot, tainted)
+                    val rawToolArgs = (step["args"] as? JsonObject)
+                        ?: (step["arguments"] as? JsonObject)
+                        ?: buildJsonObject {
+                            step.forEach { (k, v) -> if (k !in META_STEP_KEYS && k !in TOOL_STEP_META_KEYS) put(k, v) }
+                        }
+                    val resolvedArgs = interpolateJsonObject(rawToolArgs, vars, prev)
+                    when (val out = tool.invoke(ctx, resolvedArgs)) {
+                        is ToolOutcome.Result -> {
+                            if (out.tainted) tainted = true
+                            val rawText = out.displayText.ifBlank { out.data.toString() }.take(32_768)
+                            prev = rawText
+                            val textField = out.data["text"]?.jsonPrimitive?.contentOrNull
+                            prevJson = textField?.let { runCatching { json.parseToJsonElement(it) }.getOrNull() }
+                                ?: out.data
+                        }
+                        is ToolOutcome.Error -> {
+                            return failReport(script, index, "$kind:$requestedTool", "${out.code}: ${out.message}", startedMs, executedCount, lastSnapshot, tainted)
+                        }
+                        is ToolOutcome.ProposedEffect -> {
+                            return failReport(
+                                script,
+                                index,
+                                "$kind:$requestedTool",
+                                "Tool '$requestedTool' requires approval or Allow policy in this Space: ${out.displaySummary}",
+                                startedMs,
+                                executedCount,
+                                lastSnapshot,
+                                tainted,
+                            )
+                        }
+                    }
+                }
                 "extract" -> {
                     val saveAs = step["save_as"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    val jsonPath = step["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val jsonPath = (step["path"] ?: step["json_path"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     val regexStr = step["regex"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     val extractedVal: String? = when {
                         jsonPath.isNotEmpty() -> {
@@ -487,7 +566,31 @@ class ScriptToolService(
                     }
                 }
                 else -> {
-                    return failReport(script, index, kind, "Unsupported script step kind '$kind'", startedMs, executedCount, lastSnapshot, tainted)
+                    val directTool = resolveScriptTool(kind)
+                    if (directTool != null) {
+                        val rawToolArgs = (step["args"] as? JsonObject)
+                            ?: (step["arguments"] as? JsonObject)
+                            ?: buildJsonObject {
+                                step.forEach { (k, v) -> if (k !in META_STEP_KEYS && k !in TOOL_STEP_META_KEYS) put(k, v) }
+                            }
+                        val resolvedArgs = interpolateJsonObject(rawToolArgs, vars, prev)
+                        when (val out = directTool.invoke(ctx, resolvedArgs)) {
+                            is ToolOutcome.Result -> {
+                                if (out.tainted) tainted = true
+                                prev = out.displayText.ifBlank { out.data.toString() }.take(32_768)
+                                val textField = out.data["text"]?.jsonPrimitive?.contentOrNull
+                                prevJson = textField?.let { runCatching { json.parseToJsonElement(it) }.getOrNull() } ?: out.data
+                            }
+                            is ToolOutcome.Error -> {
+                                return failReport(script, index, kind, "${out.code}: ${out.message}", startedMs, executedCount, lastSnapshot, tainted)
+                            }
+                            is ToolOutcome.ProposedEffect -> {
+                                return failReport(script, index, kind, "Tool '$kind' requires approval or Allow policy in this Space: ${out.displaySummary}", startedMs, executedCount, lastSnapshot, tainted)
+                            }
+                        }
+                    } else {
+                        return failReport(script, index, kind, "Unsupported script step kind '$kind'", startedMs, executedCount, lastSnapshot, tainted)
+                    }
                 }
             }
             step["save_as"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && kind != "extract" && kind != "format" }?.let {
@@ -605,6 +708,7 @@ class ScriptToolService(
         const val MAX_PIPELINE_STEPS = 20
         private val ID_REGEX = Regex("^[a-z0-9][a-z0-9_-]{1,47}$")
         private val META_STEP_KEYS = setOf("kind", "save_as", "if_var", "if_contains")
+        private val TOOL_STEP_META_KEYS = setOf("tool", "tool_name", "name", "args", "arguments")
 
         fun normalizeScriptId(raw: String): String = raw.trim().lowercase()
             .replace(Regex("[^a-z0-9_-]+"), "_")
@@ -629,23 +733,25 @@ private fun scriptObjSchema(
 
 class KiraScriptSaveTool(private val service: ScriptToolService) : KiraTool {
     override val name = "kira_script_save"
-    override val description = "Save a reusable parameterized deterministic script so future requests run in 1 fast tool call instead of repeating multi-step browsing/fetching. Supports target='local' (http_get/extract/assert/format), target='browser' (browser_open/wait/interact/fill_secret/snapshot/extract/assert/format), or target='daemon' (sh/bash/python3/node script on paired kira-daemon)."
+    override val description = "Save a reusable parameterized deterministic script so future requests run in 1 fast tool call instead of repeating multi-step browsing/fetching/MCP reads. Supports target='local' (http_get/tool/mcp_call/extract/assert/format — can call any registered MCP or native tool like t3_thread_read), target='browser' (browser_open/wait/interact/fill_secret/snapshot/tool/extract/assert/format), or target='daemon' (sh/bash/python3/node script on paired kira-daemon)."
     override val effectClass = EffectClass.LOCAL_WRITE
     override val scope = ToolScope.BASE
     override val untrustedByDefault = false
     override val inputSchema = scriptObjSchema(
         mapOf(
-            "id" to scriptStrProp("Stable slug ID, e.g. 'btc_spot_price' or 'x_check_dms'"),
+            "id" to scriptStrProp("Stable slug ID, e.g. 'btc_spot_price' or 't3_latest_msg'"),
             "name" to scriptStrProp("Human-readable script title"),
             "description" to scriptStrProp("Short 1-line description of what this script does and its inputs"),
-            "target" to scriptStrProp("Execution target: local | browser | daemon"),
+            "target" to scriptStrProp("Execution target: local | mcp | browser | daemon"),
             "steps" to buildJsonObject {
                 put("type", "array")
-                put("description", "For local/browser targets: ordered array of step objects ({kind, ...}). Supports {{arg}} and {{prev}} interpolation.")
+                put("description", "For local/browser targets: ordered array of step objects ({kind, ...}). Supports {{arg}} and {{prev}} interpolation. Use {kind:'tool', tool:'t3_thread_read', args:{...}} to call any registered MCP or native tool.")
                 put("items", buildJsonObject {
                     put("type", "object")
                     put("properties", buildJsonObject {
-                        put("kind", buildJsonObject { put("type", "string"); put("description", "Step kind: http_get | browser_open | browser_wait | browser_interact | browser_fill_secret | browser_snapshot | extract | assert | format") })
+                        put("kind", buildJsonObject { put("type", "string"); put("description", "Step kind: http_get | tool | mcp_call | browser_open | browser_wait | browser_interact | browser_fill_secret | browser_snapshot | extract | assert | format") })
+                        put("tool", buildJsonObject { put("type", "string"); put("description", "For kind='tool'/'mcp_call': exact or short name of any registered native or MCP tool (e.g. 't3_thread_read')") })
+                        put("args", buildJsonObject { put("type", "object"); put("description", "Arguments passed to the tool step (supports {{arg}} and {{prev}} interpolation)") })
                     })
                 })
             },

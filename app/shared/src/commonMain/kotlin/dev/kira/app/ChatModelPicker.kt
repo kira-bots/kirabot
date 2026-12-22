@@ -81,8 +81,7 @@ class ChatModelPicker(
     fun answeredBy(routeId: String?): AnsweredBy? {
         routeId ?: return null
         val route = rt.routes.getCached(RouteId(routeId)) ?: return AnsweredBy(null, removed = true)
-        val account = rt.accounts.getCached(route.accountId)
-        return AnsweredBy(listOfNotNull(account?.label, route.displayName).joinToString(" · "), removed = false)
+        return AnsweredBy(route.displayName.ifBlank { route.modelId }, removed = false)
     }
 
     fun bind(chatId: String?, spaceDefaultRouteId: RouteId?) {
@@ -120,14 +119,16 @@ class ChatModelPicker(
                 emptyList()
             } else {
                 service.sections(query, filters).map { section ->
+                    val cleanedAccountLabels = section.accountLabels.map { cleanDisplayAccountLabel(it, section.family) }.distinct()
+                    val deduplicated = deduplicateSectionModels(section.models, selectedRoute, section.family)
                     ModelSectionUi(
                         id = section.family.name.lowercase(),
                         providerName = section.family.label.takeUnless { section.family == ProviderFamily.COMPATIBLE },
                         configured = section.configured,
-                        accountsLabel = section.accountLabels.takeIf { it.isNotEmpty() }?.joinToString(" · "),
+                        accountsLabel = cleanedAccountLabels.takeIf { it.isNotEmpty() && !(it.size == 1 && it.first().equals(section.family.label, ignoreCase = true)) }?.joinToString(" · "),
                         error = section.discoveryError?.toUi(),
-                        accountErrors = section.accountErrors.map { ModelAccountErrorUi(it.accountLabel, it.error.toUi()) },
-                        models = section.models.map { it.toUi(selectedRoute) },
+                        accountErrors = section.accountErrors.map { ModelAccountErrorUi(cleanDisplayAccountLabel(it.accountLabel, section.family), it.error.toUi()) },
+                        models = deduplicated,
                     )
                 }
             },
@@ -244,6 +245,58 @@ class ChatModelPicker(
         onSetupRequested(request)
     }
 
+    /**
+     * Deduplicates multi-key models within the same provider section by canonical `modelId`
+     * so configuring 2 Gemini API keys shows ONE clean `Gemini 4 Helium` card with compact `#1`/`#2`
+     * key switchers instead of repeating every model row twice.
+     */
+    private fun deduplicateSectionModels(
+        models: List<PickerModel>,
+        selectedRoute: RouteId?,
+        family: ProviderFamily,
+    ): List<ModelOptionUi> {
+        val grouped = LinkedHashMap<String, MutableList<PickerModel>>()
+        for (m in models) {
+            grouped.getOrPut(m.modelId.lowercase()) { mutableListOf() }.add(m)
+        }
+        return grouped.values.map { group ->
+            val primary = group.firstOrNull { it.routeId != null && it.routeId == selectedRoute }
+                ?: group.firstOrNull { it.availability.usable }
+                ?: group.first()
+            val alternates = if (group.size > 1) {
+                group.mapIndexed { idx, item ->
+                    val shortTag = extractKeySuffix(item.accountLabel) ?: "#${idx + 1}"
+                    shortTag to item.key
+                }
+            } else {
+                emptyList()
+            }
+            val cleanedLabel = cleanDisplayAccountLabel(primary.accountLabel.orEmpty(), family)
+                .takeIf { it.isNotBlank() && !it.equals(family.label, ignoreCase = true) && group.size <= 1 }
+            primary.toUi(selectedRoute).copy(
+                accountLabel = cleanedLabel,
+                alternateKeys = alternates,
+            )
+        }
+    }
+
+    private fun extractKeySuffix(rawLabel: String?): String? {
+        if (rawLabel.isNullOrBlank()) return null
+        return Regex("""(#\d+)$""").find(rawLabel.trim())?.groupValues?.get(1)
+    }
+
+    private fun cleanDisplayAccountLabel(raw: String, family: ProviderFamily): String {
+        if (raw.isBlank()) return ""
+        val cleaned = raw
+            .replace(Regex("""\s*\((?:generativelanguage\.googleapis\.com|api\.openai\.com|api\.anthropic\.com|opencode\.ai|openrouter\.ai)\)""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        return if (cleaned.equals("Gemini", ignoreCase = true) && family == ProviderFamily.GEMINI) {
+            family.label
+        } else {
+            cleaned
+        }
+    }
+
     private fun PickerModel.toUi(selectedRoute: RouteId?): ModelOptionUi {
         val caps = capabilities
         return ModelOptionUi(
@@ -269,6 +322,7 @@ class ChatModelPicker(
             },
             selectable = availability.selectable || availability == ModelAvailability.PROVIDER_NOT_CONFIGURED,
             badges = buildList {
+                if (caps?.imageOut == true) add(ModelBadgeUi.IMAGE)
                 if (caps?.vision == true) add(ModelBadgeUi.VISION)
                 if (caps?.tools == true) add(ModelBadgeUi.TOOLS)
                 if (caps?.reasoning == true) add(ModelBadgeUi.REASONING)

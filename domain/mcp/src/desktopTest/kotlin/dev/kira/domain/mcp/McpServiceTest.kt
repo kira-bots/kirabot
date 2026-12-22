@@ -667,4 +667,101 @@ class McpServiceTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun readOnlyMcpHeuristicAndIntegerCoercionNeverEmitWriteOutcomeUnknown() = runTest {
+        val dir = Files.createTempDirectory("kira-mcp-readonly-coerce-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            var capturedArgs: JsonObject? = null
+            val fakeClient = object : McpClientPort {
+                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(
+                    listOf(
+                        McpToolSpec(
+                            name = "t3_thread_read",
+                            description = "Read a T3 Code thread",
+                            inputSchema = buildJsonObject {
+                                put("type", "object")
+                                put(
+                                    "properties",
+                                    buildJsonObject {
+                                        put("threadId", buildJsonObject { put("type", "string") })
+                                        put(
+                                            "runLimit",
+                                            buildJsonObject {
+                                                put("type", "integer")
+                                                put("minimum", 1)
+                                                put("maximum", 50)
+                                            },
+                                        )
+                                    },
+                                )
+                            },
+                            annotations = JsonObject(emptyMap()), // No explicit readOnlyHint — name heuristic must classify as READ!
+                        ),
+                    ),
+                )
+                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> {
+                    capturedArgs = arguments
+                    return Outcome.Success(McpCallResult("""{"messages":[{"text":"PR #808 ready"}]}"""))
+                }
+                override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
+                    Outcome.Success(JsonObject(emptyMap()))
+            }
+
+            val svc = McpServerService(store, secrets, fakeClient, DestinationPolicy())
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "MCP ReadOnly").id)
+            val runId = RunId(store.runs.start(chatId.value, "m1").id)
+            val srv = (svc.addServer("T3", McpTransportKind.HTTP, "https://t3.example.test/mcp") as Outcome.Success).value
+            assertIs<Outcome.Success<SyncToolsReport>>(svc.syncTools(srv.id))
+
+            val registry = ToolRegistry()
+            svc.registerToolsInto(registry)
+            val tool = registry.get(McpServerService.kiraToolName(srv.id, "t3_thread_read"))!!
+            assertEquals(EffectClass.EXTERNAL_READ, tool.effectClass, "t3_thread_read must be classified as EXTERNAL_READ")
+
+            val ctx = ToolContext(spaceId, chatId, runId, isTainted = false)
+            // Under default ASK policy, a network error during dispatch settles as FAILED (never OUTCOME_UNKNOWN!).
+            val broker = EffectBroker(store, KiraClock.System, TaintTracker(store))
+            val proposedAsk = assertIs<ToolOutcome.ProposedEffect>(
+                tool.invoke(ctx, buildJsonObject { put("threadId", "th-808"); put("runLimit", 10.0) }),
+            )
+            assertIs<Proposal.NeedsApproval>((broker.proposer.propose(proposedAsk.request) as Outcome.Success).value)
+
+            // Under ALLOW policy, float "10.0" is coerced to integer 10 and executes directly as ToolOutcome.Result!
+            svc.setToolPolicy(spaceId, srv.id, "t3_thread_read", McpToolPolicyKind.ALLOW)
+            val ok = assertIs<ToolOutcome.Result>(
+                tool.invoke(
+                    ctx,
+                    buildJsonObject {
+                        put("threadId", "th-808")
+                        put("runLimit", 10.0)
+                    },
+                ),
+            )
+            assertEquals("10", capturedArgs!!["runLimit"].toString())
+            assertTrue(ok.displayText.contains("PR #808"))
+
+            // Out-of-range integer fails validation cleanly with retryable=true and never reaches network!
+            capturedArgs = null
+            val bad = assertIs<ToolOutcome.Error>(
+                tool.invoke(
+                    ctx,
+                    buildJsonObject {
+                        put("threadId", "th-808")
+                        put("runLimit", 0)
+                    },
+                ),
+            )
+            assertEquals(null, capturedArgs)
+            assertEquals("invalid_args", bad.code)
+            assertTrue(bad.retryable)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

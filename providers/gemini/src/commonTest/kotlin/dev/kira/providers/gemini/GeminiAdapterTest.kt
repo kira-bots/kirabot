@@ -459,4 +459,47 @@ class GeminiAdapterTest {
         assertEquals(180L, decided.usage?.inputTokens)
         broker.close()
     }
+
+    @Test fun nanoBananaImageModelOmitsToolsSendsImageModalityAndEmitsGeneratedImage() = runTest {
+        var capturedRequestText: String? = null
+        val pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        val engine = MockEngine { req ->
+            capturedRequestText = (req.body as? TextContent)?.text
+            respond(
+                content = """data: {"candidates":[{"content":{"parts":[{"text":"Here is your app icon."},{"inlineData":{"mimeType":"image/png","data":"$pngBase64"}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":24,"candidatesTokenCount":1290}}""" + "\n\n",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "text/event-stream"),
+            )
+        }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = GeminiAdapter(broker, creds)
+        val imageRoute = route.copy(modelId = "gemini-nano-banana-3", displayName = "Nano Banana 3")
+        val events = adapter.stream(
+            InferenceRequest(
+                route = imageRoute,
+                account = account,
+                systemPrompt = "You are Kira.",
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Generate an app icon")))),
+                tools = listOf(
+                    ToolDefinition("calculator", "Calc", buildJsonObject { put("type", "object") }),
+                ),
+                enableWebSearch = true,
+            ),
+        ).toList()
+
+        val reqObj = Json.parseToJsonElement(capturedRequestText!!).jsonObject
+        assertFalse(reqObj.containsKey("tools"), "Nano Banana image model must NOT send function declarations")
+        assertFalse(reqObj.containsKey("toolConfig"), "Nano Banana image model must NOT send toolConfig")
+        val modalities = reqObj["generationConfig"]!!.jsonObject["responseModalities"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("TEXT", "IMAGE"), modalities)
+
+        val genImg = events.filterIsInstance<InferenceEvent.GeneratedImage>().single()
+        assertEquals("image/png", genImg.mimeType)
+        assertEquals(pngBase64, genImg.base64Data)
+        assertEquals("Here is your app icon.", events.filterIsInstance<InferenceEvent.TextDelta>().single().text)
+        val usage = events.filterIsInstance<InferenceEvent.Usage>().single().usage
+        assertEquals(1, usage.generatedImageCount)
+        assertEquals(StopReason.END_TURN, events.filterIsInstance<InferenceEvent.Completed>().single().stopReason)
+        broker.close()
+    }
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -14,6 +15,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -30,27 +33,31 @@ import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraSectionHeader
+import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
-import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.assistants_add
 import dev.kira.ui.designsystem.resources.assistants_handle_placeholder
 import dev.kira.ui.designsystem.resources.assistants_name_placeholder
+import dev.kira.ui.designsystem.resources.assistants_new_action
 import dev.kira.ui.designsystem.resources.assistants_prompt_placeholder
 import dev.kira.ui.designsystem.resources.assistants_subtitle
+import dev.kira.ui.designsystem.resources.assistants_tab_assistants
+import dev.kira.ui.designsystem.resources.assistants_tab_routines
 import dev.kira.ui.designsystem.resources.assistants_title
 import dev.kira.ui.designsystem.resources.dismiss
-import dev.kira.ui.designsystem.resources.done
 import dev.kira.ui.designsystem.resources.remove
 import dev.kira.ui.designsystem.resources.routines_add
+import dev.kira.ui.designsystem.resources.routines_add_step
 import dev.kira.ui.designsystem.resources.routines_name_placeholder
+import dev.kira.ui.designsystem.resources.routines_new_action
 import dev.kira.ui.designsystem.resources.routines_run
 import dev.kira.ui.designsystem.resources.routines_step_count_one
 import dev.kira.ui.designsystem.resources.routines_step_count_other
+import dev.kira.ui.designsystem.resources.routines_step_label_fmt
 import dev.kira.ui.designsystem.resources.routines_step_placeholder
-import dev.kira.ui.designsystem.resources.routines_title
 import dev.kira.ui.designsystem.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
@@ -78,25 +85,33 @@ data class AssistantsRoutinesUiState(
     val runningRoutineId: String? = null,
 )
 
-/** Clean progressive-disclosure sheet for custom Assistants (@handle) and multi-step Routines (Phase 3A/3D). */
+/**
+ * Clean tabbed sheet for custom Assistants (@handle) and multi-step Routines:
+ * - Segmented `Assistants | Routines` control (no crowded double form).
+ * - Multi-line editors for system instructions & numbered dynamic routine steps (`+ Add step`).
+ * - Full-width primary CTAs and consistent 32dp top-right `×` close button.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AssistantsRoutinesSheet(
     state: AssistantsRoutinesUiState,
     onSaveAssistant: (handle: String, name: String, prompt: String) -> Unit,
     onDeleteAssistant: (String) -> Unit,
-    onSaveRoutine: (name: String, step1Prompt: String, step2Prompt: String) -> Unit,
+    onSaveRoutine: (name: String, steps: List<String>) -> Unit,
     onRunRoutine: (String) -> Unit,
     onDeleteRoutine: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val strings = LocalKiraStrings.current
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var showCreateAssistant by remember(state.assistants.isEmpty()) { mutableStateOf(state.assistants.isEmpty()) }
+    var showCreateRoutine by remember(state.routines.isEmpty()) { mutableStateOf(state.routines.isEmpty()) }
+
     var handle by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var prompt by remember { mutableStateOf("") }
+
     var routineName by remember { mutableStateOf("") }
-    var step1 by remember { mutableStateOf("") }
-    var step2 by remember { mutableStateOf("") }
+    val steps = remember { mutableStateListOf("", "") }
 
     KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("assistants.sheet")) { close ->
         Column(
@@ -120,10 +135,21 @@ internal fun AssistantsRoutinesSheet(
                     icon = KiraIconKind.CLOSE,
                     contentDescriptionText = stringResource(Res.string.dismiss),
                     onClick = close,
+                    sizeDp = 32,
                     modifier = Modifier.testTag("assistants.close"),
                 )
             }
-            KiraDivider()
+            KiraSegmentedControl(
+                options = listOf(
+                    stringResource(Res.string.assistants_tab_assistants),
+                    stringResource(Res.string.assistants_tab_routines),
+                ),
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                optionTagPrefix = "assistants.tab",
+            )
+            KiraDivider(modifier = Modifier.padding(top = 8.dp))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -132,129 +158,213 @@ internal fun AssistantsRoutinesSheet(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-            state.assistants.forEach { a ->
-                KiraCard(containerColor = Kira.colors.surfaceVariant) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        KiraStatusPill("@${a.handle}", tone = KiraPillTone.ACCENT)
-                        Text(a.name, style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold), color = Kira.colors.onSurface)
-                    }
-                    if (a.systemPrompt.isNotBlank()) {
-                        Text(a.systemPrompt.take(180), style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
-                    }
-                    KiraButton(
-                        text = stringResource(Res.string.remove),
-                        onClick = { onDeleteAssistant(a.id) },
-                        style = KiraButtonStyle.Secondary,
-                        modifier = Modifier.testTag("assistant.delete.${a.id}"),
-                    )
-                }
-            }
-            KiraCard(containerColor = Kira.colors.surface) {
-                Text(stringResource(Res.string.assistants_add), style = Kira.typography.label, color = Kira.colors.onSurface)
-                KiraTextField(
-                    value = handle,
-                    onValueChange = { handle = it },
-                    placeholder = stringResource(Res.string.assistants_handle_placeholder),
-                    singleLine = true,
-                    inputModifier = Modifier.testTag("assistant.handle.input"),
-                )
-                KiraTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    placeholder = stringResource(Res.string.assistants_name_placeholder),
-                    singleLine = true,
-                    inputModifier = Modifier.testTag("assistant.name.input"),
-                )
-                KiraTextField(
-                    value = prompt,
-                    onValueChange = { prompt = it },
-                    placeholder = stringResource(Res.string.assistants_prompt_placeholder),
-                    inputModifier = Modifier.testTag("assistant.prompt.input"),
-                )
-                KiraButton(
-                    text = stringResource(Res.string.assistants_add),
-                    icon = KiraIconKind.PLUS,
-                    enabled = handle.trim().isNotEmpty() && name.trim().isNotEmpty(),
-                    onClick = {
-                        onSaveAssistant(handle.trim(), name.trim(), prompt.trim())
-                        handle = ""
-                        name = ""
-                        prompt = ""
-                    },
-                    modifier = Modifier.testTag("assistant.save"),
-                )
-            }
-
-            KiraDivider()
-            Text(stringResource(Res.string.routines_title), style = Kira.typography.title, color = Kira.colors.onSurface)
-            state.routines.forEach { r ->
-                KiraCard(containerColor = Kira.colors.surfaceVariant) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(r.name, style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold), color = Kira.colors.onSurface)
-                        KiraStatusPill(
-                            if (r.stepCount == 1) {
-                                stringResource(Res.string.routines_step_count_one)
-                            } else {
-                                stringResource(Res.string.routines_step_count_other, r.stepCount)
-                            },
+                if (selectedTab == 0) {
+                    if (state.assistants.isNotEmpty() && !showCreateAssistant) {
+                        KiraButton(
+                            text = stringResource(Res.string.assistants_new_action),
+                            icon = KiraIconKind.PLUS,
+                            onClick = { showCreateAssistant = true },
+                            style = KiraButtonStyle.Secondary,
+                            modifier = Modifier.fillMaxWidth().testTag("assistant.new"),
                         )
-                        r.lastStatus?.let { st ->
-                            KiraStatusPill(st, tone = if (st == "completed") KiraPillTone.SUCCESS else KiraPillTone.WARNING)
+                    }
+                    state.assistants.forEach { a ->
+                        KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                KiraStatusPill("@${a.handle}", tone = KiraPillTone.ACCENT)
+                                Text(
+                                    a.name,
+                                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Kira.colors.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                KiraCircleIconButton(
+                                    icon = KiraIconKind.DELETE,
+                                    contentDescriptionText = stringResource(Res.string.remove),
+                                    onClick = { onDeleteAssistant(a.id) },
+                                    sizeDp = 30,
+                                    compact = true,
+                                    modifier = Modifier.testTag("assistant.delete.${a.id}"),
+                                )
+                            }
+                            if (a.systemPrompt.isNotBlank()) {
+                                Text(
+                                    a.systemPrompt.take(220),
+                                    style = Kira.typography.caption,
+                                    color = Kira.colors.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
-                    r.lastOutput?.takeIf { it.isNotBlank() }?.let { out ->
-                        Text(out.take(220), style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+                    if (showCreateAssistant) {
+                        KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                            Text(
+                                stringResource(Res.string.assistants_add),
+                                style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                color = Kira.colors.onSurface,
+                            )
+                            KiraTextField(
+                                value = handle,
+                                onValueChange = { handle = it },
+                                placeholder = stringResource(Res.string.assistants_handle_placeholder),
+                                singleLine = true,
+                                inputModifier = Modifier.testTag("assistant.handle.input"),
+                            )
+                            KiraTextField(
+                                value = name,
+                                onValueChange = { name = it },
+                                placeholder = stringResource(Res.string.assistants_name_placeholder),
+                                singleLine = true,
+                                inputModifier = Modifier.testTag("assistant.name.input"),
+                            )
+                            KiraTextField(
+                                value = prompt,
+                                onValueChange = { prompt = it },
+                                placeholder = stringResource(Res.string.assistants_prompt_placeholder),
+                                minLines = 4,
+                                inputModifier = Modifier.testTag("assistant.prompt.input"),
+                            )
+                            KiraButton(
+                                text = stringResource(Res.string.assistants_add),
+                                icon = KiraIconKind.PLUS,
+                                enabled = handle.trim().isNotEmpty() && name.trim().isNotEmpty(),
+                                onClick = {
+                                    onSaveAssistant(handle.trim(), name.trim(), prompt.trim())
+                                    handle = ""
+                                    name = ""
+                                    prompt = ""
+                                    showCreateAssistant = false
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("assistant.save"),
+                            )
+                        }
                     }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                } else {
+                    if (state.routines.isNotEmpty() && !showCreateRoutine) {
                         KiraButton(
-                            text = stringResource(Res.string.routines_run),
-                            busy = state.runningRoutineId == r.id,
-                            onClick = { onRunRoutine(r.id) },
-                            modifier = Modifier.testTag("routine.run.${r.id}"),
-                        )
-                        KiraButton(
-                            text = stringResource(Res.string.remove),
-                            onClick = { onDeleteRoutine(r.id) },
+                            text = stringResource(Res.string.routines_new_action),
+                            icon = KiraIconKind.PLUS,
+                            onClick = { showCreateRoutine = true },
                             style = KiraButtonStyle.Secondary,
+                            modifier = Modifier.fillMaxWidth().testTag("routine.new"),
                         )
+                    }
+                    state.routines.forEach { r ->
+                        KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(r.name, style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold), color = Kira.colors.onSurface)
+                                KiraStatusPill(
+                                    if (r.stepCount == 1) {
+                                        stringResource(Res.string.routines_step_count_one)
+                                    } else {
+                                        stringResource(Res.string.routines_step_count_other, r.stepCount)
+                                    },
+                                )
+                                r.lastStatus?.let { st ->
+                                    KiraStatusPill(st, tone = if (st == "completed") KiraPillTone.SUCCESS else KiraPillTone.WARNING)
+                                }
+                            }
+                            r.lastOutput?.takeIf { it.isNotBlank() }?.let { out ->
+                                Text(out.take(220), style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                KiraButton(
+                                    text = stringResource(Res.string.routines_run),
+                                    busy = state.runningRoutineId == r.id,
+                                    onClick = { onRunRoutine(r.id) },
+                                    modifier = Modifier.testTag("routine.run.${r.id}"),
+                                )
+                                Spacer(Modifier.weight(1f))
+                                KiraCircleIconButton(
+                                    icon = KiraIconKind.DELETE,
+                                    contentDescriptionText = stringResource(Res.string.remove),
+                                    onClick = { onDeleteRoutine(r.id) },
+                                    sizeDp = 30,
+                                    compact = true,
+                                )
+                            }
+                        }
+                    }
+                    if (showCreateRoutine) {
+                        KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                            Text(
+                                stringResource(Res.string.routines_add),
+                                style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                color = Kira.colors.onSurface,
+                            )
+                            KiraTextField(
+                                value = routineName,
+                                onValueChange = { routineName = it },
+                                placeholder = stringResource(Res.string.routines_name_placeholder),
+                                singleLine = true,
+                                inputModifier = Modifier.testTag("routine.name.input"),
+                            )
+                            steps.forEachIndexed { idx, stepText ->
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = stringResource(Res.string.routines_step_label_fmt, idx + 1),
+                                            style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Kira.colors.primary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (steps.size > 1) {
+                                            KiraCircleIconButton(
+                                                icon = KiraIconKind.CLOSE,
+                                                contentDescriptionText = stringResource(Res.string.remove),
+                                                onClick = { steps.removeAt(idx) },
+                                                sizeDp = 24,
+                                                compact = true,
+                                            )
+                                        }
+                                    }
+                                    KiraTextField(
+                                        value = stepText,
+                                        onValueChange = { steps[idx] = it },
+                                        placeholder = stringResource(Res.string.routines_step_placeholder),
+                                        minLines = 3,
+                                        inputModifier = Modifier.testTag("routine.step${idx + 1}.input"),
+                                    )
+                                }
+                            }
+                            if (steps.size < 8) {
+                                KiraButton(
+                                    text = stringResource(Res.string.routines_add_step),
+                                    icon = KiraIconKind.PLUS,
+                                    style = KiraButtonStyle.Secondary,
+                                    onClick = { steps.add("") },
+                                    modifier = Modifier.fillMaxWidth().testTag("routine.add-step"),
+                                )
+                            }
+                            val nonEmptySteps = steps.map { it.trim() }.filter { it.isNotEmpty() }
+                            KiraButton(
+                                text = stringResource(Res.string.routines_add),
+                                icon = KiraIconKind.PLUS,
+                                enabled = routineName.trim().isNotEmpty() && nonEmptySteps.isNotEmpty(),
+                                onClick = {
+                                    onSaveRoutine(routineName.trim(), nonEmptySteps)
+                                    routineName = ""
+                                    steps.clear()
+                                    steps.add("")
+                                    steps.add("")
+                                    showCreateRoutine = false
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("routine.save"),
+                            )
+                        }
                     }
                 }
-            }
-            KiraCard(containerColor = Kira.colors.surface) {
-                Text(stringResource(Res.string.routines_add), style = Kira.typography.label, color = Kira.colors.onSurface)
-                KiraTextField(
-                    value = routineName,
-                    onValueChange = { routineName = it },
-                    placeholder = stringResource(Res.string.routines_name_placeholder),
-                    singleLine = true,
-                    inputModifier = Modifier.testTag("routine.name.input"),
-                )
-                KiraTextField(
-                    value = step1,
-                    onValueChange = { step1 = it },
-                    placeholder = stringResource(Res.string.routines_step_placeholder),
-                    inputModifier = Modifier.testTag("routine.step1.input"),
-                )
-                KiraTextField(
-                    value = step2,
-                    onValueChange = { step2 = it },
-                    placeholder = stringResource(Res.string.routines_step_placeholder),
-                    inputModifier = Modifier.testTag("routine.step2.input"),
-                )
-                KiraButton(
-                    text = stringResource(Res.string.routines_add),
-                    icon = KiraIconKind.PLUS,
-                    enabled = routineName.trim().isNotEmpty() && step1.trim().isNotEmpty(),
-                    onClick = {
-                        onSaveRoutine(routineName.trim(), step1.trim(), step2.trim())
-                        routineName = ""
-                        step1 = ""
-                        step2 = ""
-                    },
-                    modifier = Modifier.testTag("routine.save"),
-                )
-            }
-            KiraButton(text = stringResource(Res.string.done), onClick = close, style = KiraButtonStyle.Secondary)
             }
         }
     }

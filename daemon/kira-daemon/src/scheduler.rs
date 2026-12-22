@@ -226,6 +226,10 @@ pub struct RoutineStep {
     #[serde(default)]
     pub url: Option<String>,
     #[serde(default)]
+    pub json_path: Option<String>,
+    #[serde(default)]
+    pub raw_json: bool,
+    #[serde(default)]
     pub script_id: Option<String>,
     #[serde(default)]
     pub provider: Option<String>, // "ollama" | "openai" | "anthropic" | "gemini" | "openai_compat"
@@ -678,12 +682,14 @@ impl RoutineScheduler {
                     .append_event(
                         "routine.failed",
                         Some(occurrence_id.to_string()),
-                        None,
+                        routine.origin_chat_id.clone(),
                         json!({
                             "routine_id": routine.routine_id,
                             "routine_name": routine.name,
                             "space_id": routine.space_id,
+                            "origin_chat_id": routine.origin_chat_id,
                             "occurrence_id": occurrence_id,
+                            "finished_at": failed_at,
                             "notify": true,
                             "error": err.to_string(),
                         })
@@ -826,7 +832,13 @@ impl RoutineScheduler {
                             SchedulerError::InvalidSteps("http_fetch requires url".into())
                         })?;
                     let target_url = substitute_prev(raw_url, &prev_output);
-                    self.run_http_fetch_step(&target_url)
+                    let json_path = step
+                        .json_path
+                        .as_deref()
+                        .or_else(|| step.arguments.get("json_path").and_then(Value::as_str));
+                    let raw_json = step.raw_json
+                        || step.arguments.get("raw_json").and_then(Value::as_bool).unwrap_or(false);
+                    self.run_http_fetch_step(&target_url, json_path, raw_json)
                         .await
                         .map(|out| (out, true))
                 }
@@ -932,23 +944,32 @@ impl RoutineScheduler {
                         .append_event(
                             "routine.failed",
                             Some(occurrence_id.to_string()),
-                            None,
+                            routine.origin_chat_id.clone(),
                             json!({
                                 "routine_id": routine.routine_id,
                                 "routine_name": routine.name,
                                 "space_id": routine.space_id,
+                                "origin_chat_id": routine.origin_chat_id,
                                 "occurrence_id": occurrence_id,
+                                "finished_at": failed_at,
                                 "notify": true,
                                 "error": err.to_string(),
                             })
                             .to_string(),
                         )
                         .await;
+                    let deep_link = routine
+                        .origin_chat_id
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|cid| format!("kira://chat/{cid}"))
+                        .unwrap_or_else(|| "kira://home".to_string());
                     self.dispatch_e2ee_push(
                         "routine_failed",
                         &format!("{} (failed)", routine.name),
                         &err.to_string(),
                         &routine.routine_id,
+                        &deep_link,
                     )
                     .await;
                     return Err(err);
@@ -984,12 +1005,14 @@ impl RoutineScheduler {
             .append_event(
                 "routine.completed",
                 Some(occurrence_id.to_string()),
-                None,
+                routine.origin_chat_id.clone(),
                 json!({
                     "routine_id": routine.routine_id,
                     "routine_name": routine.name,
                     "space_id": routine.space_id,
+                    "origin_chat_id": routine.origin_chat_id,
                     "occurrence_id": occurrence_id,
+                    "finished_at": finished_at,
                     "notify": true,
                     "output_preview": preview,
                 })
@@ -997,6 +1020,12 @@ impl RoutineScheduler {
             )
             .await;
 
+        let deep_link = routine
+            .origin_chat_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|cid| format!("kira://chat/{cid}"))
+            .unwrap_or_else(|| "kira://home".to_string());
         self.dispatch_e2ee_push(
             "routine",
             &routine.name,
@@ -1006,6 +1035,7 @@ impl RoutineScheduler {
                 preview.trim()
             },
             &routine.routine_id,
+            &deep_link,
         )
         .await;
 
@@ -1014,7 +1044,14 @@ impl RoutineScheduler {
         })
     }
 
-    async fn dispatch_e2ee_push(&self, kind: &str, title: &str, body: &str, thread_id: &str) {
+    async fn dispatch_e2ee_push(
+        &self,
+        kind: &str,
+        title: &str,
+        body: &str,
+        thread_id: &str,
+        deep_link: &str,
+    ) {
         let _guard = self.push_lock.lock().await;
         let Ok(mut subs) = load_push_subscriptions(&self.db).await else {
             return;
@@ -1041,7 +1078,7 @@ impl RoutineScheduler {
                 "kind": kind,
                 "title": truncated_title,
                 "body": truncated_body,
-                "deepLink": "kira://home",
+                "deepLink": deep_link,
                 "category": "KIRA_GENERAL",
                 "threadId": thread_id,
                 "createdAt": now_ms,
@@ -1076,7 +1113,12 @@ impl RoutineScheduler {
         }
     }
 
-    async fn run_http_fetch_step(&self, raw_url: &str) -> Result<String, SchedulerError> {
+    async fn run_http_fetch_step(
+        &self,
+        raw_url: &str,
+        json_path: Option<&str>,
+        raw_json: bool,
+    ) -> Result<String, SchedulerError> {
         let parsed = validate_http_fetch_url_static(raw_url)
             .map_err(|e| SchedulerError::Execution(e.to_string()))?;
         let host = parsed.host_str().unwrap_or_default().to_string();
@@ -1118,7 +1160,8 @@ impl RoutineScheduler {
             .text()
             .await
             .map_err(|e| SchedulerError::Execution(format!("http_fetch body: {e}")))?;
-        Ok(text.chars().take(8_192).collect())
+        let formatted = format_http_fetch_output(&text, json_path, raw_json);
+        Ok(formatted.chars().take(8_192).collect())
     }
 
     async fn run_llm_step(&self, step: &RoutineStep, prompt: &str) -> Result<String, SchedulerError> {
@@ -1304,10 +1347,10 @@ impl RoutineScheduler {
         Ok(text.to_string())
     }
 
-    /// Spawns the 24/7 background ticker loop checking due routines every 15 seconds.
+    /// Spawns the 24/7 background ticker loop checking due routines every 2 seconds so one-shot timers fire on time.
     pub fn spawn_background(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(15));
+            let mut interval = tokio::time::interval(Duration::from_secs(2));
             loop {
                 interval.tick().await;
                 if let Err(err) = self.tick_at(now_unix_millis()).await {
@@ -1316,6 +1359,105 @@ impl RoutineScheduler {
             }
         })
     }
+}
+
+/// Formats JSON responses from `http_fetch` steps into clean, human-readable text (avoiding raw
+/// minified JSON dumps that break BiDi rendering in Arabic chat bubbles), unless `raw_json` is true.
+pub fn format_http_fetch_output(raw: &str, json_path: Option<&str>, raw_json: bool) -> String {
+    let trimmed = raw.trim();
+    if raw_json || trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        return trimmed.to_string();
+    };
+    if let Some(path) = json_path.map(str::trim).filter(|p| !p.is_empty()) {
+        if let Some(selected) = select_json_path(&val, path) {
+            return match selected {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+            };
+        }
+    }
+    // Common Coinbase / spot-price envelope: `{"data":{"amount":"44788.24","base":"BTC","currency":"USD"}}`.
+    let candidate = val.get("data").filter(|d| d.is_object()).unwrap_or(&val);
+    if let Some(obj) = candidate.as_object() {
+        if let (Some(amount), Some(currency)) = (
+            obj.get("amount").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_f64().map(|f| format!("{f:.2}")))),
+            obj.get("currency").and_then(Value::as_str),
+        ) {
+            let formatted_amount = format_thousands(&amount);
+            let sym = match currency.to_ascii_uppercase().as_str() {
+                "USD" => "$",
+                "EUR" => "€",
+                "GBP" => "£",
+                _ => "",
+            };
+            let base = obj.get("base").and_then(Value::as_str);
+            return match base {
+                Some(b) if !sym.is_empty() => format!("{b}/{currency}: {sym}{formatted_amount}"),
+                Some(b) => format!("{b}/{currency}: {formatted_amount} {currency}"),
+                None if !sym.is_empty() => format!("{sym}{formatted_amount} {currency}"),
+                None => format!("{formatted_amount} {currency}"),
+            };
+        }
+        // Flat or shallow key-value JSON object -> clean bullet lines instead of raw punctuation JSON.
+        if !obj.is_empty() && obj.len() <= 8 && obj.values().all(|v| v.is_string() || v.is_number() || v.is_boolean()) {
+            let mut lines = Vec::with_capacity(obj.len());
+            for (k, v) in obj {
+                let v_str = match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                lines.push(format!("{k}: {v_str}"));
+            }
+            return lines.join("\n");
+        }
+    }
+    serde_json::to_string_pretty(&val).unwrap_or_else(|_| trimmed.to_string())
+}
+
+fn select_json_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut cur = root;
+    for part in path.trim_start_matches("$.").split('.').filter(|s| !s.is_empty()) {
+        if let Ok(idx) = part.parse::<usize>() {
+            cur = cur.get(idx)?;
+        } else {
+            cur = cur.get(part)?;
+        }
+    }
+    Some(cur)
+}
+
+fn format_thousands(num_str: &str) -> String {
+    let trimmed = num_str.trim();
+    let (neg, rest) = if let Some(r) = trimmed.strip_prefix('-') {
+        ("-", r)
+    } else {
+        ("", trimmed)
+    };
+    let (int_part, frac_part) = match rest.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (rest, None),
+    };
+    if !int_part.chars().all(|c| c.is_ascii_digit()) || int_part.len() <= 3 {
+        return trimmed.to_string();
+    }
+    let mut out = String::with_capacity(trimmed.len() + 4);
+    out.push_str(neg);
+    for (idx, ch) in int_part.chars().enumerate() {
+        if idx > 0 && (int_part.len() - idx) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if let Some(f) = frac_part {
+        out.push('.');
+        out.push_str(f);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1411,6 +1553,7 @@ mod tests {
         let routine = RoutineRow {
             routine_id: "rt_1".into(),
             space_id: "space_1".into(),
+            origin_chat_id: Some("chat_origin_1".into()),
             name: "Daily Slack Brief".into(),
             cron_expr: "0 9 * * *".into(),
             timezone: "UTC".into(),
@@ -1570,10 +1713,11 @@ mod tests {
         let created_at = 1_700_000_000_000i64;
         let due_at = created_at + 180_000;
 
-        // 1. Successful one-shot routine: auto-fires via tick_at, updates last_run_at/last_status/updated_at, disables itself, emits routine.completed.
+        // 1. Successful one-shot routine: auto-fires via tick_at, updates last_run_at/last_status/updated_at, disables itself, emits routine.completed with origin_chat_id.
         db.upsert_routine(RoutineRow {
             routine_id: "sched_ok".into(),
             space_id: "space_personal".into(),
+            origin_chat_id: Some("chat_child_btc".into()),
             name: "BTC Spot Check".into(),
             cron_expr: format!("once:{due_at}"),
             timezone: "Africa/Cairo".into(),
@@ -1592,10 +1736,11 @@ mod tests {
         .await
         .unwrap();
 
-        // 2. Failing one-shot routine (blocked SSRF URL): auto-fires, records last_status="failed" + last_error, emits routine.failed with name & space_id.
+        // 2. Failing one-shot routine (blocked SSRF URL): auto-fires, records last_status="failed" + last_error, emits routine.failed with name, space_id & origin_chat_id.
         db.upsert_routine(RoutineRow {
             routine_id: "sched_fail".into(),
             space_id: "space_personal".into(),
+            origin_chat_id: Some("chat_child_fail".into()),
             name: "Blocked Fetch".into(),
             cron_expr: format!("once:{due_at}"),
             timezone: "Africa/Cairo".into(),
@@ -1633,18 +1778,30 @@ mod tests {
 
         let events = db.poll_events(0, 50).await.unwrap();
         let completed_ev = events.iter().find(|e| e.kind == "routine.completed").expect("completed event");
+        assert_eq!(completed_ev.chat_id.as_deref(), Some("chat_child_btc"));
         let completed_json: Value = serde_json::from_str(&completed_ev.payload_json).unwrap();
         assert_eq!(completed_json["routine_name"], json!("BTC Spot Check"));
         assert_eq!(completed_json["space_id"], json!("space_personal"));
+        assert_eq!(completed_json["origin_chat_id"], json!("chat_child_btc"));
         assert_eq!(completed_json["notify"], json!(true));
         assert_eq!(completed_json["output_preview"], json!("Live BTC: 99,500 USD"));
 
         let failed_ev = events.iter().find(|e| e.kind == "routine.failed").expect("failed event");
+        assert_eq!(failed_ev.chat_id.as_deref(), Some("chat_child_fail"));
         let failed_json: Value = serde_json::from_str(&failed_ev.payload_json).unwrap();
         assert_eq!(failed_json["routine_name"], json!("Blocked Fetch"));
         assert_eq!(failed_json["space_id"], json!("space_personal"));
+        assert_eq!(failed_json["origin_chat_id"], json!("chat_child_fail"));
         assert_eq!(failed_json["notify"], json!(true));
         assert!(failed_json["error"].as_str().unwrap_or("").contains("blocked non-public IP"));
+    }
+
+    #[test]
+    fn http_fetch_output_formats_coinbase_and_json_path_cleanly() {
+        let coinbase = r#"{"data":{"amount":"44788.24","base":"BTC","currency":"USD"}}"#;
+        assert_eq!(format_http_fetch_output(coinbase, None, false), "BTC/USD: $44,788.24");
+        assert_eq!(format_http_fetch_output(coinbase, Some("data.amount"), false), "44788.24");
+        assert_eq!(format_http_fetch_output(coinbase, None, true), coinbase);
     }
 
     #[test]

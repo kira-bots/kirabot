@@ -89,6 +89,9 @@ import dev.kira.ui.designsystem.resources.approval_required
 import dev.kira.ui.designsystem.resources.approval_untrusted
 import dev.kira.ui.designsystem.resources.approval_view_details
 import dev.kira.ui.designsystem.resources.artifact_preview_title
+import dev.kira.ui.designsystem.resources.chat_handoff_from_fmt
+import dev.kira.ui.designsystem.resources.chat_schedule_badge
+import dev.kira.ui.designsystem.resources.chat_schedule_failed_badge
 import dev.kira.ui.designsystem.resources.code_copied
 import dev.kira.ui.designsystem.resources.code_copy
 import dev.kira.ui.designsystem.resources.code_preview
@@ -428,7 +431,8 @@ fun KiraTextField(
     leadingIcon: KiraIconKind? = null,
     trailingAction: (@Composable () -> Unit)? = null,
     singleLine: Boolean = false,
-    maxLines: Int = if (singleLine) 1 else 6,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else maxOf(6, minLines),
     enabled: Boolean = true,
     password: Boolean = false,
     inputModifier: Modifier = Modifier,
@@ -449,17 +453,23 @@ fun KiraTextField(
         focusManager.clearFocus()
         keyboardController?.hide()
     }
+    val isMultiLineEditor = !singleLine && minLines > 1
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(Kira.colors.surfaceVariant)
             .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = if (isMultiLineEditor) Alignment.Top else Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (leadingIcon != null) {
-            KiraVectorIcon(kind = leadingIcon, tint = Kira.colors.onSurfaceVariant, size = 16.dp)
+            KiraVectorIcon(
+                kind = leadingIcon,
+                tint = Kira.colors.onSurfaceVariant,
+                size = 16.dp,
+                modifier = if (isMultiLineEditor) Modifier.padding(top = 12.dp) else Modifier,
+            )
         }
         val rtlText = textDirection == TextDirection.Content && isFirstStrongRtl(shown)
         BasicTextField(
@@ -470,6 +480,7 @@ fun KiraTextField(
             },
             enabled = enabled,
             singleLine = singleLine,
+            minLines = if (singleLine) 1 else minLines,
             maxLines = maxLines,
             textStyle = Kira.typography.body.copy(
                 color = Kira.colors.onSurface,
@@ -488,7 +499,11 @@ fun KiraTextField(
             decorationBox = { input ->
                 Box(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                    contentAlignment = if (rtlText) Alignment.CenterEnd else Alignment.CenterStart,
+                    contentAlignment = if (isMultiLineEditor) {
+                        if (rtlText) Alignment.TopEnd else Alignment.TopStart
+                    } else {
+                        if (rtlText) Alignment.CenterEnd else Alignment.CenterStart
+                    },
                     propagateMinConstraints = true,
                 ) {
                     if (shown.isEmpty()) {
@@ -504,7 +519,7 @@ fun KiraTextField(
             },
         )
         if (trailingAction != null) {
-            Box(modifier = Modifier.padding(vertical = 10.dp)) { trailingAction() }
+            Box(modifier = Modifier.padding(vertical = 8.dp)) { trailingAction() }
         }
     }
 }
@@ -915,6 +930,8 @@ private val ORDERED_ITEM_REGEX = Regex("""^(\d{1,3})\.\s+(.*)$""")
 private val HR_REGEX = Regex("""^([-*_])(\s*\1){2,}$""")
 private val TABLE_SEP_REGEX = Regex("""^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$""")
 private val PREVIEWABLE_LANGS = setOf("html", "htm", "svg", "mermaid", "markdown", "md", "json", "xml", "csv")
+// Matches LTR numeric deltas/currencies/ratios inside Arabic RTL prose (e.g. +3,685 / -4,136, $44,788.24, -12.5%)
+private val RTL_LTR_NUMERIC_SPAN_REGEX = Regex("""^[+\-$€£]\d[\d,./:%+\-\s]*(?:\d|%)""")
 
 private fun splitTableRow(line: String): List<String> =
     line.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
@@ -1106,7 +1123,7 @@ internal fun formatInlineMarkdown(
                 if (closeParen > i + 1) {
                     val inner = text.substring(i + 1, closeParen)
                     val pureLtrInner = '\n' !in inner && '(' !in inner &&
-                        inner.any(::isStrongLtrChar) && inner.none(::isStrongRtlChar)
+                        (inner.any(::isStrongLtrChar) || inner.any(Char::isDigit)) && inner.none(::isStrongRtlChar)
                     if (pureLtrInner) {
                         append(LRI)
                         append('(')
@@ -1119,6 +1136,18 @@ internal fun formatInlineMarkdown(
                 }
                 append('(')
                 i++
+            }
+            paragraphIsRtl && (text[i] == '+' || text[i] == '-' || text[i] == '$' || text[i] == '€' || text[i] == '£') -> {
+                val m = RTL_LTR_NUMERIC_SPAN_REGEX.find(text.substring(i))
+                if (m != null && m.value.isNotEmpty()) {
+                    append(LRI)
+                    append(m.value)
+                    append(PDI)
+                    i += m.value.length
+                } else {
+                    append(text[i])
+                    i++
+                }
             }
             else -> {
                 append(text[i])
@@ -1441,11 +1470,54 @@ fun KiraWorkLogAccordion(
     }
 }
 
+private data class ScheduledDeliveryMeta(
+    val daemon: String,
+    val title: String,
+    val failed: Boolean,
+    val body: String,
+)
+
+private data class AgentHandoffMeta(
+    val fromTitle: String,
+    val body: String,
+)
+
+private fun parseStructuredMarker(raw: String, prefix: String): Pair<Map<String, String>, String>? {
+    if (!raw.startsWith(prefix)) return null
+    val closeIdx = raw.indexOf("]]")
+    if (closeIdx < prefix.length) return null
+    val header = raw.substring(prefix.length, closeIdx)
+    val fields = header.split('|').mapNotNull { entry ->
+        val eq = entry.indexOf('=')
+        if (eq <= 0) null else entry.substring(0, eq) to entry.substring(eq + 1)
+    }.toMap()
+    val body = raw.substring(closeIdx + 2).trimStart('\n', '\r')
+    return fields to body
+}
+
+private fun parseScheduledDelivery(raw: String): ScheduledDeliveryMeta? {
+    val (fields, body) = parseStructuredMarker(raw, "[[kira-schedule|") ?: return null
+    return ScheduledDeliveryMeta(
+        daemon = fields["daemon"].orEmpty(),
+        title = fields["title"].orEmpty().ifBlank { "Scheduled Task" },
+        failed = fields["status"].equals("failed", ignoreCase = true),
+        body = body,
+    )
+}
+
+private fun parseAgentHandoff(raw: String): AgentHandoffMeta? {
+    val (fields, body) = parseStructuredMarker(raw, "[[kira-handoff|") ?: return null
+    return AgentHandoffMeta(
+        fromTitle = fields["from"].orEmpty().ifBlank { "Kira" },
+        body = body,
+    )
+}
+
 /**
  * Editorial chat message bubble with full Markdown (bold, italic, strikethrough, clickable links,
  * ordered lists, quotes, tables, syntax-highlighted code blocks with Copy & Preview),
- * collapsible reasoning/tool work log, selectable text, attachments, clickable citations,
- * and NativeCmpKit [KiraProgress] streaming indicator.
+ * collapsible reasoning/tool work log, selectable text, visual/document attachments, clickable citations,
+ * structured Scheduled Delivery & Agent Handoff cards, and NativeCmpKit [KiraProgress] streaming indicator.
  */
 @Composable
 fun KiraMessageBubble(
@@ -1462,42 +1534,68 @@ fun KiraMessageBubble(
     messageId: String = "",
     reasoningSummary: String? = null,
     toolCalls: List<WorkLogToolItem> = emptyList(),
+    timestampLabel: String? = null,
+    attachmentsContent: (@Composable () -> Unit)? = null,
     onCitationClick: ((String) -> Unit)? = null,
     onPreviewArtifact: ((language: String, content: String) -> Unit)? = null,
 ) {
     val colors = Kira.colors
+    val handoff = remember(text) { parseAgentHandoff(text) }
+    val displayText = handoff?.body ?: text
+
     if (isUser) {
         Column(
             modifier = modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            if (attachments.isNotEmpty()) {
+            if (handoff != null) {
+                KiraStatusPill(
+                    text = stringResource(Res.string.chat_handoff_from_fmt, handoff.fromTitle),
+                    tone = KiraPillTone.ACCENT,
+                    showDot = true,
+                )
+            }
+            if (attachmentsContent != null) {
+                attachmentsContent()
+            } else if (attachments.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     attachments.forEach { att ->
                         KiraStatusPill(att, tone = KiraPillTone.NEUTRAL)
                     }
                 }
             }
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 560.dp)
-                    .clip(RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp))
-                    .background(colors.navPill)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-            ) {
-                SelectionContainer {
-                    Text(
-                        text = text,
-                        style = Kira.typography.body.copy(textDirection = TextDirection.Content),
-                        color = colors.onNavPill,
-                    )
+            if (displayText.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .clip(RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp))
+                        .background(colors.navPill)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = displayText,
+                            style = Kira.typography.body.copy(textDirection = TextDirection.Content),
+                            color = colors.onNavPill,
+                        )
+                    }
                 }
+            }
+            if (!timestampLabel.isNullOrBlank()) {
+                Text(
+                    text = timestampLabel,
+                    style = Kira.typography.caption.copy(fontSize = 11.sp),
+                    color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
             }
         }
     } else {
         val isStreaming = streaming
-        val blocks = remember(text) { parseMarkdownBlocks(text) }
+        val scheduled = remember(displayText) { parseScheduledDelivery(displayText) }
+        val markdownText = scheduled?.body ?: displayText
+        val blocks = remember(markdownText) { parseMarkdownBlocks(markdownText) }
         val inlineCodeBg = colors.onSurface.copy(alpha = if (colors.isDark) 0.11f else 0.07f)
         val inlineCodeFg = colors.onSurface.copy(alpha = 0.92f)
         val linkColor = colors.primary
@@ -1513,10 +1611,19 @@ fun KiraMessageBubble(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                KiraLogoMark(size = 20.dp)
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.12f))
+                        .border(1.dp, colors.primary.copy(alpha = 0.28f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    KiraLogoMark(size = 15.dp)
+                }
                 Text(
                     text = roleLabel,
-                    style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.onSurface,
                 )
                 if (isStreaming) {
@@ -1529,6 +1636,68 @@ fun KiraMessageBubble(
                         showDot = isStreaming,
                     )
                 }
+                if (!timestampLabel.isNullOrBlank() && !isStreaming) {
+                    Text(
+                        text = timestampLabel,
+                        style = Kira.typography.caption.copy(fontSize = 11.sp),
+                        color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                    )
+                }
+            }
+
+            if (handoff != null) {
+                KiraStatusPill(
+                    text = stringResource(Res.string.chat_handoff_from_fmt, handoff.fromTitle),
+                    tone = KiraPillTone.ACCENT,
+                )
+            }
+
+            if (scheduled != null) {
+                val accent = if (scheduled.failed) colors.danger else colors.primary
+                KiraCard(
+                    containerColor = colors.surfaceElevated,
+                    borderColor = accent.copy(alpha = 0.28f),
+                    modifier = Modifier.testTag("chat.msg.$messageId.schedule-card"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        KiraStatusPill(
+                            text = stringResource(if (scheduled.failed) Res.string.chat_schedule_failed_badge else Res.string.chat_schedule_badge),
+                            tone = if (scheduled.failed) KiraPillTone.DANGER else KiraPillTone.ACCENT,
+                            showDot = true,
+                        )
+                        if (scheduled.daemon.isNotBlank()) {
+                            KiraStatusPill(text = scheduled.daemon, tone = KiraPillTone.NEUTRAL)
+                        }
+                    }
+                    Text(
+                        text = scheduled.title,
+                        style = Kira.typography.label.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            textDirection = TextDirection.Content,
+                        ),
+                        color = colors.onSurface,
+                    )
+                    if (scheduled.body.isNotBlank()) {
+                        val isRtl = isFirstStrongRtl(scheduled.body)
+                        CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+                            SelectionContainer {
+                                Text(
+                                    text = formatInlineMarkdown(scheduled.body, inlineCodeBg, inlineCodeFg, linkColor, isRtl),
+                                    style = assistantBodyStyle.copy(
+                                        textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                    ),
+                                    color = colors.onSurface,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
+                return
             }
 
             if (!reasoningSummary.isNullOrBlank() || toolCalls.isNotEmpty()) {
@@ -1538,6 +1707,16 @@ fun KiraMessageBubble(
                     toolCalls = toolCalls,
                     streaming = isStreaming,
                 )
+            }
+
+            if (attachmentsContent != null) {
+                attachmentsContent()
+            } else if (attachments.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    attachments.forEach { att ->
+                        KiraStatusPill(att, tone = KiraPillTone.NEUTRAL)
+                    }
+                }
             }
 
             SelectionContainer {

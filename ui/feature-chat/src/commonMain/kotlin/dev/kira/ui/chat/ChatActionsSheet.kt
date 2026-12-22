@@ -2,16 +2,18 @@
 
 package dev.kira.ui.chat
 
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,28 +26,38 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
-import dev.kira.ui.designsystem.components.KiraIconKind
-import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraCard
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
+import dev.kira.ui.designsystem.components.KiraDivider
+import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraMenu
 import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.KiraVectorIcon
+import dev.kira.ui.designsystem.components.kiraClickable
+import dev.kira.ui.designsystem.files.FileSaveOutcome
+import dev.kira.ui.designsystem.files.FileSaver
+import dev.kira.ui.designsystem.files.safeFileStem
 import dev.kira.ui.designsystem.i18n.localizedChatTitle
 import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
-import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.resources.chat_actions
 import dev.kira.ui.designsystem.resources.chat_actions_archive
 import dev.kira.ui.designsystem.resources.chat_actions_archived
@@ -60,6 +72,14 @@ import dev.kira.ui.designsystem.resources.chat_actions_failed
 import dev.kira.ui.designsystem.resources.chat_actions_pin
 import dev.kira.ui.designsystem.resources.chat_actions_rename
 import dev.kira.ui.designsystem.resources.chat_actions_restore
+import dev.kira.ui.designsystem.resources.chat_actions_save_failed
+import dev.kira.ui.designsystem.resources.chat_actions_save_json
+import dev.kira.ui.designsystem.resources.chat_actions_save_md
+import dev.kira.ui.designsystem.resources.chat_actions_save_title
+import dev.kira.ui.designsystem.resources.chat_actions_saved
+import dev.kira.ui.designsystem.resources.chat_actions_section_actions
+import dev.kira.ui.designsystem.resources.chat_actions_section_export
+import dev.kira.ui.designsystem.resources.chat_actions_section_space
 import dev.kira.ui.designsystem.resources.chat_actions_title
 import dev.kira.ui.designsystem.resources.chat_actions_trash
 import dev.kira.ui.designsystem.resources.chat_actions_trash_hint
@@ -68,16 +88,10 @@ import dev.kira.ui.designsystem.resources.chat_actions_unpin
 import dev.kira.ui.designsystem.resources.chat_export_space_json
 import dev.kira.ui.designsystem.resources.chat_export_space_markdown
 import dev.kira.ui.designsystem.resources.chat_move_to_space
-import dev.kira.ui.designsystem.resources.chat_actions_save_failed
-import dev.kira.ui.designsystem.resources.chat_actions_save_json
-import dev.kira.ui.designsystem.resources.chat_actions_save_md
-import dev.kira.ui.designsystem.resources.chat_actions_saved
-import dev.kira.ui.designsystem.files.FileSaveOutcome
-import dev.kira.ui.designsystem.files.FileSaver
-import dev.kira.ui.designsystem.files.safeFileStem
+import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.theme.Kira
-import org.jetbrains.compose.resources.stringResource
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.stringResource
 
 /** A chat export ready for the clipboard, or for a file the user picks when [toFile] is set. */
 @Immutable
@@ -129,8 +143,8 @@ interface ChatActions {
 }
 
 /**
- * Rename, pin, export, archive and trash the open chat; restore or permanently delete archived and trashed chats.
- * Rows are tagged by list position (most recent first) so UI workflows can address them.
+ * Grouped iOS-grade Chat Options sheet: inline rename save, grouped surface rows for chat actions,
+ * export, space actions, and clean card-wrapped archived/trashed chats with RTL-safe truncation.
  */
 @Composable
 fun ChatActionsSheet(
@@ -138,7 +152,6 @@ fun ChatActionsSheet(
     actions: ChatActions,
     streaming: Boolean,
     onDismiss: () -> Unit,
-    /** The host's save dialog; null hides the save-to-file buttons. */
     fileSaver: FileSaver? = null,
 ) {
     var title by remember(organize.title) { mutableStateOf(organize.title) }
@@ -148,8 +161,6 @@ fun ChatActionsSheet(
     var showSpaces by remember { mutableStateOf(false) }
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
-    // The save outlives this effect: consuming the export clears organize.export, which restarts the effect
-    // and would cancel a save that is still waiting on the system dialog.
     val saveScope = rememberCoroutineScope()
     LaunchedEffect(organize.export) {
         organize.export?.let {
@@ -178,6 +189,7 @@ fun ChatActionsSheet(
         val density = LocalDensity.current
         var viewport by remember { mutableStateOf(IntSize.Zero) }
         var minimumContentHeight by remember(viewport.width, density) { mutableStateOf(0.dp) }
+        val renameDirty = title.isNotBlank() && title.trim() != organize.title
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -186,8 +198,8 @@ fun ChatActionsSheet(
                 .verticalScroll(scroll)
                 .heightIn(min = minimumContentHeight)
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -200,6 +212,7 @@ fun ChatActionsSheet(
                     icon = KiraIconKind.CLOSE,
                     contentDescriptionText = stringResource(Res.string.dismiss),
                     onClick = close,
+                    sizeDp = 32,
                     modifier = Modifier.testTag("chat.actions.close"),
                 )
             }
@@ -211,59 +224,105 @@ fun ChatActionsSheet(
                     modifier = Modifier.testTag("chat.actions.failed"),
                 )
             }
-            KiraTextField(
-                value = title,
-                onValueChange = { title = it },
-                placeholder = stringResource(Res.string.chat_actions_title),
-                singleLine = true,
-                inputModifier = Modifier.testTag("chat.actions.title"),
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Inline rename field with compact save button right alongside the input.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KiraTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    placeholder = stringResource(Res.string.chat_actions_title),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    inputModifier = Modifier.testTag("chat.actions.title"),
+                )
                 KiraButton(
-                    text = stringResource(Res.string.chat_actions_rename),
-                    icon = KiraIconKind.EDIT,
+                    text = stringResource(Res.string.chat_actions_save_title),
+                    icon = KiraIconKind.CHECK,
                     onClick = { actions.rename(title) },
-                    enabled = title.isNotBlank() && title.trim() != organize.title,
+                    enabled = renameDirty,
                     modifier = Modifier.testTag("chat.actions.rename"),
                 )
-                KiraButton(
-                    text = stringResource(if (organize.pinned) Res.string.chat_actions_unpin else Res.string.chat_actions_pin),
+            }
+
+            // Grouped Chat Actions
+            SectionTitle(stringResource(Res.string.chat_actions_section_actions))
+            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                SheetActionRow(
+                    label = stringResource(if (organize.pinned) Res.string.chat_actions_unpin else Res.string.chat_actions_pin),
                     icon = if (organize.pinned) KiraIconKind.UNPIN else KiraIconKind.PIN,
                     onClick = actions::togglePin,
-                    style = KiraButtonStyle.Secondary,
                     modifier = Modifier.testTag("chat.actions.pin"),
                 )
+                if (!organize.isHome && organize.otherSpaces.isNotEmpty()) {
+                    KiraDivider()
+                    Box {
+                        SheetActionRow(
+                            label = stringResource(Res.string.chat_move_to_space),
+                            icon = KiraIconKind.LAYERS,
+                            enabled = !streaming,
+                            onClick = { showSpaces = true },
+                            modifier = Modifier.testTag("chat.actions.move"),
+                        )
+                        KiraMenu(
+                            expanded = showSpaces,
+                            onDismiss = { showSpaces = false },
+                            items = organize.otherSpaces.map { space ->
+                                KiraMenuItem(localizedSpaceName(space.name), onClick = { actions.move(space.id) })
+                            },
+                        )
+                    }
+                }
+                if (!organize.isHome) {
+                    KiraDivider()
+                    SheetActionRow(
+                        label = stringResource(Res.string.chat_actions_archive),
+                        icon = KiraIconKind.ARCHIVE,
+                        onClick = { actions.archive(); close() },
+                        modifier = Modifier.testTag("chat.actions.archive"),
+                    )
+                    KiraDivider()
+                    SheetActionRow(
+                        label = stringResource(Res.string.chat_actions_trash),
+                        icon = KiraIconKind.DELETE,
+                        destructive = true,
+                        onClick = { actions.trash(); close() },
+                        modifier = Modifier.testTag("chat.actions.trash"),
+                    )
+                }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                KiraButton(
-                    text = stringResource(Res.string.chat_actions_export_md),
+
+            // Grouped Export Actions
+            SectionTitle(stringResource(Res.string.chat_actions_section_export))
+            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                SheetActionRow(
+                    label = stringResource(Res.string.chat_actions_export_md),
                     icon = KiraIconKind.COPY,
                     onClick = { actions.export(markdown = true) },
-                    style = KiraButtonStyle.Secondary,
                     modifier = Modifier.testTag("chat.actions.export.md"),
                 )
-                KiraButton(
-                    text = stringResource(Res.string.chat_actions_export_json),
+                KiraDivider()
+                SheetActionRow(
+                    label = stringResource(Res.string.chat_actions_export_json),
                     icon = KiraIconKind.COPY,
                     onClick = { actions.export(markdown = false) },
-                    style = KiraButtonStyle.Secondary,
                     modifier = Modifier.testTag("chat.actions.export.json"),
                 )
-            }
-            if (fileSaver != null) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    KiraButton(
-                        text = stringResource(Res.string.chat_actions_save_md),
+                if (fileSaver != null) {
+                    KiraDivider()
+                    SheetActionRow(
+                        label = stringResource(Res.string.chat_actions_save_md),
                         icon = KiraIconKind.DOWNLOAD,
                         onClick = { actions.export(markdown = true, toFile = true) },
-                        style = KiraButtonStyle.Secondary,
                         modifier = Modifier.testTag("chat.actions.save.md"),
                     )
-                    KiraButton(
-                        text = stringResource(Res.string.chat_actions_save_json),
+                    KiraDivider()
+                    SheetActionRow(
+                        label = stringResource(Res.string.chat_actions_save_json),
                         icon = KiraIconKind.DOWNLOAD,
                         onClick = { actions.export(markdown = false, toFile = true) },
-                        style = KiraButtonStyle.Secondary,
                         modifier = Modifier.testTag("chat.actions.save.json"),
                     )
                 }
@@ -274,7 +333,7 @@ fun ChatActionsSheet(
                         if (outcome == FileSaveOutcome.SAVED) Res.string.chat_actions_saved else Res.string.chat_actions_save_failed,
                     ),
                     style = Kira.typography.caption,
-                    color = if (outcome == FileSaveOutcome.SAVED) Kira.colors.onSurfaceVariant else Kira.colors.danger,
+                    color = if (outcome == FileSaveOutcome.SAVED) Kira.colors.success else Kira.colors.danger,
                     modifier = Modifier.testTag("chat.actions.saved"),
                 )
             }
@@ -285,42 +344,29 @@ fun ChatActionsSheet(
                         length,
                     ),
                     style = Kira.typography.caption,
-                    color = Kira.colors.onSurfaceVariant,
+                    color = Kira.colors.success,
                     modifier = Modifier.testTag("chat.actions.copied"),
                 )
             }
-            if (!organize.isHome) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    KiraButton(
-                        text = stringResource(Res.string.chat_actions_archive),
-                        icon = KiraIconKind.ARCHIVE,
-                        onClick = { actions.archive(); close() },
-                        style = KiraButtonStyle.Secondary,
-                        modifier = Modifier.testTag("chat.actions.archive"),
-                    )
-                    KiraButton(
-                        text = stringResource(Res.string.chat_actions_trash),
-                        icon = KiraIconKind.DELETE,
-                        onClick = { actions.trash(); close() },
-                        style = KiraButtonStyle.Destructive,
-                        modifier = Modifier.testTag("chat.actions.trash"),
-                    )
-                }
-            }
+
             if (organize.archived.isNotEmpty()) {
                 SectionTitle(stringResource(Res.string.chat_actions_archived))
-                organize.archived.forEachIndexed { index, chat ->
-                    ChatLine(chat, index) {
-                        KiraButton(
-                            text = stringResource(Res.string.chat_actions_restore),
-                            icon = KiraIconKind.RESTORE,
-                            onClick = { actions.restore(chat.id) },
-                            style = KiraButtonStyle.Secondary,
-                            modifier = Modifier.testTag("chat.archived.$index.restore"),
-                        )
+                KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                    organize.archived.forEachIndexed { index, chat ->
+                        if (index > 0) KiraDivider()
+                        ChatLine(chat, index) {
+                            KiraButton(
+                                text = stringResource(Res.string.chat_actions_restore),
+                                icon = KiraIconKind.RESTORE,
+                                onClick = { actions.restore(chat.id) },
+                                style = KiraButtonStyle.Secondary,
+                                modifier = Modifier.testTag("chat.archived.$index.restore"),
+                            )
+                        }
                     }
                 }
             }
+
             if (organize.trashed.isNotEmpty()) {
                 SectionTitle(stringResource(Res.string.chat_actions_trash_title))
                 Text(
@@ -328,82 +374,106 @@ fun ChatActionsSheet(
                     style = Kira.typography.caption,
                     color = Kira.colors.onSurfaceVariant,
                 )
-                organize.trashed.forEachIndexed { index, chat ->
-                    ChatLine(chat, index) {
-                        KiraButton(
-                            text = stringResource(Res.string.chat_actions_restore),
-                            icon = KiraIconKind.RESTORE,
-                            onClick = { actions.restore(chat.id) },
-                            style = KiraButtonStyle.Secondary,
-                            modifier = Modifier.testTag("chat.trash.$index.restore"),
-                        )
-                        if (confirmDelete == chat.id) {
-                            KiraButton(
-                                text = stringResource(Res.string.chat_actions_delete_confirm),
-                                icon = KiraIconKind.DELETE,
-                                onClick = {
-                                    // Keep the sheet anchor and current scroll offset when the trash row disappears.
-                                    minimumContentHeight = with(density) { (viewport.height + scroll.value).toDp() }
-                                    actions.deleteForever(chat.id)
-                                    confirmDelete = null
-                                },
-                                style = KiraButtonStyle.Destructive,
-                                modifier = Modifier.testTag("chat.trash.$index.confirm"),
-                            )
-                        } else {
-                            KiraButton(
-                                text = stringResource(Res.string.chat_actions_delete),
-                                icon = KiraIconKind.DELETE,
-                                onClick = { confirmDelete = chat.id },
-                                style = KiraButtonStyle.Secondary,
-                                modifier = Modifier.testTag("chat.trash.$index.delete"),
-                            )
+                KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                    organize.trashed.forEachIndexed { index, chat ->
+                        if (index > 0) KiraDivider()
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ChatLine(chat, index) {
+                                KiraButton(
+                                    text = stringResource(Res.string.chat_actions_restore),
+                                    icon = KiraIconKind.RESTORE,
+                                    onClick = { actions.restore(chat.id) },
+                                    style = KiraButtonStyle.Secondary,
+                                    modifier = Modifier.testTag("chat.trash.$index.restore"),
+                                )
+                                if (confirmDelete == chat.id) {
+                                    KiraButton(
+                                        text = stringResource(Res.string.chat_actions_delete_confirm),
+                                        icon = KiraIconKind.DELETE,
+                                        onClick = {
+                                            minimumContentHeight = with(density) { (viewport.height + scroll.value).toDp() }
+                                            actions.deleteForever(chat.id)
+                                            confirmDelete = null
+                                        },
+                                        style = KiraButtonStyle.Destructive,
+                                        modifier = Modifier.testTag("chat.trash.$index.confirm"),
+                                    )
+                                } else {
+                                    KiraButton(
+                                        text = stringResource(Res.string.chat_actions_delete),
+                                        icon = KiraIconKind.DELETE,
+                                        onClick = { confirmDelete = chat.id },
+                                        style = KiraButtonStyle.Secondary,
+                                        modifier = Modifier.testTag("chat.trash.$index.delete"),
+                                    )
+                                }
+                            }
+                            if (confirmDelete == chat.id) {
+                                Text(
+                                    text = stringResource(Res.string.chat_actions_delete_warning),
+                                    style = Kira.typography.caption,
+                                    color = Kira.colors.danger,
+                                    modifier = Modifier.testTag("chat.trash.$index.warning"),
+                                )
+                            }
                         }
                     }
-                    if (confirmDelete == chat.id) {
-                        Text(
-                            text = stringResource(Res.string.chat_actions_delete_warning),
-                            style = Kira.typography.caption,
-                            color = Kira.colors.danger,
-                            modifier = Modifier.testTag("chat.trash.$index.warning"),
-                        )
-                    }
                 }
             }
-            if (!organize.isHome && organize.otherSpaces.isNotEmpty()) {
-                Box {
-                    KiraButton(
-                        text = stringResource(Res.string.chat_move_to_space),
-                        icon = KiraIconKind.LAYERS,
-                        onClick = { showSpaces = true },
-                        enabled = !streaming,
-                        style = KiraButtonStyle.Secondary,
-                        modifier = Modifier.testTag("chat.actions.move"),
-                    )
-                    KiraMenu(
-                        expanded = showSpaces,
-                        onDismiss = { showSpaces = false },
-                        items = organize.otherSpaces.map { space ->
-                            KiraMenuItem(localizedSpaceName(space.name), onClick = { actions.move(space.id) })
-                        },
-                    )
-                }
+
+            SectionTitle(stringResource(Res.string.chat_actions_section_space))
+            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                SheetActionRow(
+                    label = stringResource(Res.string.chat_export_space_markdown),
+                    icon = KiraIconKind.COPY,
+                    onClick = { actions.export(markdown = true, space = true) },
+                    modifier = Modifier.testTag("chat.actions.export_space.md"),
+                )
+                KiraDivider()
+                SheetActionRow(
+                    label = stringResource(Res.string.chat_export_space_json),
+                    icon = KiraIconKind.COPY,
+                    onClick = { actions.export(markdown = false, space = true) },
+                    modifier = Modifier.testTag("chat.actions.export_space.json"),
+                )
             }
-            KiraButton(
-                text = stringResource(Res.string.chat_export_space_markdown),
-                icon = KiraIconKind.COPY,
-                onClick = { actions.export(markdown = true, space = true) },
-                style = KiraButtonStyle.Secondary,
-                modifier = Modifier.testTag("chat.actions.export_space.md"),
-            )
-            KiraButton(
-                text = stringResource(Res.string.chat_export_space_json),
-                icon = KiraIconKind.COPY,
-                onClick = { actions.export(markdown = false, space = true) },
-                style = KiraButtonStyle.Secondary,
-                modifier = Modifier.testTag("chat.actions.export_space.json"),
-            )
         }
+    }
+}
+
+@Composable
+private fun SheetActionRow(
+    label: String,
+    icon: KiraIconKind,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val colors = Kira.colors
+    val fg = when {
+        !enabled -> colors.onSurfaceVariant.copy(alpha = 0.5f)
+        destructive -> colors.danger
+        else -> colors.onSurface
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .kiraClickable(shape = RoundedCornerShape(10.dp), role = Role.Button, enabled = enabled, onClick = onClick)
+            .heightIn(min = 44.dp)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        KiraVectorIcon(kind = icon, tint = if (destructive) colors.danger else colors.onSurfaceVariant, size = 17.dp)
+        Text(
+            text = label,
+            style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+            color = fg,
+            modifier = Modifier.weight(1f),
+        )
+        KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = colors.onSurfaceVariant.copy(alpha = 0.5f), size = 15.dp)
     }
 }
 
@@ -411,16 +481,31 @@ fun ChatActionsSheet(
 private fun SectionTitle(text: String) {
     Text(
         text = text,
-        style = Kira.typography.label.copy(fontWeight = FontWeight.Bold),
-        color = Kira.colors.onSurface,
-        modifier = Modifier.padding(top = 8.dp).semantics { heading() },
+        style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+        color = Kira.colors.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp, start = 4.dp).semantics { heading() },
     )
 }
 
 @Composable
 private fun ChatLine(chat: ChatListItemUi, index: Int, buttons: @Composable () -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth().testTag("chat.line.$index")) {
-        Text(text = localizedChatTitle(chat.title), style = Kira.typography.body, color = Kira.colors.onSurface)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { buttons() }
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).testTag("chat.line.$index"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = localizedChatTitle(chat.title),
+            style = Kira.typography.body.copy(
+                fontWeight = FontWeight.Medium,
+                textDirection = TextDirection.Content,
+            ),
+            color = Kira.colors.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            buttons()
+        }
     }
 }

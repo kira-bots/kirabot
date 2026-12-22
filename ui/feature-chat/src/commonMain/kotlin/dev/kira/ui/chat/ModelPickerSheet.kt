@@ -74,6 +74,7 @@ import dev.kira.ui.designsystem.resources.picker_auto_hint
 import dev.kira.ui.designsystem.resources.picker_auto_none
 import dev.kira.ui.designsystem.resources.picker_auto_uses
 import dev.kira.ui.designsystem.resources.picker_badge_audio
+import dev.kira.ui.designsystem.resources.picker_badge_image
 import dev.kira.ui.designsystem.resources.picker_badge_reasoning
 import dev.kira.ui.designsystem.resources.picker_badge_tools
 import dev.kira.ui.designsystem.resources.picker_badge_vision
@@ -147,7 +148,7 @@ import org.jetbrains.compose.resources.stringResource
 /** Why a model row can't be used as is. */
 enum class ModelStatusUi { DEPRECATED, ADD, SET_UP, ACCOUNT_OFF, ROUTE_OFF, KEY_MISSING, BUDGET_REACHED }
 
-enum class ModelBadgeUi { VISION, TOOLS, REASONING, AUDIO }
+enum class ModelBadgeUi { VISION, TOOLS, REASONING, AUDIO, IMAGE }
 
 enum class ModelRoleUi { MAIN, FAST }
 
@@ -183,6 +184,8 @@ data class ModelOptionUi(
     val badges: List<ModelBadgeUi> = emptyList(),
     val contextTokens: Int? = null,
     val price: ModelPriceUi? = null,
+    /** When multiple API keys serve the same canonical model, compact `(label, pickerKey)` switchers e.g. `#1`, `#2`. */
+    val alternateKeys: List<Pair<String, String>> = emptyList(),
 )
 
 /** A provider family section. [providerName] is the brand name; null means the OpenAI-compatible & local section. */
@@ -305,6 +308,7 @@ private fun badgeLabel(badge: ModelBadgeUi): StringResource = when (badge) {
     ModelBadgeUi.TOOLS -> Res.string.picker_badge_tools
     ModelBadgeUi.REASONING -> Res.string.picker_badge_reasoning
     ModelBadgeUi.AUDIO -> Res.string.picker_badge_audio
+    ModelBadgeUi.IMAGE -> Res.string.picker_badge_image
 }
 
 private fun statusLabel(status: ModelStatusUi): Pair<StringResource, KiraPillTone> = when (status) {
@@ -482,7 +486,10 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                             }
                             if (picker.filters.isNotEmpty()) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(end = 12.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     picker.filters.forEach { filter ->
@@ -532,7 +539,7 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                             }
                         }
                         items(section.models, key = { "model:${it.key}" }) { model ->
-                            ModelRow(model, onClick = { actions.choose(model.key) })
+                            ModelRow(model, onChooseKey = actions::choose, onClick = { actions.choose(model.key) })
                         }
                     }
                     if (unconfiguredSections.isNotEmpty()) {
@@ -737,14 +744,14 @@ private fun PickerHeading(picker: ModelPickerUi, onRefresh: () -> Unit, onClose:
             contentDescriptionText = stringResource(if (picker.refreshing) Res.string.picker_refreshing else Res.string.picker_refresh),
             onClick = onRefresh,
             active = picker.refreshing,
-            sizeDp = 34,
+            sizeDp = 32,
             modifier = Modifier.testTag("picker.refresh"),
         )
         KiraCircleIconButton(
             icon = KiraIconKind.CLOSE,
             contentDescriptionText = stringResource(Res.string.chat_close_picker),
             onClick = onClose,
-            sizeDp = 34,
+            sizeDp = 32,
             modifier = Modifier.testTag("picker.close"),
         )
     }
@@ -847,7 +854,11 @@ internal fun modelRowTag(model: ModelOptionUi): String =
     if (model.status == ModelStatusUi.SET_UP) "picker.catalog.${model.modelId}" else "picker.model.${model.modelId}"
 
 @Composable
-internal fun ModelRow(model: ModelOptionUi, onClick: () -> Unit) {
+internal fun ModelRow(
+    model: ModelOptionUi,
+    onChooseKey: ((String) -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val colors = Kira.colors
     val shape = RoundedCornerShape(14.dp)
     val role = model.role?.let { stringResource(if (it == ModelRoleUi.MAIN) Res.string.picker_role_main else Res.string.picker_role_fast) }
@@ -937,6 +948,28 @@ internal fun ModelRow(model: ModelOptionUi, onClick: () -> Unit) {
                 ) {
                     badges.take(5).forEach { Badge(it) }
                     compactPrice?.let { PriceBadge(it) }
+                }
+            }
+            if (model.alternateKeys.size > 1) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    model.alternateKeys.forEach { (keyLabel, targetKey) ->
+                        val isActiveKey = targetKey == model.key && model.selected
+                        Text(
+                            text = keyLabel,
+                            style = Kira.typography.caption.copy(fontWeight = if (isActiveKey) FontWeight.SemiBold else FontWeight.Medium),
+                            color = if (isActiveKey) colors.onNavPill else colors.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isActiveKey) colors.accent else colors.surface.copy(alpha = 0.72f))
+                                .kiraClickable(shape = RoundedCornerShape(8.dp), role = Role.Button) {
+                                    onChooseKey?.invoke(targetKey) ?: onClick()
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                    }
                 }
             }
         }

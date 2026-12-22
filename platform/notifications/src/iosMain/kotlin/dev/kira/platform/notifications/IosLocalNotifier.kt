@@ -7,8 +7,12 @@ import dev.kira.domain.notifications.LocalNotifierPort
 import dev.kira.domain.notifications.NotificationPermissionState
 import dev.kira.domain.notifications.ScheduledOsNotification
 import kotlinx.coroutines.suspendCancellableCoroutine
+import platform.UserNotifications.UNAuthorizationOptionAlert
+import platform.UserNotifications.UNAuthorizationOptionBadge
+import platform.UserNotifications.UNAuthorizationOptionSound
 import platform.UserNotifications.UNAuthorizationStatusAuthorized
 import platform.UserNotifications.UNAuthorizationStatusDenied
+import platform.UserNotifications.UNAuthorizationStatusNotDetermined
 import platform.UserNotifications.UNAuthorizationStatusProvisional
 import platform.UserNotifications.UNMutableNotificationContent
 import platform.UserNotifications.UNNotificationRequest
@@ -23,6 +27,23 @@ class IosLocalNotifier(
 ) : LocalNotifierPort {
     private val center get() = UNUserNotificationCenter.currentNotificationCenter()
 
+    private suspend fun ensureAuthorizationRequested() {
+        val status = suspendCancellableCoroutine<Long?> { cont ->
+            center.getNotificationSettingsWithCompletionHandler { settings ->
+                if (cont.isActive) cont.resume(settings?.authorizationStatus)
+            }
+        }
+        if (status == UNAuthorizationStatusNotDetermined) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                center.requestAuthorizationWithOptions(
+                    UNAuthorizationOptionAlert or UNAuthorizationOptionSound or UNAuthorizationOptionBadge,
+                ) { granted, _ ->
+                    if (cont.isActive) cont.resume(granted)
+                }
+            }
+        }
+    }
+
     override suspend fun permissionState(): NotificationPermissionState = suspendCancellableCoroutine { cont ->
         center.getNotificationSettingsWithCompletionHandler { settings ->
             val state = when (settings?.authorizationStatus) {
@@ -35,6 +56,7 @@ class IosLocalNotifier(
     }
 
     override suspend fun replaceScheduled(items: List<ScheduledOsNotification>): Outcome<Int> {
+        if (items.isNotEmpty()) ensureAuthorizationRequested()
         center.removeAllPendingNotificationRequests()
         val capped = items.take(maxPendingSlots)
         val now = clock.nowMillis()
@@ -66,6 +88,7 @@ class IosLocalNotifier(
     }
 
     override suspend fun postImmediate(notification: ScheduledOsNotification): Outcome<Unit> {
+        ensureAuthorizationRequested()
         val content = UNMutableNotificationContent().apply {
             setTitle(notification.title)
             setBody(notification.body)

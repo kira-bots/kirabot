@@ -39,10 +39,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDialog
@@ -58,13 +60,22 @@ import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.daemon_badge_direct
+import dev.kira.ui.designsystem.resources.daemon_badge_relay
 import dev.kira.ui.designsystem.resources.daemon_badge_ssh_tunnel
+import dev.kira.ui.designsystem.resources.daemon_reconnect
 import dev.kira.ui.designsystem.resources.daemon_remove_message
 import dev.kira.ui.designsystem.resources.daemon_remove_title
 import dev.kira.ui.designsystem.resources.daemon_servers_heading
 import dev.kira.ui.designsystem.resources.daemon_setup_title
 import dev.kira.ui.designsystem.resources.daemon_status_offline
 import dev.kira.ui.designsystem.resources.daemon_status_online
+import dev.kira.ui.designsystem.resources.dismiss
+import dev.kira.ui.designsystem.resources.workspaces_connect_action
+import dev.kira.ui.designsystem.resources.workspaces_connect_daemon_desc
+import dev.kira.ui.designsystem.resources.workspaces_connect_subtitle
+import dev.kira.ui.designsystem.resources.workspaces_connect_t3_desc
+import dev.kira.ui.designsystem.resources.workspaces_connect_title
 import dev.kira.ui.designsystem.resources.machine_mode_readonly
 import dev.kira.ui.designsystem.resources.machine_mode_supervised
 import dev.kira.ui.designsystem.resources.machine_remove_named
@@ -118,6 +129,8 @@ data class DaemonServerUi(
     val version: String = "",
     val osArch: String = "",
     val viaSshTunnel: Boolean = false,
+    /** `"direct"`, `"relay"`, `"ssh_tunnel"`, or `"offline"`. */
+    val transportMode: String = "",
 )
 
 @Immutable
@@ -174,8 +187,11 @@ fun MachinesScreen(
     var reading by remember { mutableStateOf<RawSelection?>(null) }
     var machineToRemove by remember { mutableStateOf<String?>(null) }
     var daemonToRemove by remember { mutableStateOf<String?>(null) }
+    var showConnectChooser by remember { mutableStateOf(false) }
     val overlay = LocalKiraOverlayInsets.current
     val totalPairedCount = state.machines.size + state.daemons.size
+    val onlineCount = state.machines.count { it.status == "connected" } +
+        state.daemons.count { it.status == "online" || it.status == "connected" }
     Box(
         modifier = modifier.fillMaxSize().testTag("machines.root"),
         contentAlignment = Alignment.TopCenter,
@@ -188,41 +204,38 @@ fun MachinesScreen(
                 start = KiraSpacing.l,
                 end = KiraSpacing.l,
                 top = overlay.calculateTopPadding() + KiraSpacing.xs,
-                bottom = overlay.calculateBottomPadding() + KiraSpacing.l,
+                bottom = overlay.calculateBottomPadding() + KiraSpacing.xl,
             ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         text = if (totalPairedCount == 0) {
                             stringResource(Res.string.remote_coding_computers_and_active_agent)
                         } else {
-                            stringResource(Res.string.machines_connected_count, totalPairedCount, state.threads.size)
+                            stringResource(Res.string.machines_connected_count, onlineCount, state.threads.size)
                         },
                         style = Kira.typography.body,
                         color = Kira.colors.onSurfaceVariant,
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (onAddDaemon != null) {
-                            KiraButton(
-                                text = stringResource(Res.string.daemon_setup_title),
-                                icon = KiraIconKind.PLUS,
-                                style = KiraButtonStyle.Secondary,
-                                onClick = onAddDaemon,
-                                modifier = Modifier.testTag("machines.add_daemon"),
-                            )
-                        }
-                        KiraPrimaryPillButton(
-                            text = strings.addMachine,
-                            icon = KiraIconKind.PLUS,
-                            onClick = onAddMachine,
-                            modifier = Modifier.testTag("machines.add"),
-                        )
-                    }
+                    KiraPrimaryPillButton(
+                        text = if (onAddDaemon != null) {
+                            stringResource(Res.string.workspaces_connect_action)
+                        } else {
+                            strings.addMachine
+                        },
+                        icon = KiraIconKind.PLUS,
+                        onClick = {
+                            if (onAddDaemon != null) showConnectChooser = true else onAddMachine()
+                        },
+                        modifier = Modifier.testTag("machines.add"),
+                    )
                 }
             }
 
@@ -230,7 +243,7 @@ fun MachinesScreen(
                 item {
                     KiraSectionHeader(title = stringResource(Res.string.daemon_servers_heading))
                 }
-                itemsIndexed(state.daemons, key = { _, d -> "daemon:${d.id}" }) { idx, d ->
+                itemsIndexed(state.daemons, key = { _, d -> "daemon:${d.id}" }) { _, d ->
                     val isOnline = d.status == "online" || d.status == "connected"
                     val statusTone = if (isOnline) KiraPillTone.SUCCESS else KiraPillTone.WARNING
                     val statusLabel = if (isOnline) {
@@ -238,67 +251,89 @@ fun MachinesScreen(
                     } else {
                         stringResource(Res.string.daemon_status_offline)
                     }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("machines.daemon.${d.id}")
-                            .padding(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    val transportBadge: Pair<String, KiraPillTone>? = when {
+                        d.transportMode == "relay" -> stringResource(Res.string.daemon_badge_relay) to KiraPillTone.ACCENT
+                        d.transportMode == "ssh_tunnel" || d.viaSshTunnel -> stringResource(Res.string.daemon_badge_ssh_tunnel) to KiraPillTone.ACCENT
+                        d.transportMode == "direct" && isOnline -> stringResource(Res.string.daemon_badge_direct) to KiraPillTone.NEUTRAL
+                        else -> null
+                    }
+                    KiraCard(
+                        containerColor = Kira.colors.surfaceVariant,
+                        borderColor = if (isOnline) Kira.colors.success.copy(alpha = 0.22f) else Kira.colors.warning.copy(alpha = 0.28f),
+                        modifier = Modifier.fillMaxWidth().testTag("machines.daemon.${d.id}"),
                     ) {
-                        FlowRow(
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
                                 text = d.label.ifBlank { d.id },
                                 style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
                                 color = Kira.colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                KiraStatusPill(statusLabel, tone = statusTone, showDot = true)
-                                if (d.viaSshTunnel) {
-                                    KiraStatusPill(
-                                        stringResource(Res.string.daemon_badge_ssh_tunnel),
-                                        tone = KiraPillTone.ACCENT,
+                            KiraStatusPill(statusLabel, tone = statusTone, showDot = true)
+                        }
+                        if (transportBadge != null || d.version.isNotBlank() || d.osArch.isNotBlank()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                transportBadge?.let { (label, tone) ->
+                                    KiraStatusPill(label, tone = tone)
+                                }
+                                val sysMeta = listOfNotNull(
+                                    d.version.takeIf { it.isNotBlank() }?.let { "v$it" },
+                                    d.osArch.takeIf { it.isNotBlank() },
+                                ).joinToString(" · ")
+                                if (sysMeta.isNotEmpty()) {
+                                    Text(
+                                        text = sysMeta,
+                                        style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                                        color = Kira.colors.onSurfaceVariant,
                                     )
                                 }
                             }
                         }
-                        val metaLine = listOfNotNull(
-                            d.version.takeIf { it.isNotBlank() }?.let { "v$it" },
-                            d.osArch.takeIf { it.isNotBlank() },
-                            d.endpointUrl.takeIf { it.isNotBlank() },
-                        ).joinToString(" · ")
-                        if (metaLine.isNotEmpty()) {
+                        if (d.endpointUrl.isNotBlank()) {
                             Text(
-                                text = metaLine,
+                                text = d.endpointUrl,
                                 style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
-                                color = Kira.colors.onSurfaceVariant,
+                                color = Kira.colors.onSurfaceVariant.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             if (onRefreshDaemon != null) {
                                 KiraButton(
-                                    text = stringResource(Res.string.refresh),
+                                    text = stringResource(if (isOnline) Res.string.refresh else Res.string.daemon_reconnect),
                                     onClick = { onRefreshDaemon(d.id) },
                                     icon = KiraIconKind.REFRESH,
-                                    style = KiraButtonStyle.Secondary,
+                                    style = if (isOnline) KiraButtonStyle.Secondary else KiraButtonStyle.Primary,
                                     modifier = Modifier.testTag("machines.daemon.refresh.${d.id}"),
                                 )
                             }
+                            Spacer(Modifier.weight(1f))
                             if (onRemoveDaemon != null) {
                                 KiraCircleIconButton(
                                     icon = KiraIconKind.DELETE,
                                     contentDescriptionText = stringResource(Res.string.machine_remove_named, d.label),
                                     onClick = { daemonToRemove = d.id },
+                                    sizeDp = 32,
+                                    compact = true,
                                     modifier = Modifier.testTag("machines.daemon.remove.${d.id}"),
                                 )
                             }
-                        }
-                        if (idx < state.daemons.lastIndex || state.machines.isNotEmpty()) {
-                            Spacer(Modifier.height(4.dp))
-                            KiraDivider()
                         }
                     }
                 }
@@ -456,6 +491,73 @@ fun MachinesScreen(
             }
 
             item { Spacer(Modifier.height(8.dp)) }
+        }
+    }
+    if (showConnectChooser && onAddDaemon != null) {
+        KiraSheet(onDismiss = { showConnectChooser = false }, modifier = Modifier.testTag("machines.connect.sheet")) { close ->
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(Res.string.workspaces_connect_title),
+                            style = Kira.typography.title,
+                            color = Kira.colors.onSurface,
+                        )
+                        Text(
+                            text = stringResource(Res.string.workspaces_connect_subtitle),
+                            style = Kira.typography.caption,
+                            color = Kira.colors.onSurfaceVariant,
+                        )
+                    }
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.CLOSE,
+                        contentDescriptionText = stringResource(Res.string.dismiss),
+                        onClick = close,
+                        sizeDp = 32,
+                    )
+                }
+                KiraCard(
+                    containerColor = Kira.colors.surfaceVariant,
+                    onClick = {
+                        close()
+                        onAddDaemon()
+                    },
+                    modifier = Modifier.testTag("machines.add_daemon"),
+                ) {
+                    Text(
+                        text = stringResource(Res.string.daemon_setup_title),
+                        style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                        color = Kira.colors.onSurface,
+                    )
+                    Text(
+                        text = stringResource(Res.string.workspaces_connect_daemon_desc),
+                        style = Kira.typography.caption,
+                        color = Kira.colors.onSurfaceVariant,
+                    )
+                }
+                KiraCard(
+                    containerColor = Kira.colors.surfaceVariant,
+                    onClick = {
+                        close()
+                        onAddMachine()
+                    },
+                    modifier = Modifier.testTag("machines.add_t3"),
+                ) {
+                    Text(
+                        text = strings.addMachine,
+                        style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                        color = Kira.colors.onSurface,
+                    )
+                    Text(
+                        text = stringResource(Res.string.workspaces_connect_t3_desc),
+                        style = Kira.typography.caption,
+                        color = Kira.colors.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
     reading?.let { selected ->

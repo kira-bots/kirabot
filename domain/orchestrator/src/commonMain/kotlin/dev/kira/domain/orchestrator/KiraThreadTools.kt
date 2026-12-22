@@ -24,6 +24,26 @@ import kotlinx.serialization.json.put
 
 const val SURFACED_THREAD_SETTING_PREFIX = "ui.surfaced_thread."
 const val EXCLUDED_CONTEXT_SETTING_PREFIX = "ctx.excluded_msg."
+const val MAX_AGENT_RELAY_DEPTH = 3
+
+/** Request passed to the engine seam when one local Kira chat asks or messages another local Kira chat. */
+data class KiraThreadRelayRequest(
+    val spaceId: SpaceId,
+    val sourceChatId: ChatId,
+    val sourceTitle: String,
+    val targetChatId: ChatId,
+    val message: String,
+    val synchronous: Boolean,
+    val timeoutMillis: Long = 45_000L,
+)
+
+/** Outcome returned by the agent-to-agent relay seam without importing `ConversationEngine` inside `:domain:orchestrator`. */
+data class KiraThreadRelayResult(
+    val delivered: Boolean,
+    val replyText: String? = null,
+    val targetStatus: String = "completed",
+    val error: String? = null,
+)
 
 /** Result callback fired when `kira_thread_spawn` creates a new Kira chat thread. */
 data class SpawnedKiraThreadEvent(
@@ -165,7 +185,8 @@ class KiraThreadSpawnTool(
         val openImmediately = args["open_immediately"]?.jsonPrimitive?.booleanOrNull ?: true
 
         val matchedRoute = modelQuery?.let { resolveRequestedModelRoute(store, it) }
-        val parentChatId = store.chats.getHomeChat(ctx.spaceId.value)?.id ?: ctx.chatId.value
+        // Preserve true multi-level parent hierarchy (Chat 1 -> Chat 2 -> Chat 3) rather than flattening under Home.
+        val parentChatId = ctx.chatId.value
         val contextExcerpt = if (forkContext) buildForkContextSummary(store, ctx.chatId) else null
         val summaryReceipt = buildString {
             if (matchedRoute != null) append("Model: ${matchedRoute.second}")
@@ -436,11 +457,150 @@ class KiraThreadSurfaceCardTool(
     }
 }
 
+/**
+ * Synchronous bounded agent-to-agent delegation: sends a message into another existing local Kira chat
+ * and waits for its reply, enforcing loop-depth guardrails (max depth 3, no self-calls).
+ */
+class KiraThreadAskTool(
+    private val store: KiraStore,
+    private val agentRelay: (suspend (KiraThreadRelayRequest) -> KiraThreadRelayResult)? = null,
+) : KiraTool {
+    override val name = "kira_thread_ask"
+    override val description =
+        "Ask another existing local Kira chat thread (for example a specialist sub-thread or sibling chat) a question " +
+            "and wait for its reply. Bounded to prevent infinite loops (max depth $MAX_AGENT_RELAY_DEPTH)."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BASE
+    override val inputSchema = threadObjectSchema(
+        mapOf(
+            "chat_id" to threadStringProp("Target local Kira chat_id (from kira_thread_spawn or kira_thread_list_or_search)"),
+            "message" to threadStringProp("Clear, self-contained question or delegation instruction for the target chat"),
+            "timeout_seconds" to buildJsonObject {
+                put("type", "integer")
+                put("description", "Max seconds to wait for a reply (5..90, default 45)")
+            },
+        ),
+        required = listOf("chat_id", "message"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val relay = agentRelay ?: return ToolOutcome.Error("relay_unavailable", "Agent-to-agent thread messaging is not enabled.")
+        val targetId = args["chat_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val message = args["message"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (targetId.isEmpty() || message.isEmpty()) {
+            return ToolOutcome.Error("invalid_args", "chat_id and message are required")
+        }
+        if (targetId == ctx.chatId.value) {
+            return ToolOutcome.Error("self_relay_blocked", "A chat cannot call kira_thread_ask on itself.")
+        }
+        val target = store.chats.get(targetId)
+            ?: return ToolOutcome.Error("thread_not_found", "No Kira chat found with chat_id '$targetId'")
+        if (target.space_id != ctx.spaceId.value || target.state == "trashed") {
+            return ToolOutcome.Error("thread_unavailable", "Target chat '$targetId' is not active in this Space.")
+        }
+        val sourceTitle = store.chats.get(ctx.chatId.value)?.title?.takeIf { it.isNotBlank() } ?: "Kira"
+        val timeoutMs = ((args["timeout_seconds"]?.jsonPrimitive?.intOrNull ?: 45).coerceIn(5, 90)) * 1_000L
+        val res = relay(
+            KiraThreadRelayRequest(
+                spaceId = ctx.spaceId,
+                sourceChatId = ctx.chatId,
+                sourceTitle = sourceTitle,
+                targetChatId = ChatId(targetId),
+                message = message,
+                synchronous = true,
+                timeoutMillis = timeoutMs,
+            ),
+        )
+        if (!res.delivered) {
+            return ToolOutcome.Error("relay_failed", res.error ?: "Failed to ask thread '$targetId'", retryable = true)
+        }
+        ctx.userMessageId?.takeIf { it.isNotBlank() }?.let { trigId ->
+            store.settings.put("$SURFACED_THREAD_SETTING_PREFIX$trigId", target.id)
+        }
+        val reply = res.replyText?.trim().orEmpty()
+        return ToolOutcome.Result(
+            data = buildJsonObject {
+                put("chat_id", target.id)
+                put("title", target.title.orEmpty().ifBlank { "Thread" })
+                put("status", res.targetStatus)
+                put("reply", reply)
+            },
+            displayText = buildString {
+                append("Reply from \"${target.title.orEmpty().ifBlank { target.id }}\": ")
+                append(reply.ifBlank { "(no text returned; status=${res.targetStatus})" })
+            },
+        )
+    }
+}
+
+/** Asynchronous fire-and-forget handoff to another existing local Kira chat thread. */
+class KiraThreadSendTool(
+    private val store: KiraStore,
+    private val agentRelay: (suspend (KiraThreadRelayRequest) -> KiraThreadRelayResult)? = null,
+) : KiraTool {
+    override val name = "kira_thread_send"
+    override val description =
+        "Send a message asynchronously into another existing local Kira chat thread without blocking on its reply."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BASE
+    override val inputSchema = threadObjectSchema(
+        mapOf(
+            "chat_id" to threadStringProp("Target local Kira chat_id"),
+            "message" to threadStringProp("Message or follow-up instruction to deliver into the target chat"),
+        ),
+        required = listOf("chat_id", "message"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val relay = agentRelay ?: return ToolOutcome.Error("relay_unavailable", "Agent-to-agent thread messaging is not enabled.")
+        val targetId = args["chat_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val message = args["message"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (targetId.isEmpty() || message.isEmpty()) {
+            return ToolOutcome.Error("invalid_args", "chat_id and message are required")
+        }
+        if (targetId == ctx.chatId.value) {
+            return ToolOutcome.Error("self_relay_blocked", "A chat cannot call kira_thread_send on itself.")
+        }
+        val target = store.chats.get(targetId)
+            ?: return ToolOutcome.Error("thread_not_found", "No Kira chat found with chat_id '$targetId'")
+        if (target.space_id != ctx.spaceId.value || target.state == "trashed") {
+            return ToolOutcome.Error("thread_unavailable", "Target chat '$targetId' is not active in this Space.")
+        }
+        val sourceTitle = store.chats.get(ctx.chatId.value)?.title?.takeIf { it.isNotBlank() } ?: "Kira"
+        val res = relay(
+            KiraThreadRelayRequest(
+                spaceId = ctx.spaceId,
+                sourceChatId = ctx.chatId,
+                sourceTitle = sourceTitle,
+                targetChatId = ChatId(targetId),
+                message = message,
+                synchronous = false,
+            ),
+        )
+        if (!res.delivered) {
+            return ToolOutcome.Error("relay_failed", res.error ?: "Failed to deliver message to thread '$targetId'", retryable = true)
+        }
+        ctx.userMessageId?.takeIf { it.isNotBlank() }?.let { trigId ->
+            store.settings.put("$SURFACED_THREAD_SETTING_PREFIX$trigId", target.id)
+        }
+        return ToolOutcome.Result(
+            data = buildJsonObject {
+                put("delivered", true)
+                put("chat_id", target.id)
+                put("title", target.title.orEmpty().ifBlank { "Thread" })
+                put("status", res.targetStatus)
+            },
+            displayText = "Delivered message to thread \"${target.title.orEmpty().ifBlank { target.id }}\" (running asynchronously).",
+        )
+    }
+}
+
 /** Registers Kira's native local thread management tools (`kira_thread_*`) into [registry]. */
 fun registerKiraThreadTools(
     registry: ToolRegistrar,
     store: KiraStore,
     clock: KiraClock = KiraClock.System,
+    agentRelay: (suspend (KiraThreadRelayRequest) -> KiraThreadRelayResult)? = null,
     onThreadSpawned: (suspend (SpawnedKiraThreadEvent) -> Unit)? = null,
 ) {
     listOf(
@@ -448,5 +608,7 @@ fun registerKiraThreadTools(
         KiraThreadListOrSearchTool(store),
         KiraThreadInspectTool(store),
         KiraThreadSurfaceCardTool(store),
+        KiraThreadAskTool(store, agentRelay),
+        KiraThreadSendTool(store, agentRelay),
     ).forEach(registry::register)
 }

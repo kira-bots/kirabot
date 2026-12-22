@@ -158,6 +158,7 @@ import dev.kira.ui.designsystem.resources.chat_answered_by
 import dev.kira.ui.designsystem.resources.chat_answered_by_removed
 import dev.kira.ui.designsystem.resources.chat_back_to_home
 import dev.kira.ui.designsystem.resources.chat_back_to_home_cd
+import dev.kira.ui.designsystem.resources.chat_parent_back_fmt
 import dev.kira.ui.designsystem.resources.chat_choose_model
 import dev.kira.ui.designsystem.resources.chat_issue_attachment_model
 import dev.kira.ui.designsystem.resources.chat_issue_attachment_too_large
@@ -229,6 +230,9 @@ data class ChatListItemUi(
     val threadStatus: String = "idle",
     val summaryReceipt: String? = null,
     val isIncognito: Boolean = false,
+    val updatedAt: Long = 0L,
+    val updatedLabel: String? = null,
+    val modelLabel: String? = null,
 )
 
 @Immutable
@@ -289,7 +293,11 @@ data class ChatMessageUi(
     val stateLabel: String? = null,
     val citations: List<String> = emptyList(),
     val attachments: List<String> = emptyList(),
-    /** The route that answered this message ("OpenAI · GPT-4.1"), shown under assistant replies. */
+    /** Rich typed attachments (visual image thumbnails vs. document chips) for both user uploads & generated images. */
+    val mediaAttachments: List<MessageAttachmentUi> = emptyList(),
+    /** Formatted message timestamp (e.g. "3:39 PM"). */
+    val timestampLabel: String? = null,
+    /** The model display name that answered this message ("Gemini 4 Helium"), shown under assistant replies. */
     val routeLabel: String? = null,
     /** True when the route that answered has since been removed. */
     val routeRemoved: Boolean = false,
@@ -323,6 +331,10 @@ data class ChatScreenState(
     val activeChatId: String? = null,
     /** True when [activeChatId] is the permanent Main Kira home conversation of this Space. */
     val isHomeChat: Boolean = false,
+    /** Parent chat id when viewing a branched child/grandchild thread (enables Chat 3 -> Chat 2 -> Chat 1 back navigation). */
+    val parentChatId: String? = null,
+    /** Localized or titled parent thread label shown as a subtle breadcrumb when nested. */
+    val parentChatTitle: String? = null,
     val activeRouteLabel: String = "Auto · Main",
     /** False when no configured route can answer, so the chat asks the user to set up a provider. */
     val modelConfigured: Boolean = true,
@@ -473,11 +485,14 @@ fun ChatScreen(
     onDismissBrowserSecret: () -> Unit = {},
     onContinueMessage: (String) -> Unit = {},
     onContinueUntilFinished: (String) -> Unit = {},
+    /** Loads encrypted attachment bytes on demand for visual image thumbnails and fullscreen preview. */
+    loadAttachmentBytes: (suspend (sha256: String) -> ByteArray?)? = null,
     modifier: Modifier = Modifier,
 ) {
     var showChatActions by remember { mutableStateOf(false) }
     var showSpaces by remember { mutableStateOf(false) }
     var showNewSpace by remember { mutableStateOf(false) }
+    var viewerImage by remember { mutableStateOf<Pair<MessageAttachmentUi, ByteArray>?>(null) }
     var activeArtifact by remember { mutableStateOf<Pair<String, String>?>(null) }
     var activeCitation by remember { mutableStateOf<String?>(null) }
     var activeCostBreakdownMsgId by remember { mutableStateOf<String?>(null) }
@@ -602,9 +617,12 @@ fun ChatScreen(
                             itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (!state.isHomeChat && state.activeChatId != null && onBackToHome != null) {
+                                val backDesc = state.parentChatTitle?.takeIf { it.isNotBlank() }?.let {
+                                    stringResource(Res.string.chat_parent_back_fmt, it)
+                                } ?: stringResource(Res.string.chat_back_to_home)
                                 KiraCircleIconButton(
                                     icon = KiraIconKind.BACK,
-                                    contentDescriptionText = stringResource(Res.string.chat_back_to_home),
+                                    contentDescriptionText = backDesc,
                                     onClick = onBackToHome,
                                     sizeDp = 30,
                                     compact = true,
@@ -908,6 +926,19 @@ fun ChatScreen(
                                         stateLabel = msg.stateLabel?.let { stateText(it) },
                                         citations = msg.citations,
                                         attachments = msg.attachments,
+                                        timestampLabel = msg.timestampLabel,
+                                        attachmentsContent = if (msg.mediaAttachments.isNotEmpty()) {
+                                            {
+                                                MessageAttachmentsGallery(
+                                                    attachments = msg.mediaAttachments,
+                                                    isUser = msg.isUser,
+                                                    loadBytes = loadAttachmentBytes,
+                                                    onOpenImage = { att, bytes -> viewerImage = att to bytes },
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
                                         modifier = Modifier.testTag("chat.msg.${msg.id}"),
                                         streaming = msg.stateLabel == "streaming",
                                         messageId = msg.id,
@@ -1004,13 +1035,10 @@ fun ChatScreen(
                                         ) {
                                             if (hasRouteMeta) {
                                                 Text(
-                                                    text = if (msg.routeLabel != null) {
-                                                        stringResource(Res.string.chat_answered_by, msg.routeLabel)
-                                                    } else {
-                                                        stringResource(Res.string.chat_answered_by_removed)
-                                                    },
+                                                    text = msg.routeLabel?.let { stringResource(Res.string.chat_answered_by, it) }
+                                                        ?: stringResource(Res.string.chat_answered_by_removed),
                                                     style = Kira.typography.caption,
-                                                    color = colors.onSurfaceVariant,
+                                                    color = colors.onSurfaceVariant.copy(alpha = 0.78f),
                                                     modifier = Modifier.testTag("chat.msg.${msg.id}.route"),
                                                 )
                                             }
@@ -1080,13 +1108,13 @@ fun ChatScreen(
                         }
                         .background(
                             Brush.verticalGradient(
-                                0.0f to colors.surface,
-                                0.86f to colors.surface,
-                                0.94f to colors.surface.copy(alpha = 0.92f),
+                                0.0f to colors.surface.copy(alpha = 0.88f),
+                                0.72f to colors.surface.copy(alpha = 0.74f),
+                                0.90f to colors.surface.copy(alpha = 0.34f),
                                 1.0f to Color.Transparent,
                             ),
                         )
-                        .padding(top = topInset, bottom = 20.dp),
+                        .padding(top = topInset, bottom = 14.dp),
                 ) {
                     controls()
                 }
@@ -1592,6 +1620,14 @@ fun ChatScreen(
                 )
             }
         }
+        viewerImage?.let { (att, bytes) ->
+            FullscreenImageViewerSheet(
+                attachment = att,
+                bytes = bytes,
+                fileSaver = fileSaver,
+                onDismiss = { viewerImage = null },
+            )
+        }
     }
 }
 
@@ -1661,15 +1697,21 @@ private fun SpawnedThreadCard(
                     modifier = Modifier.testTag("chat.thread-card.${card.threadId}.status"),
                 )
             }
-            card.summaryReceipt?.takeIf { it.isNotBlank() }?.let { receipt ->
-                Text(
-                    text = receipt,
-                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("chat.thread-card.${card.threadId}.receipt"),
-                )
+            card.summaryReceipt?.takeIf { it.isNotBlank() }?.let { rawReceipt ->
+                val cleanReceipt = rawReceipt
+                    .replace(Regex("""(\*\*|__|~~|[*`#>_]+|\[\[kira-[^\]]+]])"""), "")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                if (cleanReceipt.isNotEmpty()) {
+                    Text(
+                        text = cleanReceipt,
+                        style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("chat.thread-card.${card.threadId}.receipt"),
+                    )
+                }
             }
         }
         Box(
@@ -1730,7 +1772,7 @@ private fun TurnCostBreakdownSheet(
                     icon = KiraIconKind.CLOSE,
                     contentDescriptionText = stringResource(Res.string.chat_close_picker),
                     onClick = close,
-                    sizeDp = 34,
+                    sizeDp = 32,
                 )
             }
             if (entries.isEmpty()) {

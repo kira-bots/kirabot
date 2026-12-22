@@ -304,8 +304,12 @@ class Orchestrator(
                 }
 
                 // Apply the user's thinking/reasoning effort preference (defaults to "low" for fast, cost-efficient replies).
-                val stepOptions = buildChatOptions(route)
-                val stepTools = if (isToollessWrapUp || synthesisOnlyResume) emptyList() else toolDefs
+                val lowerModelId = route.route.modelId.removePrefix("models/").lowercase()
+                val isImageOnlyRoute = (route.capabilities.imageOut && !route.capabilities.tools) ||
+                    "nano-banana" in lowerModelId ||
+                    lowerModelId.startsWith("imagen")
+                val stepOptions = if (isImageOnlyRoute) JsonObject(emptyMap()) else buildChatOptions(route)
+                val stepTools = if (isToollessWrapUp || synthesisOnlyResume || isImageOnlyRoute) emptyList() else toolDefs
                 val stepSystemPrompt = if (isToollessWrapUp) {
                     insertBeforeVolatileSections(effectiveSystemPrompt, finalToollessPass!!)
                 } else {
@@ -319,7 +323,7 @@ class Orchestrator(
                     messages = conversation.toList(),
                     tools = stepTools,
                     options = stepOptions,
-                    enableWebSearch = !isToollessWrapUp && ToolScope.WEB in scopes && route.capabilities.webSearch &&
+                    enableWebSearch = !isToollessWrapUp && !isImageOnlyRoute && ToolScope.WEB in scopes && route.capabilities.webSearch &&
                         wantsNativeWebSearch(userMessage.text) &&
                         (route.account.dialect != Dialect.GEMINI || stepTools.isEmpty()),
                     cachePlan = setOf(CacheBreakpoint.SYSTEM, CacheBreakpoint.TOOLS, CacheBreakpoint.HISTORY_PREFIX),
@@ -343,6 +347,10 @@ class Orchestrator(
                             is InferenceEvent.TextDelta -> {
                                 emittedAnyContent = true
                                 stepText.append(event.text)
+                                emit(event)
+                            }
+                            is InferenceEvent.GeneratedImage -> {
+                                emittedAnyContent = true
                                 emit(event)
                             }
                             is InferenceEvent.ReasoningSummaryDelta -> {
@@ -385,6 +393,7 @@ class Orchestrator(
                                     reasoningTokens = totalUsage.reasoningTokens + event.usage.reasoningTokens,
                                     audioInputSeconds = totalUsage.audioInputSeconds + event.usage.audioInputSeconds,
                                     audioOutputSeconds = totalUsage.audioOutputSeconds + event.usage.audioOutputSeconds,
+                                    generatedImageCount = totalUsage.generatedImageCount + event.usage.generatedImageCount,
                                 )
                             }
                             is InferenceEvent.Completed -> {
@@ -499,6 +508,7 @@ class Orchestrator(
                                 chatId = chatId,
                                 runId = runId,
                                 userMessage = userMessage,
+                                assistantMessageId = assistantMessageId,
                                 call = tc,
                                 stepTainted = stepTainted,
                                 stepPrivateDataAccessed = stepPrivateDataAccessed,
@@ -584,6 +594,7 @@ class Orchestrator(
         chatId: ChatId,
         runId: RunId,
         userMessage: Message,
+        assistantMessageId: MessageId,
         call: MutableToolCall,
         stepTainted: Boolean,
         stepPrivateDataAccessed: Boolean,
@@ -696,6 +707,7 @@ class Orchestrator(
             allowedWebUrls = stepAllowedWebUrls,
             userMessageId = userMessage.id.value,
             userMessageText = userMessage.text,
+            assistantMessageId = assistantMessageId.value,
         )
 
         return try {
@@ -815,16 +827,18 @@ class Orchestrator(
                             }
                             is Proposal.PreApproved -> {
                                 val exec = preApprovedExecutor(p.effect.kind)
-                                var unknownOutcome = false
+                                var dispatchIsError = false
                                 val statusJson = if (exec != null) {
                                     val dispatched = withContext(Dispatchers.Default) {
                                         withTimeout(limits.toolCallTimeoutMillis) { effectBroker.dispatch(p.effect.id, exec) }
                                     }
                                     when (dispatched) {
                                         is Outcome.Success -> {
-                                            if (dispatched.value.state == EffectState.OUTCOME_UNKNOWN) {
-                                                unknownOutcome = true
+                                            if (dispatched.value.state == EffectState.OUTCOME_UNKNOWN && tool.effectClass == EffectClass.EXTERNAL_WRITE) {
+                                                dispatchIsError = true
                                                 stateLock.withLock { unknownWriteTools += call.name }
+                                            } else if (dispatched.value.state == EffectState.FAILED || dispatched.value.state == EffectState.OUTCOME_UNKNOWN) {
+                                                dispatchIsError = true
                                             }
                                             buildJsonObject {
                                                 put("status", dispatched.value.state.wire)
@@ -836,12 +850,18 @@ class Orchestrator(
                                                         put("error", note)
                                                     }
                                                 }
+                                                if (dispatched.value.state == EffectState.FAILED) {
+                                                    put("retryable", true)
+                                                }
                                             }.toString()
                                         }
-                                        is Outcome.Failure -> buildJsonObject {
-                                            put("status", "dispatch_failed")
-                                            put("error", dispatched.error.messageKey)
-                                        }.toString()
+                                        is Outcome.Failure -> {
+                                            dispatchIsError = true
+                                            buildJsonObject {
+                                                put("status", "dispatch_failed")
+                                                put("error", dispatched.error.detail ?: dispatched.error.messageKey)
+                                            }.toString()
+                                        }
                                     }
                                 } else {
                                     buildJsonObject {
@@ -849,8 +869,14 @@ class Orchestrator(
                                         put("effect_id", p.effect.id.value)
                                     }.toString()
                                 }
-                                store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.SUCCEEDED.wire, p.effect.id.value, clock.nowMillis() - t0)
-                                ToolExecResult(call.callId, call.name, statusJson, isError = unknownOutcome)
+                                store.runs.finishToolCall(
+                                    row.id,
+                                    spaceId.value,
+                                    if (dispatchIsError) ToolCallStatus.FAILED.wire else ToolCallStatus.SUCCEEDED.wire,
+                                    p.effect.id.value,
+                                    clock.nowMillis() - t0,
+                                )
+                                ToolExecResult(call.callId, call.name, statusJson, isError = dispatchIsError)
                             }
                         }
                     }

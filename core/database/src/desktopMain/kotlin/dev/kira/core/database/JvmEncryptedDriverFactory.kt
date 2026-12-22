@@ -20,7 +20,7 @@ class JvmEncryptedDriverFactory(private val directory: File) : EncryptedDriverFa
             setProperty("cipher", "sqlcipher")
             setProperty("legacy", "4")
             setProperty("key", key.rawKeyLiteral())
-            setProperty("synchronous", "FULL")
+            setProperty("synchronous", "NORMAL")
             setProperty("busy_timeout", BUSY_TIMEOUT_MILLIS.toString())
         }
         // No schema here: SchemaVersioning creates or migrates inside one transaction with the version bump,

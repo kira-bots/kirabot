@@ -169,6 +169,7 @@ class ContextDeletionAndCompactionTest {
             for (i in 2..16) {
                 assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Follow-up discussion turn #$i with extra details.")).value
                 engine.awaitTurn(chatId)
+                engine.awaitCompaction(chatId)
             }
 
             assertTrue(compactorCalls >= 1, "Auto-compaction should trigger when crossing COMPACT rollover budget")

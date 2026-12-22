@@ -950,4 +950,14 @@
     <string name="daemon_up_to_date">Up to date</string>
     <string name="daemon_updated_fmt">Updated to v%1$s</string>
     <string name="daemon_update_manual_hint">Upgrade daemon to v0.2.2 once on your server to enable 1-tap updates.</string>
+    <string name="settings_push_title">Closed-App Push Notifications</string>
+    <string name="settings_push_subtitle">Receive E2EE alerts from paired daemons even when Kira is closed.</string>
+    <string name="settings_push_relay_url">Push Relay URL</string>
+    <string name="settings_push_relay_placeholder">https://kira-push-relay.your-domain.workers.dev</string>
+    <string name="settings_push_save">Save relay</string>
+    <string name="settings_push_redact_title">Hide details on lock screen</string>
+    <string name="settings_push_redact_subtitle">Show generic notification text until you unlock and open Kira.</string>
+    <string name="settings_push_test">Send test push</string>
+    <string name="settings_push_status_active">Push ready</string>
+    <string name="settings_push_status_fallback">Background catch-up only</string>
 </resources>

@@ -1391,7 +1391,7 @@ class OrchestratorAndRouterTest {
             )
             orch1.execute(spaceId, chatId, userMsg, MessageId("a-hitl-1"), resolved, listOf(userMsg), "Sys").toList()
             assertEquals(2, port1.capturedRequests.size)
-            assertTrue(port1.capturedRequests[1].tools.isEmpty(), "ack step after awaiting_approval must disable tools so model cannot loop")
+            assertEquals(dev.kira.domain.providers.ToolChoice.None, port1.capturedRequests[1].toolChoice, "ack step after awaiting_approval must disable tools via ToolChoice.None so model cannot loop while preserving prefix cache")
             val pending = store.effects.inState("awaiting_approval")
             assertEquals(1, pending.size, "must propose exactly ONE approval card")
 
@@ -1502,7 +1502,7 @@ class OrchestratorAndRouterTest {
             assertFalse("[Run stopped: step limit reached]" in text, "raw bracket error tag must never appear")
             assertTrue("Completed 2 pings" in text)
             assertEquals(StopReason.MAX_TOKENS, events.filterIsInstance<InferenceEvent.Completed>().last().stopReason)
-            assertTrue(port.capturedRequests.last().tools.isEmpty(), "wrap-up pass must disable tools")
+            assertEquals(dev.kira.domain.providers.ToolChoice.None, port.capturedRequests.last().toolChoice, "wrap-up pass must disable tools via ToolChoice.None while preserving prefix cache")
         } finally {
             store.close()
             dir.deleteRecursively()
@@ -1607,6 +1607,143 @@ class OrchestratorAndRouterTest {
             assertTrue(reqRes is ToolOutcome.Result)
             assertEquals("bank_otp", vault.pendingRequest.value?.secretKey)
             assertEquals("chat-A", vault.pendingRequest.value?.chatId)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun twoTierToolSubsetterIsStickyPerChatAndOrchestratorPreservesMultiStepPrefixAndToolChoiceNoneWrapUp() = runTest {
+        // 1. Two-tier ToolSubsetter: Tier-1 Core always includes BASE, MEMORY, CALENDAR, WEB and excludes Tier-2 heavy schemas.
+        val basePlan = RetrievalPlan(retrieveMemory = false, retrieveHistory = false, enableWeb = false, enableCalendar = false)
+        val tier1Scopes = ToolSubsetter.scopesFor(
+            plan = basePlan,
+            webEnabledInSpace = true,
+            hasMcpServers = true,
+            hasT3Machines = true,
+            browserSupported = true,
+            hasDaemons = true,
+        )
+        assertTrue(ToolScope.BASE in tier1Scopes && ToolScope.MEMORY in tier1Scopes && ToolScope.CALENDAR in tier1Scopes && ToolScope.WEB in tier1Scopes)
+        assertFalse(ToolScope.MCP in tier1Scopes)
+        assertFalse(ToolScope.T3 in tier1Scopes)
+        assertFalse(ToolScope.DAEMON in tier1Scopes)
+        assertFalse(ToolScope.BROWSER in tier1Scopes)
+
+        // Sticky Tier-2 activation stays monotonic for chat A and does not leak to chat B!
+        val router = TurnRouter(hasMcpServers = { true })
+        val sp = SpaceId("sp-sticky")
+        val chatA = ChatId("chat-sticky-a")
+        val chatB = ChatId("chat-sticky-b")
+        val rA1 = router.scopesFor(sp, chatA, "Check my MCP GitHub issues")
+        assertTrue(ToolScope.MCP in rA1, "MCP signal activates Tier-2 MCP scope: $rA1")
+        val rA2 = router.scopesFor(sp, chatA, "Thanks, summarize that nicely")
+        assertTrue(ToolScope.MCP in rA2, "Tier-2 MCP scope must stay monotonically sticky on follow-up turn for prefix cache stability: $rA2")
+        val rB1 = router.scopesFor(sp, chatB, "Thanks, summarize that nicely")
+        assertFalse(ToolScope.MCP in rB1, "Sticky Tier-2 scope from chat A must NOT leak to chat B: $rB1")
+
+        // 2. Orchestrator 4-step tool loop: earlier MessageRole.TOOL contents stay BYTE-IDENTICAL across steps,
+        //    and step-cap finalToollessPass keeps tools & systemPrompt identical while setting ToolChoice.None + trailing USER cue!
+        val dir = Files.createTempDirectory("kira-orch-prefix-cache").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val clock = KiraClock.System
+            val accounts = AccountRepository(store, secrets)
+            val routes = RouteRepository(store)
+            val catalog = CatalogService(pinnedPublicKey = null, clock = clock)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com/v1", "sk-g") as Outcome.Success).value
+            routes.addRoute(acc.id, "gpt-4.1", "GPT-4.1", ModelRole.MAIN)
+            val resolved = (RouteSelector(accounts, routes, catalog).select(ModelRole.MAIN) as Outcome.Success).value
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "Prefix").id)
+
+            var toolCalls = 0
+            val largePayload = "STEP_PAYLOAD_" + "X".repeat(2_000)
+            val bigReadTool = object : KiraTool {
+                override val name = "big_read"
+                override val description = "Read a big chunk."
+                override val inputSchema = buildJsonObject { put("type", "object") }
+                override val effectClass = EffectClass.EXTERNAL_READ
+                override val scope = ToolScope.BASE
+                override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                    val idx = ++toolCalls
+                    return ToolOutcome.Result(
+                        data = buildJsonObject { put("chunk", "$idx:$largePayload") },
+                        displayText = "chunk-$idx",
+                    )
+                }
+            }
+            val reg = ToolRegistry().apply { register(bigReadTool) }
+
+            // Script 4 tool steps (hitting maxSteps=4), followed by the finalToollessPass wrap-up call (step 5).
+            val steps = (1..4).map { step ->
+                listOf(
+                    InferenceEvent.ToolCallStart("c$step", "big_read"),
+                    InferenceEvent.ToolCallArgsDelta("c$step", """{"step":$step}"""),
+                    InferenceEvent.ToolCallEnd("c$step"),
+                    InferenceEvent.Completed(StopReason.TOOL_USE),
+                )
+            } + listOf(
+                listOf(
+                    InferenceEvent.TextDelta("All 4 chunks synthesized."),
+                    InferenceEvent.Completed(StopReason.END_TURN),
+                ),
+            )
+            val port = StepScriptedPort(steps)
+            val broker = EffectBroker(store, clock, TaintTracker(store))
+            val orch = Orchestrator(
+                store = store,
+                dialects = DialectRegistry(listOf(port)),
+                registry = reg,
+                effectBroker = broker,
+                taintTracker = TaintTracker(store),
+                clock = clock,
+                limits = OrchestratorLimits(maxSteps = 4),
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.BASE) },
+            )
+            val uMsg = Message(
+                id = MessageId("u1"),
+                spaceId = spaceId,
+                chatId = chatId,
+                parentId = null,
+                branchRootId = null,
+                versionOf = null,
+                role = MessageRole.USER,
+                state = MessageState.COMPLETE,
+                routeId = null,
+                clientMessageId = ClientMessageId("cm1"),
+                errorCode = null,
+                parts = listOf(MessagePart(0, PartKind.TEXT, "Run 4 reads", null)),
+                createdAt = 1L,
+                updatedAt = 1L,
+            )
+            orch.execute(
+                spaceId = spaceId,
+                chatId = chatId,
+                userMessage = uMsg,
+                assistantMessageId = MessageId("a1"),
+                route = resolved,
+                history = listOf(uMsg),
+                systemPrompt = "You are Kira.",
+            ).toList()
+
+            assertEquals(5, port.capturedRequests.size, "Expected 4 tool steps + 1 wrap-up pass")
+            // Check step 1's TOOL result in step 2 vs step 4 vs step 5 -> MUST remain BYTE-IDENTICAL (no in-place truncation!).
+            val toolMsgAtStep2 = port.capturedRequests[1].messages.first { it.role == MessageRole.TOOL }
+            val toolMsgAtStep4 = port.capturedRequests[3].messages.first { it.role == MessageRole.TOOL }
+            val toolMsgAtWrapUp = port.capturedRequests[4].messages.first { it.role == MessageRole.TOOL }
+            assertEquals(toolMsgAtStep2, toolMsgAtStep4, "Historical MessageRole.TOOL content must NEVER mutate in place on step >= 3")
+            assertEquals(toolMsgAtStep2, toolMsgAtWrapUp, "Historical MessageRole.TOOL content must remain identical on wrap-up pass")
+
+            // Check finalToollessPass (request #5): tools & systemPrompt identical to step 1, toolChoice == None, trailing USER cue!
+            val step1Req = port.capturedRequests[0]
+            val wrapUpReq = port.capturedRequests[4]
+            assertEquals(step1Req.systemPrompt, wrapUpReq.systemPrompt, "Wrap-up pass must keep systemPrompt byte-identical for cache hit")
+            assertEquals(step1Req.tools, wrapUpReq.tools, "Wrap-up pass must keep tool definitions identical for cache hit")
+            assertEquals(dev.kira.domain.providers.ToolChoice.None, wrapUpReq.toolChoice, "Wrap-up pass must disable tool calling via ToolChoice.None")
+            assertEquals(MessageRole.USER, wrapUpReq.messages.last().role, "Wrap-up cue must be appended as trailing USER message")
         } finally {
             store.close()
             dir.deleteRecursively()

@@ -48,6 +48,8 @@ class TurnRouter(
 
     private val lock = Mutex()
     private val latest = mutableMapOf<ChatId, Planned>()
+    /** Monotonically sticky Tier-2 tool scopes per thread so multi-turn tool workflows never oscillate and bust KV cache. */
+    private val stickyTier2Scopes = mutableMapOf<ChatId, MutableSet<ToolScope>>()
     private val routes = ArrayDeque<TurnRoute>()
 
     /** How the most recent turns were routed, oldest first (diagnostics and the live benchmark). */
@@ -74,10 +76,10 @@ class TurnRouter(
 
     override suspend fun shouldPrefetchQueryEmbedding(spaceId: SpaceId, userText: String): Boolean {
         if (!hasMemories(spaceId)) return false
-        val classifier = decisionClassifier ?: return false
         val t0 = DeterministicRouter.route(userText, knownEntities(spaceId), knownT3Names = knownT3Names())
-        if (t0 !is T0Decision.ProceedToModel || !t0.plannerUseful) return false
-        return classifier.hasConfiguredTarget()
+        // Forensic Audit P3: only fire speculative /embeddings prefetch when T0 explicitly flags retrieveMemory=true,
+        // avoiding the 79% in-flight cancellation storm on unrelated turns.
+        return t0 is T0Decision.ProceedToModel && t0.heuristicPlan.retrieveMemory
     }
 
     override suspend fun decide(spaceId: SpaceId, chatId: ChatId, userText: String): RetrievalDecision =
@@ -123,14 +125,19 @@ class TurnRouter(
     override suspend fun carryPlan(fromChatId: ChatId, toChatId: ChatId) {
         lock.withLock {
             latest[fromChatId]?.let { latest[toChatId] = it }
+            stickyTier2Scopes[fromChatId]?.takeIf { it.isNotEmpty() }?.let { inherited ->
+                stickyTier2Scopes.getOrPut(toChatId) { mutableSetOf() }.addAll(inherited)
+            }
         }
     }
 
     /** The tools offered for this turn, from the plan [decide] made for the same text, or a new one. */
     suspend fun scopesFor(spaceId: SpaceId, chatId: ChatId, userText: String): Set<ToolScope> {
-        val plan = lock.withLock { latest[chatId]?.takeIf { it.text == userText }?.plan }
-            ?: planFor(spaceId, chatId, userText)
-        return ToolSubsetter.scopesFor(
+        val (cachedPlan, existingSticky) = lock.withLock {
+            latest[chatId]?.takeIf { it.text == userText }?.plan to stickyTier2Scopes[chatId]?.toSet().orEmpty()
+        }
+        val plan = cachedPlan ?: planFor(spaceId, chatId, userText)
+        val resolved = ToolSubsetter.scopesFor(
             plan = plan,
             webEnabledInSpace = webEnabled(spaceId),
             hasMcpServers = hasMcpServers(),
@@ -138,7 +145,15 @@ class TurnRouter(
             browserSupported = browserSupported(),
             activeBrowserSession = activeBrowserSession(),
             hasDaemons = hasDaemons(),
+            stickyScopes = existingSticky,
         )
+        val newlySticky = resolved.filterTo(mutableSetOf()) { it in ToolSubsetter.TIER_2_SCOPES }
+        if (newlySticky.isNotEmpty()) {
+            lock.withLock {
+                stickyTier2Scopes.getOrPut(chatId) { mutableSetOf() }.addAll(newlySticky)
+            }
+        }
+        return resolved
     }
 
     /** Runs T0 and, when needed, dedicated Decision Model or T1 for [userText], and remembers the plan for the chat's turn. */

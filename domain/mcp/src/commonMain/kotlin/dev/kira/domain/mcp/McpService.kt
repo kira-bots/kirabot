@@ -958,10 +958,18 @@ class McpServerService(
         val now = clock.nowMillis()
         val blockedForMillis: Long? = stateLock.withLock {
             val st = circuits[serverId] ?: return@withLock null
-            if (st.openUntilMillis == 0L) return@withLock null
-            if (now < st.openUntilMillis) return@withLock st.openUntilMillis - now
-            if (st.halfOpenProbing) return@withLock 1_000L
-            st.halfOpenProbing = true
+            if (st.openUntilMillis > 0L) {
+                if (now < st.openUntilMillis) return@withLock st.openUntilMillis - now
+                if (st.halfOpenProbing) return@withLock 1_000L
+                st.halfOpenProbing = true
+                return@withLock null
+            }
+            // Forensic Audit P5: once a server has recorded a transient failure, gate parallel tool calls
+            // to a single in-flight probe so 4 parallel calls never storm a down tunnel (e.g. HTTP 530).
+            if (st.consecutiveTransientFailures > 0) {
+                if (st.halfOpenProbing) return@withLock 1_000L
+                st.halfOpenProbing = true
+            }
             null
         }
         return blockedForMillis?.let { waitMs ->
@@ -1014,9 +1022,10 @@ class McpServerService(
                 val now = clock.nowMillis()
                 stateLock.withLock {
                     val st = circuits.getOrPut(serverId) { CircuitState() }
+                    val wasHalfOpen = st.openUntilMillis > 0L && st.halfOpenProbing
+                    st.halfOpenProbing = false
                     st.consecutiveTransientFailures++
-                    if (st.halfOpenProbing || st.consecutiveTransientFailures >= CIRCUIT_BREAKER_THRESHOLD) {
-                        st.halfOpenProbing = false
+                    if (wasHalfOpen || st.consecutiveTransientFailures >= CIRCUIT_BREAKER_THRESHOLD) {
                         st.openCount++
                         val backoff = CIRCUIT_BACKOFF_MILLIS[(st.openCount - 1).coerceIn(0, CIRCUIT_BACKOFF_MILLIS.lastIndex)]
                         st.openUntilMillis = now + backoff

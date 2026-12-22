@@ -265,6 +265,10 @@ class PlatformServices(
     val logsDir: String? = null,
     /** Short platform identifier attached to debug sink batches (`"ios"`, `"android"`, `"desktop"`). */
     val platformName: String = "unknown",
+    /** Mirrors push handle, lock-screen redaction, and E2EE key into platform extension storage (iOS NSE App Group + Keychain). */
+    val syncPushExtensionState: (pushHandle: String?, kid: String?, keyBytes: ByteArray?, redactLockScreen: Boolean) -> Unit = { _, _, _, _ -> },
+    /** Drains event IDs already displayed by a closed-app notification extension (e.g. iOS NSE) for reopen deduplication. */
+    val drainSeenPushEventIds: () -> Set<String> = { emptySet() },
 )
 
 /**
@@ -349,6 +353,8 @@ class KiraRuntime(
     val browserSecrets: BrowserSecretsStore,
     val skills: SkillService,
     val scripts: ScriptToolService,
+    val syncPushExtensionState: (pushHandle: String?, kid: String?, keyBytes: ByteArray?, redactLockScreen: Boolean) -> Unit = { _, _, _, _ -> },
+    val drainSeenPushEventIds: () -> Set<String> = { emptySet() },
 ) {
     /** Encrypted backup export and restore from Settings (AT-BACKUP-01). */
     val backupVault: LocalBackupVault by lazy { LocalBackupVault(blobs, backupService, store) }
@@ -1082,7 +1088,10 @@ class KiraRuntime(
                         ),
                         tools = emptyList(),
                         toolChoice = ToolChoice.None,
-                        maxOutputTokens = 320,
+                        options = kotlinx.serialization.json.JsonObject(
+                            mapOf(GeminiAdapter.THINKING_LEVEL to kotlinx.serialization.json.JsonPrimitive("minimal")),
+                        ),
+                        maxOutputTokens = 512,
                         temperature = 0.0,
                         enableWebSearch = true,
                     )
@@ -1534,17 +1543,14 @@ class KiraRuntime(
                 allowedScopesProvider = turnRouter::scopesFor,
                 preApprovedExecutor = effectDispatcher::executorFor,
                 preconfiguredToolParams = { space, tool -> assistants.preconfiguredParamsFor(space, tool) },
-                toolFilter = { space, chat, defs ->
+                toolFilter = { space, _, defs ->
                     val hasDocs = knowledgeIndex.hasDocuments(space)
                     val hasAssistants = assistants.listAssistants().isNotEmpty()
                     val hasRoutines = assistants.listRoutines().isNotEmpty()
-                    // Exclude audio/* voice-message recordings so sending a voice note never mutates toolDefs mid-chat and busts prompt cache.
-                    val hasChatAttachments = store.messages.attachmentsForChat(space.value, chat.value)
-                        .any { !it.mime.startsWith("audio/", ignoreCase = true) }
-                    val hasUploadTarget = hasChatAttachments && (
-                        t3Machines.listMachines().any { it.quarantined == 0L } ||
-                            store.mcp.listServers().any { it.enabled != 0L && it.quarantined == 0L }
-                        )
+                    // Forensic Audit P1: keep chat_attachments_* stable per Space (never gated per-chat)
+                    // so attaching a file mid-chat does not mutate tool declarations and bust KV prefix cache.
+                    val hasUploadTarget = t3Machines.listMachines().any { it.quarantined == 0L } ||
+                        store.mcp.listServers().any { it.enabled != 0L && it.quarantined == 0L }
                     val hasDecisionModel = decisionModelResolver.resolve() != null
                     val hasGeminiImageBackend = accounts.listCached().any { it.enabled && it.dialect == Dialect.GEMINI && it.secretRef != null }
                     val hasSkills = skillService.hasSkills(space)
@@ -1558,7 +1564,7 @@ class KiraRuntime(
                             "knowledge_search" -> hasDocs
                             "handoff_assistant" -> hasAssistants
                             "run_routine" -> hasRoutines
-                            "chat_attachments_list" -> hasChatAttachments
+                            "chat_attachments_list" -> true
                             "chat_attachment_upload" -> hasUploadTarget
                             ConsultDecisionModelTool.TOOL_NAME -> hasDecisionModel
                             ImageGenerateTool.TOOL_NAME -> hasGeminiImageBackend
@@ -1568,7 +1574,7 @@ class KiraRuntime(
                             "kira_script_run", "kira_script_list", "kira_script_inspect", "kira_script_update", "kira_script_delete" -> hasSavedScripts
                             else -> true
                         }
-                    }
+                    }.sortedBy { it.name }
                 },
                 slashSkillMatcher = { space, text -> skillService.matchSlashInvocation(space, text) },
                 onTransientNetworkReset = { broker.resetAllowlistedConnections() },
@@ -1579,12 +1585,17 @@ class KiraRuntime(
                 // Files on user messages reach the model through the encrypted attachment store (T-R1-CORE-05).
                 // A PDF also carries its locally extracted text, which a model without native PDF input reads instead
                 // (Issue #134).
-                attachments = AttachmentSource { space, sha256 ->
-                    val meta = attachmentStore.getMetadata(sha256, space.value)
-                        ?: return@AttachmentSource Outcome.Failure(KiraError.InvalidRequest("attachment not in this space"))
-                    attachmentStore.getBytes(sha256, space.value).map { bytes ->
-                        val text = if (meta.mime.equals("application/pdf", ignoreCase = true)) pdfTexts.textOf(sha256, bytes) else null
-                        StoredAttachment(mimeType = meta.mime, bytes = bytes, extractedText = text, pageCount = meta.pages?.toInt())
+                attachments = object : AttachmentSource {
+                    override suspend fun peekMimeType(spaceId: SpaceId, sha256: String): String? =
+                        attachmentStore.getMetadata(sha256, spaceId.value)?.mime
+
+                    override suspend fun load(spaceId: SpaceId, sha256: String): Outcome<StoredAttachment> {
+                        val meta = attachmentStore.getMetadata(sha256, spaceId.value)
+                            ?: return Outcome.Failure(KiraError.InvalidRequest("attachment not in this space"))
+                        return attachmentStore.getBytes(sha256, spaceId.value).map { bytes ->
+                            val text = if (meta.mime.equals("application/pdf", ignoreCase = true)) pdfTexts.textOf(sha256, bytes) else null
+                            StoredAttachment(mimeType = meta.mime, bytes = bytes, extractedText = text, pageCount = meta.pages?.toInt())
+                        }
                     }
                 },
             )
@@ -1649,7 +1660,8 @@ class KiraRuntime(
                                 parts = listOf(dev.kira.domain.providers.InferencePart.Text(prompt)),
                             ),
                         ),
-                        maxOutputTokens = 450,
+                        options = port.decisionProfile.reasoningOptionsFor(route.route.modelId),
+                        maxOutputTokens = 700,
                         temperature = 0.2,
                     )
                     val out = StringBuilder()
@@ -1681,6 +1693,16 @@ class KiraRuntime(
                         is Outcome.Success -> res.value.sha256
                         is Outcome.Failure -> null
                     }
+                },
+                toolTokenEstimator = { space, chat, text ->
+                    val scopes = turnRouter.scopesFor(space, chat, text)
+                    val defs = toolRegistry.definitionsFor(scopes)
+                    val bytes = defs.sumOf { d ->
+                        d.name.encodeToByteArray().size +
+                            d.description.encodeToByteArray().size +
+                            d.inputSchema.toString().encodeToByteArray().size + 48
+                    }
+                    (bytes / 4L).coerceAtLeast(0L)
                 },
             )
 
@@ -1793,6 +1815,8 @@ class KiraRuntime(
                 browserSecrets = browserSecrets,
                 skills = skillService,
                 scripts = scriptService,
+                syncPushExtensionState = platform.syncPushExtensionState,
+                drainSeenPushEventIds = platform.drainSeenPushEventIds,
             )
             return runtimeRef
         }
@@ -1834,13 +1858,23 @@ fun foundationModule(platform: PlatformServices): Module = module {
         EgressLogSink { entry: EgressLogEntry ->
             mem.record(entry)
             if (entry.purpose != EgressPurpose.DEBUG_SINK) {
-                KiraLog.trace(LogCategory.NET, "Egress", "${entry.method} ${entry.origin}") {
-                    buildMap {
-                        put("purpose", entry.purpose.name)
-                        put("result", entry.result.name)
-                        entry.status?.let { put("status", it.toString()) }
-                        entry.denialReason?.let { put("denial", it.name) }
-                    }
+                val fields = buildMap {
+                    put("purpose", entry.purpose.name)
+                    put("result", entry.result.name)
+                    entry.status?.let { put("status", it.toString()) }
+                    entry.denialReason?.let { put("denial", it.name) }
+                }
+                val status = entry.status
+                val msg = "${entry.method} ${entry.origin}"
+                when {
+                    entry.result == dev.kira.core.net.EgressResult.BLOCKED ->
+                        KiraLog.e(LogCategory.NET, "Egress", msg, kv = fields)
+                    entry.result == dev.kira.core.net.EgressResult.FAILED || (status != null && status >= 500) ->
+                        KiraLog.e(LogCategory.NET, "Egress", msg, kv = fields)
+                    status != null && status >= 400 ->
+                        KiraLog.w(LogCategory.NET, "Egress", msg, kv = fields)
+                    else ->
+                        KiraLog.trace(LogCategory.NET, "Egress", msg) { fields }
                 }
             }
             (session.state.value as? StoreSession.State.Ready)?.data?.let { data ->

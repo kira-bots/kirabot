@@ -47,8 +47,8 @@ const val MAX_PENDING_ATTACHMENTS: Int = 8
 expect fun normalizeImageForAttachment(
     bytes: ByteArray,
     mimeType: String,
-    maxLongEdgePx: Int = 2048,
-    jpegQuality: Int = 85,
+    maxLongEdgePx: Int = 1280,
+    jpegQuality: Int = 75,
 ): Pair<ByteArray, String>
 
 /** What a host's save dialog did with the bytes it was given (chat exports and backups). */

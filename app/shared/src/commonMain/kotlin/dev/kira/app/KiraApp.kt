@@ -247,9 +247,11 @@ fun KiraApp(
     val ui by (controller?.ui?.collectAsState() ?: remember { mutableStateOf(KiraUiSnapshot()) })
     var navigation by remember { mutableStateOf(KiraShellNavigation()) }
     val route = navigation.current
-    val navigate: (KiraRoute) -> Unit = {
-        KiraLog.trace(LogCategory.UI, "Nav", "open_${it::class.simpleName}")
-        navigation = navigation.open(it)
+    val navigate: (KiraRoute) -> Unit = { target ->
+        if (target != navigation.current) {
+            KiraLog.trace(LogCategory.UI, "Nav", "open_${target::class.simpleName}")
+        }
+        navigation = navigation.open(target)
     }
     val modalCount = remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
@@ -347,6 +349,9 @@ fun KiraApp(
                         navigation = KiraShellNavigation(KiraRoute.Chat())
                     }
                     target is KiraRoute.Chat && target.chatId != null -> {
+                        if (!target.spaceId.isNullOrBlank()) {
+                            controller?.selectSpace(target.spaceId)
+                        }
                         controller?.selectChat(target.chatId)
                         navigation = KiraShellNavigation(target)
                     }
@@ -923,6 +928,9 @@ fun KiraApp(
                                             },
                                             onUploadDebugLogsNow = { controller?.uploadDebugLogsNow() },
                                             onClearDebugLogs = { controller?.clearDebugLogs() },
+                                            onSavePushRelayUrl = { url -> controller?.setPushRelayUrl(url) },
+                                            onToggleRedactLockScreen = { enabled -> controller?.setRedactLockScreen(enabled) },
+                                            onSendTestDaemonPush = { controller?.sendTestDaemonPush() },
                                             section = activeSection,
                                             onSelectSection = { target ->
                                                 if (target == SettingsSection.ROOT) {

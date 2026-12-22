@@ -172,7 +172,7 @@ class Orchestrator(
         val startedAt = clock.nowMillis()
 
         val scopes = allowedScopesProvider(spaceId, chatId, userMessage.text)
-        val toolDefs = toolFilter(spaceId, chatId, registry.definitionsFor(scopes))
+        val toolDefs = toolFilter(spaceId, chatId, registry.definitionsFor(scopes)).sortedBy { it.name }
         val effectiveSystemPrompt = if (toolDefs.any { it.name == ConsultDecisionModelTool.TOOL_NAME }) {
             insertBeforeVolatileSections(prepared.systemPrompt, ConsultDecisionModelTool.GUIDANCE_NOTE)
         } else {
@@ -280,28 +280,9 @@ class Orchestrator(
                     step++
                 }
 
-                // Compact verbose tool results from 2+ steps ago so long multi-step MCP/T3 loops don't resend
-                // megabytes of stale JSON on every subsequent step while keeping the latest step's output verbatim.
-                if (step >= 3 && conversation.size >= 4) {
-                    val compactBeforeIdx = conversation.size - 2
-                    for (idx in 0 until compactBeforeIdx) {
-                        val msg = conversation[idx]
-                        if (msg.role != MessageRole.TOOL) continue
-                        var changed = false
-                        val updatedParts = msg.parts.map { part ->
-                            if (part is InferencePart.ToolResult && part.content.length > limits.compactOlderToolResultChars + 120) {
-                                changed = true
-                                part.copy(
-                                    content = part.content.take(limits.compactOlderToolResultChars) +
-                                        "\n...[compacted earlier tool result (${part.content.length} chars)]",
-                                )
-                            } else {
-                                part
-                            }
-                        }
-                        if (changed) conversation[idx] = msg.copy(parts = updatedParts)
-                    }
-                }
+                // Forensic Audit P2: never mutate prior MessageRole.TOOL results in place on steps >= 3 —
+                // tool outputs are bounded once at insertion time via limits.maxToolResultChars so the
+                // conversation prefix remains immutable and hits 95%-off provider KV prompt caches.
 
                 // Apply the user's thinking/reasoning effort preference (defaults to "low" for fast, cost-efficient replies).
                 val lowerModelId = route.route.modelId.removePrefix("models/").lowercase()
@@ -309,21 +290,33 @@ class Orchestrator(
                     "nano-banana" in lowerModelId ||
                     lowerModelId.startsWith("imagen")
                 val stepOptions = if (isImageOnlyRoute) JsonObject(emptyMap()) else buildChatOptions(route)
-                val stepTools = if (isToollessWrapUp || synthesisOnlyResume || isImageOnlyRoute) emptyList() else toolDefs
-                val stepSystemPrompt = if (isToollessWrapUp) {
-                    insertBeforeVolatileSections(effectiveSystemPrompt, finalToollessPass!!)
+                // Keep tools & systemPrompt byte-identical on tool-less wrap-up / synthesis-only passes and
+                // enforce ToolChoice.None + a trailing user cue so the cached [system, tools, history] prefix stays intact.
+                val disableToolCalls = isToollessWrapUp || synthesisOnlyResume
+                val stepTools = if (isImageOnlyRoute) emptyList() else toolDefs
+                val stepToolChoice = if (disableToolCalls && stepTools.isNotEmpty()) {
+                    dev.kira.domain.providers.ToolChoice.None
                 } else {
-                    effectiveSystemPrompt
+                    dev.kira.domain.providers.ToolChoice.Auto
+                }
+                val stepMessages = if (isToollessWrapUp) {
+                    conversation.toList() + InferenceMessage(
+                        role = MessageRole.USER,
+                        parts = listOf(InferencePart.Text(finalToollessPass!!)),
+                    )
+                } else {
+                    conversation.toList()
                 }
 
                 val request = InferenceRequest(
                     route = route.route,
                     account = route.account,
-                    systemPrompt = stepSystemPrompt,
-                    messages = conversation.toList(),
+                    systemPrompt = effectiveSystemPrompt,
+                    messages = stepMessages,
                     tools = stepTools,
+                    toolChoice = stepToolChoice,
                     options = stepOptions,
-                    enableWebSearch = !isToollessWrapUp && !isImageOnlyRoute && ToolScope.WEB in scopes && route.capabilities.webSearch &&
+                    enableWebSearch = !disableToolCalls && !isImageOnlyRoute && ToolScope.WEB in scopes && route.capabilities.webSearch &&
                         wantsNativeWebSearch(userMessage.text) &&
                         (route.account.dialect != Dialect.GEMINI || stepTools.isEmpty()),
                     cachePlan = setOf(CacheBreakpoint.SYSTEM, CacheBreakpoint.TOOLS, CacheBreakpoint.HISTORY_PREFIX),
@@ -405,16 +398,17 @@ class Orchestrator(
                     }
 
                     val failedErr = stepFailed
+                    val maxRetries = prepared.maxPreTokenRetries.coerceIn(0, MAX_PRE_TOKEN_RETRIES)
                     if (
                         failedErr != null &&
                         !emittedAnyContent &&
-                        attempt < MAX_PRE_TOKEN_RETRIES &&
+                        attempt < maxRetries &&
                         isTransientNetworkFailure(failedErr)
                     ) {
                         attempt++
                         KiraLog.w(
                             "Orchestrator",
-                            "Transient pre-token network failure on step=$step (attempt $attempt/$MAX_PRE_TOKEN_RETRIES); resetting connection pool and retrying: ${failedErr.detail}",
+                            "Transient pre-token network failure on step=$step (attempt $attempt/$maxRetries); resetting connection pool and retrying: ${failedErr.detail}",
                         )
                         runCatching {
                             if (onTransientOriginReset != null) {

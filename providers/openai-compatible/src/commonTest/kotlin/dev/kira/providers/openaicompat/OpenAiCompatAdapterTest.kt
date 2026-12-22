@@ -547,4 +547,28 @@ class OpenAiCompatAdapterTest {
         assertEquals(105L, decided.costMicrosOverride)
         broker.close()
     }
+
+    @Test fun streamStartLogsUtf8PayloadBytesForMultibyteArabicPrompt() = runTest {
+        val ring = dev.kira.core.logging.LogRingBuffer(maxBytes = 64 * 1024)
+        dev.kira.core.logging.KiraLog.attach(ring)
+        val arabicPrompt = "مرحبا بك في كيرا لتجربة حساب البايتات بالعربية"
+        val (adapter, broker) = localAdapter(
+            """data: {"choices":[{"delta":{"content":"أهلاً"},"finish_reason":"stop"}]}""" + "\n\n" + "data: [DONE]\n\n",
+        )
+        val req = InferenceRequest(
+            localRoute,
+            localAccount,
+            messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(arabicPrompt)))),
+        )
+        val bodyStr = adapter.buildChatCompletionsRequestBody(req).toString()
+        val utf8Bytes = bodyStr.encodeToByteArray().size
+        assertTrue(utf8Bytes > bodyStr.length, "Arabic JSON must have more UTF-8 bytes than UTF-16 chars")
+
+        adapter.stream(req).toList()
+        dev.kira.core.logging.KiraLog.flush()
+
+        val startLog = ring.snapshot().last { it.tag == "OpenAiCompat" && it.message.startsWith("stream start ") }
+        assertTrue(startLog.message.contains("payloadBytes=$utf8Bytes"), "Expected UTF-8 payloadBytes=$utf8Bytes in: ${startLog.message}")
+        broker.close()
+    }
 }

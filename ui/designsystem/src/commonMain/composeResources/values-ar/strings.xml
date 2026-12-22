@@ -950,4 +950,14 @@
     <string name="daemon_up_to_date">مُحدَّث لأحدث إصدار</string>
     <string name="daemon_updated_fmt">تم التحديث إلى v%1$s</string>
     <string name="daemon_update_manual_hint">حدّث الخادم إلى v0.2.2 مرة واحدة لتفعيل التحديث بضغطة زر.</string>
+    <string name="settings_push_title">إشعارات الخلفية عند إغلاق التطبيق</string>
+    <string name="settings_push_subtitle">استقبل تنبيهات مشفّرة من الخوادم المقترنة حتى عند إغلاق كيرا بالكامل.</string>
+    <string name="settings_push_relay_url">رابط خادم الإشعارات (Push Relay)</string>
+    <string name="settings_push_relay_placeholder">https://kira-push-relay.your-domain.workers.dev</string>
+    <string name="settings_push_save">حفظ الرابط</string>
+    <string name="settings_push_redact_title">إخفاء التفاصيل على شاشة القفل</string>
+    <string name="settings_push_redact_subtitle">عرض تنبيه عام حتى تفتح الهاتف وتدخل إلى كيرا.</string>
+    <string name="settings_push_test">إرسال إشعار تجريبي</string>
+    <string name="settings_push_status_active">الإشعارات جاهزة</string>
+    <string name="settings_push_status_fallback">تحديث بالخلفية فقط</string>
 </resources>

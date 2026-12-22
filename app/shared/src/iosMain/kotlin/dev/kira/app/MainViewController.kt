@@ -77,10 +77,13 @@ fun MainViewController(
             browser = iosLiveBrowser,
             logsDir = FileBlobStorage.defaultRootPath().substringBeforeLast("/blobs") + "/logs",
             platformName = "ios",
+            syncPushExtensionState = ::syncIosPushExtensionState,
+            drainSeenPushEventIds = ::drainIosSeenPushEventIds,
         ),
     )
     registerResumeObservers()
     installNotificationHandling()
+    flushPendingApnsCallbacks()
     return ComposeUIViewController(
         configure = {
             // KiraMobileScaffold and sheets already consume WindowInsets.safeDrawing / imePadding();
@@ -255,10 +258,41 @@ private fun registerResumeObservers() {
     }
 }
 
+private data class PendingApnsToken(
+    val tokenHex: String,
+    val sandbox: Boolean,
+    val bundleId: String,
+)
+
+private var pendingApnsToken: PendingApnsToken? = null
+private var pendingApnsError: String? = null
+
+private fun flushPendingApnsCallbacks() {
+    val ctrl = processKiraControllerOrNull() ?: return
+    pendingApnsToken?.let { t ->
+        pendingApnsToken = null
+        ctrl.onRemotePushToken(
+            platform = "apns",
+            token = t.tokenHex,
+            sandbox = t.sandbox,
+            appId = t.bundleId.ifBlank { "dev.kira.app" },
+        )
+    }
+    pendingApnsError?.let { reason ->
+        pendingApnsError = null
+        ctrl.onRemotePushRegistrationFailed(reason)
+    }
+}
+
 /** Called by Swift AppDelegate when APNs mints a device token for remote daemon E2EE pushes. */
 @Suppress("unused")
 fun onApnsTokenRegistered(tokenHex: String, sandbox: Boolean, bundleId: String) {
-    processKiraControllerOrNull()?.onRemotePushToken(
+    val ctrl = processKiraControllerOrNull()
+    if (ctrl == null) {
+        pendingApnsToken = PendingApnsToken(tokenHex, sandbox, bundleId)
+        return
+    }
+    ctrl.onRemotePushToken(
         platform = "apns",
         token = tokenHex,
         sandbox = sandbox,
@@ -269,15 +303,24 @@ fun onApnsTokenRegistered(tokenHex: String, sandbox: Boolean, bundleId: String) 
 /** Called by Swift AppDelegate when APNs registration is unavailable (e.g. dev profile without aps-environment). */
 @Suppress("unused")
 fun onApnsTokenFailed(reason: String) {
-    processKiraControllerOrNull()?.onRemotePushRegistrationFailed(reason)
+    val ctrl = processKiraControllerOrNull()
+    if (ctrl == null) {
+        pendingApnsError = reason
+        return
+    }
+    ctrl.onRemotePushRegistrationFailed(reason)
 }
 
 /** Called by Swift AppDelegate on background/silent remote push wake to immediately sync & notify daemon events. */
 @Suppress("unused")
-fun onRemotePushWake(onComplete: (Boolean) -> Unit) {
+fun onRemotePushWake(envelopeB64: String? = null, onComplete: (Boolean) -> Unit) {
     CoroutineScope(Dispatchers.Default).launch {
         val hasNewData = withTimeoutOrNull(20_000L) {
-            processKiraControllerOrNull()?.pollDaemonsForBackgroundWake() ?: false
+            val ctrl = processKiraControllerOrNull() ?: return@withTimeoutOrNull false
+            if (!envelopeB64.isNullOrBlank()) {
+                ctrl.decryptRemotePushEnvelope(envelopeB64)
+            }
+            ctrl.pollDaemonsForBackgroundWake()
         } ?: false
         dispatch_async(dispatch_get_main_queue()) {
             onComplete(hasNewData)

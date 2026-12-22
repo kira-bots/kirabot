@@ -546,14 +546,14 @@ class ProductionReliabilityAndDaemonTest {
         // Then verify tapping Retry synthesizes from persisted tool outputs with tools=emptyList() and NEVER re-runs the tools!
         var sideEffectExecCount = 0
         var llmStepCalls = 0
-        var resumeCallSawEmptyTools = false
+        var resumeCallSawToolsDisabled = false
         var failPostToolSynthesis = true
         val port = object : InferencePort {
             override val dialect = Dialect.GEMINI
             override fun stream(request: InferenceRequest): Flow<InferenceEvent> = flow {
                 llmStepCalls++
                 if (request.systemPrompt.orEmpty().contains(ConversationEngine.RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY_MARKER)) {
-                    resumeCallSawEmptyTools = request.tools.isEmpty()
+                    resumeCallSawToolsDisabled = request.toolChoice == dev.kira.domain.providers.ToolChoice.None || request.tools.isEmpty()
                     emit(InferenceEvent.TextDelta("All 5 actions completed earlier and your report was sent to t3code."))
                     emit(InferenceEvent.Usage(TokenUsage(inputTokens = 100, outputTokens = 20)))
                     emit(InferenceEvent.Completed(StopReason.END_TURN))
@@ -638,7 +638,7 @@ class ProductionReliabilityAndDaemonTest {
         engine.awaitTurn(chatId)
 
         assertEquals(5, sideEffectExecCount, "Retry after post-tool drop MUST NOT re-execute already-completed tools!")
-        assertTrue(resumeCallSawEmptyTools, "Synthesis-only resume must strip tools so side effects cannot duplicate")
+        assertTrue(resumeCallSawToolsDisabled, "Synthesis-only resume must disable tool calling (ToolChoice.None) so side effects cannot duplicate")
         val retriedText = store.messages.parts(retried.id.value).joinToString("") { it.body }
         assertTrue(retriedText.contains("All 5 actions completed earlier"))
     }

@@ -736,6 +736,9 @@ class WebSearchTool(
     )
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val ddgLock = dev.kira.core.common.SimpleLock()
+    private var ddgBlockedAt: kotlin.time.TimeSource.Monotonic.ValueTimeMark? = null
+    private val ddgSemaphore = kotlinx.coroutines.sync.Semaphore(permits = 2)
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -864,37 +867,58 @@ class WebSearchTool(
             }
             val ddgLiteJob = async {
                 runCatching {
-                    val formBody = if (hasArabic) "q=$encoded&kl=xa-ar" else "q=$encoded"
-                    val headers = mapOf(
-                        "User-Agent" to SERP_USER_AGENT,
-                        "Accept" to "text/html,application/xhtml+xml",
-                        "Accept-Language" to if (hasArabic) "ar,en-US;q=0.8,en;q=0.7" else "en-US,en;q=0.9,ar;q=0.6",
-                    )
-                    val liteRes = withTimeoutOrNull(9_000L) {
-                        reader.post(
-                            url = "https://lite.duckduckgo.com/lite/",
-                            body = formBody,
-                            contentType = "application/x-www-form-urlencoded",
-                            headers = headers,
-                        )
-                    } as? Outcome.Success
-                    val liteItems = if (liteRes != null && liteRes.value.status == 200) {
-                        parseDuckDuckGoLiteHtml(liteRes.value.body.decodeToString(), maxItems = limit)
-                    } else {
-                        emptyList()
+                    val isCoolingDown = ddgLock.withLock {
+                        val mark = ddgBlockedAt
+                        mark != null && mark.elapsedNow().inWholeMilliseconds < 300_000L
                     }
-                    if (liteItems.isNotEmpty()) return@runCatching liteItems
-                    // Fallback to DuckDuckGo HTML endpoint when Lite returns empty.
-                    val htmlRes = withTimeoutOrNull(8_000L) {
-                        reader.post(
-                            url = "https://html.duckduckgo.com/html/",
-                            body = formBody,
-                            contentType = "application/x-www-form-urlencoded",
-                            headers = headers,
+                    if (isCoolingDown) return@runCatching emptyList()
+                    ddgSemaphore.acquire()
+                    try {
+                        val formBody = if (hasArabic) "q=$encoded&kl=xa-ar" else "q=$encoded"
+                        val headers = mapOf(
+                            "User-Agent" to SERP_USER_AGENT,
+                            "Accept" to "text/html,application/xhtml+xml",
+                            "Accept-Language" to if (hasArabic) "ar,en-US;q=0.8,en;q=0.7" else "en-US,en;q=0.9,ar;q=0.6",
                         )
-                    } as? Outcome.Success ?: return@runCatching emptyList()
-                    if (htmlRes.value.status != 200) return@runCatching emptyList()
-                    parseDuckDuckGoHtml(htmlRes.value.body.decodeToString(), maxItems = limit)
+                        val liteRes = withTimeoutOrNull(9_000L) {
+                            reader.post(
+                                url = "https://lite.duckduckgo.com/lite/",
+                                body = formBody,
+                                contentType = "application/x-www-form-urlencoded",
+                                headers = headers,
+                            )
+                        } as? Outcome.Success
+                        val liteStatus = liteRes?.value?.status
+                        if (liteStatus == 202 || liteStatus == 429) {
+                            // Anti-bot challenge detected: enter 5-min DDG cooldown and skip html.duckduckgo.com.
+                            ddgLock.withLock { ddgBlockedAt = kotlin.time.TimeSource.Monotonic.markNow() }
+                            return@runCatching emptyList()
+                        }
+                        val liteItems = if (liteRes != null && liteStatus == 200) {
+                            parseDuckDuckGoLiteHtml(liteRes.value.body.decodeToString(), maxItems = limit)
+                        } else {
+                            emptyList()
+                        }
+                        if (liteItems.isNotEmpty()) return@runCatching liteItems
+                        // Fallback to DuckDuckGo HTML endpoint only when Lite returned 200 with empty parse (never on 202/429).
+                        if (liteStatus != 200) return@runCatching emptyList()
+                        val htmlRes = withTimeoutOrNull(8_000L) {
+                            reader.post(
+                                url = "https://html.duckduckgo.com/html/",
+                                body = formBody,
+                                contentType = "application/x-www-form-urlencoded",
+                                headers = headers,
+                            )
+                        } as? Outcome.Success ?: return@runCatching emptyList()
+                        if (htmlRes.value.status == 202 || htmlRes.value.status == 429) {
+                            ddgLock.withLock { ddgBlockedAt = kotlin.time.TimeSource.Monotonic.markNow() }
+                            return@runCatching emptyList()
+                        }
+                        if (htmlRes.value.status != 200) return@runCatching emptyList()
+                        parseDuckDuckGoHtml(htmlRes.value.body.decodeToString(), maxItems = limit)
+                    } finally {
+                        ddgSemaphore.release()
+                    }
                 }.getOrDefault(emptyList())
             }
             val googleGroundingJob = async {

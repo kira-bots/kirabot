@@ -6,6 +6,8 @@ import app.cash.sqldelight.db.SqlSchema
 import app.cash.sqldelight.driver.native.NativeSqliteDriver
 import app.cash.sqldelight.driver.native.wrapConnection
 import co.touchlab.sqliter.DatabaseConfiguration
+import co.touchlab.sqliter.JournalMode
+import co.touchlab.sqliter.SynchronousFlag
 import co.touchlab.sqliter.stringForQuery
 import dev.kira.core.database.sqlite3mc.kira_register_sqlite_vec
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -30,9 +32,15 @@ class NativeEncryptedDriverFactory(private val basePath: String? = null) : Encry
                 if (old > new) throw NewerSchemaException(old.toLong(), new.toLong())
                 wrapConnection(connection) { schema.migrate(it, old.toLong(), new.toLong()) }
             },
-            extendedConfig = DatabaseConfiguration.Extended(basePath = basePath),
+            journalMode = JournalMode.WAL,
+            extendedConfig = DatabaseConfiguration.Extended(
+                basePath = basePath,
+                busyTimeout = BUSY_TIMEOUT_MILLIS,
+                synchronousFlag = SynchronousFlag.NORMAL,
+            ),
             encryptionConfig = DatabaseConfiguration.Encryption(key = key.rawKeyLiteral()),
-            // Runs before SQLiter sends the key, so the cipher scheme is fixed first on every connection.
+            // Runs before SQLiter sends PRAGMA key on EVERY pooled reader and writer connection, so
+            // SQLCipher 4 mode, key, busy_timeout, and WAL synchronous=NORMAL apply uniformly to all 4 readers + writer.
             lifecycleConfig = DatabaseConfiguration.Lifecycle(
                 onCreateConnection = { connection ->
                     connection.stringForQuery("PRAGMA cipher = 'sqlcipher'")
@@ -41,7 +49,7 @@ class NativeEncryptedDriverFactory(private val basePath: String? = null) : Encry
             ),
         )
         val driver = try {
-            NativeSqliteDriver(configuration)
+            NativeSqliteDriver(configuration = configuration, maxReaderConnections = MAX_READER_CONNECTIONS)
         } catch (t: Throwable) {
             throw newerSchemaOrNull(t) ?: t
         }
@@ -78,6 +86,8 @@ class NativeEncryptedDriverFactory(private val basePath: String? = null) : Encry
 
     private companion object {
         const val CIPHER_VERSION_QUERY = "SELECT sqlite3mc_version()"
+        const val MAX_READER_CONNECTIONS = 4
+        const val BUSY_TIMEOUT_MILLIS = 5_000
         val NEWER = Regex("""Database version (\d+) newer than config version (\d+)""")
         val registerSqliteVecOnce: Int by lazy { kira_register_sqlite_vec() }
     }

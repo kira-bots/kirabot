@@ -288,4 +288,33 @@ class ModelPickerTest {
             assertIs<EffectiveModel.Auto>(picker.effective(ModelSelection.Auto, null)).also { assertNotNull(it.pick) }
         }
     }
+
+    @Test fun imageGenerationModelsAreExcludedFromChatPickerButExposedForImageSettings() = runTest {
+        withFixture {
+            val geminiPort = FakePort(
+                Dialect.GEMINI,
+                Outcome.Success(
+                    listOf(
+                        RemoteModel("gemini-4-helium", "Gemini 4 Helium", kind = RemoteModelKind.CHAT),
+                        RemoteModel("gemini-nano-banana-3", "Nano Banana 3", kind = RemoteModelKind.CHAT),
+                        RemoteModel("imagen-3.0-generate-002", "Imagen 3", kind = RemoteModelKind.OTHER),
+                    ),
+                ),
+            )
+            val geminiPicker = ModelPickerService(accounts, routes, catalog, selector, DialectRegistry(listOf(compatPort, geminiPort))) { it in blocked }
+            val gemAcc = accounts.addAccount("Gemini", Dialect.GEMINI, AuthKind.API_KEY, "https://generativelanguage.googleapis.com", "k").ok()
+            routes.addRoute(gemAcc.id, "gemini-4-helium", "Gemini 4 Helium", ModelRole.MAIN).ok()
+            routes.addRoute(gemAcc.id, "gemini-nano-banana-3", "Nano Banana 3", role = null).ok()
+            geminiPicker.refreshDiscovery(ProviderFamily.GEMINI)
+
+            val chatModels = geminiPicker.sections().single { it.family == ProviderFamily.GEMINI }.models.map { it.modelId }
+            assertTrue("gemini-4-helium" in chatModels)
+            assertFalse("gemini-nano-banana-3" in chatModels, "nano-banana image model must be excluded from Chat picker: $chatModels")
+            assertFalse("imagen-3.0-generate-002" in chatModels, "imagen model must be excluded from Chat picker: $chatModels")
+
+            val imageModels = geminiPicker.discoveredImageModels().map { (_, m) -> m.id }
+            assertTrue("gemini-nano-banana-3" in imageModels, "nano-banana must remain selectable in Image Generation settings: $imageModels")
+            assertTrue("imagen-3.0-generate-002" in imageModels, "imagen must remain selectable in Image Generation settings: $imageModels")
+        }
+    }
 }

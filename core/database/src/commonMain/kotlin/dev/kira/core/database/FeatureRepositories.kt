@@ -375,6 +375,15 @@ class SettingsRepository internal constructor(private val store: KiraStore) {
     }
 
     fun listAll(): List<App_setting> = store.db.settingsQueries.listSettings().executeAsList()
+
+    /** Range-scans settings matching [prefix] in one indexed query (eliminates N+1 per-key gets). */
+    fun listByPrefix(prefix: String): Map<String, String> {
+        if (prefix.isEmpty()) return listAll().associate { it.key to it.value_ }
+        val lastChar = prefix.last()
+        val endPrefix = prefix.dropLast(1) + (lastChar + 1)
+        return store.db.settingsQueries.listSettingsByPrefix(prefix, endPrefix).executeAsList()
+            .associate { it.key to it.value_ }
+    }
     fun delete(key: String) = store.write {
         db.settingsQueries.deleteSetting(key)
         event("global", "setting", key, "delete")

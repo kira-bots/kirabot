@@ -115,7 +115,7 @@ internal class PlannerFixture {
     }
 
     companion object {
-        const val PLANNER_DELAY_MS = 3_000L
+        const val PLANNER_DELAY_MS = 4_500L
         const val LATE_PLAN =
             """{\"retrieveMemory\":true,\"memoryQueries\":[\"Haddad clinic\"],\"t3Machines\":[\"*\"],\"enableCalendar\":true}"""
         const val FAST_PLAN =

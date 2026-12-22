@@ -40,8 +40,8 @@ actual fun normalizeImageForAttachment(
 @OptIn(ExperimentalForeignApi::class)
 internal fun normalizeUiImageToJpeg(
     image: UIImage,
-    maxLongEdgePx: Int = 2048,
-    jpegQuality: Int = 85,
+    maxLongEdgePx: Int = 1280,
+    jpegQuality: Int = 75,
 ): Pair<ByteArray, String>? = autoreleasepool {
     val (origW, origH) = image.size.useContents { width to height }
     if (origW <= 0.0 || origH <= 0.0) return@autoreleasepool null

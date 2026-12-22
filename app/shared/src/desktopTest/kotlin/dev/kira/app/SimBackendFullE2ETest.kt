@@ -676,7 +676,7 @@ class SimBackendFullE2ETest {
                         AllowedDestination(simOrigin, setOf(EgressPurpose.WEBHOOK), label = "Sim webhook", allowCleartext = true),
                 )
                 controller.createNewChat()
-                val concJob = scope.launch { controller.sendMessage("Concurrent tools test") }
+                val concJob = scope.launch { controller.sendMessage("Concurrent tools test via MCP") }
                 controller.ui.first { it.chat.pendingApprovals.isNotEmpty() }
                 while (concJob.isActive || controller.ui.value.chat.pendingApprovals.isNotEmpty()) {
                     val approvals = controller.ui.value.chat.pendingApprovals

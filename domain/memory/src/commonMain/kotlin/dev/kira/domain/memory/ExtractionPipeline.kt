@@ -401,14 +401,20 @@ object PredicateCanonicalizer {
     }
 }
 
-/** Deterministic pre-filter skipping trivial chit-chat or pure external trivia before calling the Fast extractor. */
+/** Deterministic pre-filter skipping trivial chit-chat, commands, or pure external trivia before calling the Fast extractor. */
 object CandidateGate {
     private val FIRST_PERSON_OR_PREF = listOf(
-        "i ", "i'm", "i've", "my ", "we ", "prefer", "always", "never", "remember", "call me", "live in", "work at",
-        "انا", "عندي", "افضل", "احب", "اسمي", "تذكر", "اعمل", "اسكن",
-        // First-person verbs of everyday facts, in MSA and the dialects (Arabic says "I" with the verb, not a pronoun).
+        "i ", "i'm", "im ", "i've", "i'll", "i will", "my ", "we ", "we're", "our ", "prefer", "always", "never",
+        "remember", "keep in mind", "note that", "fyi", "call me", "live in", "lives in", "work at", "work as",
+        "works as", "working on", "allergic", "vegetarian", "vegan", "birthday", "from now on", "don't ever",
+        "wife", "husband", "partner", "daughter", "son", "sister", "brother", "mom", "dad", "boss", "doctor",
+        "project", "deadline", "flight", "trip", "born in", "grew up", "moved to", "years old",
+        "انا", "عندي", "افضل", "بفضل", "احب", "بحب", "مبحبش", "اسمي", "تذكر", "افتكر", "خلي بالك",
+        "اعمل", "اسكن", "دايما", "بلاش", "مشروعي", "شغلي", "عيد ميلاد", "حساسيه", "متزوج", "متجوز",
+        // First-person verbs & Franco-Arabic personal cues
         "اتحدث", "بتكلم", "اشجع", "بشجع", "بروح", "اروح", "بصحى", "اصحى", "بشتغل", "اشتغل", "شغال", "ساكن", "بسكن", "متربي",
-        "نشات", "بحب", "كنبغي", "كنخدم", "كنسكن", "بدرس", "ادرس", "عايش",
+        "نشات", "كنبغي", "كنخدم", "كنسكن", "بدرس", "ادرس", "عايش", "هسافر", "مسافر", "اتخرجت",
+        "ana ", "shaghal", "saken", "b7eb", "ba7eb", "3andi", "esmi", "bafadal",
     )
 
     // Arabic says "my" with a suffix: "لوني" (my colour), "مراتي" (my wife), "موبايلي" (my phone). A word of four letters
@@ -422,12 +428,17 @@ object CandidateGate {
         if (chatIncognito || memoryPaused) return false
         val combined = userMessages.joinToString(" ").trim()
         if (combined.isEmpty()) return false
+        if (combined.startsWith("/")) return false
         val norm = ArabicNormalizer.normalizeText(combined)
+        val padded = " $norm "
         val words = norm.split(' ').filter { it.isNotBlank() }
-        if (words.size >= 4) return true
-        // Short Arabic facts ("لوني المفضل الأزرق", "موبايلي آيفون") were never read: the live memory eval 47506853726
-        // left 15 of them waiting only on the chat model's tool copy, because nothing here recognised them.
-        return FIRST_PERSON_OR_PREF.any { it in norm } || hasArabicPossessive(words)
+        // Forensic Audit P5: require a personal/preference/fact/commitment signal (or Arabic possessive)
+        // instead of blindly extracting every 4+ word external question or tool request (which was 91.3% empty).
+        if (FIRST_PERSON_OR_PREF.any { cue -> cue in padded || cue in norm }) return true
+        if (hasArabicPossessive(words)) return true
+        // Multi-sentence declarative user notes (no trailing question mark) may contain third-person bio facts.
+        val isPureQuestion = (combined.endsWith("?") || combined.endsWith("؟")) && words.size < 18
+        return !isPureQuestion && words.size >= 18
     }
 }
 
@@ -927,8 +938,19 @@ class AutomaticMemoryExtractor(
             appendLine("5. predicate names a single attribute. Reuse an existing memory's predicate only when the new value replaces that memory's value; a fact that adds to an existing memory without contradicting it (e.g. \"runs half marathons\" beside \"runs every morning\") gets its own, more specific predicate.")
             appendLine("6. A request for the assistant to do something now (set a reminder, write a note, answer a question) is not a memory: the reminder or note keeps it. Extract only a lasting fact the request also states.")
             appendLine("7. searchTerms: short words or phrases (no sentences, no question words) someone could later use to ask about this memory, as one list per variety: en (English), msa (Modern Standard Arabic), egyptian, gulf, levantine, maghrebi (Moroccan, Algerian, Tunisian) and franco (Franco-Arabic, Arabizi with digits). Give 2 to 4 in each list, written the way a speaker of that variety says them: the attribute and its everyday words there, which often differ by country (job: en job, work; msa وظيفة, عمل; egyptian شغل, شغلانة; gulf دوام, شغل; levantine شغل; maghrebi خدمة, الخدمة; franco sho8l, 5edma), and the value (pharmacist: صيدلي, صيدلانية, فرمسيان, saydaly, pharmacien). Write every name in Arabic script and in Latin letters (Laila, ليلى) in the lists where it fits.")
-            appendLine("Existing active memories:")
-            appendLine(existingSummary)
+        }
+        // Forensic Audit P5: place mutable Existing active memories inside the USER message rather than
+        // systemPrompt so the static extraction rules stay byte-stable across turns and hit provider KV cache.
+        val userPayload = if (existing.isEmpty()) {
+            userTranscript
+        } else {
+            buildString {
+                appendLine("Existing active memories:")
+                appendLine(existingSummary)
+                appendLine()
+                appendLine("User messages to inspect:")
+                append(userTranscript)
+            }
         }
         val isReasoning = route.capabilities.reasoning
         val extractionOptions = when {
@@ -948,7 +970,7 @@ class AutomaticMemoryExtractor(
             route = route.route,
             account = route.account,
             systemPrompt = systemPrompt,
-            messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(userTranscript)))),
+            messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text(userPayload)))),
             responseSchema = ResponseSchema(name = "memory_extraction", schema = EXTRACTION_SCHEMA, strict = true)
                 .takeIf { inference.decisionProfile.supportsStructuredOutput },
             options = extractionOptions,

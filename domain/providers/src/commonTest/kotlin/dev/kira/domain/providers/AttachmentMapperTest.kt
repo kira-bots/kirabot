@@ -110,4 +110,58 @@ class AttachmentMapperTest {
         assertTrue("only the first 65536 of ${report.length} characters" in cut, cut.takeLast(200))
         assertTrue("tell the user so" in cut)
     }
+
+    @Test fun historicalBinaryAttachmentUsesPeekMimeTypeWithoutDecryptingBlob() = kotlinx.coroutines.test.runTest {
+        val route = resolved(
+            Dialect.GEMINI,
+            "https://generativelanguage.googleapis.com",
+            CapabilitySet(vision = true, pdf = true),
+        )
+        val spaceId = dev.kira.core.model.SpaceId("sp1")
+        val chatId = dev.kira.core.model.ChatId("c1")
+        val olderMsg = dev.kira.core.model.Message(
+            id = dev.kira.core.model.MessageId("m-old"),
+            spaceId = spaceId,
+            chatId = chatId,
+            parentId = null,
+            branchRootId = null,
+            versionOf = null,
+            role = dev.kira.core.model.MessageRole.USER,
+            state = dev.kira.core.model.MessageState.COMPLETE,
+            routeId = null,
+            clientMessageId = dev.kira.core.model.ClientMessageId("cm-old"),
+            errorCode = null,
+            parts = listOf(
+                dev.kira.core.model.MessagePart(0, dev.kira.core.model.PartKind.TEXT, "See screenshot", null),
+                dev.kira.core.model.MessagePart(2, dev.kira.core.model.PartKind.ATTACHMENT, "shot.png", "sha256-old-img"),
+            ),
+            createdAt = 1L,
+            updatedAt = 1L,
+        )
+        val currentMsg = olderMsg.copy(
+            id = dev.kira.core.model.MessageId("m-cur"),
+            clientMessageId = dev.kira.core.model.ClientMessageId("cm-cur"),
+            parts = listOf(dev.kira.core.model.MessagePart(0, dev.kira.core.model.PartKind.TEXT, "Follow up", null)),
+        )
+        var loadCalls = 0
+        var peekCalls = 0
+        val source = object : AttachmentSource {
+            override suspend fun peekMimeType(spaceId: dev.kira.core.model.SpaceId, sha256: String): String {
+                peekCalls++
+                return "image/png"
+            }
+
+            override suspend fun load(spaceId: dev.kira.core.model.SpaceId, sha256: String): Outcome<StoredAttachment> {
+                loadCalls++
+                return Outcome.Success(StoredAttachment("image/png", byteArrayOf(1, 2, 3)))
+            }
+        }
+        val built = assertIs<Outcome.Success<List<InferenceMessage>>>(
+            InferenceHistory.build(listOf(olderMsg, currentMsg), route, source, current = currentMsg.id),
+        ).value
+        assertEquals(1, peekCalls, "historical binary attachment should inspect metadata-only MIME")
+        assertEquals(0, loadCalls, "historical binary attachment must NOT decrypt blob from disk")
+        val oldText = built.first().parts.filterIsInstance<InferencePart.Text>().joinToString("\n") { it.text }
+        assertTrue("Earlier attachment: shot.png (image/png" in oldText, oldText)
+    }
 }

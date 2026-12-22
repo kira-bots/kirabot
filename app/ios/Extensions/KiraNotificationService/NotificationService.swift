@@ -12,6 +12,7 @@ final class NotificationService: UNNotificationServiceExtension {
     private static let defaultAppGroupId = "group.dev.kira.app"
     private static let keychainService = "dev.kira.push.keys"
     private static let pushHandleDefaultsKey = "kira.push.handle"
+    private static let seenEventIdsDefaultsKey = "kira.push.seen_event_ids"
     private static let redactLockScreenDefaultsKey = "notif.redact_lock_screen"
     private static let hitlApprovalCategory = "KIRA_HITL_APPROVAL"
     private static let validBucketSizes: Set<Int> = [256, 512, 1024]
@@ -62,7 +63,22 @@ final class NotificationService: UNNotificationServiceExtension {
 
         var userInfo = mutable.userInfo
         userInfo["kira_deep_link"] = payload.deepLink
+        userInfo["deep_link"] = payload.deepLink
         userInfo["kira_kind"] = payload.kind
+        if let eventId = payload.eventId, !eventId.isEmpty {
+            userInfo["kira_event_id"] = eventId
+            recordSeenEventId(eventId, defaults: defaults)
+        } else if let nodeId = payload.daemonNodeId, let seq = payload.seq, !nodeId.isEmpty {
+            let canonical = "daemon:\(nodeId):\(seq)"
+            userInfo["kira_event_id"] = canonical
+            recordSeenEventId(canonical, defaults: defaults)
+        }
+        if let spaceId = payload.spaceId, !spaceId.isEmpty {
+            userInfo["kira_space_id"] = spaceId
+        }
+        if let chatId = payload.chatId, !chatId.isEmpty {
+            userInfo["kira_chat_id"] = chatId
+        }
         if let effectId = payload.effectId {
             userInfo["kira_effect_id"] = effectId
         }
@@ -73,6 +89,20 @@ final class NotificationService: UNNotificationServiceExtension {
         mutable.userInfo = userInfo
 
         contentHandler(mutable)
+    }
+
+    private func recordSeenEventId(_ eventId: String, defaults: UserDefaults?) {
+        guard let defaults else { return }
+        let existing = (defaults.string(forKey: Self.seenEventIdsDefaultsKey) ?? "")
+            .split(separator: "\n")
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        var updated = existing.filter { $0 != eventId }
+        updated.append(eventId)
+        if updated.count > 256 {
+            updated = Array(updated.suffix(256))
+        }
+        defaults.set(updated.joined(separator: "\n"), forKey: Self.seenEventIdsDefaultsKey)
     }
 
     override func serviceExtensionTimeWillExpire() {
@@ -190,4 +220,9 @@ private struct DecryptedPushPayload: Decodable {
     let threadId: String?
     let effectId: String?
     let createdAt: Int64?
+    let eventId: String?
+    let spaceId: String?
+    let chatId: String?
+    let daemonNodeId: String?
+    let seq: Int64?
 }

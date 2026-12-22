@@ -197,10 +197,11 @@ class OpenAiCompatAdapter(
             is Outcome.Success -> c.value
         }
         val payload = buildChatCompletionsRequestBody(request).toString()
+        val payloadBytes = payload.encodeToByteArray().size
         val startMark = kotlin.time.TimeSource.Monotonic.markNow()
         KiraLog.i(
             "OpenAiCompat",
-            "stream start model=${request.route.modelId} messages=${request.messages.size} tools=${request.tools.size} payloadBytes=${payload.length} effort=${request.options["reasoning_effort"]?.jsonPrimitive?.contentOrNull ?: "default"}",
+            "stream start model=${request.route.modelId} messages=${request.messages.size} tools=${request.tools.size} payloadBytes=$payloadBytes effort=${request.options["reasoning_effort"]?.jsonPrimitive?.contentOrNull ?: "default"}",
         )
         // The call each `index` is currently streaming. Gemini's OpenAI-compatible endpoint can stream parallel calls
         // without distinct indexes, so a delta with a new `id` always starts a new call (live Android run 46801334517).

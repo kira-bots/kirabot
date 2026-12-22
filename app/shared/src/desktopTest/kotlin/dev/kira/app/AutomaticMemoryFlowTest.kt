@@ -195,10 +195,37 @@ class AutomaticMemoryFlowTest {
         }
     }
 
+    @Test fun postTurnExtractionSkipsSyntheticSpawnInitAndRelayPrompts() = runBlocking {
+        val dir = Files.createTempDirectory("kira-mem-skip-synthetic").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            withTimeout(60_000) {
+                val koin = isolatedKira(testPlatform(dir, InMemorySecretStore())).koin
+                val controller = KiraAppController(koin, scope, memoryDebounceMillis = 3_600_000)
+                val rt = assertNotNull(controller.start())
+                assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "")))
+                val spaceId = rt.store.spaces.list().first().id
+                val chat = rt.store.chats.create(spaceId, "Spawned")
+                // Insert synthetic spawn-init & relay prompts (must NEVER trigger extraction LLM calls!)
+                val m1 = (rt.store.messages.insertUserMessage(chat.id, "spawn-init:abc123", FIRST) as dev.kira.core.database.UserMessageInsert.Inserted).message
+                rt.store.messages.transition(m1.id, "sending", "complete")
+                val m2 = (rt.store.messages.insertUserMessage(chat.id, "relay:def456", SECOND) as dev.kira.core.database.UserMessageInsert.Inserted).message
+                rt.store.messages.transition(m2.id, "sending", "complete")
+
+                val extraction = PostTurnMemoryExtraction(rt, scope, debounceMillis = 50, retryMillis = 50)
+                assertTrue(extraction.extractOnce(ChatId(chat.id)))
+                assertEquals(0, fixture.extractionBodies.size, "Synthetic spawn-init:/relay: turns must not trigger PostTurnMemoryExtraction")
+            }
+        } finally {
+            scope.cancel()
+            dir.deleteRecursively()
+        }
+    }
+
     private companion object {
         const val FIRST = "I moved to Alexandria last month for a new job."
         const val SECOND = "Also, I usually drink tea in the morning."
-        const val THIRD = "Can you suggest a good book for the weekend?"
+        const val THIRD = "I prefer reading science fiction books on the weekend."
         const val PLAN =
             """{\"retrieveMemory\":false,\"retrieveHistory\":false,\"memoryQueries\":[],\"historyQueries\":[],\"t3Machines\":[],\"mcpServers\":[],\"enableWeb\":false,\"enableCalendar\":false}"""
         const val EXTRACTION =

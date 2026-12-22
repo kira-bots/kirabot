@@ -148,6 +148,7 @@ def _build_entitlements(profile: dict[str, Any], bundle_id: str, expected_team: 
 
     # Preserve concrete App Groups when granted by the profile.
     app_groups = raw_ent.get("com.apple.security.application-groups")
+    concrete_groups: list[str] = []
     if isinstance(app_groups, list):
         concrete_groups = [
             str(g).strip()
@@ -156,6 +157,14 @@ def _build_entitlements(profile: dict[str, Any], bundle_id: str, expected_team: 
         ]
         if concrete_groups:
             entitlements["com.apple.security.application-groups"] = concrete_groups
+
+    print(
+        f"Profile entitlements for {bundle_id}: "
+        f"aps-environment={aps_env or 'NONE (push notifications not enabled on profile)'}, "
+        f"app-groups={concrete_groups or 'NONE'}, "
+        f"keychain-groups={len(keychain_groups)}",
+        flush=True,
+    )
 
     # Preserve concrete associated-domains if present, dropping raw wildcard "*" which iOS rejects in app entitlements.
     assoc = raw_ent.get("com.apple.developer.associated-domains")

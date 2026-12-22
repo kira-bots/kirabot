@@ -401,14 +401,50 @@ pub fn substitute_prev_json(value: &Value, prev: &str) -> Value {
     }
 }
 
+/// Tracks when a paired mobile device last polled `/v1/events` in the foreground so
+/// `kira-daemon` can suppress redundant pushes for already-acked events while dispatching
+/// immediately when the app is backgrounded or closed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DeviceForegroundPresence {
+    pub last_seen_at: i64,
+    pub last_acked_seq: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushDispatchSummary {
+    pub subscriptions: usize,
+    pub delivered: usize,
+    pub failed: usize,
+    pub skipped_foreground: usize,
+    pub deferred_grace: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct DaemonPushEvent {
+    pub seq: u64,
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    pub category: String,
+    pub thread_id: Option<String>,
+    pub space_id: Option<String>,
+    pub chat_id: Option<String>,
+    pub effect_id: Option<String>,
+    pub deep_link: String,
+    pub force_immediate: bool,
+}
+
 /// 24/7 persistent routine scheduler & multi-step runner.
 pub struct RoutineScheduler {
+    node_id: String,
     db: DaemonDb,
     vault: Arc<DaemonVault>,
     mcp: Arc<McpSupervisor>,
     http: reqwest::Client,
     http_fetch_client: reqwest::Client,
-    push_lock: tokio::sync::Mutex<()>,
+    push_lock: Arc<tokio::sync::Mutex<()>>,
+    device_presence: Arc<std::sync::RwLock<std::collections::HashMap<String, DeviceForegroundPresence>>>,
     ollama_base_url: String,
     stale_grace_ms: i64,
 }
@@ -532,14 +568,49 @@ impl RoutineScheduler {
             .build()
             .expect("reqwest rustls http_fetch client");
         Self {
+            node_id: "local".to_string(),
             db,
             vault,
             mcp,
             http,
             http_fetch_client,
-            push_lock: tokio::sync::Mutex::new(()),
+            push_lock: Arc::new(tokio::sync::Mutex::new(())),
+            device_presence: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             ollama_base_url,
             stale_grace_ms: DEFAULT_STALE_GRACE_MS,
+        }
+    }
+
+    pub fn with_node_id(mut self, node_id: String) -> Self {
+        if !node_id.trim().is_empty() {
+            self.node_id = node_id;
+        }
+        self
+    }
+
+    /// Records an authenticated foreground `/v1/events` poll from `device_id` without touching SQLite.
+    pub fn record_foreground_poll(&self, device_id: &str, ack_seq: u64, now_ms: i64) {
+        if device_id.trim().is_empty() {
+            return;
+        }
+        if let Ok(mut map) = self.device_presence.write() {
+            let entry = map.entry(device_id.to_string()).or_default();
+            entry.last_seen_at = entry.last_seen_at.max(now_ms);
+            entry.last_acked_seq = entry.last_acked_seq.max(ack_seq);
+        }
+    }
+
+    pub fn canonical_event_id(&self, seq: u64) -> String {
+        format!("daemon:{}:{}", self.node_id, seq)
+    }
+
+    fn build_chat_deep_link(space_id: Option<&str>, chat_id: Option<&str>) -> String {
+        match chat_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(cid) => match space_id.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(sid) => format!("kira://chat/{cid}?space={sid}"),
+                None => format!("kira://chat/{cid}"),
+            },
+            None => "kira://home".to_string(),
         }
     }
 
@@ -677,7 +748,7 @@ impl RoutineScheduler {
                         failed_at,
                     )
                     .await;
-                let _ = self
+                let ev_seq = self
                     .db
                     .append_event(
                         "routine.failed",
@@ -695,6 +766,27 @@ impl RoutineScheduler {
                         })
                         .to_string(),
                     )
+                    .await
+                    .map(|row| row.seq.max(0) as u64)
+                    .unwrap_or(0);
+                let deep_link = Self::build_chat_deep_link(
+                    Some(routine.space_id.as_str()),
+                    routine.origin_chat_id.as_deref(),
+                );
+                let _ = self
+                    .dispatch_event_push(DaemonPushEvent {
+                        seq: ev_seq,
+                        kind: "routine_failed".to_string(),
+                        title: format!("{} (failed)", routine.name),
+                        body: err.to_string(),
+                        category: "KIRA_GENERAL".to_string(),
+                        thread_id: Some(routine.routine_id.clone()),
+                        space_id: Some(routine.space_id.clone()),
+                        chat_id: routine.origin_chat_id.clone(),
+                        effect_id: None,
+                        deep_link,
+                        force_immediate: false,
+                    })
                     .await;
                 return Err(err);
             }
@@ -785,24 +877,29 @@ impl RoutineScheduler {
                     .await
                     .map_err(|e| SchedulerError::Db(e.to_string()))?;
 
-                let _ = self
+                let ev_seq = self
                     .db
                     .append_event(
                         "approval.requested",
                         Some(occurrence_id.to_string()),
-                        None,
+                        routine.origin_chat_id.clone(),
                         json!({
                             "effect_id": effect_id,
                             "routine_id": routine.routine_id,
                             "routine_name": routine.name,
+                            "space_id": routine.space_id,
+                            "origin_chat_id": routine.origin_chat_id,
                             "occurrence_id": occurrence_id,
                             "step_index": idx,
                             "target": target,
                             "tainted": tainted,
+                            "notify": true,
                         })
                         .to_string(),
                     )
-                    .await;
+                    .await
+                    .map(|row| row.seq.max(0) as u64)
+                    .unwrap_or(0);
 
                 let _ = self
                     .db
@@ -813,6 +910,22 @@ impl RoutineScheduler {
                         None,
                         now,
                     )
+                    .await;
+
+                let _ = self
+                    .dispatch_event_push(DaemonPushEvent {
+                        seq: ev_seq,
+                        kind: "approval".to_string(),
+                        title: format!("Approval needed: {}", routine.name),
+                        body: format!("Action {} is waiting for your approval.", target),
+                        category: "KIRA_HITL_APPROVAL".to_string(),
+                        thread_id: Some(routine.routine_id.clone()),
+                        space_id: Some(routine.space_id.clone()),
+                        chat_id: routine.origin_chat_id.clone(),
+                        effect_id: Some(effect_id.clone()),
+                        deep_link: "kira://inbox".to_string(),
+                        force_immediate: false,
+                    })
                     .await;
 
                 return Ok(StepExecutionOutcome::AwaitingApproval {
@@ -939,7 +1052,7 @@ impl RoutineScheduler {
                             failed_at,
                         )
                         .await;
-                    let _ = self
+                    let ev_seq = self
                         .db
                         .append_event(
                             "routine.failed",
@@ -957,21 +1070,28 @@ impl RoutineScheduler {
                             })
                             .to_string(),
                         )
+                        .await
+                        .map(|row| row.seq.max(0) as u64)
+                        .unwrap_or(0);
+                    let deep_link = Self::build_chat_deep_link(
+                        Some(routine.space_id.as_str()),
+                        routine.origin_chat_id.as_deref(),
+                    );
+                    let _ = self
+                        .dispatch_event_push(DaemonPushEvent {
+                            seq: ev_seq,
+                            kind: "routine_failed".to_string(),
+                            title: format!("{} (failed)", routine.name),
+                            body: err.to_string(),
+                            category: "KIRA_GENERAL".to_string(),
+                            thread_id: Some(routine.routine_id.clone()),
+                            space_id: Some(routine.space_id.clone()),
+                            chat_id: routine.origin_chat_id.clone(),
+                            effect_id: None,
+                            deep_link,
+                            force_immediate: false,
+                        })
                         .await;
-                    let deep_link = routine
-                        .origin_chat_id
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .map(|cid| format!("kira://chat/{cid}"))
-                        .unwrap_or_else(|| "kira://home".to_string());
-                    self.dispatch_e2ee_push(
-                        "routine_failed",
-                        &format!("{} (failed)", routine.name),
-                        &err.to_string(),
-                        &routine.routine_id,
-                        &deep_link,
-                    )
-                    .await;
                     return Err(err);
                 }
             }
@@ -1000,7 +1120,7 @@ impl RoutineScheduler {
             .await;
 
         let preview: String = prev_output.chars().take(1_500).collect();
-        let _ = self
+        let ev_seq = self
             .db
             .append_event(
                 "routine.completed",
@@ -1018,99 +1138,133 @@ impl RoutineScheduler {
                 })
                 .to_string(),
             )
-            .await;
+            .await
+            .map(|row| row.seq.max(0) as u64)
+            .unwrap_or(0);
 
-        let deep_link = routine
-            .origin_chat_id
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(|cid| format!("kira://chat/{cid}"))
-            .unwrap_or_else(|| "kira://home".to_string());
-        self.dispatch_e2ee_push(
-            "routine",
-            &routine.name,
-            if preview.trim().is_empty() {
-                "Scheduled task completed."
-            } else {
-                preview.trim()
-            },
-            &routine.routine_id,
-            &deep_link,
-        )
-        .await;
+        let deep_link = Self::build_chat_deep_link(
+            Some(routine.space_id.as_str()),
+            routine.origin_chat_id.as_deref(),
+        );
+        let _ = self
+            .dispatch_event_push(DaemonPushEvent {
+                seq: ev_seq,
+                kind: "routine".to_string(),
+                title: routine.name.clone(),
+                body: if preview.trim().is_empty() {
+                    "Scheduled task completed.".to_string()
+                } else {
+                    preview.trim().to_string()
+                },
+                category: "KIRA_GENERAL".to_string(),
+                thread_id: Some(routine.routine_id.clone()),
+                space_id: Some(routine.space_id.clone()),
+                chat_id: routine.origin_chat_id.clone(),
+                effect_id: None,
+                deep_link,
+                force_immediate: false,
+            })
+            .await;
 
         Ok(StepExecutionOutcome::Completed {
             final_output: prev_output,
         })
     }
 
-    async fn dispatch_e2ee_push(
-        &self,
-        kind: &str,
-        title: &str,
-        body: &str,
-        thread_id: &str,
-        deep_link: &str,
-    ) {
-        let _guard = self.push_lock.lock().await;
-        let Ok(mut subs) = load_push_subscriptions(&self.db).await else {
-            return;
-        };
-        if subs.is_empty() {
-            return;
-        }
-        use base64::Engine as _;
+    pub async fn dispatch_event_push(&self, ev: DaemonPushEvent) -> PushDispatchSummary {
+        let mut summary = PushDispatchSummary::default();
         let now_ms = now_unix_millis();
-        let truncated_title: String = title.chars().take(120).collect();
-        let truncated_body: String = body.chars().take(360).collect();
-        let mut dirty = false;
-        for sub in subs.values_mut() {
-            let Ok(key_vec) = base64::engine::general_purpose::STANDARD.decode(&sub.key_b64) else {
-                continue;
+        let mut deferred_devices: Vec<String> = Vec::new();
+        {
+            let _guard = self.push_lock.lock().await;
+            let Ok(mut subs) = load_push_subscriptions(&self.db).await else {
+                return summary;
             };
-            let Ok(key_arr): Result<[u8; 32], _> = key_vec.try_into() else {
-                continue;
-            };
-            sub.counter = sub.counter.saturating_add(1);
-            sub.updated_at = now_ms;
-            dirty = true;
-            let payload = json!({
-                "kind": kind,
-                "title": truncated_title,
-                "body": truncated_body,
-                "deepLink": deep_link,
-                "category": "KIRA_GENERAL",
-                "threadId": thread_id,
-                "createdAt": now_ms,
-            });
-            let Ok(envelope_b64) = seal_kira_push_v1(
-                &payload,
-                &key_arr,
-                &sub.kid,
-                &sub.push_handle,
-                sub.epoch,
-                sub.counter,
-            ) else {
-                continue;
-            };
-            let endpoint = format!("{}/v1/push", sub.relay_url.trim_end_matches('/'));
-            let req_body = json!({
-                "push_handle": sub.push_handle,
-                "envelope_b64": envelope_b64,
-            });
-            if let Err(err) = self
-                .http_fetch_client
-                .post(&endpoint)
-                .json(&req_body)
-                .send()
-                .await
-            {
-                tracing::warn!(device_id = %sub.device_id, error = %err, "E2EE push relay delivery failed");
+            if subs.is_empty() {
+                return summary;
+            }
+            summary.subscriptions = subs.len();
+            let mut dirty = false;
+            for (device_id, sub) in subs.iter_mut() {
+                if !ev.force_immediate && ev.seq > 0 {
+                    let presence = self
+                        .device_presence
+                        .read()
+                        .ok()
+                        .and_then(|m| m.get(device_id).copied())
+                        .unwrap_or_default();
+                    if presence.last_acked_seq >= ev.seq {
+                        summary.skipped_foreground += 1;
+                        continue;
+                    }
+                    if presence.last_seen_at > 0 && now_ms.saturating_sub(presence.last_seen_at) < 15_000 {
+                        deferred_devices.push(device_id.clone());
+                        summary.deferred_grace += 1;
+                        continue;
+                    }
+                }
+                match send_single_push(&self.http_fetch_client, &self.node_id, sub, &ev, now_ms).await {
+                    Ok(true) => {
+                        dirty = true;
+                        summary.delivered += 1;
+                    }
+                    Ok(false) => {}
+                    Err(err) => {
+                        dirty = true;
+                        summary.failed += 1;
+                        tracing::warn!(device_id = %sub.device_id, error = %err, "E2EE push relay delivery failed");
+                    }
+                }
+            }
+            if dirty {
+                let _ = save_push_subscriptions(&self.db, &subs).await;
             }
         }
-        if dirty {
-            let _ = save_push_subscriptions(&self.db, &subs).await;
+
+        // For devices that polled very recently (<15s), wait a short grace window to see if the foreground
+        // client polls and acks `ev.seq`; if not (e.g. user just closed/locked the phone), push immediately.
+        if !deferred_devices.is_empty() {
+            let db = self.db.clone();
+            let client = self.http_fetch_client.clone();
+            let push_lock = self.push_lock.clone();
+            let presence_map = self.device_presence.clone();
+            let node_id = self.node_id.clone();
+            let deferred_ev = ev.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(2_500)).await;
+                let _guard = push_lock.lock().await;
+                let Ok(mut subs) = load_push_subscriptions(&db).await else {
+                    return;
+                };
+                let mut dirty = false;
+                let send_ms = now_unix_millis();
+                for device_id in deferred_devices {
+                    let acked = presence_map
+                        .read()
+                        .ok()
+                        .and_then(|m| m.get(&device_id).copied())
+                        .map(|p| deferred_ev.seq > 0 && p.last_acked_seq >= deferred_ev.seq)
+                        .unwrap_or(false);
+                    if acked {
+                        continue;
+                    }
+                    if let Some(sub) = subs.get_mut(&device_id) {
+                        match send_single_push(&client, &node_id, sub, &deferred_ev, send_ms).await {
+                            Ok(true) => dirty = true,
+                            Ok(false) => {}
+                            Err(err) => {
+                                dirty = true;
+                                tracing::warn!(device_id = %sub.device_id, error = %err, "deferred E2EE push relay delivery failed");
+                            }
+                        }
+                    }
+                }
+                if dirty {
+                    let _ = save_push_subscriptions(&db, &subs).await;
+                }
+            });
         }
+        summary
     }
 
     async fn run_http_fetch_step(
@@ -1458,6 +1612,88 @@ fn format_thousands(num_str: &str) -> String {
         out.push_str(f);
     }
     out
+}
+
+async fn send_single_push(
+    client: &reqwest::Client,
+    node_id: &str,
+    sub: &mut PushSubscriptionRecord,
+    ev: &DaemonPushEvent,
+    now_ms: i64,
+) -> Result<bool, String> {
+    use base64::Engine as _;
+    let key_vec = base64::engine::general_purpose::STANDARD
+        .decode(&sub.key_b64)
+        .map_err(|_| "invalid push key base64".to_string())?;
+    let key_arr: [u8; 32] = key_vec
+        .try_into()
+        .map_err(|_| "push key must be 32 bytes".to_string())?;
+
+    let event_id = format!("daemon:{}:{}", node_id, ev.seq);
+    let truncated_title: String = ev.title.chars().take(100).collect();
+    // Dynamically fit body into the 1022-byte kira-push-v1 bucket even for multi-byte UTF-8 (Arabic/emoji).
+    let mut body_chars = 280usize;
+    let payload = loop {
+        let truncated_body: String = ev.body.chars().take(body_chars).collect();
+        let mut obj = serde_json::Map::new();
+        obj.insert("kind".to_string(), json!(ev.kind));
+        obj.insert("title".to_string(), json!(truncated_title));
+        obj.insert("body".to_string(), json!(truncated_body));
+        obj.insert("deepLink".to_string(), json!(ev.deep_link));
+        obj.insert("category".to_string(), json!(ev.category));
+        obj.insert("eventId".to_string(), json!(event_id));
+        obj.insert("daemonNodeId".to_string(), json!(node_id));
+        obj.insert("seq".to_string(), json!(ev.seq));
+        obj.insert("createdAt".to_string(), json!(now_ms));
+        if let Some(ref tid) = ev.thread_id {
+            obj.insert("threadId".to_string(), json!(tid));
+        }
+        if let Some(ref sid) = ev.space_id {
+            obj.insert("spaceId".to_string(), json!(sid));
+        }
+        if let Some(ref cid) = ev.chat_id {
+            obj.insert("chatId".to_string(), json!(cid));
+        }
+        if let Some(ref eid) = ev.effect_id {
+            obj.insert("effectId".to_string(), json!(eid));
+        }
+        let val = Value::Object(obj);
+        let raw_len = serde_json::to_vec(&val).map(|v| v.len()).unwrap_or(usize::MAX);
+        if raw_len <= 1022 || body_chars == 0 {
+            break val;
+        }
+        body_chars /= 2;
+    };
+
+    sub.counter = sub.counter.saturating_add(1);
+    sub.updated_at = now_ms;
+    let envelope_b64 = seal_kira_push_v1(
+        &payload,
+        &key_arr,
+        &sub.kid,
+        &sub.push_handle,
+        sub.epoch,
+        sub.counter,
+    )?;
+
+    let short_node: String = node_id.chars().take(12).collect();
+    let collapse_id = format!("kira-{short_node}-{}", ev.seq);
+    let endpoint = format!("{}/v1/push", sub.relay_url.trim_end_matches('/'));
+    let req_body = json!({
+        "push_handle": sub.push_handle,
+        "envelope_b64": envelope_b64,
+        "collapse_id": collapse_id,
+    });
+    let resp = client
+        .post(&endpoint)
+        .json(&req_body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("push relay HTTP {}", resp.status().as_u16()));
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -1867,5 +2103,127 @@ mod tests {
         let opened: Value = serde_json::from_slice(&padded[2..2 + raw_len]).expect("parse payload");
         assert_eq!(opened["title"], json!("BTC Price Alert"));
         assert_eq!(opened["body"], json!("BTC is $99,500"));
+    }
+
+    #[tokio::test]
+    async fn closed_app_push_dispatch_delivers_sealed_payload_and_respects_foreground_ack() {
+        use axum::{extract::State, routing::post, Json as AxumJson, Router};
+        use base64::Engine as _;
+        use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+        use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+
+        let received: Arc<tokio::sync::Mutex<Vec<Value>>> = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route(
+                "/v1/push",
+                post(|State(bag): State<Arc<tokio::sync::Mutex<Vec<Value>>>>, AxumJson(body): AxumJson<Value>| async move {
+                    bag.lock().await.push(body);
+                    axum::http::StatusCode::OK
+                }),
+            )
+            .with_state(received.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let db = DaemonDb::open_in_memory().unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked("node-oblien-test".to_string(), [0x11u8; 32]));
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let sched = RoutineScheduler::new(db.clone(), vault, mcp, "http://127.0.0.1:11434".into())
+            .with_node_id("node-oblien-test".to_string());
+
+        let key = [0x42u8; 32];
+        let key_b64 = base64::engine::general_purpose::STANDARD.encode(key);
+        let handle = "sealed-handle-iphone-closed-app";
+        let mut subs = std::collections::BTreeMap::new();
+        subs.insert(
+            "iphone-1".to_string(),
+            PushSubscriptionRecord {
+                device_id: "iphone-1".to_string(),
+                relay_url: format!("http://{addr}"),
+                push_handle: handle.to_string(),
+                kid: "k1".to_string(),
+                key_b64: key_b64.clone(),
+                epoch: 1,
+                counter: 0,
+                updated_at: 1,
+            },
+        );
+        save_push_subscriptions(&db, &subs).await.unwrap();
+
+        // 1. App closed/idle (no recent poll): delivers immediately with eventId, spaceId, chatId & collapse_id.
+        let summary = sched
+            .dispatch_event_push(DaemonPushEvent {
+                seq: 7,
+                kind: "routine".to_string(),
+                title: "سعر البيتكوين".to_string(),
+                body: "السعر الحالي $99,500 من Coinbase".to_string(),
+                category: "KIRA_GENERAL".to_string(),
+                thread_id: Some("sched_btc".to_string()),
+                space_id: Some("space_personal".to_string()),
+                chat_id: Some("chat_btc_123".to_string()),
+                effect_id: None,
+                deep_link: "kira://chat/chat_btc_123?space=space_personal".to_string(),
+                force_immediate: false,
+            })
+            .await;
+        assert_eq!(summary.delivered, 1);
+        assert_eq!(summary.skipped_foreground, 0);
+
+        let msgs = received.lock().await;
+        assert_eq!(msgs.len(), 1);
+        let wire = &msgs[0];
+        assert_eq!(wire["push_handle"], json!(handle));
+        assert_eq!(wire["collapse_id"], json!("kira-node-oblien--7"));
+        // Plaintext title/body must NEVER leak in the outer wire request.
+        assert!(!wire.to_string().contains("99,500"));
+        assert!(!wire.to_string().contains("chat_btc_123"));
+
+        // Decrypt outer envelope and assert exact eventId + deepLink + spaceId + chatId.
+        let env_json = base64::engine::general_purpose::STANDARD
+            .decode(wire["envelope_b64"].as_str().unwrap())
+            .unwrap();
+        let env: Value = serde_json::from_slice(&env_json).unwrap();
+        let combined = base64::engine::general_purpose::STANDARD
+            .decode(env["sealed_b64"].as_str().unwrap())
+            .unwrap();
+        let mut h = Sha256::new();
+        h.update(handle.as_bytes());
+        let mut aad = b"kira-push-v1:k1".to_vec();
+        aad.extend_from_slice(&h.finalize());
+        let cipher = ChaCha20Poly1305::new((&key).into());
+        let padded = cipher
+            .decrypt(Nonce::from_slice(&combined[..12]), Payload { msg: &combined[12..], aad: &aad })
+            .unwrap();
+        let raw_len = ((padded[0] as usize) << 8) | (padded[1] as usize);
+        let opened: Value = serde_json::from_slice(&padded[2..2 + raw_len]).unwrap();
+        assert_eq!(opened["eventId"], json!("daemon:node-oblien-test:7"));
+        assert_eq!(opened["spaceId"], json!("space_personal"));
+        assert_eq!(opened["chatId"], json!("chat_btc_123"));
+        assert_eq!(opened["deepLink"], json!("kira://chat/chat_btc_123?space=space_personal"));
+        drop(msgs);
+
+        // 2. Foreground device that already acked seq >= 8 suppresses duplicate APNs push.
+        sched.record_foreground_poll("iphone-1", 8, now_unix_millis());
+        let suppressed = sched
+            .dispatch_event_push(DaemonPushEvent {
+                seq: 8,
+                kind: "routine".to_string(),
+                title: "Already seen in foreground".to_string(),
+                body: "Should be skipped".to_string(),
+                category: "KIRA_GENERAL".to_string(),
+                thread_id: None,
+                space_id: None,
+                chat_id: None,
+                effect_id: None,
+                deep_link: "kira://home".to_string(),
+                force_immediate: false,
+            })
+            .await;
+        assert_eq!(suppressed.delivered, 0);
+        assert_eq!(suppressed.skipped_foreground, 1);
+        assert_eq!(received.lock().await.len(), 1);
     }
 }

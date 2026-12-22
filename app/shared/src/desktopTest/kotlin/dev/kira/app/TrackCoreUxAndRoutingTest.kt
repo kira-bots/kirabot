@@ -422,8 +422,71 @@ class TrackCoreUxAndRoutingTest {
                 priority = "high",
             )
             assertTrue(posted)
+
+            // DeepLinkRouter parses ?space=<spaceId> on kira://chat/<chatId> links cleanly.
+            val resolvedLink = assertNotNull(DeepLinkRouter.resolve("kira://chat/${chat2.id}?space=$sid"))
+            val chatRoute = assertIs<KiraRoute.Chat>(resolvedLink.route)
+            assertEquals(chat2.id, chatRoute.chatId)
+            assertEquals(sid, chatRoute.spaceId)
+
+            // Reopen push deduplication: recording NSE-seen IDs persists canonical IDs so foreground catch-up skips duplicates.
+            controller.recordSeenPushEventIds(setOf("daemon:oblien:77", "daemon-event:oblien:77"))
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline && rt.store.settings.get("push.seen_event_ids") == null) {
+                kotlinx.coroutines.delay(25)
+            }
+            val storedSeen = dev.kira.domain.notifications.PushEventDedupe.parseSeenIds(rt.store.settings.get("push.seen_event_ids"))
+            assertTrue("daemon:oblien:77" in storedSeen, "NSE-seen canonical push event ID must persist in settings: $storedSeen")
         } finally {
             controller.shutdown()
         }
+    }
+
+    @Test fun mcpServersScreenExpands55ToolsLazilyAndFiltersByQuery() = runDesktopComposeUiTest(width = 412, height = 915) {
+        val fiftyFiveTools = (1..55).map { idx ->
+            dev.kira.ui.mcp.McpToolUi(
+                serverId = "srv-big",
+                name = if (idx == 42) "t3_read_messages_special" else "tool_item_$idx",
+                description = "Tool description #$idx for lazy list verification",
+                policy = "allow",
+                digestChanged = false,
+            )
+        }
+        val state = dev.kira.ui.mcp.McpScreenState(
+            servers = listOf(
+                dev.kira.ui.mcp.McpServerUi(
+                    id = "srv-big",
+                    label = "Big T3 Relay",
+                    transport = "http",
+                    endpoint = "https://relay.example.test/mcp",
+                    enabled = true,
+                    quarantined = false,
+                    tools = fiftyFiveTools,
+                ),
+            ),
+            stdioSupported = false,
+        )
+        setContent {
+            dev.kira.ui.designsystem.theme.KiraTheme(dark = true) {
+                dev.kira.ui.mcp.McpServersScreen(
+                    state = state,
+                    onAddServer = {},
+                    onSetPolicy = { _, _, _ -> },
+                    onApproveDigest = { _, _ -> },
+                    onRemoveServer = {},
+                )
+            }
+        }
+        waitForIdle()
+        // Expand the 55-tool server card; flattened LazyColumn items must render cleanly without nesting crash!
+        onNodeWithTag("mcp.tools.toggle.srv-big").performClick()
+        waitForIdle()
+        // Filter tools using search input and verify tool #42 surfaces immediately.
+        onNodeWithTag("mcp.tools.search.srv-big").performTextInput("t3_read_messages_special")
+        waitForIdle()
+        assertTrue(
+            onAllNodes(hasTestTag("mcp.tool.srv-big.t3_read_messages_special")).fetchSemanticsNodes().isNotEmpty(),
+            "Search filter inside flattened 55-tool LazyColumn must surface matching tool",
+        )
     }
 }

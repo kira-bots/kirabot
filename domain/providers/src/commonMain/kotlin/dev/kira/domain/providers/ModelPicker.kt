@@ -220,8 +220,9 @@ class ModelPickerService(
             for (account in familyAccounts) {
                 val displayAccountLabel = labels.getValue(account.id)
                 val discoveredById = found[account.id].orEmpty().associateBy { it.id }
-                for (route in allRoutes.filter { it.accountId == account.id && it.role.isChatRole() }) {
+                for (route in allRoutes.filter { it.accountId == account.id && it.role.isChatRole() && !it.modelId.isImageOnlyModel() }) {
                     val entry = catalog.lookup(account.dialect, route.modelId)
+                    if (entry != null && !entry.isChatModel()) continue
                     val remoteCaps = discoveredById[route.modelId]?.capabilities
                     val baseCaps = entry?.capabilities ?: remoteCaps ?: CapabilitySet()
                     val mergedCaps = if (baseCaps.reasoningEfforts.isEmpty() && !remoteCaps?.reasoningEfforts.isNullOrEmpty()) {
@@ -249,6 +250,7 @@ class ModelPickerService(
                 }
                 for (remote in found[account.id].orEmpty()) {
                     if (remote.kind != RemoteModelKind.CHAT) continue
+                    if (remote.id.isImageOnlyModel()) continue
                     if (!seen.add("${account.id.value}/${remote.id}")) continue
                     val entry = catalog.lookup(account.dialect, remote.id)
                     if (entry?.capabilities?.decision == true) continue
@@ -354,6 +356,19 @@ class ModelPickerService(
     fun modelForRoute(routeId: RouteId): PickerModel? =
         sections().asSequence().flatMap { it.models }.firstOrNull { it.routeId == routeId }
 
+    /** Discovered image-generation models across enabled accounts, for Settings -> Image Generation Model. */
+    fun discoveredImageModels(): List<Pair<ProviderAccount, RemoteModel>> {
+        val enabledAccounts = accounts.listCached().filter { it.enabled }.associateBy { it.id }
+        val snap = lock.withLock { discovered.toMap() }
+        return buildList {
+            for ((accountId, remotes) in snap) {
+                val acc = enabledAccounts[accountId] ?: continue
+                remotes.filter { it.capabilities?.imageOut == true || it.id.isImageOnlyModel() }
+                    .forEach { add(acc to it) }
+            }
+        }
+    }
+
     /** Discovered chat models across all enabled accounts, for Default/Fast model pickers in Settings. */
     fun discoveredChatModels(): List<Pair<ProviderAccount, RemoteModel>> {
         val enabledAccounts = accounts.listCached().filter { it.enabled }.associateBy { it.id }
@@ -425,9 +440,14 @@ class ModelPickerService(
             when (val listed = port.listModels(account)) {
                 is Outcome.Success -> {
                     val kept = listed.value.filter {
-                        it.id.isNotBlank() && (it.kind == RemoteModelKind.DECISION || (it.kind == RemoteModelKind.CHAT && !it.id.looksNonChat()))
+                        it.id.isNotBlank() && (
+                            it.kind == RemoteModelKind.DECISION ||
+                                it.id.isImageOnlyModel() ||
+                                it.capabilities?.imageOut == true ||
+                                (it.kind == RemoteModelKind.CHAT && !it.id.looksNonChat())
+                            )
                     }
-                    val chatCount = kept.count { it.kind == RemoteModelKind.CHAT }
+                    val chatCount = kept.count { it.kind == RemoteModelKind.CHAT && !it.id.looksNonChat() }
                     lock.withLock {
                         discovered[account.id] = kept
                         discoveryErrors.remove(account.id)
@@ -462,13 +482,23 @@ class ModelPickerService(
     private fun ModelRole?.isChatRole(): Boolean = this == null || this == ModelRole.MAIN || this == ModelRole.FAST
 
     private fun CatalogModel.isChatModel(): Boolean =
-        !capabilities.embeddings && !capabilities.decision && (capabilities.imageOut || !id.looksNonChat())
+        !capabilities.embeddings &&
+            !capabilities.decision &&
+            !id.isImageOnlyModel() &&
+            !(capabilities.imageOut && !capabilities.tools) &&
+            !id.looksNonChat()
+
+    private fun String.isImageOnlyModel(): Boolean {
+        val id = lowercase()
+        return "nano-banana" in id ||
+            id.startsWith("imagen") ||
+            "dall-e" in id ||
+            ("image" in id && ("gemini" in id || "flash" in id || "pro" in id))
+    }
 
     private fun String.looksNonChat(): Boolean {
         val id = lowercase()
-        if ("nano-banana" in id || ("image" in id && ("gemini" in id || "flash" in id || "pro" in id))) {
-            return false
-        }
+        if (id.isImageOnlyModel()) return true
         return NON_CHAT_MARKERS.any { it in id }
     }
 

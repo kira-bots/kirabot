@@ -19,6 +19,12 @@ class StoredAttachment(
 /** Reads an attachment from the encrypted attachment store of [spaceId] (T-R1-DATA-03). */
 fun interface AttachmentSource {
     suspend fun load(spaceId: SpaceId, sha256: String): Outcome<StoredAttachment>
+
+    /**
+     * Fast metadata-only MIME lookup avoiding disk read & decryption for historical binary attachments
+     * that will only be referenced by metadata placeholder in [InferenceHistory.build].
+     */
+    suspend fun peekMimeType(spaceId: SpaceId, sha256: String): String? = null
 }
 
 /**
@@ -51,6 +57,18 @@ object InferenceHistory {
                 for (part in attachmentParts) {
                     val sha256 = part.ref!!
                     val fileName = part.body.ifBlank { sha256.take(12) }
+                    // Forensic Audit P5: for earlier turns, check metadata-only MIME first so we never
+                    // decrypt old image/PDF/audio blobs from disk just to replace them with a text placeholder.
+                    if (msg.id != current) {
+                        val peekedMime = source.peekMimeType(msg.spaceId, sha256)?.lowercase()
+                        val peekedIsBinary = peekedMime != null && (
+                            peekedMime.startsWith("image/") || peekedMime == "application/pdf" || peekedMime.startsWith("audio/")
+                            )
+                        if (peekedIsBinary) {
+                            parts += InferencePart.Text("[Earlier attachment: $fileName ($peekedMime, sha256=${sha256.take(12)}) — already sent in an earlier turn; call chat_attachments_list if you need to inspect or upload it.]")
+                            continue
+                        }
+                    }
                     when (val read = source.load(msg.spaceId, sha256)) {
                         is Outcome.Success -> {
                             val mime = read.value.mimeType.lowercase()

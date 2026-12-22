@@ -92,7 +92,7 @@ class TurnRouterTest {
         val router = TurnRouter(planner = planner)
 
         assertFalse(router.decide(space, chat, "hi there!").memory)
-        assertEquals(setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.WEB), router.scopesFor(space, chat, "hi there!"))
+        assertEquals(setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.CALENDAR, ToolScope.WEB), router.scopesFor(space, chat, "hi there!"))
         assertEquals(0, port.calls, "small talk skips the planner (AT-ORCH-01)")
     }
 
@@ -181,8 +181,8 @@ class TurnRouterTest {
         val route = router.recentRoutes().last()
         assertEquals(RouteTier.PLANNER_FALLBACK, route.tier)
         assertEquals(PlannerFallbackReason.TIMEOUT, route.fallbackReason)
-        // T3 stays stably available whenever a machine is paired (cache-stable + preserves follow-up tool calls).
-        assertEquals(setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.WEB, ToolScope.T3), router.scopesFor(space, chat, text))
+        // Tier-1 Core stays cache-stable without loading heavy Tier-2 T3 schemas on an unrelated diet question.
+        assertEquals(setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.CALENDAR, ToolScope.WEB), router.scopesFor(space, chat, text))
         assertEquals(1, port.calls, "the orchestrator reuses the timed-out turn's plan")
     }
 
@@ -377,9 +377,16 @@ class TurnRouterTest {
         assertFalse(ToolScope.T3 in unpaired.scopesFor(space, chat, "Which agent threads are still running?"))
     }
 
-    @Test fun enabledMcpServersAndWebAreInScopeForEveryTurn() = runTest {
-        assertTrue(ToolScope.MCP in TurnRouter(hasMcpServers = { true }).scopesFor(space, chat, "hello"))
-        assertFalse(ToolScope.MCP in TurnRouter(hasMcpServers = { false }).scopesFor(space, chat, "hello"))
+    @Test fun mcpScopeActivatesOnDemandAndStaysMonotonicallyStickyInThread() = runTest {
+        val router = TurnRouter(hasMcpServers = { true })
+        // Normal small-talk stays in Tier-1 Core (no ~51 MCP schemas sent).
+        assertFalse(ToolScope.MCP in router.scopesFor(space, chat, "hello"))
+        // Once MCP/repo work is requested, MCP activates and stays sticky for follow-up turns in the same thread.
+        assertTrue(ToolScope.MCP in router.scopesFor(space, chat, "check my GitHub pull request"))
+        assertTrue(ToolScope.MCP in router.scopesFor(space, chat, "try again"))
+        // Unrelated chat remains in Tier-1 Core.
+        assertFalse(ToolScope.MCP in router.scopesFor(space, ChatId("other-chat"), "hello"))
+        assertFalse(ToolScope.MCP in TurnRouter(hasMcpServers = { false }).scopesFor(space, chat, "check my GitHub pull request"))
         assertFalse(ToolScope.WEB in TurnRouter(webEnabled = { false }).scopesFor(space, chat, "hello"))
     }
 
@@ -395,6 +402,6 @@ class TurnRouterTest {
 
         assertFalse(router.decide(space, chat, "/search lisbon trip").memory)
         assertFalse(router.decide(space, chat, "12 * 7").memory)
-        assertEquals(setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.WEB), router.scopesFor(space, chat, "12 * 7"))
+        assertEquals(setOf(ToolScope.BASE, ToolScope.MEMORY, ToolScope.CALENDAR, ToolScope.WEB), router.scopesFor(space, chat, "12 * 7"))
     }
 }

@@ -81,5 +81,11 @@ WHERE id = :id;
 toolCallsForRun:
 SELECT * FROM tool_call WHERE run_id = :run_id ORDER BY created_at, id;
 
+toolCallsForChat:
+SELECT tc.* FROM tool_call tc
+INNER JOIN run r ON tc.run_id = r.id
+WHERE r.chat_id = :chat_id
+ORDER BY tc.created_at, tc.id;
+
 staleToolCalls:
 SELECT * FROM tool_call WHERE status IN ('pending', 'running');

@@ -4,8 +4,8 @@ import dev.kira.ui.settings.SettingsSection
 
 /** Typed navigation destinations for the Kira R1 app shell (T-R1-UI-03, UI plan §4). */
 sealed interface KiraRoute {
-    /** [focusMessageId] is the message a search hit opened; the chat scrolls to it once. */
-    data class Chat(val chatId: String? = null, val focusMessageId: String? = null) : KiraRoute
+    /** [focusMessageId] is the message a search hit opened; [spaceId] switches space when deep-linking from notifications. */
+    data class Chat(val chatId: String? = null, val focusMessageId: String? = null, val spaceId: String? = null) : KiraRoute
     /** Dedicated full-screen Chats & Threads directory tab. */
     data object Chats : KiraRoute
     data class Search(val initialQuery: String = "") : KiraRoute
@@ -55,20 +55,24 @@ object DeepLinkRouter {
             .firstOrNull { it.startsWith("action=") }
             ?.substringAfter("action=")
             ?.takeIf { it.isNotBlank() }
+        val querySpace = query.split("&")
+            .firstOrNull { it.startsWith("space=") }
+            ?.substringAfter("space=")
+            ?.takeIf { it.isNotBlank() }
         val segments = path.substringBefore("?").split("/").filter { it.isNotBlank() }
         return when (segments.firstOrNull()?.lowercase()) {
-            null, "", "home" -> ResolvedLink(KiraRoute.Chat(), action = "home")
+            null, "", "home" -> ResolvedLink(KiraRoute.Chat(spaceId = querySpace), action = "home")
             "chat" -> when (val sub = segments.getOrNull(1)) {
-                null -> ResolvedLink(KiraRoute.Chat())
-                "new" -> ResolvedLink(KiraRoute.Chat(), action = "new")
-                "home" -> ResolvedLink(KiraRoute.Chat(), action = "home")
-                else -> ResolvedLink(KiraRoute.Chat(sub))
+                null -> ResolvedLink(KiraRoute.Chat(spaceId = querySpace))
+                "new" -> ResolvedLink(KiraRoute.Chat(spaceId = querySpace), action = "new")
+                "home" -> ResolvedLink(KiraRoute.Chat(spaceId = querySpace), action = "home")
+                else -> ResolvedLink(KiraRoute.Chat(sub, spaceId = querySpace))
             }
             "chats" -> when (val sub = segments.getOrNull(1)) {
                 null -> ResolvedLink(KiraRoute.Chats)
-                "new" -> ResolvedLink(KiraRoute.Chat(), action = "new")
-                "home" -> ResolvedLink(KiraRoute.Chat(), action = "home")
-                else -> ResolvedLink(KiraRoute.Chat(sub))
+                "new" -> ResolvedLink(KiraRoute.Chat(spaceId = querySpace), action = "new")
+                "home" -> ResolvedLink(KiraRoute.Chat(spaceId = querySpace), action = "home")
+                else -> ResolvedLink(KiraRoute.Chat(sub, spaceId = querySpace))
             }
             "search" -> ResolvedLink(KiraRoute.Search())
             "memory" -> ResolvedLink(KiraRoute.Memory)

@@ -502,4 +502,37 @@ class GeminiAdapterTest {
         assertEquals(StopReason.END_TURN, events.filterIsInstance<InferenceEvent.Completed>().single().stopReason)
         broker.close()
     }
+
+    @Test fun streamTelemetryCountsFunctionCallsWithExplicitIdsAndLogsCacheAndUtf8PayloadBytes() = runTest {
+        val ring = dev.kira.core.logging.LogRingBuffer(maxBytes = 64 * 1024)
+        dev.kira.core.logging.KiraLog.attach(ring)
+        val sse = buildString {
+            append("""data: {"candidates":[{"content":{"parts":[{"functionCall":{"id":"fc-1","name":"tool_a","args":{"q":"مرحبا"}}},{"functionCall":{"id":"fc-2","name":"tool_b","args":{"q":"عالم"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1200,"cachedContentTokenCount":900,"candidatesTokenCount":35,"thoughtsTokenCount":15}}""" + "\n\n")
+        }
+        val engine = MockEngine {
+            respond(sse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream"))
+        }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = GeminiAdapter(broker, creds)
+        val events = adapter.stream(
+            InferenceRequest(
+                route = route,
+                account = account,
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("مرحبا بالعالم")))),
+            ),
+        ).toList()
+        dev.kira.core.logging.KiraLog.flush()
+
+        assertEquals(2, events.filterIsInstance<InferenceEvent.ToolCallStart>().size)
+        val entries = ring.snapshot()
+        val startLog = entries.last { it.tag == "GeminiAdapter" && it.message.startsWith("stream start ") }
+        assertTrue(startLog.message.contains("payloadBytes="), startLog.message)
+        val doneLog = entries.last { it.tag == "GeminiAdapter" && it.message.startsWith("stream done ") }
+        assertTrue(doneLog.message.contains("calls=2"), "Explicit functionCall.id must still increment calls: ${doneLog.message}")
+        assertTrue(doneLog.message.contains("in=1200"), doneLog.message)
+        assertTrue(doneLog.message.contains("cached=900"), doneLog.message)
+        assertTrue(doneLog.message.contains("out=50"), doneLog.message)
+        assertTrue(doneLog.message.contains("thoughts=15"), doneLog.message)
+        broker.close()
+    }
 }

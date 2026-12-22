@@ -751,6 +751,29 @@ class KiraDaemonClient(
         )
     }
 
+    /** Triggers a real daemon event + `kira-push-v1` E2EE push dispatch (`push.notify` on v0.2.2+). */
+    suspend fun sendPushNotification(
+        daemonId: String,
+        kind: String = "turn.completed",
+        title: String,
+        body: String,
+        spaceId: String? = null,
+        chatId: String? = null,
+        forceImmediate: Boolean = true,
+    ): Outcome<JsonObject> =
+        callRpc(
+            daemonId = daemonId,
+            method = "push.notify",
+            params = buildJsonObject {
+                put("kind", kind)
+                put("title", title)
+                put("body", body)
+                if (!spaceId.isNullOrBlank()) put("space_id", spaceId)
+                if (!chatId.isNullOrBlank()) put("chat_id", chatId)
+                put("force_immediate", forceImmediate)
+            },
+        )
+
     /** Triggers signed in-place self-update on a paired `kira-daemon` over direct HTTPS or Kira Link Relay. */
     suspend fun selfUpdate(daemonId: String, tag: String? = null): Outcome<JsonObject> =
         callRpc(

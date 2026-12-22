@@ -73,6 +73,10 @@ class NoteRepository internal constructor(private val store: KiraStore) {
     fun listChecklist(noteId: String): List<Checklist_item> =
         store.db.noteQueries.listChecklistForNote(noteId).executeAsList()
 
+    /** Loads all checklist items for every note in [spaceId] in one query (eliminates N+1 per-note queries). */
+    fun listChecklistForSpace(spaceId: String): Map<String, List<Checklist_item>> =
+        store.db.noteQueries.listChecklistForSpace(spaceId).executeAsList().groupBy { it.note_id }
+
     /**
      * Marks [itemId] done or open only when it belongs to [spaceId] (Issue #130). Returns false, with no row changed and
      * no event written, for an unknown item or one owned by another Space.

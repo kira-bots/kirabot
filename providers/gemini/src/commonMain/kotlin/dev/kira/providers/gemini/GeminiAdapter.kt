@@ -225,15 +225,18 @@ class GeminiAdapter(
 
         val url = ProviderHttp.endpoint(request.account.baseUrl, "/v1beta/$modelPath:streamGenerateContent?alt=sse")
         val payload = buildGenerateRequestBody(request).toString()
+        val payloadBytes = payload.encodeToByteArray().size
+        val startMark = kotlin.time.TimeSource.Monotonic.markNow()
         KiraLog.i(
             "GeminiAdapter",
-            "stream start model=${request.route.modelId} messages=${request.messages.size} tools=${if (isGeminiImageModel(request.route.modelId)) 0 else request.tools.size} webSearch=${request.enableWebSearch} responseSchema=${request.responseSchema != null}",
+            "stream start model=${request.route.modelId} messages=${request.messages.size} tools=${if (isGeminiImageModel(request.route.modelId)) 0 else request.tools.size} payloadBytes=$payloadBytes webSearch=${request.enableWebSearch} responseSchema=${request.responseSchema != null}",
         )
         var lastUsage: TokenUsage? = null
         var stopReason = StopReason.END_TURN
         var sawToolCall = false
         var sawTerminalEvent = false
         var callSeq = 0
+        var toolCallCount = 0
         var failed = false
         var textChars = 0
         var generatedImages = 0
@@ -303,6 +306,7 @@ class GeminiAdapter(
                         }
                         (part["functionCall"] as? JsonObject)?.let { fc ->
                             val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@let
+                            toolCallCount++
                             val callId = fc["id"]?.jsonPrimitive?.contentOrNull ?: "gemini_call_${++callSeq}"
                             val argsJson = (fc["args"] as? JsonObject)?.toString() ?: "{}"
                             val thoughtSig = part["thoughtSignature"]?.jsonPrimitive?.contentOrNull
@@ -337,11 +341,19 @@ class GeminiAdapter(
                 }
             }
             if (!failed) {
+                val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
                 if (!sawTerminalEvent) {
-                    KiraLog.w("GeminiAdapter", "stream truncated model=${request.route.modelId} textChars=$textChars calls=$callSeq")
+                    KiraLog.w(
+                        "GeminiAdapter",
+                        "stream truncated model=${request.route.modelId} ms=$elapsedMs textChars=$textChars calls=$toolCallCount",
+                    )
                     send(InferenceEvent.Failed(KiraError.Network("stream ended before completion")))
                 } else {
-                    KiraLog.i("GeminiAdapter", "stream done model=${request.route.modelId} stop=$stopReason textChars=$textChars images=$generatedImages calls=$callSeq")
+                    val u = lastUsage
+                    KiraLog.i(
+                        "GeminiAdapter",
+                        "stream done model=${request.route.modelId} ms=$elapsedMs stop=$stopReason in=${u?.inputTokens ?: 0} cached=${u?.cachedInputTokens ?: 0} out=${u?.outputTokens ?: 0} thoughts=${u?.reasoningTokens ?: 0} textChars=$textChars images=$generatedImages calls=$toolCallCount",
+                    )
                     val finalUsage = lastUsage?.copy(generatedImageCount = generatedImages)
                         ?: if (generatedImages > 0) TokenUsage(generatedImageCount = generatedImages) else null
                     finalUsage?.let { send(InferenceEvent.Usage(it)) }

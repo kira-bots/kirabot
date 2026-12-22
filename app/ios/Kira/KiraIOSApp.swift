@@ -71,7 +71,8 @@ private final class KiraPushAppDelegate: NSObject, UIApplicationDelegate {
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
-        MainViewControllerKt.onRemotePushWake { hasNewData in
+        let envelopeB64 = userInfo["kira_e2ee"] as? String
+        MainViewControllerKt.onRemotePushWake(envelopeB64: envelopeB64) { hasNewData in
             completionHandler(hasNewData.boolValue ? .newData : .noData)
         }
     }

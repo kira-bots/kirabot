@@ -132,7 +132,7 @@ class JvmStoreConnectionsTest {
                 synchronous = store.rawDriver().queryString("PRAGMA synchronous")
                 busyTimeout = store.rawDriver().queryString("PRAGMA busy_timeout")
             }.join()
-            assertEquals("2", synchronous, "synchronous=FULL")
+            assertEquals("1", synchronous, "synchronous=NORMAL in WAL mode")
             assertEquals(JvmEncryptedDriverFactory.BUSY_TIMEOUT_MILLIS.toString(), busyTimeout)
         } finally {
             store.close()
@@ -190,6 +190,54 @@ class JvmStoreConnectionsTest {
             assertEquals("19", reopened.settings.get("kept.19"))
         } finally {
             reopened.close()
+        }
+    }
+
+    @Test fun walReadsRunConcurrentlyDuringWriteLockAndBatchedQueriesMatch() {
+        val store = open()
+        try {
+            val spaceId = store.spaces.list().first().id
+            val chat = store.chats.create(spaceId, "Concurrent")
+            store.settings.put("prefix.a", "1")
+            store.settings.put("prefix.b", "2")
+            store.settings.put("other.c", "3")
+            val note = store.notes.createNote(spaceId, "Groceries", "Milk")
+            store.notes.addChecklistItem(spaceId, note.id, "Eggs")
+            val run = store.runs.start(chat.id, "m-1")
+            store.runs.startToolCall(run.id, "web_search", """{"q":"btc"}""", tainted = false)
+
+            // Verify batched queries return exact records without N+1 loops
+            assertEquals(mapOf("prefix.a" to "1", "prefix.b" to "2"), store.settings.listByPrefix("prefix."))
+            assertEquals(1, store.notes.listChecklistForSpace(spaceId).size)
+            assertEquals(1, store.runs.toolCallsForChat(chat.id).size)
+
+            // Hold an exclusive BEGIN IMMEDIATE write lock on a separate connection; KiraStore.read must NOT block!
+            val locked = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val holder = thread(name = "wal-write-holder") {
+                val properties = Properties().apply {
+                    setProperty("cipher", "sqlcipher")
+                    setProperty("legacy", "4")
+                    setProperty("key", key.rawKeyLiteral())
+                }
+                DriverManager.getConnection("jdbc:sqlite:${factory.path(name)}", properties).use { connection ->
+                    connection.createStatement().use { it.execute("BEGIN IMMEDIATE") }
+                    locked.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    connection.createStatement().use { it.execute("COMMIT") }
+                }
+            }
+            assertTrue(locked.await(5, TimeUnit.SECONDS))
+            val readStarted = System.nanoTime()
+            val value = store.read { store.settings.get("prefix.a") }
+            val readMs = (System.nanoTime() - readStarted) / 1_000_000
+            release.countDown()
+            holder.join(5_000)
+
+            assertEquals("1", value)
+            assertTrue(readMs < 500L, "WAL KiraStore.read must not block on an active write lock (took ${readMs}ms)")
+        } finally {
+            store.close()
         }
     }
 

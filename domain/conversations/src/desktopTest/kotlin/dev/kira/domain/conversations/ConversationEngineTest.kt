@@ -840,7 +840,7 @@ class ConversationEngineTest {
                 }
             },
         ) { store, spaceId, chatId, engine, _ ->
-            assertTrue(ConversationEngine.RESCUE_BUDGET_MILLIS <= 1_200L, "rescue budget must stay <= 1200ms")
+            assertTrue(ConversationEngine.RESCUE_BUDGET_MILLIS in 1_500L..4_000L, "rescue budget must allow fast rewrites without timing out at 1200ms")
 
             // Quiet writes must NOT bump store.changes, while normal writes do; slow query callback works.
             val changesBefore = store.changes.value
@@ -889,25 +889,31 @@ class ConversationEngineTest {
             assertEquals(null, store.settings.get(summaryKey))
             assertEquals(23, capturedRequests.last().messages.size) // 11 pairs + current user msg
 
-            // Turn 13 (25th message > 24): rolls anchor forward ONCE and summarizes strictly evicted messages!
+            // Turn 13 (25th message > 24): runs non-blocking post-turn async compaction so TTFT is 0ms,
+            // then persists anchor + rolling summary for Turn 14 onward!
             assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Turn 13 triggers rollover"))
             engine.awaitTurn(chatId)
+            engine.awaitCompaction(chatId)
             val anchorAfterRollover = store.settings.get(anchorKey)
             val summaryAfterRollover = store.settings.get(summaryKey)
             assertTrue(!anchorAfterRollover.isNullOrBlank(), "anchor must be persisted on rollover")
             assertTrue(!summaryAfterRollover.isNullOrBlank(), "rolling summary must be persisted on rollover")
-            assertTrue("Turn 1 detail" in summaryAfterRollover!! || "Turn 2 detail" in summaryAfterRollover)
+            assertTrue("Turn 1 detail" in summaryAfterRollover || "Turn 2 detail" in summaryAfterRollover)
             assertTrue("Turn 13 triggers rollover" !in summaryAfterRollover, "kept messages must not be duplicated in rolling summary")
-            val stablePrefixTurn13 = capturedRequests.last().systemPrompt!!.substringBefore("\n\n## Current Time")
 
-            // Turn 14: inside slack window after rollover -> anchor, summary, and stableSystem stay BYTE-IDENTICAL!
-            val changesBeforeTurn14SummaryCheck = store.settings.get(summaryKey)
-            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Turn 14 stays append-only"))
+            // Turn 14 consumes the persisted rolling summary; Turn 15 stays inside the slack window ->
+            // anchor, summary, and stableSystem stay BYTE-IDENTICAL across turns between rollovers!
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Turn 14 consumes summary"))
+            engine.awaitTurn(chatId)
+            val stablePrefixTurn14 = capturedRequests.last().systemPrompt!!.substringBefore("\n\n## Current Time")
+            val summaryAfterTurn14 = store.settings.get(summaryKey)
+
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Turn 15 stays append-only"))
             engine.awaitTurn(chatId)
             assertEquals(anchorAfterRollover, store.settings.get(anchorKey))
-            assertEquals(changesBeforeTurn14SummaryCheck, store.settings.get(summaryKey))
-            val stablePrefixTurn14 = capturedRequests.last().systemPrompt!!.substringBefore("\n\n## Current Time")
-            assertEquals(stablePrefixTurn13, stablePrefixTurn14, "stableSystem must stay byte-identical across turns between rollovers")
+            assertEquals(summaryAfterTurn14, store.settings.get(summaryKey))
+            val stablePrefixTurn15 = capturedRequests.last().systemPrompt!!.substringBefore("\n\n## Current Time")
+            assertEquals(stablePrefixTurn14, stablePrefixTurn15, "stableSystem must stay byte-identical across turns between rollovers")
         }
     }
 
@@ -987,6 +993,27 @@ class ConversationEngineTest {
             assertEquals(null, finalMsg.error_code)
             assertTrue("Step-Budget Continuation" in captured.last().systemPrompt.orEmpty())
             assertTrue("Completed steps 1-5 so far." in captured.last().systemPrompt.orEmpty())
+        }
+    }
+
+    @Test fun combinedRouteFailoverAndPreTokenRetriesCapAtThreeAttempts() = runTest {
+        var totalAttempts = 0
+        withEnv(
+            onStream = {
+                totalAttempts++
+                flow {
+                    emit(InferenceEvent.Failed(KiraError.Network("socket dropped before first token")))
+                }
+            },
+        ) { store, spaceId, chatId, engine, _ ->
+            // Add 2 extra backup MAIN routes (3 routes total x 4 retries would be 12 attempts without the cap!).
+            val existingAcc = store.providers.listAccounts().first()
+            val routeRepo = RouteRepository(store)
+            routeRepo.addRoute(dev.kira.core.model.ProviderAccountId(existingAcc.id), "gpt-4.1-mini", "Backup 1", ModelRole.MAIN, priority = 1)
+            routeRepo.addRoute(dev.kira.core.model.ProviderAccountId(existingAcc.id), "gpt-4.1-nano", "Backup 2", ModelRole.MAIN, priority = 2)
+            assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Check retry cap"))
+            engine.awaitTurn(chatId)
+            assertTrue(totalAttempts in 1..3, "Combined failover x pre-token retries must cap at <= 3 attempts, got $totalAttempts")
         }
     }
 }

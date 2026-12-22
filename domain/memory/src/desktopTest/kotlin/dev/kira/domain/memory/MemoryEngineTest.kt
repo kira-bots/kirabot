@@ -1052,4 +1052,47 @@ class MemoryEngineTest {
         assertEquals(30, fullCtx.historyMessages.size)
         assertNull(fullCtx.newAnchorMessageId)
     }
+
+    @Test fun extractionKeepsSystemPromptCacheStableAndCandidateGateRejectsChatter() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-cache-gate").toFile()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val service = MemoryService(store)
+
+            // Tightened CandidateGate skips short chatter, transient pings, and questions while admitting durable statements.
+            assertFalse(CandidateGate.shouldExtract(listOf("ok thanks!"), chatIncognito = false, memoryPaused = false))
+            assertFalse(CandidateGate.shouldExtract(listOf("تمام شكرا"), chatIncognito = false, memoryPaused = false))
+            assertFalse(CandidateGate.shouldExtract(listOf("what is the bitcoin price today?"), chatIncognito = false, memoryPaused = false))
+            assertTrue(CandidateGate.shouldExtract(listOf("I live in Cairo and prefer Kotlin over Java."), chatIncognito = false, memoryPaused = false))
+            assertTrue(CandidateGate.shouldExtract(listOf("اسمي عبد الرحمن وأعمل مهندس برمجيات"), chatIncognito = false, memoryPaused = false))
+
+            val port = ScriptedExtractor(
+                ArrayDeque(
+                    listOf(
+                        """{"candidates":[${candidate("espresso", "I prefer drinking espresso every morning")}]}""" to StopReason.END_TURN,
+                        """{"candidates":[]}""" to StopReason.END_TURN,
+                    ),
+                ),
+            )
+            val extractor = AutomaticMemoryExtractor(port, MemoryExtractionProcessor(store, service), service)
+            // Turn 1: no existing active memories yet
+            assertIs<Outcome.Success<List<ExtractionOutcome>>>(
+                extractor.extractAfterTurn(spaceId, fastRoute, listOf(UserTurnSample("m1", "I prefer drinking espresso every morning"))),
+            )
+            // Turn 2: now 1 existing active memory ("espresso") is present in DB!
+            assertIs<Outcome.Success<List<ExtractionOutcome>>>(
+                extractor.extractAfterTurn(spaceId, fastRoute, listOf(UserTurnSample("m2", "I work as a senior engineer in Cairo"))),
+            )
+            assertEquals(2, port.requests.size)
+            // Forensic Audit P5: systemPrompt MUST remain byte-identical across turns (existing memories live in USER message!).
+            assertEquals(port.requests[0].systemPrompt, port.requests[1].systemPrompt, "Extraction systemPrompt must stay byte-identical for prefix caching")
+            assertFalse("espresso" in port.requests[1].systemPrompt.orEmpty(), "Existing memories must NOT pollute systemPrompt")
+            val userPayload2 = port.requests[1].messages.single().parts.filterIsInstance<dev.kira.domain.providers.InferencePart.Text>().single().text
+            assertTrue("espresso" in userPayload2, "Existing active memories must be passed in USER payload: $userPayload2")
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

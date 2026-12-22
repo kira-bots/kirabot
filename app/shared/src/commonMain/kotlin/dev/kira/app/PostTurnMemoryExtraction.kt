@@ -159,16 +159,24 @@ class PostTurnMemoryExtraction(
         val messages = store.messages.list(chatId.value)
         val read = store.settings.get(positionKey(chatId))?.let { id -> messages.indexOfFirst { it.id == id } } ?: -1
         return messages.drop(read + 1)
-            .filter { it.role == "user" }
+            .filter { msg ->
+                msg.role == "user" && !isSyntheticClientMsgId(msg.client_msg_id)
+            }
             .map { UserTurnSample(it.id, it.toModel(store.messages.parts(it.id)).text) }
-            .filter { it.text.isNotBlank() }
+            .filter { sample ->
+                sample.text.isNotBlank() &&
+                    !sample.text.startsWith("Branched thread context:") &&
+                    !sample.text.startsWith("[[kira-schedule|")
+            }
     }
 
     private fun lastUserMessage(chatId: ChatId): String? =
-        runtime.store.messages.list(chatId.value).lastOrNull { it.role == "user" }?.id
+        runtime.store.messages.list(chatId.value).lastOrNull {
+            it.role == "user" && !isSyntheticClientMsgId(it.client_msg_id)
+        }?.id
 
     private fun skipTo(chatId: ChatId, messageId: String?) {
-        if (messageId != null) runtime.store.settings.put(positionKey(chatId), messageId)
+        if (messageId != null) runtime.store.settings.putQuiet(positionKey(chatId), messageId)
     }
 
     companion object {
@@ -177,5 +185,13 @@ class PostTurnMemoryExtraction(
         const val POSITION_PREFIX: String = "memory.extracted."
 
         fun positionKey(chatId: ChatId): String = POSITION_PREFIX + chatId.value
+
+        /** Excludes AI-generated spawn prompts, daemon relays, and schedule cards from user memory extraction. */
+        internal fun isSyntheticClientMsgId(clientMsgId: String?): Boolean {
+            val id = clientMsgId?.trim().orEmpty()
+            return id.startsWith("spawn-init:") ||
+                id.startsWith("relay:") ||
+                id.startsWith("daemon-event:")
+        }
     }
 }

@@ -59,12 +59,15 @@ impl AppState {
         browser_handler: Option<Arc<dyn DaemonBrowserHandler>>,
     ) -> Arc<Self> {
         let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
-        let scheduler = Arc::new(RoutineScheduler::new(
-            db.clone(),
-            vault.clone(),
-            mcp.clone(),
-            config.ollama_base_url.clone(),
-        ));
+        let scheduler = Arc::new(
+            RoutineScheduler::new(
+                db.clone(),
+                vault.clone(),
+                mcp.clone(),
+                config.ollama_base_url.clone(),
+            )
+            .with_node_id(identity.node_id.clone()),
+        );
         Arc::new(Self {
             config,
             identity: Arc::new(identity),
@@ -99,6 +102,7 @@ impl AppState {
             "workspace.scripts".to_string(),
             "link.relay".to_string(),
             "push.e2ee".to_string(),
+            "push.notify".to_string(),
         ];
         capabilities.extend(self.browser_handler.capabilities());
         capabilities.sort();
@@ -548,9 +552,15 @@ async fn handle_poll_events(
     Query(query): Query<EventsQuery>,
     req: Request<Body>,
 ) -> Response {
-    if let Err(resp) = authenticate_http(&state, req.method(), req.uri(), req.headers(), b"").await {
-        return resp;
-    }
+    let device = match authenticate_http(&state, req.method(), req.uri(), req.headers(), b"").await {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    state.scheduler.record_foreground_poll(
+        &device.device_id,
+        query.after.max(0) as u64,
+        now_unix_millis(),
+    );
     match state.db.poll_events(query.after, query.limit).await {
         Ok(events) => {
             let wire: Vec<EventWireDto> = events.into_iter().map(EventWireDto::from).collect();
@@ -1359,6 +1369,114 @@ async fn dispatch_rpc(
                 .collect();
             Ok(json!({ "enabled": !subs.is_empty(), "count": subs.len(), "devices": devices }))
         }
+        "push.notify" => {
+            let kind = params
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("turn.completed")
+                .to_string();
+            let title = params
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Kira update")
+                .to_string();
+            let body = params
+                .get("body")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Background update ready.")
+                .to_string();
+            let space_id = params
+                .get("space_id")
+                .or_else(|| params.get("spaceId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let chat_id = params
+                .get("chat_id")
+                .or_else(|| params.get("chatId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let category = params
+                .get("category")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("KIRA_GENERAL")
+                .to_string();
+            let deep_link = params
+                .get("deep_link")
+                .or_else(|| params.get("deepLink"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| s.starts_with("kira://"))
+                .map(ToString::to_string)
+                .unwrap_or_else(|| match (space_id.as_deref(), chat_id.as_deref()) {
+                    (Some(sid), Some(cid)) => format!("kira://chat/{cid}?space={sid}"),
+                    (None, Some(cid)) => format!("kira://chat/{cid}"),
+                    _ => "kira://home".to_string(),
+                });
+            let force_immediate = params
+                .get("force_immediate")
+                .or_else(|| params.get("forceImmediate"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let record = state
+                .db
+                .append_event(
+                    kind.clone(),
+                    None,
+                    chat_id.clone(),
+                    json!({
+                        "title": title,
+                        "body": body,
+                        "space_id": space_id,
+                        "origin_chat_id": chat_id,
+                        "deep_link": deep_link,
+                        "notify": true,
+                        "finished_at": now_unix_millis(),
+                    })
+                    .to_string(),
+                )
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            let seq = record.seq.max(0) as u64;
+            let event_id = state.scheduler.canonical_event_id(seq);
+            let summary = state
+                .scheduler
+                .dispatch_event_push(crate::scheduler::DaemonPushEvent {
+                    seq,
+                    kind,
+                    title,
+                    body,
+                    category,
+                    thread_id: chat_id.clone(),
+                    space_id,
+                    chat_id,
+                    effect_id: None,
+                    deep_link,
+                    force_immediate,
+                })
+                .await;
+            Ok(json!({
+                "ok": true,
+                "eventId": event_id,
+                "eventSeq": seq,
+                "subscriptions": summary.subscriptions,
+                "delivered": summary.delivered,
+                "failed": summary.failed,
+                "skippedForeground": summary.skipped_foreground,
+                "deferredGrace": summary.deferred_grace,
+            }))
+        }
         "daemon.self_update" => {
             let requested_tag = params
                 .get("tag")
@@ -1938,7 +2056,7 @@ async fn handle_approval_decision(
         Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
 
-    let _ = state
+    let ev_seq = state
         .db
         .append_event(
             format!("effect.{}", settled.status),
@@ -1951,7 +2069,36 @@ async fn handle_approval_decision(
             })
             .to_string(),
         )
-        .await;
+        .await
+        .map(|row| row.seq.max(0) as u64)
+        .unwrap_or(0);
+    if settled.status == "completed" || settled.status == "failed" {
+        let is_failed = settled.status == "failed";
+        let _ = state
+            .scheduler
+            .dispatch_event_push(crate::scheduler::DaemonPushEvent {
+                seq: ev_seq,
+                kind: if is_failed { "effect_failed" } else { "effect_completed" }.to_string(),
+                title: if is_failed {
+                    format!("Action failed: {}", settled.target)
+                } else {
+                    format!("Action completed: {}", settled.target)
+                },
+                body: settled
+                    .last_error
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("Approved action {} finished.", settled.target)),
+                category: "KIRA_GENERAL".to_string(),
+                thread_id: settled.occurrence_id.clone(),
+                space_id: None,
+                chat_id: None,
+                effect_id: Some(settled.effect_id.clone()),
+                deep_link: "kira://inbox".to_string(),
+                force_immediate: false,
+            })
+            .await;
+    }
 
     Json(json!({ "effect": settled })).into_response()
 }

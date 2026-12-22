@@ -396,18 +396,20 @@ class LiveBrowserAndSkillsTest {
     }
 
     @Test
-    fun toolSubsetterExposesBrowserScopeStablyWheneverSupportedAndWebEnabledInSpace() {
-        val noWebPlan = RetrievalPlan(enableWeb = false)
-        val webPlan = RetrievalPlan(enableWeb = true)
+    fun toolSubsetterActivatesBrowserOnDemandOrActiveSessionAndKeepsItSticky() {
+        val noBrowserPlan = RetrievalPlan(enableWeb = false, enableBrowser = false)
+        val browserPlan = RetrievalPlan(enableWeb = true, enableBrowser = true)
 
-        assertFalse(ToolScope.BROWSER in ToolSubsetter.scopesFor(webPlan, webEnabledInSpace = true, false, false, browserSupported = false))
-        assertFalse(ToolScope.BROWSER in ToolSubsetter.scopesFor(webPlan, webEnabledInSpace = false, false, false, browserSupported = true))
-        assertTrue(ToolScope.BROWSER in ToolSubsetter.scopesFor(noWebPlan, webEnabledInSpace = true, false, false, browserSupported = true))
-        assertTrue(ToolScope.BROWSER in ToolSubsetter.scopesFor(webPlan, webEnabledInSpace = true, false, false, browserSupported = true))
+        assertFalse(ToolScope.BROWSER in ToolSubsetter.scopesFor(browserPlan, webEnabledInSpace = true, false, false, browserSupported = false))
+        assertFalse(ToolScope.BROWSER in ToolSubsetter.scopesFor(browserPlan, webEnabledInSpace = false, false, false, browserSupported = true))
+        assertFalse(ToolScope.BROWSER in ToolSubsetter.scopesFor(noBrowserPlan, webEnabledInSpace = true, false, false, browserSupported = true))
+        assertTrue(ToolScope.BROWSER in ToolSubsetter.scopesFor(noBrowserPlan, webEnabledInSpace = true, false, false, browserSupported = true, activeBrowserSession = true))
+        assertTrue(ToolScope.BROWSER in ToolSubsetter.scopesFor(noBrowserPlan, webEnabledInSpace = true, false, false, browserSupported = true, stickyScopes = setOf(ToolScope.BROWSER)))
+        assertTrue(ToolScope.BROWSER in ToolSubsetter.scopesFor(browserPlan, webEnabledInSpace = true, false, false, browserSupported = true))
 
         for (prompt in listOf("open the browser", "open browser", "browse news", "افتح المتصفح")) {
             val d = assertIs<T0Decision.ProceedToModel>(DeterministicRouter.route(prompt))
-            assertTrue(d.heuristicPlan.enableWeb, "Expected browser prompt '$prompt' to set enableWeb")
+            assertTrue(d.heuristicPlan.enableWeb && d.heuristicPlan.enableBrowser, "Expected browser prompt '$prompt' to set enableWeb & enableBrowser")
         }
     }
 

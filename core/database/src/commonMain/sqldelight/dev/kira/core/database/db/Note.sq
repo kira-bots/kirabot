@@ -70,6 +70,9 @@ VALUES (:id, :space_id, :note_id, :text, :done, :position, :now, :now, :lineage_
 listChecklistForNote:
 SELECT * FROM checklist_item WHERE note_id = :note_id ORDER BY position ASC, created_at ASC;
 
+listChecklistForSpace:
+SELECT * FROM checklist_item WHERE space_id = :space_id ORDER BY note_id ASC, position ASC, created_at ASC;
+
 getChecklistItemNoteId:
 SELECT note_id FROM checklist_item WHERE id = :id;
 

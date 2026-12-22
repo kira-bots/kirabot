@@ -179,6 +179,8 @@ object ActiveBranchResolver {
 data class PreparedTurnContext(
     val systemPrompt: String,
     val historyMessages: List<Message>,
+    /** Pre-token transient retry allowance for this route attempt so combined route x pre-token retries stay <= 3. */
+    val maxPreTokenRetries: Int = 2,
 )
 
 /**
@@ -441,9 +443,15 @@ class ConversationEngine(
      * returns inline image bytes during a turn. Returns the stored attachment SHA-256 on success.
      */
     private val generatedImageSaver: (suspend (spaceId: SpaceId, mimeType: String, bytes: ByteArray) -> String?)? = null,
+    /**
+     * Estimates active tool-schema input tokens for [spaceId]/[chatId]/[userText] so [BudgetChecker] and
+     * diagnostics include tool JSON declarations (fixing the 45x prompt token undercount).
+     */
+    private val toolTokenEstimator: (suspend (spaceId: SpaceId, chatId: ChatId, userText: String) -> Long)? = null,
 ) {
     private val activeLock = SimpleLock()
     private val activeTurns = mutableMapOf<ChatId, ActiveTurn>()
+    private val activeCompactions = mutableMapOf<ChatId, Job>()
     private val lastFailureDetails = mutableMapOf<ChatId, String>()
     private val _streamingChats = MutableStateFlow<Set<ChatId>>(emptySet())
     val streamingChats: StateFlow<Set<ChatId>> = _streamingChats.asStateFlow()
@@ -703,8 +711,9 @@ class ConversationEngine(
         // Only Main Kira with an active Decision Model gate can auto-spawn a child thread. For every other turn,
         // commit the user bubble + initial STREAMING assistant row immediately so the UI updates on frame 1 and
         // run retrieval, complexity route selection, and context assembly inside the background streaming job.
+        val isSyntheticPrompt = clientMessageId.value.startsWith("spawn-init:") || clientMessageId.value.startsWith("relay:")
         val gate = retrievalGate
-        val canAutoSpawn = isHomeChat && !incognito && allowSpawn && versionOf == null &&
+        val canAutoSpawn = !isSyntheticPrompt && isHomeChat && !incognito && allowSpawn && versionOf == null &&
             gate != null && gate.maySpawnThread(spaceId, text)
 
         if (canAutoSpawn && gate != null) {
@@ -817,6 +826,7 @@ class ConversationEngine(
             assistantClientMsgId = "reply:${userMsg.id.value}:${store.newId()}",
             versionOf = null,
             isThreadChat = !isHomeChat,
+            precomputedDecision = if (isSyntheticPrompt) RetrievalDecision(memory = false, rewriteAllowed = false) else null,
         )
         Outcome.Success(SendResult(userMessage = committedUser, assistantMessage = assistant, budgetWarning = budgetWarning))
     }
@@ -1290,9 +1300,21 @@ class ConversationEngine(
         return paired
     }
 
+    private data class PendingCompaction(
+        val spaceId: SpaceId,
+        val chatId: ChatId,
+        val anchorKey: String,
+        val newAnchorId: String,
+        val compactedUpToKey: String,
+        val existingSummary: String?,
+        val newlyEvicted: List<Message>,
+        val lastEvictedId: String?,
+    )
+
     private data class PreparedTurn(
         val context: PreparedTurnContext,
         val estimatedInputTokens: Long,
+        val pendingAsyncCompaction: PendingCompaction? = null,
     )
 
     private suspend fun prepareTurnContext(
@@ -1359,12 +1381,13 @@ class ConversationEngine(
             anchorMessageId = previousAnchorId,
         )
 
-        // Quantized rolling summary: recompute and persist ONLY when anchorMessageId rolls forward,
-        // merging any existing checkpoint with the newly evicted turns BEFORE anchorMessageId so
-        // early facts survive across multiple rollovers while keeping the prefix cache byte-stable.
+        // Quantized rolling summary: recompute ONLY when anchorMessageId rolls forward.
+        // Forensic Audit P3: run normal compaction asynchronously post-turn (0ms blocking TTFT on the critical
+        // path); only block synchronously when active history is approaching hard context-window overflow (>=85%).
         val newAnchorId = assembled.newAnchorMessageId
+        var pendingCompaction: PendingCompaction? = null
         val stableSystemPrompt = if (!incognito && newAnchorId != previousAnchorId) {
-            val updatedSummary = if (newAnchorId != null && assembled.evictedMessages.isNotEmpty()) {
+            if (newAnchorId != null && assembled.evictedMessages.isNotEmpty()) {
                 val compactedUpTo = store.settings.get(compactedUpToKey(chatId))
                 val newlyEvicted = if (!compactedUpTo.isNullOrBlank()) {
                     val idx = assembled.evictedMessages.indexOfFirst { it.id.value == compactedUpTo }
@@ -1378,27 +1401,54 @@ class ConversationEngine(
                 } else {
                     assembled.evictedMessages
                 }
-                val summary = if (newlyEvicted.isEmpty() && !existingSummary.isNullOrBlank()) {
-                    existingSummary
+                val activeHistoryTokens = activeHistory.sumOf { (it.text.length / 4L).coerceAtLeast(1L) }
+                val hardOverflow = activeHistoryTokens >= (contextWindow.toLong() * 85L / 100L)
+                if (newlyEvicted.isEmpty() && !existingSummary.isNullOrBlank()) {
+                    store.settings.putQuiet(anchorKey, newAnchorId)
+                    assembled.evictedMessages.lastOrNull()?.id?.value?.let { lastEvictedId ->
+                        store.settings.putQuiet(compactedUpToKey(chatId), lastEvictedId)
+                    }
+                    ContextAssembler.buildSystemPrompt(
+                        spaceInstructions = effectiveSpaceInstructions,
+                        profileBlock = profileBlock,
+                        rollingSummary = existingSummary,
+                    )
+                } else if (hardOverflow) {
+                    val summary = compactEvictedHistory(spaceId, chatId, existingSummary, newlyEvicted.ifEmpty { assembled.evictedMessages })
+                    store.settings.putQuiet(anchorKey, newAnchorId)
+                    assembled.evictedMessages.lastOrNull()?.id?.value?.let { lastEvictedId ->
+                        store.settings.putQuiet(compactedUpToKey(chatId), lastEvictedId)
+                    }
+                    ContextAssembler.buildSystemPrompt(
+                        spaceInstructions = effectiveSpaceInstructions,
+                        profileBlock = profileBlock,
+                        rollingSummary = summary,
+                    )
                 } else {
-                    compactEvictedHistory(spaceId, chatId, existingSummary, newlyEvicted.ifEmpty { assembled.evictedMessages })
+                    pendingCompaction = PendingCompaction(
+                        spaceId = spaceId,
+                        chatId = chatId,
+                        anchorKey = anchorKey,
+                        newAnchorId = newAnchorId,
+                        compactedUpToKey = compactedUpToKey(chatId),
+                        existingSummary = existingSummary,
+                        newlyEvicted = newlyEvicted.ifEmpty { assembled.evictedMessages },
+                        lastEvictedId = assembled.evictedMessages.lastOrNull()?.id?.value,
+                    )
+                    // Keep the existing rolling summary for this turn so TTFT is never blocked; the async
+                    // post-turn compaction persists the fresh checkpoint right after this reply finishes.
+                    assembled.systemPrompt
                 }
-                store.settings.putQuiet(anchorKey, newAnchorId)
-                assembled.evictedMessages.lastOrNull()?.id?.value?.let { lastEvictedId ->
-                    store.settings.putQuiet(compactedUpToKey(chatId), lastEvictedId)
-                }
-                summary
             } else {
                 store.settings.deleteQuiet(anchorKey)
                 store.settings.deleteQuiet(summaryKey)
                 store.settings.deleteQuiet(compactedUpToKey(chatId))
-                null
+                ContextAssembler.buildSystemPrompt(
+                    spaceInstructions = effectiveSpaceInstructions,
+                    profileBlock = profileBlock,
+                    rollingSummary = null,
+                )
             }
-            ContextAssembler.buildSystemPrompt(
-                spaceInstructions = effectiveSpaceInstructions,
-                profileBlock = profileBlock,
-                rollingSummary = updatedSummary,
-            )
         } else {
             assembled.systemPrompt
         }
@@ -1435,18 +1485,51 @@ class ConversationEngine(
             }
         }
         val trimmedHistory = assembled.historyMessages
-        val estTokens = estimatePromptTokens(finalSystemPrompt, trimmedHistory)
+        val activeToolTokens = toolTokenEstimator?.let { est ->
+            runCatching { est(spaceId, chatId, userText) }.getOrDefault(0L)
+        } ?: 0L
+        val estTokens = estimatePromptTokens(finalSystemPrompt, trimmedHistory, activeToolTokens)
         if (dev.kira.core.logging.KiraLog.deepDebugEnabled) {
             val assembleMs = tAsm.elapsedNow().inWholeMilliseconds
             dev.kira.core.logging.KiraLog.d(
                 "Perf",
-                "prepare_turn chat=${chatId.value} profile_ms=$profileMs retrieval_ms=$retrievalMs assemble_ms=$assembleMs prompt_chars=${finalSystemPrompt.length} history_msgs=${trimmedHistory.size} est_input_tokens=$estTokens compacted=${assembled.evictedMessages.isNotEmpty()}",
+                "prepare_turn chat=${chatId.value} profile_ms=$profileMs retrieval_ms=$retrievalMs assemble_ms=$assembleMs prompt_chars=${finalSystemPrompt.length} history_msgs=${trimmedHistory.size} tool_tokens=$activeToolTokens est_input_tokens=$estTokens compacted=${assembled.evictedMessages.isNotEmpty()}",
             )
         }
         return PreparedTurn(
             context = PreparedTurnContext(systemPrompt = finalSystemPrompt, historyMessages = trimmedHistory),
             estimatedInputTokens = estTokens,
+            pendingAsyncCompaction = pendingCompaction,
         )
+    }
+
+    /** Suspends until any active post-turn async compaction for [chatId] finishes (used by tests and shutdown). */
+    suspend fun awaitCompaction(chatId: ChatId) {
+        activeLock.withLock { activeCompactions[chatId] }?.join()
+    }
+
+    private fun scheduleAsyncCompaction(pending: PendingCompaction) {
+        val job = scope.launch(io) {
+            try {
+                compactEvictedHistory(pending.spaceId, pending.chatId, pending.existingSummary, pending.newlyEvicted)
+                store.settings.putQuiet(pending.anchorKey, pending.newAnchorId)
+                pending.lastEvictedId?.let { lastEvictedId ->
+                    store.settings.putQuiet(pending.compactedUpToKey, lastEvictedId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                KiraLog.w("ConversationEngine", "async post-turn compaction failed chat=${pending.chatId.value}: ${t::class.simpleName}: ${t.message}")
+            } finally {
+                activeLock.withLock {
+                    activeCompactions.remove(pending.chatId)
+                }
+            }
+        }
+        activeLock.withLock {
+            activeCompactions[pending.chatId]?.cancel()
+            activeCompactions[pending.chatId] = job
+        }
     }
 
     /**
@@ -1550,8 +1633,19 @@ class ConversationEngine(
     ): List<RetrievedMemory> {
         val retriever = retriever ?: return emptyList()
         val rewriter = queryRewriter ?: return emptyList()
-        val extra = withTimeoutOrNull(RESCUE_BUDGET_MILLIS) {
-            runCatching { rewriter.rewriteForTurn(chatId, userText, triggerMessageId) }.getOrNull()
+        val extra = try {
+            val result = withTimeoutOrNull(RESCUE_BUDGET_MILLIS) {
+                rewriter.rewriteForTurn(chatId, userText, triggerMessageId)
+            }
+            if (result == null) {
+                KiraLog.w("ConversationEngine", "memory query rewrite timed out after ${RESCUE_BUDGET_MILLIS}ms chat=${chatId.value}")
+            }
+            result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            KiraLog.w("ConversationEngine", "memory query rewrite failed chat=${chatId.value}: ${e::class.simpleName}: ${e.message}")
+            null
         }
             .orEmpty().map { it.trim() }.filter { it.isNotEmpty() && it !in tried }.distinct().take(MAX_RESCUE_QUERIES)
         if (extra.isEmpty()) return emptyList()
@@ -1702,20 +1796,29 @@ class ConversationEngine(
         val simpleEmb = queryEmbedder
         if (turnEmb == null && simpleEmb == null) return null
         return try {
-            withTimeoutOrNull(QUERY_EMBEDDING_BUDGET_MS) {
+            val result = withTimeoutOrNull(QUERY_EMBEDDING_BUDGET_MS) {
                 if (turnEmb != null) turnEmb(query, spaceId, chatId, triggerMessageId)
                 else simpleEmb?.invoke(query, spaceId)
             }
+            if (result == null) {
+                KiraLog.w("ConversationEngine", "query embedding timed out or returned null chat=${chatId.value}")
+            }
+            result
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            KiraLog.w("ConversationEngine", "query embedding failed chat=${chatId.value}: ${e::class.simpleName}: ${e.message}")
             null
         }
     }
 
-    private fun estimatePromptTokens(systemPrompt: String?, history: List<Message>): Long {
+    private fun estimatePromptTokens(
+        systemPrompt: String?,
+        history: List<Message>,
+        activeToolTokens: Long = 0L,
+    ): Long {
         val chars = (systemPrompt?.length ?: 0) + history.sumOf { it.text.length }
-        return (chars / 4L).coerceAtLeast(100L)
+        return (chars / 4L + activeToolTokens.coerceAtLeast(0L)).coerceAtLeast(100L)
     }
 
     private fun startAssistantStream(
@@ -1902,8 +2005,17 @@ class ConversationEngine(
                     terminalState = MessageState.FAILED
                 } else {
                     var preparedWindow = primary.capabilities.contextWindow
-                    for (attemptIdx in candidates.indices) {
-                        val candidate = candidates[attemptIdx]
+                    // Forensic Audit P5: strictly cap combined route failover x pre-token retries at <= 3 total
+                    // attempts (preventing the 3 routes x 4 attempts = 12 identical upload storm).
+                    val cappedCandidates = candidates.take(MAX_COMBINED_ATTEMPTS)
+                    for (attemptIdx in cappedCandidates.indices) {
+                        val candidate = cappedCandidates[attemptIdx]
+                        val attemptsForThisCandidate = if (attemptIdx == 0) {
+                            (MAX_COMBINED_ATTEMPTS - (cappedCandidates.size - 1)).coerceAtLeast(1)
+                        } else {
+                            1
+                        }
+                        val preTokenRetriesForCandidate = (attemptsForThisCandidate - 1).coerceAtLeast(0)
                         if (attemptIdx > 0) {
                             val estMicros = CostCalculator.estimateMaxCostMicros(
                                 estimatedInputTokens = estimatedInputTokens,
@@ -1943,7 +2055,7 @@ class ConversationEngine(
                             userMessage = userMessage,
                             assistantMessageId = assistantId,
                             route = candidate,
-                            prepared = prepared.context,
+                            prepared = prepared.context.copy(maxPreTokenRetries = preTokenRetriesForCandidate),
                         ).collect { event ->
                             when (event) {
                                 is InferenceEvent.TextDelta -> {
@@ -2060,6 +2172,9 @@ class ConversationEngine(
                 store.messages.transition(assistantId.value, MessageState.STREAMING.wire, terminalState.wire, persistedErrorCode)
                 updateThreadTerminalMeta(terminalState, failedError?.detail)
                 recordTerminalUsage()
+                prepared.pendingAsyncCompaction?.let { pending ->
+                    scheduleAsyncCompaction(pending)
+                }
             } catch (e: CancellationException) {
                 prefetchedEmbedding?.cancel()
                 withContext(NonCancellable) {
@@ -2118,8 +2233,10 @@ class ConversationEngine(
 
     companion object {
         private const val SUMMARY_RECEIPT_MAX_CHARS: Int = 140
-        /** The most a rewrite may add to a turn that found no memory (tightly capped to cut pre-stream latency). */
-        const val RESCUE_BUDGET_MILLIS: Long = 1_200L
+        /** Maximum combined route failover x pre-token retry attempts per turn (prevents 3x4=12 upload storms). */
+        const val MAX_COMBINED_ATTEMPTS: Int = 3
+        /** Budget for memory-miss query rewrites (fast Flash-Lite minimal finishes ~350ms; 3s covers fallback routes). */
+        const val RESCUE_BUDGET_MILLIS: Long = 3_000L
         const val MAX_RESCUE_QUERIES: Int = 6
         const val DEFAULT_CHECKPOINT_INTERVAL_MS: Long = 1_500L
         const val STALE_QUEUE_MILLIS: Long = 24L * 60 * 60 * 1000

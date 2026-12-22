@@ -665,6 +665,10 @@ class RunRepository internal constructor(private val store: KiraStore) {
     }
 
     fun toolCalls(runId: String): List<Tool_call> = store.db.runQueries.toolCallsForRun(runId).executeAsList()
+
+    /** Fetches all tool calls for every run in [chatId] in a single indexed join (eliminates N+1 per-run queries). */
+    fun toolCallsForChat(chatId: String): List<Tool_call> =
+        store.db.runQueries.toolCallsForChat(chatId).executeAsList()
 }
 
 data class RunUsage(

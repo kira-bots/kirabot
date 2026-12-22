@@ -50,13 +50,15 @@ object StoreVerifier {
             throw StoreOpenException(KiraError.Storage("cipher unavailable: refusing to open an unencrypted store"))
         }
         val journal = driver.queryString("PRAGMA journal_mode=WAL").orEmpty().lowercase()
-        driver.execute(null, "PRAGMA synchronous=FULL", 0)
+        // SQLite WAL documented default (synchronous=NORMAL / 1): crash-safe against app termination while
+        // avoiding 180-275ms per-commit F_FULLFSYNC stalls on iOS APFS (Forensic Audit P4).
+        driver.execute(null, "PRAGMA synchronous=NORMAL", 0)
         // Raise WAL autocheckpoint from 1000 pages (~4 MiB) to 4000 pages (~16 MiB) so multi-tool bursts
-        // don't stall every ~8 turns on synchronous full-WAL checkpoints while preserving synchronous=FULL durability.
+        // don't stall every ~8 turns on synchronous full-WAL checkpoints.
         // Use queryString because SQLite/SQLCipher returns the resulting page count row, which Android execSQL rejects.
         driver.queryString("PRAGMA wal_autocheckpoint=4000")
         val synchronous = driver.queryString("PRAGMA synchronous")?.toIntOrNull() ?: -1
-        if (journal != "wal" || synchronous != 2) {
+        if (journal != "wal" || synchronous !in 1..2) {
             throw StoreOpenException(KiraError.Storage("durability settings rejected: journal=$journal synchronous=$synchronous"))
         }
         val fts5 = driver.queryString("SELECT sqlite_compileoption_used('ENABLE_FTS5')") == "1"

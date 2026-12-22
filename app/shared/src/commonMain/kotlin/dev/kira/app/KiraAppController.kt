@@ -5,6 +5,7 @@ import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.SEVEN_DAY_TRASH_MILLIS
 import dev.kira.app.di.isCleartextAllowedForSearchOrigin
 import dev.kira.core.net.Origin
+import kotlinx.coroutines.awaitAll
 import dev.kira.core.database.AttachmentStore
 import dev.kira.core.database.SearchQuery
 import dev.kira.core.database.StoreKeyLock
@@ -344,6 +345,16 @@ class KiraAppController(
     private var lastDaemonReleaseCheckMs: Long = 0L
     private val updatingDaemonIds = mutableSetOf<String>()
     private val daemonUpdateMessages = mutableMapOf<String, String>()
+    private data class PendingNativePushToken(
+        val platform: String,
+        val token: String,
+        val sandbox: Boolean,
+        val appId: String,
+    )
+    private var pendingNativePushToken: PendingNativePushToken? = null
+    private var pendingNativePushFailure: String? = null
+    @Volatile
+    private var lastPushTestStatus: String? = null
     private val activeSendJobs = mutableMapOf<String, Job>()
     private val daemonScheduleDeadlines = mutableListOf<Long>()
     private val refreshSignals = Channel<Unit>(Channel.CONFLATED)
@@ -607,8 +618,20 @@ class KiraAppController(
         scope.launch {
             if (withContext(storeDispatcher) { rt.store.daemons.list().isNotEmpty() }) {
                 runCatching { rt.daemonClient.reconnectTunnels() }
+                syncDaemonPushRegistrationsFromSaved(rt)
                 refreshAll()
             }
+        }
+        // Replay any native APNs/FCM token or failure that arrived before runtime initialization completed.
+        draftLock.withLock { pendingNativePushToken }?.let { tok ->
+            onRemotePushToken(tok.platform, tok.token, tok.sandbox, tok.appId)
+        }
+        draftLock.withLock {
+            val err = pendingNativePushFailure
+            pendingNativePushFailure = null
+            err
+        }?.let { reason ->
+            onRemotePushRegistrationFailed(reason)
         }
         memoryExtraction = PostTurnMemoryExtraction(rt, scope, debounceMillis = memoryDebounceMillis, onSaved = {
             scope.launch {
@@ -826,77 +849,240 @@ class KiraAppController(
     fun onRemotePushToken(platform: String, token: String, sandbox: Boolean, appId: String) {
         val cleanToken = token.trim()
         if (cleanToken.isEmpty()) return
+        draftLock.withLock {
+            pendingNativePushToken = PendingNativePushToken(platform, cleanToken, sandbox, appId)
+        }
+        scope.launch {
+            val rt = runtime ?: return@launch
+            val (relayUrl, redactLockScreen) = withContext(storeDispatcher) {
+                rt.store.settings.putQuiet("push.native_status", "registered:$platform:${if (sandbox) "sandbox" else "prod"}")
+                val url = rt.store.settings.get("push.relay_url")?.trim().orEmpty()
+                val redact = rt.store.settings.get("notif.redact_lock_screen") != "0"
+                url to redact
+            }
+            if (relayUrl.isBlank()) {
+                rt.syncPushExtensionState(null, null, null, redactLockScreen)
+                refreshAll()
+                return@launch
+            }
+            registerNativeTokenWithRelayAndDaemons(rt, platform, cleanToken, sandbox, appId, relayUrl, redactLockScreen)
+            refreshAll()
+        }
+    }
+
+    private suspend fun registerNativeTokenWithRelayAndDaemons(
+        rt: KiraRuntime,
+        platform: String,
+        cleanToken: String,
+        sandbox: Boolean,
+        appId: String,
+        relayUrl: String,
+        redactLockScreen: Boolean,
+    ) {
+        val origin = dev.kira.core.net.Origin.parse(relayUrl) ?: return
+        rt.policy.replaceForPurposes(
+            setOf(dev.kira.core.net.EgressPurpose.PUSH_RELAY),
+            listOf(
+                dev.kira.core.net.AllowedDestination(
+                    origin = origin,
+                    purposes = setOf(dev.kira.core.net.EgressPurpose.PUSH_RELAY),
+                    allowCleartext = origin.host == "127.0.0.1" || origin.host == "localhost",
+                    label = "Kira Push Relay",
+                ),
+            ),
+        )
+        val transport = dev.kira.domain.notifications.RelayPushTransport(
+            egress = rt.broker,
+            relayBaseUrl = relayUrl,
+            clock = rt.clock,
+        )
+        val kind = if (platform.equals("fcm", ignoreCase = true)) {
+            dev.kira.domain.notifications.PushTransportKind.FCM
+        } else {
+            dev.kira.domain.notifications.PushTransportKind.APNS
+        }
+        val kid = "k1"
+        val reg = when (
+            val r = transport.register(
+                kind = kind,
+                platformToken = cleanToken,
+                appId = appId,
+                keyId = kid,
+                sandbox = sandbox,
+            )
+        ) {
+            is Outcome.Success -> r.value
+            is Outcome.Failure -> {
+                val detail = r.error.detail ?: r.error.messageKey
+                rt.logs.log(LogLevel.WARN, "push", "push relay register failed: $detail")
+                KiraLog.w(LogCategory.NET, "Push", "push relay register failed: $detail")
+                return
+            }
+        }
+        val keyRef = dev.kira.core.secrets.SecretRef("push.e2ee.$kid")
+        val keyBytes = runCatching { rt.secrets.get(keyRef) }.getOrNull()
+            ?.takeIf { it.size == 32 }
+            ?: dev.kira.core.common.SecureRandomSource.random.nextBytes(32).also { generated ->
+                runCatching { rt.secrets.put(keyRef, generated) }
+            }
+        @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+        val keyB64 = kotlin.io.encoding.Base64.encode(keyBytes)
+        withContext(storeDispatcher) {
+            rt.store.settings.putQuiet("push_handle", reg.endpointOrHandle)
+        }
+        rt.syncPushExtensionState(reg.endpointOrHandle, kid, keyBytes, redactLockScreen)
+        syncDaemonPushRegistrations(rt, relayUrl, reg.endpointOrHandle, kid, keyB64)
+    }
+
+    /** Saves the optional Push Relay URL and immediately registers/syncs with all paired daemons. */
+    fun setPushRelayUrl(rawUrl: String) {
+        val clean = rawUrl.trim().trimEnd('/')
+        scope.launch {
+            val rt = runtime ?: return@launch
+            val redact = withContext(storeDispatcher) {
+                if (clean.isEmpty()) {
+                    rt.store.settings.delete("push.relay_url")
+                } else {
+                    rt.store.settings.put("push.relay_url", clean)
+                }
+                rt.store.settings.get("notif.redact_lock_screen") != "0"
+            }
+            lastPushTestStatus = if (clean.isEmpty()) "Push relay cleared." else "Push relay saved."
+            if (clean.isNotEmpty()) {
+                val tok = draftLock.withLock { pendingNativePushToken }
+                if (tok != null) {
+                    registerNativeTokenWithRelayAndDaemons(rt, tok.platform, tok.token, tok.sandbox, tok.appId, clean, redact)
+                } else {
+                    syncDaemonPushRegistrationsFromSaved(rt)
+                }
+            }
+            refreshAll()
+        }
+    }
+
+    /** Controls whether lock-screen APNs/NSE alerts hide message previews until unlocked. */
+    fun setRedactLockScreen(enabled: Boolean) {
+        scope.launch {
+            val rt = runtime ?: return@launch
+            val handle = withContext(storeDispatcher) {
+                rt.store.settings.put("notif.redact_lock_screen", if (enabled) "1" else "0")
+                rt.store.settings.get("push_handle")?.trim().orEmpty().ifBlank { null }
+            }
+            val keyBytes = runCatching { rt.secrets.get(SecretRef("push.e2ee.k1")) }.getOrNull()
+            rt.syncPushExtensionState(handle, "k1", keyBytes, enabled)
+            refreshAll()
+        }
+    }
+
+    /** Sends an end-to-end closed-app test push via the first paired daemon's `push.notify` RPC. */
+    fun sendTestDaemonPush() {
+        scope.launch {
+            val rt = runtime ?: return@launch
+            val daemon = withContext(storeDispatcher) {
+                rt.store.daemons.list().firstOrNull { it.enabled != 0L }
+            }
+            if (daemon == null) {
+                lastPushTestStatus = "No enabled daemon paired."
+                refreshAll()
+                return@launch
+            }
+            val sel = conversationSelection.value
+            when (
+                val res = rt.daemonClient.sendPushNotification(
+                    daemonId = daemon.id,
+                    kind = "turn.completed",
+                    title = "Kira Push Verification",
+                    body = "Closed-app E2EE push from ${daemon.label} is working.",
+                    spaceId = sel.spaceId?.value,
+                    chatId = sel.chatId?.value,
+                    forceImmediate = true,
+                )
+            ) {
+                is Outcome.Success -> {
+                    val delivered = res.value["delivered"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+                    val subs = res.value["subscriptions"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+                    lastPushTestStatus = "Test push sent ($delivered/$subs subscriptions delivered)."
+                }
+                is Outcome.Failure -> {
+                    val msg = res.error.detail ?: res.error.messageKey
+                    lastPushTestStatus = "Test push failed: $msg"
+                    KiraLog.w(LogCategory.NET, "Push", "test push failed: $msg")
+                }
+            }
+            refreshAll()
+        }
+    }
+
+    /** Records push event IDs already shown (e.g. by APNs/NSE while closed) so reopen catch-up doesn't double-notify. */
+    fun recordSeenPushEventIds(ids: Set<String>) {
+        if (ids.isEmpty()) return
         scope.launch {
             val rt = runtime ?: return@launch
             withContext(storeDispatcher) {
-                rt.store.settings.put("push.native_status", "registered:$platform:${if (sandbox) "sandbox" else "prod"}")
-            }
-            val relayUrl = withContext(storeDispatcher) {
-                rt.store.settings.get("push.relay_url")?.trim().orEmpty()
-            }
-            if (relayUrl.isBlank()) return@launch
-            val origin = dev.kira.core.net.Origin.parse(relayUrl) ?: return@launch
-            rt.policy.replaceForPurposes(
-                setOf(dev.kira.core.net.EgressPurpose.PUSH_RELAY),
-                listOf(
-                    dev.kira.core.net.AllowedDestination(
-                        origin = origin,
-                        purposes = setOf(dev.kira.core.net.EgressPurpose.PUSH_RELAY),
-                        allowCleartext = false,
-                        label = "Kira Push Relay",
-                    ),
-                ),
-            )
-            val transport = dev.kira.domain.notifications.RelayPushTransport(
-                egress = rt.broker,
-                relayBaseUrl = relayUrl,
-                clock = rt.clock,
-            )
-            val kind = if (platform.equals("fcm", ignoreCase = true)) {
-                dev.kira.domain.notifications.PushTransportKind.FCM
-            } else {
-                dev.kira.domain.notifications.PushTransportKind.APNS
-            }
-            val kid = "k1"
-            val reg = when (
-                val r = transport.register(
-                    kind = kind,
-                    platformToken = cleanToken,
-                    appId = appId,
-                    keyId = kid,
-                    sandbox = sandbox,
+                val existing = dev.kira.domain.notifications.PushEventDedupe.parseSeenIds(
+                    rt.store.settings.get("push.seen_event_ids"),
                 )
-            ) {
-                is Outcome.Success -> r.value
-                is Outcome.Failure -> {
-                    rt.logs.log(LogLevel.WARN, "push", "push relay register failed: ${r.error.detail}")
-                    return@launch
+                val beforeSize = existing.size
+                existing.addAll(ids.map { it.trim() }.filter { it.isNotEmpty() })
+                if (existing.size != beforeSize || ids.any { it !in existing }) {
+                    rt.store.settings.putQuiet(
+                        "push.seen_event_ids",
+                        dev.kira.domain.notifications.PushEventDedupe.encodeSeenIds(existing),
+                    )
                 }
             }
-            val keyRef = dev.kira.core.secrets.SecretRef("push.e2ee.$kid")
-            val keyBytes = runCatching { rt.secrets.get(keyRef) }.getOrNull()
-                ?.takeIf { it.size == 32 }
-                ?: dev.kira.core.common.SecureRandomSource.random.nextBytes(32).also { generated ->
-                    runCatching { rt.secrets.put(keyRef, generated) }
-                }
-            @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
-            val keyB64 = kotlin.io.encoding.Base64.encode(keyBytes)
-            withContext(storeDispatcher) {
-                rt.store.settings.put("push_handle", reg.endpointOrHandle)
-            }
-            syncDaemonPushRegistrations(rt, relayUrl, reg.endpointOrHandle, kid, keyB64)
         }
+    }
+
+    /**
+     * Decrypts a raw `kira-push-v1` E2EE envelope inside the app (fallback when an iOS Notification Service
+     * Extension wasn't provisioned or on background wake), records its `eventId` for reopen deduplication,
+     * and returns its `kira://` deep link if valid.
+     */
+    suspend fun decryptRemotePushEnvelope(envelopeB64: String): String? {
+        val rt = runtime ?: return null
+        val pushHandle = withContext(storeDispatcher) {
+            rt.store.settings.get("push_handle")?.trim().orEmpty()
+        }
+        if (pushHandle.isEmpty()) return null
+        val decoded = when (val d = dev.kira.domain.notifications.EncryptedPushEnvelope.decodeEnvelopeBase64(envelopeB64)) {
+            is Outcome.Success -> d.value
+            is Outcome.Failure -> return null
+        }
+        val keyBytes = runCatching { rt.secrets.get(SecretRef("push.e2ee.${decoded.kid}")) }.getOrNull()
+            ?.takeIf { it.size == 32 }
+            ?: return null
+        val payload = when (
+            val opened = dev.kira.domain.notifications.EncryptedPushEnvelope.open(decoded, keyBytes, pushHandle)
+        ) {
+            is Outcome.Success -> opened.value
+            is Outcome.Failure -> return null
+        }
+        val seenIds = buildSet {
+            payload.eventId?.takeIf { it.isNotBlank() }?.let(::add)
+            if (!payload.daemonNodeId.isNullOrBlank() && payload.seq != null) {
+                add(dev.kira.domain.notifications.PushEventDedupe.canonicalDaemonEventId(payload.daemonNodeId!!, payload.seq!!))
+            }
+        }
+        if (seenIds.isNotEmpty()) {
+            recordSeenPushEventIds(seenIds)
+        }
+        return payload.deepLink.takeIf { it.startsWith("kira://") }
     }
 
     /** Records graceful fallback to BGAppRefreshTask / JobScheduler when APNs/FCM entitlement is absent (e.g. local dev signing). */
     fun onRemotePushRegistrationFailed(reason: String) {
+        val short = reason.trim().take(120)
+        if (runtime == null) {
+            draftLock.withLock { pendingNativePushFailure = short }
+        }
         scope.launch {
             val rt = runtime ?: return@launch
-            val short = reason.trim().take(120)
             withContext(storeDispatcher) {
-                rt.store.settings.put("push.native_status", "fallback_bg_refresh:$short")
+                rt.store.settings.putQuiet("push.native_status", "fallback_bg_refresh:$short")
             }
             rt.logs.log(LogLevel.INFO, "push", "remote push unavailable ($short); BGAppRefreshTask catch-up active")
+            KiraLog.w(LogCategory.NET, "Push", "remote push registration failed: $short")
         }
     }
 
@@ -907,6 +1093,24 @@ class KiraAppController(
         val delivered = runCatching { pollDaemonEventsOnce(rt) }.getOrDefault(0)
         if (delivered > 0) refreshAll()
         return delivered > 0
+    }
+
+    private suspend fun syncDaemonPushRegistrationsFromSaved(rt: KiraRuntime) {
+        val (relayUrl, pushHandle, redact) = withContext(storeDispatcher) {
+            Triple(
+                rt.store.settings.get("push.relay_url")?.trim().orEmpty(),
+                rt.store.settings.get("push_handle")?.trim().orEmpty(),
+                rt.store.settings.get("notif.redact_lock_screen") != "0",
+            )
+        }
+        if (relayUrl.isEmpty() || pushHandle.isEmpty()) return
+        val kid = "k1"
+        val keyBytes = runCatching { rt.secrets.get(SecretRef("push.e2ee.$kid")) }.getOrNull()
+            ?.takeIf { it.size == 32 } ?: return
+        rt.syncPushExtensionState(pushHandle, kid, keyBytes, redact)
+        @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+        val keyB64 = kotlin.io.encoding.Base64.encode(keyBytes)
+        syncDaemonPushRegistrations(rt, relayUrl, pushHandle, kid, keyB64)
     }
 
     private suspend fun syncDaemonPushRegistrations(
@@ -928,13 +1132,15 @@ class KiraAppController(
                     kid = kid,
                     keyBase64 = keyB64,
                 )
+            }.onFailure { err ->
+                KiraLog.w(LogCategory.NET, "Push", "daemon push.register failed for ${daemon.id}: ${err::class.simpleName}")
             }
         }
     }
 
     /**
-     * Polls paired `kira-daemon` servers for completed/failed 24/7 scheduled routines so results
-     * land cleanly in the originating chat (`origin_chat_id`), Inbox, and immediate OS notifications.
+     * Polls paired `kira-daemon` servers for completed/failed 24/7 scheduled routines, approvals, and background turns
+     * so results land cleanly in the originating chat (`origin_chat_id`), Inbox, and deduplicated OS notifications.
      * Tightens polling to 2s right around active schedule deadlines for sub-3s delivery latency.
      */
     private fun watchDaemonEvents(rt: KiraRuntime) {
@@ -953,6 +1159,7 @@ class KiraAppController(
                     throw e
                 } catch (e: Exception) {
                     rt.logs.log(LogLevel.WARN, "daemon", "event poll failed: ${e::class.simpleName}")
+                    KiraLog.w(LogCategory.NET, "Daemon", "event poll failed: ${e::class.simpleName}: ${e.message}")
                 }
             }
         }
@@ -963,6 +1170,21 @@ class KiraAppController(
             rt.store.daemons.list().filter { it.enabled != 0L }
         }
         if (daemons.isEmpty()) return@withLock 0
+        // Merge any event IDs already displayed by a closed-app push extension (e.g. iOS NSE) before checking events.
+        val drainedExtIds = runCatching { rt.drainSeenPushEventIds() }.getOrDefault(emptySet())
+        val seenEventIds = withContext(storeDispatcher) {
+            val current = dev.kira.domain.notifications.PushEventDedupe.parseSeenIds(
+                rt.store.settings.get("push.seen_event_ids"),
+            )
+            if (drainedExtIds.isNotEmpty() && current.addAll(drainedExtIds)) {
+                rt.store.settings.putQuiet(
+                    "push.seen_event_ids",
+                    dev.kira.domain.notifications.PushEventDedupe.encodeSeenIds(current),
+                )
+            }
+            current
+        }
+
         var delivered = 0
         for (daemon in daemons) {
             val seqKey = "daemon.event_seq.${daemon.id}"
@@ -973,85 +1195,168 @@ class KiraAppController(
                 is Outcome.Success -> res.value
                 is Outcome.Failure -> continue
             }
+            // No-op poll: 0 new events => 0 DB writes and 0 UI refreshes.
             if (events.isEmpty()) continue
-            var maxSeq = afterSeq
-            for (ev in events) {
-                if (ev.seq > maxSeq) maxSeq = ev.seq
-                if (ev.kind != "routine.completed" && ev.kind != "routine.failed") continue
-                val payload = runCatching {
-                    kotlinx.serialization.json.Json.parseToJsonElement(ev.payloadJson).jsonObject
-                }.getOrNull() ?: continue
-                val routineId = payload["routine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val routineName = payload["routine_name"]?.jsonPrimitive?.contentOrNull
-                    ?.takeIf { it.isNotBlank() } ?: routineId.ifBlank { "Scheduled Task" }
-                val spaceId = payload["space_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                    ?: withContext(storeDispatcher) { rt.store.spaces.list().firstOrNull()?.id }
-                    ?: continue
-                val originChatId = ev.chatId?.takeIf { it.isNotBlank() }
-                    ?: payload["origin_chat_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                val preview = payload["output_preview"]?.jsonPrimitive?.contentOrNull
-                    ?: payload["error"]?.jsonPrimitive?.contentOrNull
-                    ?: ""
-                val isFailed = ev.kind == "routine.failed"
-                val title = if (isFailed) "$routineName (failed)" else routineName
-                val body = preview.trim().ifBlank { "Completed on ${daemon.label}." }
-                val finishedAt = payload["finished_at"]?.jsonPrimitive?.longOrNull
-                    ?: ev.createdAt.takeIf { it > 0L }
-                    ?: rt.clock.nowMillis()
-                val cleanDaemon = daemon.label.replace("|", "/").replace("]]", "")
-                val cleanTitle = routineName.replace("|", "/").replace("]]", "")
-                val statusTag = if (isFailed) "failed" else "completed"
-                val formattedText = "[[kira-schedule|daemon=$cleanDaemon|title=$cleanTitle|status=$statusTag|ts=$finishedAt]]\n$body"
-                val targetChatId = withContext(storeDispatcher) {
-                    val targetChat = originChatId
-                        ?.let { rt.store.chats.get(it) }
-                        ?.takeIf { it.state != "trashed" }
-                        ?: rt.store.chats.ensureHomeChat(spaceId)
-                    val lastMsgId = rt.store.messages.list(targetChat.id).lastOrNull()?.id
-                    rt.store.messages.insertSpokenTurn(
-                        chatId = targetChat.id,
-                        clientMsgId = "daemon-event:${daemon.id}:${ev.seq}",
-                        role = "assistant",
-                        text = formattedText,
-                        parentId = lastMsgId,
-                    )
-                    // Notifications.sq enforces CHECK (kind IN ('reminder_due','reminder_missed','nudge','t3_milestone','approval_pending','system')).
-                    runCatching {
-                        rt.store.notifications.postInboxItem(
-                            spaceId = spaceId,
-                            kind = "system",
-                            title = title,
-                            body = body.take(240),
-                            deepLink = "kira://chat/${targetChat.id}",
-                            dedupeKey = "daemon:${daemon.id}:${ev.seq}",
-                            priority = "high",
-                        )
-                    }.onFailure { err ->
-                        rt.logs.log(LogLevel.WARN, "daemon", "inbox insert failed: ${err::class.simpleName}")
-                    }
-                    targetChat.id
-                }
-                runCatching {
-                    rt.notifier.postImmediate(
-                        dev.kira.domain.notifications.ScheduledOsNotification(
-                            id = "daemon-event:${daemon.id}:${ev.seq}",
-                            category = "daemon_schedule",
-                            triggerAtMillis = rt.clock.nowMillis(),
-                            title = title,
-                            body = body.take(220),
-                            deepLink = "kira://chat/$targetChatId",
-                            highPriority = true,
-                        ),
-                    )
-                }.onFailure { err ->
-                    rt.logs.log(LogLevel.WARN, "daemon", "OS notification failed: ${err::class.simpleName}")
-                }
-                delivered++
+
+            val fallbackSpaceId = withContext(storeDispatcher) {
+                rt.store.spaces.list().firstOrNull()?.id
             }
-            if (maxSeq > afterSeq) {
-                withContext(storeDispatcher) {
-                    rt.store.settings.put(seqKey, maxSeq.toString())
+            var maxSeq = afterSeq
+            val notificationsToPost = mutableListOf<dev.kira.domain.notifications.ScheduledOsNotification>()
+            var userVisibleMutations = 0
+            var seenDirty = false
+
+            withContext(storeDispatcher) {
+                rt.store.write {
+                    for (ev in events) {
+                        if (ev.seq > maxSeq) maxSeq = ev.seq
+                        val isRoutine = ev.kind == "routine.completed" || ev.kind == "routine.failed"
+                        val isTurn = ev.kind == "turn.completed" || ev.kind == "turn.failed"
+                        val isApproval = ev.kind == "approval.requested"
+                        val isEffect = ev.kind == "effect.completed" || ev.kind == "effect.failed"
+                        if (!isRoutine && !isTurn && !isApproval && !isEffect) continue
+
+                        val payload = runCatching {
+                            kotlinx.serialization.json.Json.parseToJsonElement(ev.payloadJson).jsonObject
+                        }.getOrNull() ?: continue
+                        val spaceId = payload["space_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: fallbackSpaceId
+                            ?: continue
+                        val originChatId = ev.chatId?.takeIf { it.isNotBlank() }
+                            ?: payload["origin_chat_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        val isFailed = ev.kind.endsWith(".failed")
+                        val finishedAt = payload["finished_at"]?.jsonPrimitive?.longOrNull
+                            ?: ev.createdAt.takeIf { it > 0L }
+                            ?: rt.clock.nowMillis()
+
+                        val (title, body, deepLink, inboxKind, writeChatBubble) = when {
+                            isApproval -> {
+                                val rName = payload["routine_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Scheduled Task"
+                                val target = payload["target"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "external action"
+                                listOf(
+                                    "Approval needed: $rName",
+                                    "Action $target is waiting for your approval on ${daemon.label}.",
+                                    "kira://inbox",
+                                    "approval_pending",
+                                    "false",
+                                )
+                            }
+                            isEffect -> {
+                                val target = payload["effectId"]?.jsonPrimitive?.contentOrNull ?: "action"
+                                val errText = payload["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                                listOf(
+                                    if (isFailed) "Action failed ($target)" else "Action completed ($target)",
+                                    errText ?: "Approved action finished on ${daemon.label}.",
+                                    "kira://inbox",
+                                    "system",
+                                    "false",
+                                )
+                            }
+                            isTurn -> {
+                                val t = payload["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Background update"
+                                val b = payload["body"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Finished on ${daemon.label}."
+                                val dl = payload["deep_link"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("kira://") } ?: ""
+                                listOf(t, b, dl, "system", "true")
+                            }
+                            else -> {
+                                val routineId = payload["routine_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                val routineName = payload["routine_name"]?.jsonPrimitive?.contentOrNull
+                                    ?.takeIf { it.isNotBlank() } ?: routineId.ifBlank { "Scheduled Task" }
+                                val preview = payload["output_preview"]?.jsonPrimitive?.contentOrNull
+                                    ?: payload["error"]?.jsonPrimitive?.contentOrNull
+                                    ?: ""
+                                listOf(
+                                    if (isFailed) "$routineName (failed)" else routineName,
+                                    preview.trim().ifBlank { "Completed on ${daemon.label}." },
+                                    "",
+                                    "system",
+                                    "true",
+                                )
+                            }
+                        }
+
+                        var resolvedDeepLink = deepLink
+                        if (writeChatBubble == "true") {
+                            val targetChat = originChatId
+                                ?.let { rt.store.chats.get(it) }
+                                ?.takeIf { it.state != "trashed" }
+                                ?: rt.store.chats.ensureHomeChat(spaceId)
+                            val cleanDaemon = daemon.label.replace("|", "/").replace("]]", "")
+                            val cleanTitle = title.replace("|", "/").replace("]]", "")
+                            val statusTag = if (isFailed) "failed" else "completed"
+                            val formattedText = "[[kira-schedule|daemon=$cleanDaemon|title=$cleanTitle|status=$statusTag|ts=$finishedAt]]\n$body"
+                            val lastMsgId = rt.store.messages.list(targetChat.id).lastOrNull()?.id
+                            rt.store.messages.insertSpokenTurn(
+                                chatId = targetChat.id,
+                                clientMsgId = "daemon-event:${daemon.id}:${ev.seq}",
+                                role = "assistant",
+                                text = formattedText,
+                                parentId = lastMsgId,
+                            )
+                            if (resolvedDeepLink.isBlank()) {
+                                resolvedDeepLink = "kira://chat/${targetChat.id}?space=$spaceId"
+                            }
+                        } else if (resolvedDeepLink.isBlank()) {
+                            resolvedDeepLink = "kira://inbox"
+                        }
+
+                        runCatching {
+                            rt.store.notifications.postInboxItem(
+                                spaceId = spaceId,
+                                kind = inboxKind,
+                                title = title,
+                                body = body.take(240),
+                                deepLink = resolvedDeepLink,
+                                dedupeKey = "daemon:${daemon.id}:${ev.seq}",
+                                priority = "high",
+                            )
+                        }.onFailure { err ->
+                            rt.logs.log(LogLevel.WARN, "daemon", "inbox insert failed: ${err::class.simpleName}")
+                            KiraLog.w(LogCategory.DB, "Daemon", "inbox insert failed: ${err::class.simpleName}")
+                        }
+
+                        val canonicalId = dev.kira.domain.notifications.PushEventDedupe.canonicalDaemonEventId(daemon.id, ev.seq)
+                        val localId = "daemon-event:${daemon.id}:${ev.seq}"
+                        val shouldPostLocal = dev.kira.domain.notifications.PushEventDedupe.shouldNotifyAndMark(
+                            seenEventIds,
+                            canonicalId,
+                            localId,
+                        )
+                        seenDirty = true
+                        if (shouldPostLocal) {
+                            notificationsToPost += dev.kira.domain.notifications.ScheduledOsNotification(
+                                id = localId,
+                                category = if (isApproval) "KIRA_HITL_APPROVAL" else "daemon_schedule",
+                                triggerAtMillis = rt.clock.nowMillis(),
+                                title = title,
+                                body = body.take(220),
+                                deepLink = resolvedDeepLink,
+                                highPriority = true,
+                            )
+                        }
+                        userVisibleMutations++
+                        delivered++
+                    }
+                    if (seenDirty) {
+                        rt.store.settings.putQuiet(
+                            "push.seen_event_ids",
+                            dev.kira.domain.notifications.PushEventDedupe.encodeSeenIds(seenEventIds),
+                        )
+                    }
+                    if (maxSeq > afterSeq) {
+                        rt.store.settings.putQuiet(seqKey, maxSeq.toString())
+                    }
                 }
+            }
+
+            for (notif in notificationsToPost) {
+                runCatching { rt.notifier.postImmediate(notif) }.onFailure { err ->
+                    rt.logs.log(LogLevel.WARN, "daemon", "OS notification failed: ${err::class.simpleName}")
+                    KiraLog.w(LogCategory.UI, "Daemon", "OS notification failed: ${err::class.simpleName}")
+                }
+            }
+            if (userVisibleMutations == 0 && maxSeq > afterSeq) {
+                // Only non-notifiable audit/system events advanced seq; no UI refresh needed.
             }
         }
         delivered
@@ -2867,13 +3172,36 @@ class KiraAppController(
         val geminiAccounts = rt.accounts.listCached()
             .filter { it.enabled && it.dialect == Dialect.GEMINI && it.baseUrl.contains("generativelanguage.googleapis.com", ignoreCase = true) }
         if (geminiAccounts.isEmpty()) return
+        // 24h TTL per account set so cold app launches don't fire 3 sequential GET /v1beta/models every time.
+        val nowMs = rt.clock.nowMillis()
+        val accountsKey = geminiAccounts.map { it.id.value }.sorted().joinToString(",")
+        val lastAt = withContext(storeDispatcher) {
+            rt.store.settings.get("gemini.reconcile_last_at")?.toLongOrNull() ?: 0L
+        }
+        val lastAccounts = withContext(storeDispatcher) {
+            rt.store.settings.get("gemini.reconcile_accounts").orEmpty()
+        }
+        if (lastAccounts == accountsKey && nowMs - lastAt in 0L until 86_400_000L) {
+            return
+        }
+        val fetched: List<Pair<dev.kira.domain.providers.ProviderAccount, Set<String>>> = kotlinx.coroutines.coroutineScope {
+            geminiAccounts.map { account ->
+                async {
+                    val remoteModels = kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+                        when (val res = port.listModels(account)) {
+                            is Outcome.Success -> res.value
+                            is Outcome.Failure -> null
+                        }
+                    }
+                    account to remoteModels?.map { it.id }?.toSet().orEmpty()
+                }
+            }.awaitAll()
+        }
         var changed = false
-        for (account in geminiAccounts) {
-            val remoteModels = kotlinx.coroutines.withTimeoutOrNull(6_000L) {
-                (port.listModels(account) as? Outcome.Success)?.value
-            } ?: continue
-            val ids = remoteModels.map { it.id }.toSet()
+        var anySucceeded = false
+        for ((account, ids) in fetched) {
             if (ids.isEmpty()) continue
+            anySucceeded = true
 
             val accountRoutes = rt.routes.listCached().filter { it.accountId == account.id && it.enabled }
             val mainRoute = accountRoutes.filter { it.role == ModelRole.MAIN }.minByOrNull { it.priority }
@@ -2914,6 +3242,12 @@ class KiraAppController(
                 rt.routes.removeRoute(liveRoute.id)
                 rt.routes.addRoute(account.id, preferredLive, role = ModelRole.VOICE_LIVE, priority = liveRoute.priority)
                 changed = true
+            }
+        }
+        if (anySucceeded) {
+            withContext(storeDispatcher) {
+                rt.store.settings.putQuiet("gemini.reconcile_last_at", nowMs.toString())
+                rt.store.settings.putQuiet("gemini.reconcile_accounts", accountsKey)
             }
         }
         if (changed) {
@@ -3893,6 +4227,9 @@ class KiraAppController(
                 is Outcome.Success -> {
                     val persisted = withContext(storeDispatcher) { rt.store.daemons.get(res.value.id) != null }
                     rt.syncAllDestinations()
+                    if (persisted) {
+                        syncDaemonPushRegistrationsFromSaved(rt)
+                    }
                     refreshAll()
                     if (persisted) {
                         _ui.update { s -> s.copy(daemonSetup = null) }
@@ -5757,6 +6094,7 @@ class KiraAppController(
                 val p = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
                 val attachmentMetaRows = rt.store.messages.attachmentsForChat(sid.value, cid.value)
                 val a = attachmentMetaRows.associate { it.sha256 to (it.mime to it.bytes) }.toMutableMap()
+                val attGenModelSettings = rt.store.settings.listByPrefix(KiraRuntime.ATTACHMENT_MODEL_SETTING_PREFIX)
                 val attGenModelBySha = mutableMapOf<String, String>()
                 p.values.asSequence().flatten()
                     .filter { it.kind == PartKind.ATTACHMENT.wire && !it.ref.isNullOrBlank() }
@@ -5768,7 +6106,7 @@ class KiraAppController(
                                 a[sha] = meta.mime to meta.bytes
                             }
                         }
-                        rt.store.settings.get("${KiraRuntime.ATTACHMENT_MODEL_SETTING_PREFIX}$sha")
+                        attGenModelSettings["${KiraRuntime.ATTACHMENT_MODEL_SETTING_PREFIX}$sha"]
                             ?.trim()
                             ?.takeIf { it.isNotEmpty() }
                             ?.let { attGenModelBySha[sha] = it }
@@ -5779,8 +6117,9 @@ class KiraAppController(
                 // Pair each assistant reply 1-to-1 with its own Run so Retry/Regenerate siblings never
                 // mix or double-count costs or tool calls across attempts sharing the same parent user message.
                 val runByAssistantMsgId = mapAssistantMessagesToRuns(m, runs)
-                val toolsByRunId = runs.associate { run ->
-                    run.id to rt.store.runs.toolCalls(run.id).map { tc ->
+                // Single batched join for all tool calls in this chat (eliminates N+1 per-run SQLite queries).
+                val toolsByRunId = rt.store.runs.toolCallsForChat(cid.value).groupBy { it.run_id }.mapValues { (_, list) ->
+                    list.map { tc ->
                         WorkLogToolItem(
                             id = tc.id,
                             tool = tc.tool,
@@ -5807,14 +6146,13 @@ class KiraAppController(
                             summaryReceipt = child.summary_receipt?.let(::stripMarkdownPreview),
                         )
                     }
+                val surfacedSettings = rt.store.settings.listByPrefix(dev.kira.domain.orchestrator.SURFACED_THREAD_SETTING_PREFIX)
                 val surfacedByTrigger = buildMap<String, SpawnedThreadCardUi> {
                     val triggerIds = m.mapNotNull { msg ->
                         if (msg.role.wire == "assistant") msg.parentId?.value else null
                     }.distinct()
                     for (trigId in triggerIds) {
-                        val surfacedChatId = rt.store.settings.get(
-                            "${dev.kira.domain.orchestrator.SURFACED_THREAD_SETTING_PREFIX}$trigId",
-                        ) ?: continue
+                        val surfacedChatId = surfacedSettings["${dev.kira.domain.orchestrator.SURFACED_THREAD_SETTING_PREFIX}$trigId"] ?: continue
                         // Avoid duplicating the card if the user message already displays this exact spawned thread.
                         if (spawned[trigId]?.threadId == surfacedChatId) continue
                         val target = rt.store.chats.get(surfacedChatId) ?: continue
@@ -5937,8 +6275,9 @@ class KiraAppController(
             MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive", it.pinned)
         }
         val spaceNotes = rt.store.read {
+            val checklistsByNote = rt.store.notes.listChecklistForSpace(sid.value)
             rt.store.notes.listNotes(sid.value).map { n ->
-                val checks = rt.store.notes.listChecklist(n.id).map { c ->
+                val checks = checklistsByNote[n.id].orEmpty().map { c ->
                     ChecklistItemUi(c.id, c.text, c.done != 0L)
                 }
                 NoteItemUi(n.id, n.title, n.body, checks)
@@ -6220,6 +6559,10 @@ class KiraAppController(
         }.getOrDefault(false).also { cachedDebugSinkTokenConfigured = it }
         val debugSinkStatus = rt.debugLogSinkUploader.status.value
         val debugDiskBytes = KiraLog.diskLogBytes()
+        val pushRelayUrl = rt.store.settings.get("push.relay_url")?.trim().orEmpty()
+        val pushNativeStatus = rt.store.settings.get("push.native_status")?.trim().orEmpty()
+        val redactLockScreen = rt.store.settings.get("notif.redact_lock_screen") != "0"
+        val browserFullAutonomy = rt.store.settings.get(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING) == "true"
         val liveVoiceModelOptions = buildLiveVoiceModelOptions(enabledAccounts, allRoutes)
         val activeLiveRoute = rt.routeSelector.resolveAll()
             .filter { it.route.role == ModelRole.VOICE_LIVE && (it.account.dialect == Dialect.GEMINI || it.account.dialect == Dialect.OPENAI_RESPONSES) }
@@ -6424,7 +6767,7 @@ class KiraAppController(
                     egressLog = egressRows,
                     backupAvailable = backupAvailable,
                     liveBrowserSupported = rt.browser.supported,
-                    browserFullAutonomy = rt.store.settings.get(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING) == "true",
+                    browserFullAutonomy = browserFullAutonomy,
                     browserSecrets = browserSecretItems,
                     chatContextSize = chatContextSize,
                     deepDebugMode = deepDebugMode,
@@ -6436,6 +6779,11 @@ class KiraAppController(
                     debugSinkDroppedLines = debugSinkStatus.droppedLines,
                     debugSinkLastError = debugSinkStatus.lastError,
                     debugSinkUploading = debugSinkStatus.uploading,
+                    pushRelayUrl = pushRelayUrl,
+                    pushNativeStatus = pushNativeStatus,
+                    redactLockScreen = redactLockScreen,
+                    pushTestStatus = lastPushTestStatus,
+                    hasPairedDaemons = daemonUis.isNotEmpty(),
                 ),
             )
         }
@@ -6555,7 +6903,7 @@ private fun buildImageGenModelOptions(
         seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · ${r.displayName}", r.modelId) }
     }
     // 2. Discovered remote image-capable models
-    picker?.service?.discoveredChatModels().orEmpty().forEach { (acc, remote) ->
+    picker?.service?.discoveredImageModels().orEmpty().forEach { (acc, remote) ->
         val cat = rt.catalog.lookup(acc.dialect, remote.id)
         if (cat?.capabilities?.imageOut == true || looksLikeImageModel(remote.id)) {
             val key = "${acc.id.value}::${remote.id}"

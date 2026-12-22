@@ -168,4 +168,47 @@ class EncryptedPushEnvelopeTest {
             broker.close()
         }
     }
+
+    @Test fun daemonPushMetadataFieldsRoundTripAndEventDedupeCapsAt256() = runTest {
+        val key = ByteArray(SymmetricCrypto.KEY_BYTES) { (it * 13 + 5).toByte() }
+        val handle = "opaque-daemon-push-handle"
+        val payload = PushNotificationPayload(
+            kind = "routine.completed",
+            title = "سعر البيتكوين",
+            body = "BTC/USD = $44,788.24 من oblien",
+            deepLink = "kira://chat/chat-99?space=space-7",
+            category = "daemon_schedule",
+            eventId = PushEventDedupe.canonicalDaemonEventId("oblien-node", 42L),
+            spaceId = "space-7",
+            chatId = "chat-99",
+            daemonNodeId = "oblien-node",
+            seq = 42L,
+            createdAt = 1_760_000_001_000L,
+        )
+        val sealed = assertIs<Outcome.Success<SealedPushEnvelope>>(
+            EncryptedPushEnvelope.seal(payload, key, "kid-d1", handle, epoch = 1, counter = 1L),
+        ).value
+        val wire = EncryptedPushEnvelope.encodeEnvelopeBase64(sealed)
+        val opened = assertIs<Outcome.Success<PushNotificationPayload>>(
+            EncryptedPushEnvelope.openFromBase64(wire, key, handle),
+        ).value
+        assertEquals(payload, opened)
+        assertEquals("daemon:oblien-node:42", opened.eventId)
+        assertEquals("space-7", opened.spaceId)
+        assertEquals("chat-99", opened.chatId)
+
+        // Reopen dedupe: once NSE marks canonical eventId, foreground catch-up must suppress OS duplicate!
+        val seen = LinkedHashSet<String>()
+        assertTrue(PushEventDedupe.shouldNotifyAndMark(seen, "daemon:oblien-node:42", "daemon-event:oblien-node:42"))
+        assertFalse(PushEventDedupe.shouldNotifyAndMark(seen, "daemon:oblien-node:42", "daemon-event:oblien-node:42"))
+        assertFalse(PushEventDedupe.shouldNotifyAndMark(seen, "daemon:oblien-node:42"))
+
+        // Bounded at DEFAULT_MAX_ENTRIES (256)
+        repeat(300) { idx ->
+            PushEventDedupe.shouldNotifyAndMark(seen, "daemon:oblien-node:${idx + 100}")
+        }
+        assertTrue(seen.size <= PushEventDedupe.DEFAULT_MAX_ENTRIES)
+        val encoded = PushEventDedupe.encodeSeenIds(seen)
+        assertEquals(seen, PushEventDedupe.parseSeenIds(encoded))
+    }
 }

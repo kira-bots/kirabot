@@ -79,6 +79,8 @@ data class RetrievalPlan(
     val mcpServers: List<String> = emptyList(),
     val enableWeb: Boolean = false,
     val enableCalendar: Boolean = false,
+    val enableDaemon: Boolean = false,
+    val enableBrowser: Boolean = false,
     val retrieveSpaceDocs: Boolean = true,
     val retrieveLifeHub: Boolean = true,
     val routingHint: String? = null,
@@ -270,6 +272,10 @@ object DeterministicRouter {
         "المره الماضيه", "قبل كده", "سبق", "ناقشنا", "قلت لي",
     )
     private val T3_SIGNALS = listOf("t3", "agent", "thread", "machine", "pr ", "worktree", "الجهاز", "وكيل")
+    private val MCP_SIGNALS = listOf(
+        "mcp", "github", "gitlab", "linear", "jira", "slack", "notion", "postgres", "sql", "database",
+        "pull request", "repo", "repository", "commit", "diff", "issue", "مستودع", "تقرير", "جيتهب",
+    )
     private val CALENDAR_SIGNALS = listOf(
         "calendar", "schedule", "meeting", "appointment", "event", "today", "tomorrow", "this week", "next week",
         "am i free", "am i busy", "booked",
@@ -321,6 +327,7 @@ object DeterministicRouter {
         val wantsHistory = HISTORY_SIGNALS.any { it in norm }
         val t3NameHit = knownT3Names.any { n -> n.isNotBlank() && ArabicNormalizer.normalizeText(n) in norm }
         val wantsT3 = chatBoundToT3 || t3NameHit || T3_SIGNALS.any { it in norm }
+        val wantsMcp = MCP_SIGNALS.any { it in norm }
         val wantsCalendar = CALENDAR_SIGNALS.any { it in norm }
         val wantsBrowserWeb = BROWSER_WEB_SIGNALS.any { it in norm }
         val wantsDaemon = DAEMON_SIGNALS.any { it in norm }
@@ -348,7 +355,7 @@ object DeterministicRouter {
 
         val wordCount = norm.split(' ').count { it.isNotBlank() }
         // A calendar word in a social turn ("good night", "long day today") is not a calendar request.
-        val isSocialTurn = !wantsMemory && !wantsHistory && !wantsT3 && !wantsBrowserWeb && !wantsDaemon &&
+        val isSocialTurn = !wantsMemory && !wantsHistory && !wantsT3 && !wantsMcp && !wantsBrowserWeb && !wantsDaemon &&
             ((!isQuestion && (isSocial(norm) || hasNoLetters(trimmed))) || isSocialQuestion(norm))
         // A short question is not small talk: Arabic says "my" with a suffix T0 has no list for ("ما هي وظيفتي؟",
         // "أين يعيش أخي؟" are three words), so T1 must see it (memory eval 46876784713 sent both straight to the model).
@@ -357,9 +364,9 @@ object DeterministicRouter {
         val asksSomething = words.any { socialWords(it) in REQUEST_WORDS }
         val namesCalendar = CALENDAR_NOUNS.any { it in norm }
         val isShortChitChat = (
-            wordCount <= 4 && !isQuestion && !asksSomething && !wantsMemory && !wantsHistory && !wantsT3 && !namesCalendar && !wantsBrowserWeb && !wantsDaemon
+            wordCount <= 4 && !isQuestion && !asksSomething && !wantsMemory && !wantsHistory && !wantsT3 && !wantsMcp && !namesCalendar && !wantsBrowserWeb && !wantsDaemon
             ) || isSocialTurn
-        val signalKinds = listOf(wantsMemory, wantsHistory, wantsT3, wantsCalendar, wantsBrowserWeb, wantsDaemon).count { it }
+        val signalKinds = listOf(wantsMemory, wantsHistory, wantsT3 || wantsMcp, wantsCalendar, wantsBrowserWeb, wantsDaemon).count { it }
         val simpleShortcut = isShortChitChat && signalKinds == 0
         val plan = RetrievalPlan(
             retrieveMemory = wantsMemory,
@@ -367,10 +374,13 @@ object DeterministicRouter {
             memoryQueries = if (wantsMemory) listOf(trimmed) else emptyList(),
             historyQueries = if (wantsHistory) listOf(trimmed) else emptyList(),
             t3Machines = if (wantsT3) listOf("*") else emptyList(),
+            mcpServers = if (wantsMcp) listOf("*") else emptyList(),
             enableWeb = wantsBrowserWeb,
             // Small talk that mentions a day ("ugh, Tuesdays") offers no calendar tool the model might call; one that
             // names the calendar ("good night, any meetings tomorrow") still does.
             enableCalendar = wantsCalendar && (namesCalendar || !isShortChitChat),
+            enableDaemon = wantsDaemon,
+            enableBrowser = wantsBrowserWeb,
             complexity = if (simpleShortcut) TurnComplexity.SIMPLE_FAST else TurnComplexity.COMPLEX_MAIN,
         )
         // T1 is only worth its latency where T0's plan is likely wrong (AT-ORCH-01/06): a recall question, whose raw
@@ -423,13 +433,17 @@ class TopicHashCache(private val maxTurnsValid: Int = 3) {
 }
 
 /**
- * Computes the minimal tool-scope set for a turn to keep prompt schemas small & cacheable (T-R1-ORCH-02,
- * memory plan §6 "Tool subsetting"): the base and memory tools always; web and live browser tools when web
- * is enabled in the space; T3 tools stably whenever a machine is paired; MCP tools when a server is in scope;
- * calendar tools when the plan asks for the calendar. Keeping T3 and browser scopes stable across turns
- * prevents follow-up tool pruning and preserves prompt prefix caches.
+ * Computes a cache-stable 2-tier tool-scope set for a turn (T-R1-ORCH-02, Forensic Audit P1):
+ * - **Tier-1 Core (always stable per Space):** `BASE`, `MEMORY`, `CALENDAR`, plus `WEB` when web is enabled
+ *   in the space. Keeping `CALENDAR` permanently in Tier-1 eliminates mid-chat single-tool prefix cache busts.
+ * - **Tier-2 On-Demand + Sticky:** `T3`, `MCP`, `DAEMON`, and `BROWSER` are activated only when the turn's
+ *   plan (T0/DecisionTurnClassifier/T1) or an active browser session requests them, or when already activated
+ *   earlier in the same thread (`stickyScopes`). Monotonic per-thread stickiness prevents Tier-1 <-> Tier-2
+ *   oscillation across multi-turn tool workflows.
  */
 object ToolSubsetter {
+    val TIER_2_SCOPES: Set<ToolScope> = setOf(ToolScope.T3, ToolScope.MCP, ToolScope.DAEMON, ToolScope.BROWSER)
+
     fun scopesFor(
         plan: RetrievalPlan,
         webEnabledInSpace: Boolean,
@@ -438,15 +452,24 @@ object ToolSubsetter {
         browserSupported: Boolean = false,
         activeBrowserSession: Boolean = false,
         hasDaemons: Boolean = false,
+        stickyScopes: Set<ToolScope> = emptySet(),
     ): Set<ToolScope> = buildSet {
+        // Tier-1 Core: stable across all turns in the space.
         add(ToolScope.BASE)
         add(ToolScope.MEMORY)
+        add(ToolScope.CALENDAR)
         if (webEnabledInSpace) add(ToolScope.WEB)
-        if (browserSupported && webEnabledInSpace) add(ToolScope.BROWSER)
-        if (plan.enableCalendar) add(ToolScope.CALENDAR)
-        if (hasT3Machines) add(ToolScope.T3)
-        if (hasMcpServers) add(ToolScope.MCP)
-        if (hasDaemons) add(ToolScope.DAEMON)
+
+        // Tier-2 On-Demand (monotonically sticky once activated in a thread).
+        val needT3 = plan.t3Machines.isNotEmpty() || ToolScope.T3 in stickyScopes
+        val needMcp = plan.mcpServers.isNotEmpty() || plan.t3Machines.isNotEmpty() || ToolScope.MCP in stickyScopes
+        val needDaemon = plan.enableDaemon || plan.t3Machines.isNotEmpty() || plan.mcpServers.isNotEmpty() || ToolScope.DAEMON in stickyScopes
+        val needBrowser = activeBrowserSession || plan.enableBrowser || ToolScope.BROWSER in stickyScopes
+
+        if (hasT3Machines && needT3) add(ToolScope.T3)
+        if (hasMcpServers && needMcp) add(ToolScope.MCP)
+        if (hasDaemons && needDaemon) add(ToolScope.DAEMON)
+        if (browserSupported && webEnabledInSpace && needBrowser) add(ToolScope.BROWSER)
     }
 }
 
@@ -522,15 +545,24 @@ class ContextPlanner(
         rewriteForTurn(chatId, userText, null)
 
     override suspend fun rewriteForTurn(chatId: ChatId, userText: String, triggerMessageId: MessageId?): List<String> {
-        val fastRoute = (routeSelector.select(ModelRole.FAST) as? Outcome.Success)?.value ?: return emptyList()
+        // Forensic Audit P3: prefer Gemini 3.5 Flash-Lite (thinking_level=minimal, ~350-500ms) over slow
+        // OpenCode hy4-flash (~2.2s) for memory-miss query rewrites whenever a Gemini account is configured.
+        val preferredGemini = (routeSelector.selectChain(ModelRole.FAST) + routeSelector.selectChain(ModelRole.MAIN))
+            .firstOrNull { it.account.dialect == dev.kira.domain.providers.Dialect.GEMINI }
+            ?.let { routeSelector.withModel(it, "gemini-3.5-flash-lite") }
+        val fastRoute = preferredGemini
+            ?: when (val res = routeSelector.select(ModelRole.FAST)) {
+                is Outcome.Success -> res.value
+                is Outcome.Failure -> return emptyList()
+            }
         val port = (dialects.requirePort(fastRoute.account.dialect) as? Outcome.Success)?.value ?: return emptyList()
         val profile = port.decisionProfile
-        val resolved = plannerRoute(fastRoute, profile)
+        val resolved = if (preferredGemini != null) fastRoute else plannerRoute(fastRoute, profile)
         val req = buildRequest(
             route = resolved.route,
             account = resolved.account,
             userMessage = userText,
-            capabilitiesReasoning = resolved.capabilities.reasoning,
+            capabilitiesReasoning = resolved.capabilities.reasoning || resolved.route.modelId.contains("flash-lite", ignoreCase = true),
             systemPrompt = REWRITE_SYSTEM_PROMPT,
             responseSchema = ResponseSchema(name = "memory_queries", schema = REWRITE_SCHEMA, strict = true),
             profile = profile,
@@ -828,6 +860,8 @@ class ContextPlanner(
             mcpServers = (planned.mcpServers + heuristic.mcpServers).distinct(),
             enableWeb = planned.enableWeb || heuristic.enableWeb,
             enableCalendar = planned.enableCalendar || heuristic.enableCalendar,
+            enableDaemon = planned.enableDaemon || heuristic.enableDaemon,
+            enableBrowser = planned.enableBrowser || heuristic.enableBrowser,
             retrieveSpaceDocs = planned.retrieveSpaceDocs,
             retrieveLifeHub = planned.retrieveLifeHub,
             routingHint = planned.routingHint ?: heuristic.routingHint,

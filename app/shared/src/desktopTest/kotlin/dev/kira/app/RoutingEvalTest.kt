@@ -121,12 +121,12 @@ class RoutingEvalTest {
 
         fun pct(n: Int, of: Int) = if (of == 0) "-" else "%.1f%%".format(100.0 * n / of)
         val report = StringBuilder("## $title\n\n")
-        report.append("| $groupLabel | Turns | Tool offered | Retrieves | Planner asked | Extra scopes (T3/calendar) |\n| --- | --- | --- | --- | --- | --- |\n")
+        report.append("| $groupLabel | Turns | Tool offered | Retrieves | Planner asked | Extra Tier-2 scopes (T3/MCP/Daemon/Browser) |\n| --- | --- | --- | --- | --- | --- |\n")
         decided.groupBy { groupOf(it.row) }.forEach { (group, ds) ->
             val needing = ds.filter { it.row.needsTool }
             val extra = ds.count { d ->
                 val wanted = d.row.groups.flatMap { g -> g.alternatives.map(RoutingEvalSet::scopeOf) }.toSet()
-                (ToolScope.T3 in d.scopes && ToolScope.T3 !in wanted) || (ToolScope.CALENDAR in d.scopes && ToolScope.CALENDAR !in wanted)
+                (ToolScope.T3 in d.scopes && ToolScope.T3 !in wanted) || (ToolScope.MCP in d.scopes && ToolScope.MCP !in wanted)
             }
             report.append(
                 "| $group | ${ds.size} | ${if (needing.isEmpty()) "-" else "${needing.count { it.offered }}/${needing.size}"} | " +
@@ -139,9 +139,11 @@ class RoutingEvalTest {
         val trivial = decided.filter { it.row.isTrivial }
         // plannerInSpace, not planner: the live eval's space has memories, so T1 runs wherever it is useful, and a
         // chit-chat turn T1 sees is more than one model call (held-out 2, run 46893320013).
-        // ToolScope.T3 is kept stably included whenever a T3 machine is paired (matching ToolScope.MCP) so
-        // follow-up turns never lose t3_* tools and provider tool prefix caches stay warm.
-        fun plain(d: Decided) = !d.plannerInSpace && !d.retrieves && ToolScope.CALENDAR !in d.scopes
+        // Tier-1 Core (BASE, MEMORY, CALENDAR, WEB) stays constant across all turns so provider KV caches stay warm;
+        // Tier-2 heavy scopes (T3, MCP, DAEMON, BROWSER) stay excluded on trivial/chitchat turns.
+        fun plain(d: Decided) = !d.plannerInSpace && !d.retrieves &&
+            ToolScope.T3 !in d.scopes && ToolScope.MCP !in d.scopes &&
+            ToolScope.DAEMON !in d.scopes && ToolScope.BROWSER !in d.scopes
         val trivialOk = trivial.count(::plain)
         val needMemory = decided.filter { it.row.retrieval == "mem" }
         val needHistory = decided.filter { it.row.retrieval == "hist" }

@@ -74,7 +74,7 @@ abstract class EncryptedStoreContract {
             println("[spike] ${factory.engine}: $report")
             assertTrue(report.cipherVersion.isNotBlank())
             assertEquals("wal", report.journalMode)
-            assertEquals(2, report.synchronous)
+            assertEquals(1, report.synchronous)
             assertTrue(report.diacriticFolding)
         } finally {
             driver.close()

@@ -111,8 +111,11 @@ class KiraStore internal constructor(
             }
         }
 
-    /** Reads in one transaction, so multi-query reads see one snapshot. */
-    fun <T> read(block: () -> T): T = trackSlow("read") { db.transactionWithResult { block() } }
+    /**
+     * Runs a read snapshot on the driver's concurrent WAL reader pool (no `BEGIN TRANSACTION` writer lock,
+     * fixing iOS SQLiter single-writer contention while preserving WAL read isolation).
+     */
+    fun <T> read(block: () -> T): T = trackSlow("read") { block() }
 
     private inline fun <T> trackSlow(operation: String, block: () -> T): T {
         val callback = onSlowQuery ?: return block()

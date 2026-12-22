@@ -79,7 +79,7 @@ class BoundedPlannerFlowTest {
                 assertFalse("Dr Haddad" in reply.body, "an isolated space's memory never crosses over")
                 assertTrue(ConversationEngine.LIMITED_MEMORY_SEARCH_NOTE.lines().last().take(40) in reply.body)
                 // No machines are paired, so no T3 tool is offered whatever the planner might have said.
-                assertFalse("t3_" in reply.body, "the fallback offers no tools beyond T0's plan and what is paired")
+                assertFalse("\"name\":\"t3_" in reply.body, "the fallback offers no tools beyond T0's plan and what is paired")
 
                 // 2. A recall question nothing in memory answers: the model is told not to guess. The planner only missed
                 // its budget, so its route is asked once to rewrite the question (Arabic memory option 2, hard cases);

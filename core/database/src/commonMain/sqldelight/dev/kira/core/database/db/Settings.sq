@@ -18,5 +18,8 @@ ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.upd
 listSettings:
 SELECT * FROM app_setting ORDER BY key ASC;
 
+listSettingsByPrefix:
+SELECT * FROM app_setting WHERE key >= :prefix AND key < :prefix_end ORDER BY key ASC;
+
 deleteSetting:
 DELETE FROM app_setting WHERE key = :key;

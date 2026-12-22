@@ -21,6 +21,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -458,6 +460,34 @@ class McpClientTest {
         assertIs<Outcome.Success<List<McpToolSpec>>>(client.listTools(server))
         assertEquals(2, initCount)
         assertEquals(listOf(null, "sess-1", null, "sess-2"), seenSessionHeaders)
+        broker.close()
+    }
+
+    @Test fun parallelInitializeCoalescesIntoSingleFlightAndBacksOffAfter530() = runTest {
+        var initRequests = 0
+        val mockEngine = MockEngine {
+            initRequests++
+            kotlinx.coroutines.delay(50)
+            respond("Cloudflare 530 Origin DNS Error", HttpStatusCode(530, "Origin Error"))
+        }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("https", "down.mcp.example", 443), setOf(EgressPurpose.MCP), label = "Down MCP")),
+        )
+        val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
+        val client = StreamableHttpMcpClient(broker, InMemorySecretStore())
+        val server = McpServerEndpoint("s-down", McpTransportKind.HTTP, "https://down.mcp.example/mcp", McpAuthKind.NONE, null)
+
+        // 4 concurrent initialize calls must coalesce into 1 single HTTP request.
+        val results = coroutineScope {
+            (1..4).map { async { client.initialize(server) } }.map { it.await() }
+        }
+        assertTrue(results.all { it is Outcome.Failure })
+        assertEquals(1, initRequests, "parallel initialize calls must coalesce via single-flight")
+
+        // Immediate follow-up inside cooldown window fails fast without hitting the network again.
+        val backedOff = client.initialize(server)
+        assertIs<Outcome.Failure>(backedOff)
+        assertEquals(1, initRequests, "immediate retry during cooldown must not storm down origin")
         broker.close()
     }
 }

@@ -197,6 +197,8 @@ class DecisionTurnClassifier(
             mcpServers = mcpServers,
             enableWeb = enableWeb,
             enableCalendar = enableCalendar,
+            enableDaemon = heuristicPlan.enableDaemon || pT3Mcp >= T3_MCP_THRESHOLD || intent == INTENT_ACTION,
+            enableBrowser = heuristicPlan.enableBrowser,
             retrieveSpaceDocs = retrieveSpaceDocs,
             retrieveLifeHub = retrieveLifeHub,
             routingHint = routingHint,

@@ -57,6 +57,8 @@ class StreamableHttpMcpClient(
     private val lock = SimpleLock()
     private val sessions = mutableMapOf<String, String>()
     private val negotiatedVersions = mutableMapOf<String, String>()
+    private val inFlightInit = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<Outcome<JsonObject>>>()
+    private val initFailedUntil = mutableMapOf<String, kotlin.time.TimeSource.Monotonic.ValueTimeMark>()
     private var nextId = 1L
     private val initMutex = Mutex()
 
@@ -68,6 +70,7 @@ class StreamableHttpMcpClient(
         lock.withLock {
             sessions.remove(serverId)
             negotiatedVersions.remove(serverId)
+            initFailedUntil.remove(serverId)
         }
         stdioFallback?.release(serverId)
     }
@@ -77,29 +80,73 @@ class StreamableHttpMcpClient(
             return stdioFallback?.initialize(server)
                 ?: Outcome.Failure(KiraError.Policy("stdio MCP transport is only available on desktop"))
         }
-        val params = buildJsonObject {
-            put("protocolVersion", PROTOCOL_VERSION)
-            put("capabilities", buildJsonObject {})
-            put("clientInfo", buildJsonObject {
-                put("name", CLIENT_NAME)
-                put("version", CLIENT_VERSION)
-            })
-        }
-        return when (val res = rpc(server, "initialize", params, allowReinit = false)) {
-            is Outcome.Failure -> res
-            is Outcome.Success -> {
-                val obj = res.value as? JsonObject ?: JsonObject(emptyMap())
-                val serverVersion = obj["protocolVersion"]?.jsonPrimitive?.contentOrNull
-                if (serverVersion != null && serverVersion !in SUPPORTED_PROTOCOL_VERSIONS) {
-                    return Outcome.Failure(KiraError.InvalidRequest("unsupported MCP protocolVersion: $serverVersion"))
+        // Single-flight initialize per serverId: parallel tool calls coalesce onto one handshake
+        // instead of storming a down origin (e.g. Cloudflare HTTP 530) with 4 concurrent requests.
+        val (existingFlight, ownFlight, recentFailure) = lock.withLock {
+            val active = inFlightInit[server.serverId]
+            if (active != null) {
+                Triple(active, null, false)
+            } else {
+                val blockedUntil = initFailedUntil[server.serverId]
+                if (blockedUntil != null && blockedUntil.hasNotPassedNow()) {
+                    Triple(null, null, true)
+                } else {
+                    val created = kotlinx.coroutines.CompletableDeferred<Outcome<JsonObject>>()
+                    inFlightInit[server.serverId] = created
+                    Triple(null, created, false)
                 }
-                val negotiated = serverVersion ?: PROTOCOL_VERSION
-                lock.withLock { negotiatedVersions[server.serverId] = negotiated }
-                // MCP lifecycle requires sending `notifications/initialized` once initialize succeeds (Issue #27).
-                sendNotification(server, "notifications/initialized", JsonObject(emptyMap()))
-                Outcome.Success(obj)
             }
         }
+        if (existingFlight != null) return existingFlight.await()
+        if (recentFailure) {
+            return Outcome.Failure(KiraError.ProviderUnavailable("MCP server initialization recently failed; backing off briefly"))
+        }
+        val flight = ownFlight!!
+        val result: Outcome<JsonObject> = try {
+            val params = buildJsonObject {
+                put("protocolVersion", PROTOCOL_VERSION)
+                put("capabilities", buildJsonObject {})
+                put("clientInfo", buildJsonObject {
+                    put("name", CLIENT_NAME)
+                    put("version", CLIENT_VERSION)
+                })
+            }
+            when (val res = rpc(server, "initialize", params, allowReinit = false)) {
+                is Outcome.Failure -> {
+                    if (res.error is KiraError.ProviderUnavailable || res.error is KiraError.Network) {
+                        val until = kotlin.time.TimeSource.Monotonic.markNow() +
+                            kotlin.time.Duration.parse("${INIT_FAIL_COOLDOWN_MS}ms")
+                        lock.withLock { initFailedUntil[server.serverId] = until }
+                    }
+                    res
+                }
+                is Outcome.Success -> {
+                    val obj = res.value as? JsonObject ?: JsonObject(emptyMap())
+                    val serverVersion = obj["protocolVersion"]?.jsonPrimitive?.contentOrNull
+                    if (serverVersion != null && serverVersion !in SUPPORTED_PROTOCOL_VERSIONS) {
+                        Outcome.Failure(KiraError.InvalidRequest("unsupported MCP protocolVersion: $serverVersion"))
+                    } else {
+                        val negotiated = serverVersion ?: PROTOCOL_VERSION
+                        lock.withLock {
+                            negotiatedVersions[server.serverId] = negotiated
+                            initFailedUntil.remove(server.serverId)
+                        }
+                        // MCP lifecycle requires sending `notifications/initialized` once initialize succeeds (Issue #27).
+                        sendNotification(server, "notifications/initialized", JsonObject(emptyMap()))
+                        Outcome.Success(obj)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            lock.withLock { inFlightInit.remove(server.serverId) }
+            flight.cancel(e)
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+        lock.withLock { inFlightInit.remove(server.serverId) }
+        flight.complete(result)
+        return result
     }
 
     override suspend fun listTools(server: McpServerEndpoint): Outcome<List<McpToolSpec>> {
@@ -403,5 +450,6 @@ class StreamableHttpMcpClient(
         val SUPPORTED_PROTOCOL_VERSIONS: Set<String> = setOf("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
         const val MAX_RESPONSE_BYTES: Long = 512L * 1024L
         const val MAX_LIST_PAGES: Int = 20
+        private const val INIT_FAIL_COOLDOWN_MS: Long = 2_000L
     }
 }

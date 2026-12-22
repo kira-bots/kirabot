@@ -40,10 +40,70 @@ data class PushNotificationPayload(
     val threadId: String? = null,
     val effectId: String? = null,
     val createdAt: Long = 0L,
+    val eventId: String? = null,
+    val spaceId: String? = null,
+    val chatId: String? = null,
+    val daemonNodeId: String? = null,
+    val seq: Long? = null,
 ) {
     companion object {
         const val CATEGORY_GENERAL: String = "KIRA_GENERAL"
         const val CATEGORY_HITL_APPROVAL: String = "KIRA_HITL_APPROVAL"
+    }
+}
+
+/**
+ * Bounded event-ID deduplicator shared between closed-app APNs/NSE push delivery and
+ * foreground/reopen daemon event catch-up so reopening the app never re-fires duplicate
+ * local OS notifications for events already displayed via push.
+ */
+object PushEventDedupe {
+    const val DEFAULT_MAX_ENTRIES: Int = 256
+
+    fun canonicalDaemonEventId(nodeId: String, seq: Long): String = "daemon:${nodeId.trim()}:$seq"
+
+    fun parseSeenIds(raw: String?): LinkedHashSet<String> {
+        val out = LinkedHashSet<String>()
+        if (raw.isNullOrBlank()) return out
+        raw.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .forEach { out.add(it) }
+        return out
+    }
+
+    fun encodeSeenIds(ids: Collection<String>, maxEntries: Int = DEFAULT_MAX_ENTRIES): String {
+        val clean = ids.asSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val kept = if (clean.size > maxEntries) clean.takeLast(maxEntries) else clean
+        return kept.joinToString("\n")
+    }
+
+    /**
+     * Returns `true` if none of [candidateIds] have been notified before (and marks all of them seen);
+     * returns `false` if any candidate was already seen (e.g. displayed by NSE while closed).
+     */
+    fun shouldNotifyAndMark(
+        seen: LinkedHashSet<String>,
+        vararg candidateIds: String?,
+        maxEntries: Int = DEFAULT_MAX_ENTRIES,
+    ): Boolean {
+        val normalized = candidateIds.mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        if (normalized.isEmpty()) return true
+        if (normalized.any { it in seen }) {
+            normalized.forEach { seen.add(it) }
+            trimToLimit(seen, maxEntries)
+            return false
+        }
+        normalized.forEach { seen.add(it) }
+        trimToLimit(seen, maxEntries)
+        return true
+    }
+
+    private fun trimToLimit(seen: LinkedHashSet<String>, maxEntries: Int) {
+        while (seen.size > maxEntries) {
+            val first = seen.firstOrNull() ?: break
+            seen.remove(first)
+        }
     }
 }
 
@@ -79,7 +139,7 @@ object EncryptedPushEnvelope {
     const val MAX_PLAINTEXT_BYTES: Int = 1024 - 2
     private const val AAD_PREFIX: String = "kira-push-v1:"
 
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
     fun buildNonce(epoch: Int, counter: Long): ByteArray {
         require(epoch >= 0) { "epoch must be non-negative" }

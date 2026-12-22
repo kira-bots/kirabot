@@ -3067,8 +3067,9 @@ class KiraAppController(
 
     fun showMessageVersion(messageId: String) {
         val selection = conversationSelection.value
-        if (selection.chatId == null) return
-        if (_ui.value.chat.streaming) return
+        val cid = selection.chatId ?: return
+        val rt = runtime
+        if (rt != null && cid in rt.conversationEngine.streamingChats.value) return
         conversationSelection.compareAndSet(selection, selection.copy(branch = MessageId(messageId)))
         scope.launch { refreshAll() }
     }
@@ -3090,7 +3091,7 @@ class KiraAppController(
         val selection = conversationSelection.value
         val cid = selection.chatId ?: return
         val sid = selection.spaceId ?: return
-        if (_ui.value.chat.streaming) return
+        if (cid in rt.conversationEngine.streamingChats.value) return
         scope.launch {
             val result = chatMutation.withLock {
                 if (cid in rt.conversationEngine.streamingChats.value) return@launch

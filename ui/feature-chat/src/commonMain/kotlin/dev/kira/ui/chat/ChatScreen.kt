@@ -926,7 +926,7 @@ fun ChatScreen(
                                         stateLabel = msg.stateLabel?.let { stateText(it) },
                                         citations = msg.citations,
                                         attachments = msg.attachments,
-                                        timestampLabel = msg.timestampLabel,
+                                        timestampLabel = msg.timestampLabel?.let { "\u2066$it\u2069" },
                                         attachmentsContent = if (msg.mediaAttachments.isNotEmpty()) {
                                             {
                                                 MessageAttachmentsGallery(
@@ -1108,9 +1108,9 @@ fun ChatScreen(
                         }
                         .background(
                             Brush.verticalGradient(
-                                0.0f to colors.surface.copy(alpha = 0.88f),
-                                0.72f to colors.surface.copy(alpha = 0.74f),
-                                0.90f to colors.surface.copy(alpha = 0.34f),
+                                0.0f to colors.surface,
+                                0.82f to colors.surface.copy(alpha = 0.96f),
+                                0.94f to colors.surface.copy(alpha = 0.72f),
                                 1.0f to Color.Transparent,
                             ),
                         )

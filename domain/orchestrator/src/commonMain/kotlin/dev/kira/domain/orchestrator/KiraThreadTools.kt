@@ -24,7 +24,9 @@ import kotlinx.serialization.json.put
 
 const val SURFACED_THREAD_SETTING_PREFIX = "ui.surfaced_thread."
 const val EXCLUDED_CONTEXT_SETTING_PREFIX = "ctx.excluded_msg."
+const val THREAD_PARENT_CONTEXT_PREFIX = "thread.parent_context."
 const val MAX_AGENT_RELAY_DEPTH = 3
+const val MAX_THREAD_NESTING_DEPTH = 5
 
 /** Request passed to the engine seam when one local Kira chat asks or messages another local Kira chat. */
 data class KiraThreadRelayRequest(
@@ -170,7 +172,7 @@ class KiraThreadSpawnTool(
             },
             "open_immediately" to buildJsonObject {
                 put("type", "boolean")
-                put("description", "Navigate into the newly created thread immediately (default true)")
+                put("description", "Navigate into the newly created thread immediately (default false — leave a clickable 1-tap Thread Card in the current chat so the user can finish reading your reply)")
             },
         ),
         required = listOf("title"),
@@ -182,11 +184,33 @@ class KiraThreadSpawnTool(
         val initialPrompt = args["initial_prompt"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val modelQuery = args["model_query"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val forkContext = args["fork_context_from_current"]?.jsonPrimitive?.booleanOrNull ?: true
-        val openImmediately = args["open_immediately"]?.jsonPrimitive?.booleanOrNull ?: true
+        val openImmediately = args["open_immediately"]?.jsonPrimitive?.booleanOrNull ?: false
+
+        // Per-turn mutual exclusion: at most ONE child chat may be created per triggering user message.
+        val triggerMsgId = ctx.userMessageId?.trim()?.takeIf { it.isNotEmpty() }
+        if (triggerMsgId != null) {
+            val existingBySurface = store.settings.get("$SURFACED_THREAD_SETTING_PREFIX$triggerMsgId")
+                ?.let { store.chats.get(it) }
+                ?.takeIf { it.space_id == ctx.spaceId.value && it.state != "trashed" }
+            val existingBySource = existingBySurface ?: store.chats.listThreadsInSpace(ctx.spaceId.value, limit = 100L)
+                .firstOrNull { it.spawn_source_message_id == triggerMsgId && it.state != "trashed" }
+            if (existingBySource != null) {
+                return ToolOutcome.Result(
+                    data = buildJsonObject {
+                        put("chat_id", existingBySource.id)
+                        put("title", existingBySource.title.orEmpty().ifBlank { title })
+                        put("parent_chat_id", existingBySource.parent_chat_id.orEmpty())
+                        put("reused_existing", true)
+                        put("open_immediately", false)
+                    },
+                    displayText = "Reused existing thread \"${existingBySource.title.orEmpty().ifBlank { title }}\" (id=${existingBySource.id}) already created for this message.",
+                )
+            }
+        }
 
         val matchedRoute = modelQuery?.let { resolveRequestedModelRoute(store, it) }
-        // Preserve true multi-level parent hierarchy (Chat 1 -> Chat 2 -> Chat 3) rather than flattening under Home.
-        val parentChatId = ctx.chatId.value
+        // Preserve true multi-level parent hierarchy (Chat 1 -> Chat 2 -> Chat 3) with cycle safety & nesting depth cap.
+        val parentChatId = resolveBoundedParentChatId(store, ctx.chatId.value)
         val contextExcerpt = if (forkContext) buildForkContextSummary(store, ctx.chatId) else null
         val summaryReceipt = buildString {
             if (matchedRoute != null) append("Model: ${matchedRoute.second}")
@@ -202,22 +226,18 @@ class KiraThreadSpawnTool(
             titleSource = "auto",
             isHome = false,
             parentChatId = parentChatId,
-            spawnSourceMessageId = ctx.userMessageId,
+            spawnSourceMessageId = triggerMsgId,
             threadStatus = ThreadStatus.IDLE.wire,
             summaryReceipt = summaryReceipt,
         )
 
         if (forkContext && !contextExcerpt.isNullOrBlank()) {
-            // Seed a compact context note in the branched thread so the new model inherits background context cleanly.
-            store.messages.insertContextSeed(
-                chatId = created.id,
-                text = "Branched thread context:\n$contextExcerpt",
-                routeId = matchedRoute?.first?.value,
-            )
+            // Store parent context carryover invisibly for LLM system-prompt injection (never as a visible chat bubble).
+            store.settings.put("$THREAD_PARENT_CONTEXT_PREFIX${created.id}", contextExcerpt)
         }
 
-        // Persist surfaced card binding on the triggering turn so the assistant reply in Main Kira renders a 1-tap Thread Card.
-        ctx.userMessageId?.takeIf { it.isNotBlank() }?.let { trigId ->
+        // Persist surfaced card binding on the triggering turn so the assistant reply renders a 1-tap Thread Card.
+        triggerMsgId?.let { trigId ->
             store.settings.put("$SURFACED_THREAD_SETTING_PREFIX$trigId", created.id)
         }
 
@@ -253,6 +273,28 @@ class KiraThreadSpawnTool(
                 append(".")
             },
         )
+    }
+
+    private fun resolveBoundedParentChatId(store: KiraStore, candidateParentId: String): String {
+        // Walk ancestors from candidate up to root (cycle-safe) so nesting depth never exceeds MAX_THREAD_NESTING_DEPTH.
+        val chain = mutableListOf<String>()
+        val visited = mutableSetOf<String>()
+        var cursor: String? = candidateParentId
+        while (cursor != null && visited.add(cursor)) {
+            val row = store.chats.get(cursor) ?: break
+            if (row.is_home != 0L) {
+                chain += row.id
+                break
+            }
+            chain += row.id
+            cursor = row.parent_chat_id
+        }
+        // chain[0] is candidateParentId, chain.last() is highest ancestor (often Home).
+        val nonHomeDepth = chain.count { id -> store.chats.get(id)?.is_home == 0L }
+        if (nonHomeDepth < MAX_THREAD_NESTING_DEPTH) return candidateParentId
+        // Cap depth by attaching to the ancestor right below the nesting limit.
+        val excess = nonHomeDepth - (MAX_THREAD_NESTING_DEPTH - 1)
+        return chain.getOrElse(excess) { candidateParentId }
     }
 
     private fun buildForkContextSummary(store: KiraStore, sourceChatId: ChatId): String? {

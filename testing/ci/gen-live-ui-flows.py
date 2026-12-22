@@ -118,7 +118,7 @@ def flow(target):
         tap("Send it.", sel(resource_id="chat.composer.send", visible=True))
         # Selectors match case-sensitively, so a capitalized one-word answer ("Teal.") is matched without its first letter.
         wait(f"The real model answers with {answer!r}, which the question does not contain.", sel(text_contains=match or answer), timeout)
-        step("The reply names the route that answered it.", None, present(sel(text_contains="Answered by")))
+        step("The reply names the route that answered it.", None, present(sel(resource_id="chat.reply.route")))
         wait("The turn finished.", sel(resource_id="chat.composer.voice"), 30000)
         no_error()
 
@@ -171,7 +171,7 @@ def flow(target):
               # treated as sensitive (the stored quote would reveal it), so a shared sentence keeps teal waiting too.
               "Please remember two things. My favorite color is teal. I am also allergic to penicillin.")
     tap("Send it.", sel(resource_id="chat.composer.send", visible=True))
-    wait("The real model answers.", sel(text_contains="Answered by"), 30000)
+    wait("The real model answers.", sel(resource_id="chat.reply.route"), 30000)
     wait("The turn finished.", sel(resource_id="chat.composer.voice"), 30000)
     no_error()
     # 5. Streaming, Stop and Regenerate on a real model, in a chat of its own so the long reply cannot satisfy
@@ -239,7 +239,7 @@ def flow(target):
     type_into("Ask the same question in the isolated space.", "chat.composer.input",
               "What is my favorite color? If you do not know, reply with exactly: UNKNOWN")
     tap("Send it.", sel(resource_id="chat.composer.send", visible=True))
-    wait("The real model answers.", sel(text_contains="Answered by"), 30000)
+    wait("The real model answers.", sel(resource_id="chat.reply.route"), 30000)
     wait("The turn finished.", sel(resource_id="chat.composer.voice"), 30000)
     no_error()
     step("The personal memory did not reach the isolated space.", None, absent(sel(text_contains="teal")), 5000)

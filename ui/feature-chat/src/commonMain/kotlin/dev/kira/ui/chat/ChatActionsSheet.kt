@@ -88,6 +88,11 @@ import dev.kira.ui.designsystem.resources.chat_actions_unpin
 import dev.kira.ui.designsystem.resources.chat_export_space_json
 import dev.kira.ui.designsystem.resources.chat_export_space_markdown
 import dev.kira.ui.designsystem.resources.chat_move_to_space
+import dev.kira.ui.designsystem.resources.chats_ai_rename
+import dev.kira.ui.designsystem.resources.chats_delete_only_keep_subchats_fmt
+import dev.kira.ui.designsystem.resources.chats_delete_subchats_body_fmt
+import dev.kira.ui.designsystem.resources.chats_delete_subchats_title
+import dev.kira.ui.designsystem.resources.chats_delete_with_subchats_fmt
 import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.theme.Kira
 import kotlinx.coroutines.launch
@@ -107,6 +112,8 @@ data class ChatOrganizeUi(
     val pinned: Boolean = false,
     /** True when the open chat is the permanent Main Kira home stream (archive/trash/move hidden). */
     val isHome: Boolean = false,
+    /** Count of non-trashed nested sub-chats under the active chat (for parent-delete choice confirmation). */
+    val activeSubChatCount: Int = 0,
     val archived: List<ChatListItemUi> = emptyList(),
     val trashed: List<ChatListItemUi> = emptyList(),
     val export: ChatExportUi? = null,
@@ -118,9 +125,12 @@ data class ChatOrganizeUi(
 /** Chat organize and export callbacks; the app controller implements them. */
 interface ChatActions {
     fun rename(title: String)
+    fun aiRename() = Unit
     fun togglePin()
     fun archive()
+    fun archive(cascadeChildren: Boolean) = archive()
     fun trash()
+    fun trash(cascadeChildren: Boolean) = trash()
     fun restore(chatId: String)
     fun deleteForever(chatId: String)
     fun export(markdown: Boolean, space: Boolean = false, toFile: Boolean = false)
@@ -156,6 +166,7 @@ fun ChatActionsSheet(
 ) {
     var title by remember(organize.title) { mutableStateOf(organize.title) }
     var confirmDelete by remember { mutableStateOf<String?>(null) }
+    var confirmSubChatTrash by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
     var saved by remember { mutableStateOf<FileSaveOutcome?>(null) }
     var showSpaces by remember { mutableStateOf(false) }
@@ -256,6 +267,16 @@ fun ChatActionsSheet(
                     onClick = actions::togglePin,
                     modifier = Modifier.testTag("chat.actions.pin"),
                 )
+                if (!organize.isHome) {
+                    KiraDivider()
+                    SheetActionRow(
+                        label = stringResource(Res.string.chats_ai_rename),
+                        icon = KiraIconKind.SPARKLES,
+                        enabled = !streaming,
+                        onClick = { actions.aiRename() },
+                        modifier = Modifier.testTag("chat.actions.ai_rename"),
+                    )
+                }
                 if (!organize.isHome && organize.otherSpaces.isNotEmpty()) {
                     KiraDivider()
                     Box {
@@ -288,9 +309,57 @@ fun ChatActionsSheet(
                         label = stringResource(Res.string.chat_actions_trash),
                         icon = KiraIconKind.DELETE,
                         destructive = true,
-                        onClick = { actions.trash(); close() },
+                        onClick = {
+                            if (organize.activeSubChatCount > 0) {
+                                confirmSubChatTrash = true
+                            } else {
+                                actions.trash(cascadeChildren = false)
+                                close()
+                            }
+                        },
                         modifier = Modifier.testTag("chat.actions.trash"),
                     )
+                    if (confirmSubChatTrash && organize.activeSubChatCount > 0) {
+                        val n = organize.activeSubChatCount
+                        KiraDivider()
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("chat.actions.trash.subchats"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(Res.string.chats_delete_subchats_title),
+                                style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                color = Kira.colors.onSurface,
+                            )
+                            Text(
+                                text = stringResource(Res.string.chats_delete_subchats_body_fmt, n),
+                                style = Kira.typography.caption,
+                                color = Kira.colors.onSurfaceVariant,
+                            )
+                            KiraButton(
+                                text = stringResource(Res.string.chats_delete_only_keep_subchats_fmt, n),
+                                icon = KiraIconKind.DELETE,
+                                style = KiraButtonStyle.Secondary,
+                                onClick = {
+                                    confirmSubChatTrash = false
+                                    actions.trash(cascadeChildren = false)
+                                    close()
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("chat.actions.trash.keep_children"),
+                            )
+                            KiraButton(
+                                text = stringResource(Res.string.chats_delete_with_subchats_fmt, n),
+                                icon = KiraIconKind.DELETE,
+                                style = KiraButtonStyle.Destructive,
+                                onClick = {
+                                    confirmSubChatTrash = false
+                                    actions.trash(cascadeChildren = true)
+                                    close()
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("chat.actions.trash.cascade"),
+                            )
+                        }
+                    }
                 }
             }
 

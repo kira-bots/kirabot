@@ -453,7 +453,95 @@ class ComprehensiveUpgradeEdgeCasesTest {
             )
             assertTrue(scriptOut.ok, "MCP script step failed: ${scriptOut.error}")
             assertEquals("All checks green", scriptOut.output)
+
+            // 3. Attaching a generated image onto an assistant message BEFORE streaming TEXT checkpoints must NEVER collide with idx 0 or 1
+            val imgUser = (store.messages.insertUserMessage(ctx2.chatId.value, "u-img-test", "generate an icon") as dev.kira.core.database.UserMessageInsert.Inserted).message
+            val asst = store.messages.startAssistant(
+                chatId = ctx2.chatId.value,
+                parentId = imgUser.id,
+                routeId = null,
+                clientMsgId = "asst-img-test",
+            )
+            val attIdx = store.messages.attachPart(asst.id, "attachment", "kira-image-deadbeef.png", "sha256-deadbeef")
+            assertTrue(attIdx >= 2L, "assistant attachment idx must stay >= 2 to avoid TEXT(0)/REASONING(1) checkpoint overwrite, got $attIdx")
+            store.messages.checkpoint(asst.id, 0L, "text", "Here is your generated icon.")
+            store.messages.checkpoint(asst.id, 1L, "reasoning_summary", "Called image_generate")
+            val parts = store.messages.parts(asst.id)
+            assertTrue(parts.any { it.kind == "text" && it.body == "Here is your generated icon." }, "text part missing: $parts")
+            assertTrue(parts.any { it.kind == "attachment" && it.ref == "sha256-deadbeef" }, "attachment part was overwritten: $parts")
             broker.close()
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun explicitNewChatNeverDuplicatesHiddenParentContextAndParentDeletePromoteVsCascade() = runTest {
+        // 1. Explicit EN & AR new-chat creation requests MUST NOT trigger Decision auto-spawn heuristic
+        assertTrue(DecisionTurnClassifier.isExplicitNewChatRequest("عايزك تكريت شات جديد علشان اتكلم معاك في موضوع عن البيزنس"))
+        assertFalse(
+            DecisionTurnClassifier.shouldSpawnThreadHeuristic(
+                "عايزك تكريت شات جديد علشان اتكلم معاك في موضوع عن البيزنس",
+                isHomeChat = true,
+                incognito = false,
+            ),
+        )
+        assertTrue(DecisionTurnClassifier.isExplicitNewChatRequest("Please create a new chat so we can discuss business"))
+        assertFalse(
+            DecisionTurnClassifier.shouldSpawnThreadHeuristic(
+                "Please create a new chat so we can discuss business",
+                isHomeChat = true,
+                incognito = false,
+            ),
+        )
+
+        val dir = Files.createTempDirectory("kira-spawn-tree-edge-cases").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val space = store.spaces.list().first()
+            val home = store.chats.ensureHomeChat(space.id)
+            val u1 = (store.messages.insertUserMessage(home.id, "u-explicit-1", "عايزك تكريت شات جديد عن البيزنس") as dev.kira.core.database.UserMessageInsert.Inserted).message
+            store.messages.transition(u1.id, "sending", "complete")
+
+            val registry = ToolRegistry()
+            registerKiraThreadTools(registry, store)
+            val spawnTool = registry.get("kira_thread_spawn")!!
+            val ctx = ToolContext(SpaceId(space.id), ChatId(home.id), RunId("r-spawn"), isTainted = false, userMessageId = u1.id)
+
+            // 2. Calling kira_thread_spawn twice on the same triggering user message MUST deduplicate (max 1 child chat per turn)
+            val first = assertIs<ToolOutcome.Result>(spawnTool.invoke(ctx, buildJsonObject { put("title", "موضوع بيزنس") }))
+            val second = assertIs<ToolOutcome.Result>(spawnTool.invoke(ctx, buildJsonObject { put("title", "موضوع بيزنس ثاني") }))
+            val bizChatId = first.data["chat_id"]!!.jsonPrimitive.content
+            assertEquals(bizChatId, second.data["chat_id"]!!.jsonPrimitive.content, "duplicate chat created for same user message")
+            assertEquals("true", second.data["reused_existing"]!!.jsonPrimitive.content)
+            assertEquals("false", first.data["open_immediately"]!!.jsonPrimitive.content)
+
+            // 3. Parent context carryover is stored invisibly in settings (ZERO visible 'Branched thread context:' message!)
+            val bizMsgs = store.messages.list(bizChatId)
+            assertTrue(bizMsgs.isEmpty(), "branched chat must not contain a visible context seed message, found $bizMsgs")
+            val hiddenCtx = store.settings.get("$THREAD_PARENT_CONTEXT_PREFIX$bizChatId")
+            assertNotNull(hiddenCtx, "hidden parent context carryover must be saved for LLM system-prompt injection")
+            assertTrue(hiddenCtx.contains("البيزنس"))
+
+            // 4. Parent deletion rules: build tree home -> A -> B -> C
+            val chatA = store.chats.create(space.id, title = "A", parentChatId = home.id)
+            val chatB = store.chats.create(space.id, title = "B", parentChatId = chatA.id)
+            val chatC = store.chats.create(space.id, title = "C", parentChatId = chatB.id)
+            assertEquals(2, store.chats.descendantIds(space.id, chatA.id).size)
+
+            // 4a. Delete B only (cascadeChildren = false) -> C is promoted to A, zero orphans!
+            store.chats.trash(chatB.id, cascadeChildren = false)
+            assertEquals("trashed", store.chats.get(chatB.id)!!.state)
+            assertEquals("active", store.chats.get(chatC.id)!!.state)
+            assertEquals(chatA.id, store.chats.get(chatC.id)!!.parent_chat_id)
+
+            // 4b. Delete A with cascade (cascadeChildren = true) -> both A and promoted child C are trashed!
+            store.chats.trash(chatA.id, cascadeChildren = true)
+            assertEquals("trashed", store.chats.get(chatA.id)!!.state)
+            assertEquals("trashed", store.chats.get(chatC.id)!!.state)
+            assertEquals("active", store.chats.get(home.id)!!.state)
         } finally {
             store.close()
             dir.deleteRecursively()

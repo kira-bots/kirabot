@@ -111,6 +111,16 @@ import dev.kira.ui.designsystem.resources.settings_auto_delete_completed_subtitl
 import dev.kira.ui.designsystem.resources.settings_auto_delete_completed_title
 import dev.kira.ui.designsystem.resources.settings_browser_full_autonomy_subtitle
 import dev.kira.ui.designsystem.resources.settings_browser_full_autonomy_title
+import dev.kira.ui.designsystem.resources.settings_chat_naming_auto_subtitle
+import dev.kira.ui.designsystem.resources.settings_chat_naming_auto_title
+import dev.kira.ui.designsystem.resources.settings_chat_naming_model
+import dev.kira.ui.designsystem.resources.settings_chat_naming_model_auto
+import dev.kira.ui.designsystem.resources.settings_chat_naming_model_subtitle
+import dev.kira.ui.designsystem.resources.settings_chat_naming_rules_placeholder
+import dev.kira.ui.designsystem.resources.settings_chat_naming_rules_save
+import dev.kira.ui.designsystem.resources.settings_chat_naming_rules_saved
+import dev.kira.ui.designsystem.resources.settings_chat_naming_rules_subtitle
+import dev.kira.ui.designsystem.resources.settings_chat_naming_rules_title
 import dev.kira.ui.designsystem.resources.settings_clear_browser_data_action
 import dev.kira.ui.designsystem.resources.settings_clear_browser_data_confirm_body
 import dev.kira.ui.designsystem.resources.settings_clear_browser_data_confirm_title
@@ -128,6 +138,9 @@ import dev.kira.ui.designsystem.resources.settings_default_chat_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_fast_model
 import dev.kira.ui.designsystem.resources.settings_fast_model_auto
 import dev.kira.ui.designsystem.resources.settings_fast_model_subtitle
+import dev.kira.ui.designsystem.resources.settings_image_gen_model
+import dev.kira.ui.designsystem.resources.settings_image_gen_model_auto
+import dev.kira.ui.designsystem.resources.settings_image_gen_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_live_voice_model
 import dev.kira.ui.designsystem.resources.settings_live_voice_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_models_voice_section
@@ -315,6 +328,14 @@ data class SettingsScreenState(
     val fastModel: String? = null,
     val fastModelKey: String? = null,
     val fastModelOptions: List<SettingsModelOptionUi> = emptyList(),
+    val imageGenModel: String? = null,
+    val imageGenModelKey: String? = null,
+    val imageGenModelOptions: List<SettingsModelOptionUi> = emptyList(),
+    val chatNamingModel: String? = null,
+    val chatNamingModelKey: String? = null,
+    val chatNamingModelOptions: List<SettingsModelOptionUi> = emptyList(),
+    val chatNamingRules: String = "",
+    val chatNamingAutoRename: Boolean = false,
     val liveVoiceModel: String? = null,
     val liveVoiceModelKey: String? = null,
     val liveVoiceModelOptions: List<SettingsModelOptionUi> = emptyList(),
@@ -391,6 +412,10 @@ fun SettingsScreen(
     onSetMonthlyBudgetDollars: ((Int?) -> Unit)? = null,
     onSelectDefaultChatModel: (String?) -> Unit = {},
     onSelectFastModel: (String?) -> Unit = {},
+    onSelectImageGenModel: (String?) -> Unit = {},
+    onSelectChatNamingModel: (String?) -> Unit = {},
+    onSaveChatNamingRules: (String) -> Unit = {},
+    onToggleChatNamingAutoRename: (Boolean) -> Unit = {},
     onToggleDecisionModelEnabled: (Boolean) -> Unit = {},
     onSelectDecisionModel: (String?) -> Unit = {},
     onSelectLiveVoiceModel: (String) -> Unit = {},
@@ -659,6 +684,15 @@ fun SettingsScreen(
                                 modifier = Modifier.testTag("settings.fast-model"),
                             )
                             KiraDivider()
+                            KiraListRow(
+                                title = stringResource(Res.string.settings_image_gen_model),
+                                subtitle = state.imageGenModel ?: stringResource(Res.string.settings_image_gen_model_auto),
+                                leadingIcon = KiraIconKind.PHOTO,
+                                showChevron = true,
+                                onClick = { activeModelSheet = "image_gen_model" },
+                                modifier = Modifier.testTag("settings.image-gen-model"),
+                            )
+                            KiraDivider()
                             SettingsToggleRow(
                                 title = stringResource(Res.string.settings_decision_model_enabled_title),
                                 subtitle = stringResource(Res.string.settings_decision_model_enabled_subtitle),
@@ -687,6 +721,76 @@ fun SettingsScreen(
                                 onCheckedChange = onToggleShowMessageCost,
                                 testTag = "settings.show-message-cost",
                             )
+                        }
+                    }
+                    item(key = "chat-naming") {
+                        var rulesDraft by remember(state.chatNamingRules) { mutableStateOf(state.chatNamingRules) }
+                        var rulesSavedFlash by remember { mutableStateOf(false) }
+                        val rulesDirty = rulesDraft.trim() != state.chatNamingRules.trim()
+                        KiraCard(containerColor = colors.surfaceVariant) {
+                            KiraListRow(
+                                title = stringResource(Res.string.settings_chat_naming_model),
+                                subtitle = state.chatNamingModel ?: stringResource(Res.string.settings_chat_naming_model_auto),
+                                leadingIcon = KiraIconKind.EDIT,
+                                showChevron = true,
+                                onClick = { activeModelSheet = "chat_naming_model" },
+                                modifier = Modifier.testTag("settings.chat-naming-model"),
+                            )
+                            KiraDivider()
+                            SettingsToggleRow(
+                                title = stringResource(Res.string.settings_chat_naming_auto_title),
+                                subtitle = stringResource(Res.string.settings_chat_naming_auto_subtitle),
+                                checked = state.chatNamingAutoRename,
+                                onCheckedChange = onToggleChatNamingAutoRename,
+                                testTag = "settings.chat-naming.auto",
+                            )
+                            KiraDivider()
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = stringResource(Res.string.settings_chat_naming_rules_title),
+                                    style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(Res.string.settings_chat_naming_rules_subtitle),
+                                    style = Kira.typography.caption,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                KiraTextField(
+                                    value = rulesDraft,
+                                    onValueChange = {
+                                        rulesDraft = it
+                                        rulesSavedFlash = false
+                                    },
+                                    placeholder = stringResource(Res.string.settings_chat_naming_rules_placeholder),
+                                    singleLine = false,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    inputModifier = Modifier.testTag("settings.chat-naming.rules"),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    KiraButton(
+                                        text = stringResource(Res.string.settings_chat_naming_rules_save),
+                                        icon = KiraIconKind.CHECK,
+                                        enabled = rulesDirty,
+                                        onClick = {
+                                            onSaveChatNamingRules(rulesDraft.trim())
+                                            rulesSavedFlash = true
+                                        },
+                                        modifier = Modifier.testTag("settings.chat-naming.save"),
+                                    )
+                                    if (rulesSavedFlash && !rulesDirty) {
+                                        Text(
+                                            text = stringResource(Res.string.settings_chat_naming_rules_saved),
+                                            style = Kira.typography.caption,
+                                            color = colors.success,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                     item(key = "usage") {
@@ -1305,6 +1409,32 @@ fun SettingsScreen(
             nullOptionDetail = stringResource(Res.string.settings_fast_model_subtitle),
             onSelect = { key ->
                 onSelectFastModel(key)
+                activeModelSheet = null
+            },
+            onDismiss = { activeModelSheet = null },
+        )
+        "image_gen_model" -> SettingsModelPickerSheet(
+            title = stringResource(Res.string.settings_image_gen_model),
+            subtitle = stringResource(Res.string.settings_image_gen_model_subtitle),
+            options = state.imageGenModelOptions,
+            selectedKey = state.imageGenModelKey,
+            nullOptionLabel = stringResource(Res.string.settings_image_gen_model_auto),
+            nullOptionDetail = stringResource(Res.string.settings_image_gen_model_subtitle),
+            onSelect = { key ->
+                onSelectImageGenModel(key)
+                activeModelSheet = null
+            },
+            onDismiss = { activeModelSheet = null },
+        )
+        "chat_naming_model" -> SettingsModelPickerSheet(
+            title = stringResource(Res.string.settings_chat_naming_model),
+            subtitle = stringResource(Res.string.settings_chat_naming_model_subtitle),
+            options = state.chatNamingModelOptions,
+            selectedKey = state.chatNamingModelKey,
+            nullOptionLabel = stringResource(Res.string.settings_chat_naming_model_auto),
+            nullOptionDetail = stringResource(Res.string.settings_chat_naming_model_subtitle),
+            onSelect = { key ->
+                onSelectChatNamingModel(key)
                 activeModelSheet = null
             },
             onDismiss = { activeModelSheet = null },

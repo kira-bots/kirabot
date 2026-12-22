@@ -139,10 +139,10 @@ class ConversationManagementService(
         }
     }
 
-    suspend fun archive(spaceId: SpaceId, chatId: ChatId): Outcome<Unit> = withContext(io) {
+    suspend fun archive(spaceId: SpaceId, chatId: ChatId, cascadeChildren: Boolean = false): Outcome<Unit> = withContext(io) {
         runCatchingOutcome {
             requireChatInSpace(spaceId, chatId)
-            store.chats.archive(chatId.value)
+            store.chats.archive(chatId.value, cascadeChildren = cascadeChildren)
         }
     }
 
@@ -150,11 +150,15 @@ class ConversationManagementService(
         runCatchingOutcome { store.chats.move(chatId.value, source = spaceId.value, target = target.value) }
     }
 
-    suspend fun trash(spaceId: SpaceId, chatId: ChatId): Outcome<Unit> = withContext(io) {
+    suspend fun trash(spaceId: SpaceId, chatId: ChatId, cascadeChildren: Boolean = false): Outcome<Unit> = withContext(io) {
         runCatchingOutcome {
             requireChatInSpace(spaceId, chatId)
-            store.chats.trash(chatId.value)
+            store.chats.trash(chatId.value, cascadeChildren = cascadeChildren)
         }
+    }
+
+    suspend fun countSubChats(spaceId: SpaceId, chatId: ChatId): Int = withContext(io) {
+        store.chats.descendantIds(spaceId.value, chatId.value, includeArchived = true).size
     }
 
     suspend fun restore(spaceId: SpaceId, chatId: ChatId): Outcome<Unit> = withContext(io) {

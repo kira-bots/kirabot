@@ -1,18 +1,28 @@
-@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@file:OptIn(
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
+)
 
 package dev.kira.ui.chat
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,25 +35,40 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
-import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraIconKind
+import dev.kira.ui.designsystem.components.KiraMenu
+import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraPlainIconButton
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
+import dev.kira.ui.designsystem.components.KiraProgress
+import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
@@ -51,13 +76,31 @@ import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.i18n.localizedChatTitle
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.chat_actions_archive
+import dev.kira.ui.designsystem.resources.chat_actions_pin
+import dev.kira.ui.designsystem.resources.chat_actions_trash
+import dev.kira.ui.designsystem.resources.chat_actions_unpin
 import dev.kira.ui.designsystem.resources.chat_main_kira
+import dev.kira.ui.designsystem.resources.chats_ai_rename
+import dev.kira.ui.designsystem.resources.chats_ai_renaming
+import dev.kira.ui.designsystem.resources.chats_bulk_delete_fmt
+import dev.kira.ui.designsystem.resources.chats_delete_only_keep_subchats_fmt
+import dev.kira.ui.designsystem.resources.chats_delete_subchats_body_fmt
+import dev.kira.ui.designsystem.resources.chats_delete_subchats_title
+import dev.kira.ui.designsystem.resources.chats_delete_with_subchats_fmt
+import dev.kira.ui.designsystem.resources.chats_depth_badge_fmt
+import dev.kira.ui.designsystem.resources.chats_deselect_all
 import dev.kira.ui.designsystem.resources.chats_empty
 import dev.kira.ui.designsystem.resources.chats_main_kira_subtitle
 import dev.kira.ui.designsystem.resources.chats_new_chat
 import dev.kira.ui.designsystem.resources.chats_search_placeholder
+import dev.kira.ui.designsystem.resources.chats_select_all
+import dev.kira.ui.designsystem.resources.chats_select_done
+import dev.kira.ui.designsystem.resources.chats_select_mode
+import dev.kira.ui.designsystem.resources.chats_selected_count_fmt
 import dev.kira.ui.designsystem.resources.chats_subthreads_one
 import dev.kira.ui.designsystem.resources.chats_subthreads_other
+import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.resources.threads_filter_all
 import dev.kira.ui.designsystem.resources.threads_filter_completed
 import dev.kira.ui.designsystem.resources.threads_filter_running
@@ -65,10 +108,12 @@ import dev.kira.ui.designsystem.resources.threads_filter_waiting
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
 import org.jetbrains.compose.resources.stringResource
+import kotlin.math.roundToInt
 
 private data class ChatTreeNode(
     val chat: ChatListItemUi,
-    val depth: Int,
+    val visualDepth: Int,
+    val rawDepth: Int,
     val directChildCount: Int,
     val totalDescendantCount: Int,
 )
@@ -82,7 +127,12 @@ private fun cleanThreadSnippet(raw: String): String =
  * Dedicated full-screen native Chats & Hierarchical Threads directory for the `Chats` bottom tab:
  * - Single clean heading (uses native top bar — no duplicate "Chats" title).
  * - Hides empty 0-message "New chat" drafts unless pinned or currently active.
- * - Groups nested child/grandchild threads (`Chat 1 -> Chat 2 -> Chat 3`) under collapsible tree nodes.
+ * - Groups nested child/grandchild threads (`Chat 1 -> Chat 2 -> Chat 3`) with visual indent capped at 3
+ *   plus a compact depth badge (`↳ L4`) beyond level 3.
+ * - Effortless chat management: RTL-aware swipe actions (Pin / AI Rename / Archive / Delete),
+ *   long-press context menu, and Multi-Select mode with floating bulk action bar.
+ * - Safe parent deletion: when deleting chats that have nested sub-chats, asks whether to keep/promote
+ *   children or delete them all together.
  */
 @Composable
 fun ChatsDirectoryScreen(
@@ -92,20 +142,75 @@ fun ChatsDirectoryScreen(
     onNewChat: () -> Unit,
     onOpenHome: () -> Unit,
     modifier: Modifier = Modifier,
+    onTogglePinChats: (List<String>) -> Unit = {},
+    onAiRenameChats: (List<String>) -> Unit = {},
+    onArchiveChats: (List<String>, Boolean) -> Unit = { _, _ -> },
+    onDeleteChats: (List<String>, Boolean) -> Unit = { _, _ -> },
+    aiRenamingChatIds: Set<String> = emptySet(),
 ) {
     val colors = Kira.colors
     val overlay = LocalKiraOverlayInsets.current
+    val layoutDirection = LocalLayoutDirection.current
+    val isRtl = layoutDirection == LayoutDirection.Rtl
+    val density = LocalDensity.current
+
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(ThreadDirectoryFilter.ALL) }
     var collapsedIds by remember { mutableStateOf(emptySet<String>()) }
+    var multiSelectMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
+    var swipedChatId by remember { mutableStateOf<String?>(null) }
+    var menuChatId by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteRequest by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
 
     val homeChat = remember(chats) { chats.firstOrNull { it.isHome } }
+    val allNonHome = remember(chats) { chats.filter { !it.isHome } }
+    val allChildrenByParent = remember(allNonHome) {
+        val byId = allNonHome.associateBy { it.id }
+        allNonHome.groupBy { chat ->
+            val pid = chat.parentChatId
+            if (pid != null && pid in byId && pid != chat.id) pid else null
+        }
+    }
+
+    fun externalDescendantCount(targetIds: List<String>): Int {
+        val targetSet = targetIds.toSet()
+        val found = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        targetIds.forEach { queue.addLast(it) }
+        val visited = targetSet.toMutableSet()
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            for (child in allChildrenByParent[current].orEmpty()) {
+                if (visited.add(child.id)) {
+                    if (child.id !in targetSet) found += child.id
+                    queue.addLast(child.id)
+                }
+            }
+        }
+        return found.size
+    }
+
+    fun requestDelete(targetIds: List<String>) {
+        if (targetIds.isEmpty()) return
+        swipedChatId = null
+        val subCount = externalDescendantCount(targetIds)
+        if (subCount > 0) {
+            pendingDeleteRequest = targetIds to subCount
+        } else {
+            onDeleteChats(targetIds, false)
+            if (multiSelectMode) {
+                selectedIds = selectedIds - targetIds.toSet()
+                if (selectedIds.isEmpty()) multiSelectMode = false
+            }
+        }
+    }
+
     val visibleNonHome = remember(chats, activeChatId, query, filter) {
         val needle = query.trim().lowercase()
         val nonHome = chats.filter { !it.isHome }
         val referencedParents = nonHome.mapNotNull { it.parentChatId }.toSet()
         nonHome
-            // Hide empty untitled standalone "New chat" drafts unless active, pinned, titled, or parent of another thread.
             .filter { chat ->
                 val isEmptyDraft = chat.title.isBlank() && !chat.hasMessages && !chat.pinned &&
                     chat.id != activeChatId && chat.parentChatId == null && chat.threadStatus == "idle" &&
@@ -147,16 +252,26 @@ fun ChatsDirectoryScreen(
             if (!visited.add(chat.id)) return
             val kids = childrenByParent[chat.id].orEmpty()
             val totalDesc = descendantCount(chat.id, mutableSetOf())
-            flat += ChatTreeNode(chat, depth = depth.coerceAtMost(3), directChildCount = kids.size, totalDescendantCount = totalDesc)
+            flat += ChatTreeNode(
+                chat = chat,
+                visualDepth = depth.coerceAtMost(3),
+                rawDepth = depth,
+                directChildCount = kids.size,
+                totalDescendantCount = totalDesc,
+            )
             if (kids.isNotEmpty() && (expandAll || chat.id !in collapsedIds)) {
                 kids.forEach { child -> visit(child, depth + 1) }
             }
         }
         childrenByParent[null].orEmpty().forEach { root -> visit(root, 0) }
-        // Safety pass in case of any cyclic parent pointer in legacy DB rows.
         visibleNonHome.forEach { chat -> if (chat.id !in visited) visit(chat, 0) }
         flat
     }
+
+    val visibleIds = remember(treeNodes) { treeNodes.map { it.chat.id }.toSet() }
+    val activeSelectedIds = remember(selectedIds, visibleIds) { selectedIds.intersect(visibleIds) }
+    val showBulkBar = multiSelectMode && activeSelectedIds.isNotEmpty()
+    val bulkBarReserve = if (showBulkBar) 74.dp else 0.dp
 
     Box(
         modifier = modifier.fillMaxSize().testTag("chats.directory.root"),
@@ -169,7 +284,7 @@ fun ChatsDirectoryScreen(
                 .testTag("chats.directory.list"),
             contentPadding = PaddingValues(
                 top = overlay.calculateTopPadding() + KiraSpacing.s,
-                bottom = overlay.calculateBottomPadding() + KiraSpacing.xl,
+                bottom = overlay.calculateBottomPadding() + KiraSpacing.xl + bulkBarReserve,
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -180,23 +295,79 @@ fun ChatsDirectoryScreen(
                         .padding(horizontal = KiraSpacing.l),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(Res.string.chats_main_kira_subtitle),
-                            style = Kira.typography.caption,
-                            color = colors.onSurfaceVariant,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                        )
-                        KiraPrimaryPillButton(
-                            text = stringResource(Res.string.chats_new_chat),
-                            icon = KiraIconKind.PLUS,
-                            onClick = onNewChat,
-                            modifier = Modifier.testTag("chats.directory.new"),
-                        )
+                    if (multiSelectMode) {
+                        val allSelected = visibleIds.isNotEmpty() && activeSelectedIds.size == visibleIds.size
+                        Row(
+                            modifier = Modifier.fillMaxWidth().testTag("chats.multiselect.header"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                KiraButton(
+                                    text = stringResource(if (allSelected) Res.string.chats_deselect_all else Res.string.chats_select_all),
+                                    style = KiraButtonStyle.Secondary,
+                                    onClick = {
+                                        selectedIds = if (allSelected) emptySet() else visibleIds
+                                    },
+                                    modifier = Modifier.testTag("chats.multiselect.select_all"),
+                                )
+                                Text(
+                                    text = stringResource(Res.string.chats_selected_count_fmt, activeSelectedIds.size),
+                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            KiraButton(
+                                text = stringResource(Res.string.chats_select_done),
+                                style = KiraButtonStyle.Secondary,
+                                onClick = {
+                                    multiSelectMode = false
+                                    selectedIds = emptySet()
+                                },
+                                modifier = Modifier.testTag("chats.multiselect.done"),
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(Res.string.chats_main_kira_subtitle),
+                                style = Kira.typography.caption,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (visibleNonHome.isNotEmpty()) {
+                                    KiraButton(
+                                        text = stringResource(Res.string.chats_select_mode),
+                                        style = KiraButtonStyle.Secondary,
+                                        onClick = {
+                                            swipedChatId = null
+                                            multiSelectMode = true
+                                            selectedIds = emptySet()
+                                        },
+                                        modifier = Modifier.testTag("chats.directory.select"),
+                                    )
+                                }
+                                KiraPrimaryPillButton(
+                                    text = stringResource(Res.string.chats_new_chat),
+                                    icon = KiraIconKind.PLUS,
+                                    onClick = onNewChat,
+                                    modifier = Modifier.testTag("chats.directory.new"),
+                                )
+                            }
+                        }
                     }
                     KiraTextField(
                         value = query,
@@ -232,7 +403,7 @@ fun ChatsDirectoryScreen(
                 }
             }
 
-            if (homeChat != null && query.isBlank() && filter == ThreadDirectoryFilter.ALL) {
+            if (homeChat != null && query.isBlank() && filter == ThreadDirectoryFilter.ALL && !multiSelectMode) {
                 item(key = "home-chat") {
                     val homeSelected = activeChatId == homeChat.id
                     Box(modifier = Modifier.padding(horizontal = KiraSpacing.l)) {
@@ -332,12 +503,25 @@ fun ChatsDirectoryScreen(
                 items(treeNodes, key = { it.chat.id }) { node ->
                     val thread = node.chat
                     val selected = activeChatId == thread.id
+                    val isChecked = thread.id in activeSelectedIds
+                    val isRenaming = thread.id in aiRenamingChatIds
                     val status = effectiveThreadStatus(thread)
                     val snippet = cleanThreadSnippet(
                         thread.summaryReceipt?.takeIf { it.isNotBlank() } ?: thread.preview,
                     )
                     val isCollapsed = thread.id in collapsedIds
-                    val indentDp = (node.depth * 18).dp
+                    val indentDp = (node.visualDepth * 16).dp
+                    val revealPx = with(density) { 124.dp.toPx() }
+                    var dragOffsetPx by remember(thread.id) { mutableFloatStateOf(0f) }
+                    if (swipedChatId != thread.id && dragOffsetPx != 0f) {
+                        dragOffsetPx = 0f
+                    }
+                    val animatedOffset by animateFloatAsState(
+                        targetValue = if (multiSelectMode) 0f else dragOffsetPx,
+                        animationSpec = tween(durationMillis = 160),
+                        label = "chatSwipe",
+                    )
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -345,7 +529,7 @@ fun ChatsDirectoryScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (node.depth > 0) {
+                        if (node.visualDepth > 0) {
                             Box(
                                 modifier = Modifier
                                     .width(2.dp)
@@ -354,121 +538,356 @@ fun ChatsDirectoryScreen(
                                     .background(colors.primary.copy(alpha = 0.28f)),
                             )
                         }
-                        Column(
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (selected) colors.navPill.copy(alpha = 0.14f) else colors.surfaceVariant)
-                                .border(
-                                    width = if (selected) 1.dp else 0.5.dp,
-                                    color = if (selected) colors.primary.copy(alpha = 0.45f) else colors.borderSubtle.copy(alpha = 0.5f),
-                                    shape = RoundedCornerShape(14.dp),
-                                )
-                                .kiraClickable(
-                                    shape = RoundedCornerShape(14.dp),
-                                    role = Role.Button,
-                                    contentDescriptionText = localizedChatTitle(thread.title),
-                                    selectedState = selected,
-                                    onClick = { onSelectChat(thread.id) },
-                                )
-                                .padding(horizontal = 13.dp, vertical = 11.dp)
-                                .testTag("chats.directory.item.${thread.id}"),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                                .height(IntrinsicSize.Min)
+                                .clip(RoundedCornerShape(14.dp)),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            // Revealed Swipe Action Tray (only mounted when row is actively dragged/swiped open)
+                            if (!multiSelectMode && (animatedOffset > 2f || animatedOffset < -2f)) {
+                                val showingLeading = if (isRtl) animatedOffset < 0f else animatedOffset > 0f
+                                Row(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .background(colors.surfaceVariant.copy(alpha = 0.6f))
+                                        .padding(horizontal = 4.dp),
+                                    horizontalArrangement = if (showingLeading) Arrangement.Start else Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (showingLeading) {
+                                        SwipeActionPill(
+                                            icon = if (thread.pinned) KiraIconKind.UNPIN else KiraIconKind.PIN,
+                                            label = stringResource(if (thread.pinned) Res.string.chat_actions_unpin else Res.string.chat_actions_pin),
+                                            containerColor = colors.primary.copy(alpha = 0.16f),
+                                            contentColor = colors.primary,
+                                            onClick = {
+                                                swipedChatId = null
+                                                dragOffsetPx = 0f
+                                                onTogglePinChats(listOf(thread.id))
+                                            },
+                                            modifier = Modifier.testTag("chats.swipe.pin.${thread.id}"),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        SwipeActionPill(
+                                            icon = KiraIconKind.SPARKLES,
+                                            label = stringResource(Res.string.chats_ai_rename),
+                                            containerColor = colors.accent.copy(alpha = 0.16f),
+                                            contentColor = colors.accent,
+                                            onClick = {
+                                                swipedChatId = null
+                                                dragOffsetPx = 0f
+                                                onAiRenameChats(listOf(thread.id))
+                                            },
+                                            modifier = Modifier.testTag("chats.swipe.ai_rename.${thread.id}"),
+                                        )
+                                    } else {
+                                        SwipeActionPill(
+                                            icon = KiraIconKind.ARCHIVE,
+                                            label = stringResource(Res.string.chat_actions_archive),
+                                            containerColor = colors.onSurfaceVariant.copy(alpha = 0.16f),
+                                            contentColor = colors.onSurface,
+                                            onClick = {
+                                                swipedChatId = null
+                                                dragOffsetPx = 0f
+                                                onArchiveChats(listOf(thread.id), false)
+                                            },
+                                            modifier = Modifier.testTag("chats.swipe.archive.${thread.id}"),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        SwipeActionPill(
+                                            icon = KiraIconKind.DELETE,
+                                            label = stringResource(Res.string.chat_actions_trash),
+                                            containerColor = colors.danger.copy(alpha = 0.18f),
+                                            contentColor = colors.danger,
+                                            onClick = {
+                                                dragOffsetPx = 0f
+                                                requestDelete(listOf(thread.id))
+                                            },
+                                            modifier = Modifier.testTag("chats.swipe.delete.${thread.id}"),
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Foreground Chat Card
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .offset { IntOffset(animatedOffset.roundToInt(), 0) }
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        when {
+                                            isChecked -> colors.primary.copy(alpha = 0.14f)
+                                            selected -> colors.navPill.copy(alpha = 0.14f)
+                                            else -> colors.surfaceVariant
+                                        },
+                                    )
+                                    .border(
+                                        width = if (isChecked || selected) 1.dp else 0.5.dp,
+                                        color = when {
+                                            isChecked -> colors.primary.copy(alpha = 0.55f)
+                                            selected -> colors.primary.copy(alpha = 0.45f)
+                                            else -> colors.borderSubtle.copy(alpha = 0.5f)
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                    )
+                                    .then(
+                                        if (!multiSelectMode) {
+                                            Modifier.pointerInput(thread.id, isRtl) {
+                                                detectHorizontalDragGestures(
+                                                    onHorizontalDrag = { _, dragAmount ->
+                                                        swipedChatId = thread.id
+                                                        dragOffsetPx = (dragOffsetPx + dragAmount).coerceIn(-revealPx, revealPx)
+                                                    },
+                                                    onDragEnd = {
+                                                        val threshold = revealPx * 0.42f
+                                                        dragOffsetPx = when {
+                                                            dragOffsetPx > threshold -> revealPx
+                                                            dragOffsetPx < -threshold -> -revealPx
+                                                            else -> {
+                                                                if (swipedChatId == thread.id) swipedChatId = null
+                                                                0f
+                                                            }
+                                                        }
+                                                    },
+                                                    onDragCancel = {
+                                                        dragOffsetPx = 0f
+                                                        if (swipedChatId == thread.id) swipedChatId = null
+                                                    },
+                                                )
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .combinedClickable(
+                                        role = Role.Button,
+                                        onClick = {
+                                            when {
+                                                multiSelectMode -> {
+                                                    selectedIds = if (isChecked) selectedIds - thread.id else selectedIds + thread.id
+                                                }
+                                                swipedChatId == thread.id && animatedOffset != 0f -> {
+                                                    swipedChatId = null
+                                                    dragOffsetPx = 0f
+                                                }
+                                                else -> {
+                                                    swipedChatId = null
+                                                    onSelectChat(thread.id)
+                                                }
+                                            }
+                                        },
+                                        onLongClick = {
+                                            swipedChatId = null
+                                            dragOffsetPx = 0f
+                                            if (multiSelectMode) {
+                                                selectedIds = if (isChecked) selectedIds - thread.id else selectedIds + thread.id
+                                            } else {
+                                                menuChatId = thread.id
+                                            }
+                                        },
+                                    )
+                                    .padding(horizontal = 13.dp, vertical = 11.dp)
+                                    .testTag("chats.directory.item.${thread.id}"),
                             ) {
-                                Text(
-                                    text = localizedChatTitle(thread.title),
-                                    style = Kira.typography.label.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        textDirection = TextDirection.Content,
-                                    ),
-                                    color = colors.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                thread.updatedLabel?.takeIf { it.isNotBlank() }?.let { ts ->
-                                    Text(
-                                        text = ts,
-                                        style = Kira.typography.caption.copy(fontSize = 11.sp),
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                }
-                                if (status == "running" || status == "waiting_approval" || status == "failed") {
-                                    KiraStatusPill(
-                                        text = threadStatusLabel(status),
-                                        tone = threadStatusTone(status),
-                                        showDot = true,
-                                    )
-                                }
-                                if (thread.isIncognito) {
-                                    KiraStatusPill(text = "Private", tone = KiraPillTone.NEUTRAL)
-                                }
-                            }
-                            if (snippet.isNotBlank()) {
-                                Text(
-                                    text = snippet,
-                                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
-                                    color = colors.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            if (node.totalDescendantCount > 0 || !thread.modelLabel.isNullOrBlank()) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    if (!thread.modelLabel.isNullOrBlank()) {
-                                        Text(
-                                            text = thread.modelLabel,
-                                            style = Kira.typography.caption.copy(fontSize = 11.sp),
-                                            color = colors.onSurfaceVariant.copy(alpha = 0.85f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                    }
-                                    if (node.totalDescendantCount > 0) {
-                                        val subLabel = if (node.totalDescendantCount == 1) {
-                                            stringResource(Res.string.chats_subthreads_one)
-                                        } else {
-                                            stringResource(Res.string.chats_subthreads_other, node.totalDescendantCount)
-                                        }
-                                        Row(
+                                    if (multiSelectMode) {
+                                        Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(colors.primary.copy(alpha = 0.12f))
-                                                .kiraClickable(shape = RoundedCornerShape(8.dp), role = Role.Button) {
-                                                    collapsedIds = if (isCollapsed) collapsedIds - thread.id else collapsedIds + thread.id
-                                                }
-                                                .padding(horizontal = 7.dp, vertical = 3.dp)
-                                                .testTag("chats.tree.toggle.${thread.id}"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isChecked) colors.primary else Color.Transparent)
+                                                .border(
+                                                    width = 1.5.dp,
+                                                    color = if (isChecked) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.55f),
+                                                    shape = CircleShape,
+                                                )
+                                                .testTag("chats.select.check.${thread.id}"),
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            KiraVectorIcon(
-                                                kind = if (isCollapsed) KiraIconKind.CHEVRON_RIGHT else KiraIconKind.CHEVRON_DOWN,
-                                                tint = colors.primary,
-                                                size = 12.dp,
-                                            )
+                                            if (isChecked) {
+                                                KiraVectorIcon(kind = KiraIconKind.CHECK, tint = colors.onNavPill, size = 13.dp)
+                                            }
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (thread.pinned) {
+                                                KiraVectorIcon(
+                                                    kind = KiraIconKind.PIN,
+                                                    tint = colors.primary,
+                                                    size = 12.dp,
+                                                )
+                                            }
                                             Text(
-                                                text = subLabel,
-                                                style = Kira.typography.caption.copy(
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Medium,
+                                                text = localizedChatTitle(thread.title),
+                                                style = Kira.typography.label.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    textDirection = TextDirection.Content,
                                                 ),
-                                                color = colors.primary,
+                                                color = colors.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
                                             )
+                                            if (isRenaming) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    KiraProgress(modifier = Modifier.size(11.dp))
+                                                    Text(
+                                                        text = stringResource(Res.string.chats_ai_renaming),
+                                                        style = Kira.typography.caption.copy(fontSize = 10.sp),
+                                                        color = colors.primary,
+                                                    )
+                                                }
+                                            } else {
+                                                thread.updatedLabel?.takeIf { it.isNotBlank() }?.let { ts ->
+                                                    Text(
+                                                        text = ts,
+                                                        style = Kira.typography.caption.copy(fontSize = 11.sp),
+                                                        color = colors.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                            if (status == "running" || status == "waiting_approval" || status == "failed") {
+                                                KiraStatusPill(
+                                                    text = threadStatusLabel(status),
+                                                    tone = threadStatusTone(status),
+                                                    showDot = true,
+                                                )
+                                            }
+                                            if (thread.isIncognito) {
+                                                KiraStatusPill(text = "Private", tone = KiraPillTone.NEUTRAL)
+                                            }
+                                        }
+                                        if (snippet.isNotBlank()) {
+                                            Text(
+                                                text = snippet,
+                                                style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                                                color = colors.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        if (node.totalDescendantCount > 0 || node.rawDepth > 3 || !thread.modelLabel.isNullOrBlank()) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                if (node.rawDepth > 3) {
+                                                    Text(
+                                                        text = stringResource(Res.string.chats_depth_badge_fmt, node.rawDepth + 1),
+                                                        style = Kira.typography.caption.copy(
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                        ),
+                                                        color = colors.primary,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(colors.primary.copy(alpha = 0.12f))
+                                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                                if (!thread.modelLabel.isNullOrBlank()) {
+                                                    Text(
+                                                        text = thread.modelLabel,
+                                                        style = Kira.typography.caption.copy(fontSize = 11.sp),
+                                                        color = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                }
+                                                if (node.totalDescendantCount > 0) {
+                                                    val subLabel = if (node.totalDescendantCount == 1) {
+                                                        stringResource(Res.string.chats_subthreads_one)
+                                                    } else {
+                                                        stringResource(Res.string.chats_subthreads_other, node.totalDescendantCount)
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(colors.primary.copy(alpha = 0.12f))
+                                                            .kiraClickable(shape = RoundedCornerShape(8.dp), role = Role.Button) {
+                                                                collapsedIds = if (isCollapsed) collapsedIds - thread.id else collapsedIds + thread.id
+                                                            }
+                                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                                            .testTag("chats.tree.toggle.${thread.id}"),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        KiraVectorIcon(
+                                                            kind = if (isCollapsed) KiraIconKind.CHEVRON_RIGHT else KiraIconKind.CHEVRON_DOWN,
+                                                            tint = colors.primary,
+                                                            size = 12.dp,
+                                                        )
+                                                        Text(
+                                                            text = subLabel,
+                                                            style = Kira.typography.caption.copy(
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                            ),
+                                                            color = colors.primary,
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
+
+                                // Long-press Context Menu anchored to this row
+                                KiraMenu(
+                                    expanded = menuChatId == thread.id,
+                                    onDismiss = { menuChatId = null },
+                                    items = listOf(
+                                        KiraMenuItem(
+                                            title = stringResource(if (thread.pinned) Res.string.chat_actions_unpin else Res.string.chat_actions_pin),
+                                            icon = if (thread.pinned) KiraIconKind.UNPIN else KiraIconKind.PIN,
+                                            onClick = { onTogglePinChats(listOf(thread.id)) },
+                                        ),
+                                        KiraMenuItem(
+                                            title = stringResource(Res.string.chats_ai_rename),
+                                            icon = KiraIconKind.SPARKLES,
+                                            onClick = { onAiRenameChats(listOf(thread.id)) },
+                                        ),
+                                        KiraMenuItem(
+                                            title = stringResource(Res.string.chat_actions_archive),
+                                            icon = KiraIconKind.ARCHIVE,
+                                            onClick = { onArchiveChats(listOf(thread.id), false) },
+                                        ),
+                                        KiraMenuItem(
+                                            title = stringResource(Res.string.chats_select_mode),
+                                            icon = KiraIconKind.CHECK,
+                                            onClick = {
+                                                multiSelectMode = true
+                                                selectedIds = setOf(thread.id)
+                                            },
+                                        ),
+                                        KiraMenuItem(
+                                            title = stringResource(Res.string.chat_actions_trash),
+                                            icon = KiraIconKind.DELETE,
+                                            destructive = true,
+                                            onClick = { requestDelete(listOf(thread.id)) },
+                                        ),
+                                    ),
+                                )
                             }
                         }
                     }
@@ -477,5 +896,216 @@ fun ChatsDirectoryScreen(
 
             item(key = "bottom-spacer") { Spacer(Modifier.height(12.dp)) }
         }
+
+        // Floating Multi-Select Bulk Action Bar
+        if (showBulkBar) {
+            val selectedList = activeSelectedIds.toList()
+            val allPinned = selectedList.all { id -> allNonHome.firstOrNull { it.id == id }?.pinned == true }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .padding(
+                        start = KiraSpacing.l,
+                        end = KiraSpacing.l,
+                        bottom = overlay.calculateBottomPadding() + 10.dp,
+                    )
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(colors.surfaceElevated)
+                    .border(0.75.dp, colors.borderSubtle, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("chats.multiselect.bar"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                BulkActionChip(
+                    icon = if (allPinned) KiraIconKind.UNPIN else KiraIconKind.PIN,
+                    label = stringResource(if (allPinned) Res.string.chat_actions_unpin else Res.string.chat_actions_pin),
+                    tint = colors.onSurface,
+                    onClick = {
+                        onTogglePinChats(selectedList)
+                        multiSelectMode = false
+                        selectedIds = emptySet()
+                    },
+                    modifier = Modifier.testTag("chats.bulk.pin"),
+                )
+                BulkActionChip(
+                    icon = KiraIconKind.SPARKLES,
+                    label = stringResource(Res.string.chats_ai_rename),
+                    tint = colors.primary,
+                    onClick = {
+                        onAiRenameChats(selectedList)
+                        multiSelectMode = false
+                        selectedIds = emptySet()
+                    },
+                    modifier = Modifier.testTag("chats.bulk.ai_rename"),
+                )
+                BulkActionChip(
+                    icon = KiraIconKind.ARCHIVE,
+                    label = stringResource(Res.string.chat_actions_archive),
+                    tint = colors.onSurface,
+                    onClick = {
+                        onArchiveChats(selectedList, false)
+                        multiSelectMode = false
+                        selectedIds = emptySet()
+                    },
+                    modifier = Modifier.testTag("chats.bulk.archive"),
+                )
+                BulkActionChip(
+                    icon = KiraIconKind.DELETE,
+                    label = stringResource(Res.string.chats_bulk_delete_fmt, selectedList.size),
+                    tint = colors.danger,
+                    onClick = { requestDelete(selectedList) },
+                    modifier = Modifier.testTag("chats.bulk.delete"),
+                )
+            }
+        }
+    }
+
+    // Sub-chat deletion choice sheet (keep & promote sub-chats vs cascade delete all)
+    pendingDeleteRequest?.let { (targetIds, subCount) ->
+        KiraSheet(
+            onDismiss = { pendingDeleteRequest = null },
+            modifier = Modifier.testTag("chats.delete.subchats.sheet"),
+        ) { close ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(Res.string.chats_delete_subchats_title),
+                        style = Kira.typography.title,
+                        color = colors.onSurface,
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                    )
+                    KiraPlainIconButton(
+                        contentDescription = stringResource(Res.string.dismiss),
+                        onClick = close,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        KiraVectorIcon(kind = KiraIconKind.CLOSE, tint = colors.onSurfaceVariant, size = 18.dp)
+                    }
+                }
+                Text(
+                    text = stringResource(Res.string.chats_delete_subchats_body_fmt, subCount),
+                    style = Kira.typography.body,
+                    color = colors.onSurfaceVariant,
+                )
+                KiraButton(
+                    text = stringResource(Res.string.chats_delete_only_keep_subchats_fmt, subCount),
+                    icon = KiraIconKind.DELETE,
+                    style = KiraButtonStyle.Secondary,
+                    onClick = {
+                        pendingDeleteRequest = null
+                        onDeleteChats(targetIds, false)
+                        if (multiSelectMode) {
+                            selectedIds = selectedIds - targetIds.toSet()
+                            if (selectedIds.isEmpty()) multiSelectMode = false
+                        }
+                        close()
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("chats.delete.keep_subchats"),
+                )
+                KiraButton(
+                    text = stringResource(Res.string.chats_delete_with_subchats_fmt, subCount),
+                    icon = KiraIconKind.DELETE,
+                    style = KiraButtonStyle.Destructive,
+                    onClick = {
+                        pendingDeleteRequest = null
+                        onDeleteChats(targetIds, true)
+                        if (multiSelectMode) {
+                            selectedIds = selectedIds - targetIds.toSet()
+                            if (selectedIds.isEmpty()) multiSelectMode = false
+                        }
+                        close()
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("chats.delete.cascade_subchats"),
+                )
+                KiraButton(
+                    text = stringResource(Res.string.dismiss),
+                    style = KiraButtonStyle.Secondary,
+                    onClick = close,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwipeActionPill(
+    icon: KiraIconKind,
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .width(56.dp)
+            .fillMaxHeight()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(containerColor)
+            .kiraClickable(
+                shape = RoundedCornerShape(10.dp),
+                role = Role.Button,
+                contentDescriptionText = label,
+                onClick = onClick,
+            )
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        KiraVectorIcon(kind = icon, tint = contentColor, size = 16.dp)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = Kira.typography.caption.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Medium),
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun BulkActionChip(
+    icon: KiraIconKind,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .kiraClickable(
+                shape = RoundedCornerShape(10.dp),
+                role = Role.Button,
+                contentDescriptionText = label,
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        KiraVectorIcon(kind = icon, tint = tint, size = 17.dp)
+        Text(
+            text = label,
+            style = Kira.typography.caption.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

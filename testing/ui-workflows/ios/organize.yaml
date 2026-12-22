@@ -151,7 +151,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "text_contains": "Answered by"
+            "accessibility_id": "chat.reply.route"
           },
           "state": "present",
           "timeout_ms": 15000
@@ -160,7 +160,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Answered by"
+            "accessibility_id": "chat.reply.route"
           },
           "state": "present"
         },

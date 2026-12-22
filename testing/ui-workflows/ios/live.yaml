@@ -45,7 +45,7 @@
       "summary": "Open the Settings tab.",
       "action": {
         "selector": {
-          "role": "button",
+          "role": "radio",
           "label": "Settings",
           "visible": true
         }
@@ -501,7 +501,7 @@
       "summary": "Return to Home chat.",
       "action": {
         "selector": {
-          "role": "button",
+          "role": "radio",
           "label": "Home",
           "visible": true
         }
@@ -723,7 +723,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -944,7 +944,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -1127,7 +1127,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -1136,7 +1136,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -1536,7 +1536,7 @@
       "summary": "Open Memory.",
       "action": {
         "selector": {
-          "role": "button",
+          "role": "radio",
           "label": "Memory",
           "visible": true
         }
@@ -1692,7 +1692,7 @@
       "summary": "Go back to Home.",
       "action": {
         "selector": {
-          "role": "button",
+          "role": "radio",
           "label": "Home",
           "visible": true
         }
@@ -1804,7 +1804,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -2023,7 +2023,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -2032,7 +2032,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present"
         },

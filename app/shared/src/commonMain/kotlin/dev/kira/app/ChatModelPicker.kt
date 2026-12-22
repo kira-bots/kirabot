@@ -119,13 +119,24 @@ class ChatModelPicker(
                 emptyList()
             } else {
                 service.sections(query, filters).map { section ->
-                    val cleanedAccountLabels = section.accountLabels.map { cleanDisplayAccountLabel(it, section.family) }.distinct()
+                    val cleanedAccountLabels = section.accountLabels
+                        .map { cleanDisplayAccountLabel(it, section.family) }
+                        .filter { it.isNotBlank() }
+                        .distinct()
                     val deduplicated = deduplicateSectionModels(section.models, selectedRoute, section.family)
+                    val sectionAccountsSummary = when {
+                        section.accountLabels.size > 1 && cleanedAccountLabels.all { isDefaultFamilyAccountLabel(it, section.family) } ->
+                            "${section.accountLabels.size} keys"
+                        cleanedAccountLabels.size == 1 && isDefaultFamilyAccountLabel(cleanedAccountLabels.first(), section.family) ->
+                            null
+                        cleanedAccountLabels.isNotEmpty() -> cleanedAccountLabels.joinToString(" · ")
+                        else -> null
+                    }
                     ModelSectionUi(
                         id = section.family.name.lowercase(),
                         providerName = section.family.label.takeUnless { section.family == ProviderFamily.COMPATIBLE },
                         configured = section.configured,
-                        accountsLabel = cleanedAccountLabels.takeIf { it.isNotEmpty() && !(it.size == 1 && it.first().equals(section.family.label, ignoreCase = true)) }?.joinToString(" · "),
+                        accountsLabel = sectionAccountsSummary,
                         error = section.discoveryError?.toUi(),
                         accountErrors = section.accountErrors.map { ModelAccountErrorUi(cleanDisplayAccountLabel(it.accountLabel, section.family), it.error.toUi()) },
                         models = deduplicated,
@@ -285,10 +296,19 @@ class ChatModelPicker(
         return Regex("""(#\d+)$""").find(rawLabel.trim())?.groupValues?.get(1)
     }
 
+    private fun isDefaultFamilyAccountLabel(cleaned: String, family: ProviderFamily): Boolean {
+        val base = cleaned.replace(Regex("""\s*#\d+$"""), "").trim()
+        return base.equals(family.label, ignoreCase = true) ||
+            (family == ProviderFamily.GEMINI && base.equals("Gemini", ignoreCase = true)) ||
+            (family == ProviderFamily.OPENAI && base.equals("OpenAI", ignoreCase = true)) ||
+            (family == ProviderFamily.ANTHROPIC && base.equals("Anthropic", ignoreCase = true)) ||
+            (family == ProviderFamily.OPENCODE_GO && base.equals("OpenCode", ignoreCase = true))
+    }
+
     private fun cleanDisplayAccountLabel(raw: String, family: ProviderFamily): String {
         if (raw.isBlank()) return ""
         val cleaned = raw
-            .replace(Regex("""\s*\((?:generativelanguage\.googleapis\.com|api\.openai\.com|api\.anthropic\.com|opencode\.ai|openrouter\.ai)\)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*\([^)]*\.(?:googleapis\.com|openai\.com|anthropic\.com|opencode\.ai|openrouter\.ai)[^)]*\)""", RegexOption.IGNORE_CASE), "")
             .trim()
         return if (cleaned.equals("Gemini", ignoreCase = true) && family == ProviderFamily.GEMINI) {
             family.label

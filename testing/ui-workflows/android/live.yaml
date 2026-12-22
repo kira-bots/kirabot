@@ -657,7 +657,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -876,7 +876,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -976,7 +976,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -1167,7 +1167,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -1176,7 +1176,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -1864,7 +1864,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -2110,7 +2110,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -2119,7 +2119,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Answered by"
+            "resource_id": "chat.reply.route"
           },
           "state": "present"
         },

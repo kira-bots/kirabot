@@ -16,6 +16,7 @@ import dev.kira.core.logging.LogCategory
 import dev.kira.core.logging.LogLevel
 import dev.kira.core.logging.LogRingBuffer
 import dev.kira.core.model.ChatId
+import dev.kira.core.model.ClientMessageId
 import dev.kira.core.model.EffectId
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.MessageId
@@ -339,6 +340,10 @@ class KiraAppController(
     private val draftLock = dev.kira.core.common.SimpleLock()
     private val chatDrafts = mutableMapOf<String, String>()
     private val queuedFollowUps = mutableMapOf<String, String>()
+    private var latestDaemonRelease: dev.kira.integrations.daemon.DaemonReleaseInfo? = null
+    private var lastDaemonReleaseCheckMs: Long = 0L
+    private val updatingDaemonIds = mutableSetOf<String>()
+    private val daemonUpdateMessages = mutableMapOf<String, String>()
     private val activeSendJobs = mutableMapOf<String, Job>()
     private val daemonScheduleDeadlines = mutableListOf<Long>()
     private val refreshSignals = Channel<Unit>(Channel.CONFLATED)
@@ -708,10 +713,24 @@ class KiraAppController(
                     modelPicker?.selections?.set(ev.chatId.value, ModelSelection.Manual(routeId))
                 }
                 refreshAll()
-                if (ev.openImmediately || !ev.initialPrompt.isNullOrBlank()) {
+                if (ev.openImmediately) {
                     selectChat(ev.chatId.value)
                     ev.initialPrompt?.takeIf { it.isNotBlank() }?.let { prompt ->
                         sendMessage(prompt)
+                    }
+                } else {
+                    ev.initialPrompt?.takeIf { it.isNotBlank() }?.let { prompt ->
+                        scope.launch {
+                            rt.conversationEngine.send(
+                                spaceId = ev.spaceId,
+                                chatId = ev.chatId,
+                                text = prompt,
+                                clientMessageId = ClientMessageId("spawn-init:${ev.chatId.value}:${rt.clock.nowMillis()}"),
+                                explicitRouteId = ev.assignedRouteId,
+                                allowSpawn = false,
+                            )
+                            refreshAll()
+                        }
                     }
                 }
             }
@@ -1651,9 +1670,14 @@ class KiraAppController(
     /** Loads decrypted attachment bytes off the main thread for visual chat image thumbnails and fullscreen preview. */
     suspend fun loadAttachmentBytes(sha256: String): ByteArray? {
         val rt = runtime ?: return null
-        val sid = conversationSelection.value.spaceId ?: return null
+        val sid = conversationSelection.value.spaceId
         return withContext(storeDispatcher) {
-            (rt.attachmentStore.getBytes(sha256, sid.value) as? Outcome.Success)?.value
+            if (sid != null) {
+                (rt.attachmentStore.getBytes(sha256, sid.value) as? Outcome.Success)?.value
+                    ?: (rt.attachmentStore.getBytes(sha256, null) as? Outcome.Success)?.value
+            } else {
+                (rt.attachmentStore.getBytes(sha256, null) as? Outcome.Success)?.value
+            }
         }
     }
 
@@ -2534,11 +2558,19 @@ class KiraAppController(
     /** Rename, pin, export, archive, trash, restore and permanent delete for chats (C-04, C-11). */
     val chatActions: ChatActions = object : ChatActions {
         override fun rename(title: String) = organize { sid, cid -> conversationManagement.renameChat(sid, cid, title) }
+        override fun aiRename() {
+            val cid = conversationSelection.value.chatId?.value ?: return
+            aiRenameChats(listOf(cid))
+        }
         override fun togglePin() = organize { sid, cid ->
             conversationManagement.setPinned(sid, cid, !_ui.value.chatOrganize.pinned)
         }
-        override fun archive() = organize(leaveChat = true) { sid, cid -> conversationManagement.archive(sid, cid) }
-        override fun trash() = organize(leaveChat = true) { sid, cid -> conversationManagement.trash(sid, cid) }
+        override fun archive() = archive(cascadeChildren = false)
+        override fun archive(cascadeChildren: Boolean) =
+            organize(leaveChat = true) { sid, cid -> conversationManagement.archive(sid, cid, cascadeChildren = cascadeChildren) }
+        override fun trash() = trash(cascadeChildren = false)
+        override fun trash(cascadeChildren: Boolean) =
+            organize(leaveChat = true) { sid, cid -> conversationManagement.trash(sid, cid, cascadeChildren = cascadeChildren) }
         override fun restore(chatId: String) = organize(ChatId(chatId)) { sid, cid -> conversationManagement.restore(sid, cid) }
         override fun deleteForever(chatId: String) =
             organize(ChatId(chatId)) { sid, cid -> conversationManagement.deleteTrashedNow(sid, cid) }
@@ -2678,6 +2710,7 @@ class KiraAppController(
                 rt.conversationEngine.awaitTurn(activeTurnChatId)
                 reportFailedReply(rt, activeTurnChatId)
                 memoryExtraction?.schedule(activeTurnChatId)
+                maybeAutoAiRename(rt, activeTurnChatId)
             }
             is Outcome.Failure -> {
                 val mappedIssue = chatIssue(res.error)
@@ -3939,7 +3972,97 @@ class KiraAppController(
         val rt = runtime ?: return
         scope.launch {
             rt.daemonClient.health(daemonId)
+            if (rt.clock.nowMillis() - lastDaemonReleaseCheckMs > 15L * 60_000L) {
+                runCatching { checkLatestDaemonReleaseInternal(rt, daemonId, reportUpToDate = false) }
+            }
             refreshAll()
+        }
+    }
+
+    /** Checks GitHub Releases for a newer official `kira-daemon` binary and updates the daemon card badge. */
+    fun checkDaemonUpdate(daemonId: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            checkLatestDaemonReleaseInternal(rt, daemonId, reportUpToDate = true)
+            refreshAll()
+        }
+    }
+
+    private suspend fun checkLatestDaemonReleaseInternal(
+        rt: KiraRuntime,
+        daemonId: String,
+        reportUpToDate: Boolean,
+    ) {
+        lastDaemonReleaseCheckMs = rt.clock.nowMillis()
+        when (val res = rt.daemonClient.fetchLatestRelease()) {
+            is Outcome.Success -> {
+                latestDaemonRelease = res.value
+                val row = rt.store.daemons.get(daemonId)
+                val newer = row != null && dev.kira.integrations.daemon.KiraDaemonClient.isNewerVersion(res.value.version, row.version)
+                draftLock.withLock {
+                    if (newer) {
+                        daemonUpdateMessages.remove(daemonId)
+                    } else if (reportUpToDate) {
+                        daemonUpdateMessages[daemonId] = "up_to_date"
+                    }
+                }
+            }
+            is Outcome.Failure -> if (reportUpToDate) {
+                draftLock.withLock {
+                    daemonUpdateMessages[daemonId] = res.error.detail?.take(120) ?: "Couldn't check for updates."
+                }
+            }
+        }
+    }
+
+    /** Triggers signed in-place `daemon.self_update` over direct HTTPS or Kira Link Relay, then auto-reconnects. */
+    fun selfUpdateDaemon(daemonId: String) {
+        val rt = runtime ?: return
+        val alreadyRunning = draftLock.withLock { !updatingDaemonIds.add(daemonId) }
+        if (alreadyRunning) return
+        scope.launch {
+            draftLock.withLock { daemonUpdateMessages.remove(daemonId) }
+            refreshAll()
+            try {
+                val targetTag = latestDaemonRelease?.tag
+                when (val res = rt.daemonClient.selfUpdate(daemonId, targetTag)) {
+                    is Outcome.Success -> {
+                        val obj = res.value
+                        val alreadyLatest = obj["alreadyLatest"]?.jsonPrimitive?.contentOrNull == "true"
+                        val toVer = obj["to"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        if (alreadyLatest) {
+                            draftLock.withLock { daemonUpdateMessages[daemonId] = "up_to_date" }
+                        } else {
+                            delay(1_500L)
+                            var reconnectedVer = toVer
+                            repeat(6) {
+                                when (val h = rt.daemonClient.health(daemonId)) {
+                                    is Outcome.Success -> {
+                                        reconnectedVer = h.value.version.ifBlank { toVer }
+                                        return@repeat
+                                    }
+                                    is Outcome.Failure -> delay(1_500L)
+                                }
+                            }
+                            draftLock.withLock {
+                                daemonUpdateMessages[daemonId] = if (reconnectedVer.isNotBlank()) "updated:$reconnectedVer" else "up_to_date"
+                            }
+                        }
+                    }
+                    is Outcome.Failure -> {
+                        val detail = res.error.detail.orEmpty()
+                        val msg = if (detail.contains("method_not_found", ignoreCase = true) || detail.contains("unknown RPC", ignoreCase = true)) {
+                            "manual_upgrade"
+                        } else {
+                            detail.take(140).ifBlank { "Update failed." }
+                        }
+                        draftLock.withLock { daemonUpdateMessages[daemonId] = msg }
+                    }
+                }
+            } finally {
+                draftLock.withLock { updatingDaemonIds.remove(daemonId) }
+                refreshAll()
+            }
         }
     }
 
@@ -4708,6 +4831,273 @@ class KiraAppController(
         }
     }
 
+    /** Configures (or resets to Auto when null) the user-selected Image Generation model. */
+    fun setImageGenModel(optionKey: String?) {
+        val rt = runtime ?: return
+        scope.launch {
+            val clean = optionKey?.trim().orEmpty()
+            rt.store.settings.put(KiraRuntime.IMAGE_GEN_MODEL_SETTING, clean)
+            refreshAll()
+        }
+    }
+
+    /** Configures (or resets to Auto when null) the model used for AI Smart Chat Rename. */
+    fun setChatNamingModel(optionKey: String?) {
+        val rt = runtime ?: return
+        scope.launch {
+            val clean = optionKey?.trim().orEmpty()
+            rt.store.settings.put(KiraRuntime.CHAT_NAMING_MODEL_SETTING, clean)
+            refreshAll()
+        }
+    }
+
+    /** Saves user-authored custom chat naming rules applied to single, bulk, and automatic AI renames. */
+    fun setChatNamingRules(rules: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.store.settings.put(KiraRuntime.CHAT_NAMING_RULES_SETTING, rules.trim().take(600))
+            refreshAll()
+        }
+    }
+
+    /** Enables or disables automatic AI Smart Rename after a new chat completes its first exchange. */
+    fun setChatNamingAutoRename(enabled: Boolean) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.store.settings.put(KiraRuntime.CHAT_NAMING_AUTO_RENAME_SETTING, if (enabled) "1" else "0")
+            refreshAll()
+        }
+    }
+
+    /** Toggles pinned state across one or many non-home chats (unpins only if all selected are already pinned). */
+    fun togglePinChats(chatIds: List<String>) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        val ids = chatIds.distinct().filter { it.isNotBlank() }
+        if (ids.isEmpty()) return
+        scope.launch {
+            chatMutation.withLock {
+                val rows = ids.mapNotNull { rt.store.chats.get(it) }.filter { it.space_id == sid.value && it.is_home == 0L }
+                val targetPinned = !rows.all { it.pinned == 1L }
+                rows.forEach { ch -> rt.conversationManagement.setPinned(sid, ChatId(ch.id), targetPinned) }
+            }
+            refreshAll()
+        }
+    }
+
+    /** Archives one or many non-home chats, handling nested sub-chats predictably. */
+    fun archiveChats(chatIds: List<String>, cascadeChildren: Boolean = false) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        val ids = chatIds.distinct().filter { it.isNotBlank() }
+        if (ids.isEmpty()) return
+        scope.launch {
+            chatMutation.withLock {
+                ids.forEach { id -> rt.conversationManagement.archive(sid, ChatId(id), cascadeChildren = cascadeChildren) }
+            }
+            reconcileActiveChatAfterRemoval(rt, sid)
+            refreshAll()
+        }
+    }
+
+    /** Moves one or many non-home chats to Trash, either promoting direct sub-chats or cascading to all descendants. */
+    fun deleteChats(chatIds: List<String>, cascadeChildren: Boolean = false) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        val ids = chatIds.distinct().filter { it.isNotBlank() }
+        if (ids.isEmpty()) return
+        scope.launch {
+            chatMutation.withLock {
+                ids.forEach { id -> rt.conversationManagement.trash(sid, ChatId(id), cascadeChildren = cascadeChildren) }
+            }
+            reconcileActiveChatAfterRemoval(rt, sid)
+            refreshAll()
+        }
+    }
+
+    private fun reconcileActiveChatAfterRemoval(rt: KiraRuntime, sid: SpaceId) {
+        val current = conversationSelection.value
+        if (current.spaceId != sid) return
+        val activeRow = current.chatId?.let { rt.store.chats.get(it.value) }
+        if (activeRow == null || activeRow.state != "active") {
+            val activeChats = rt.store.chats.list(sid.value, state = "active", limit = 10)
+            val next = (activeChats.firstOrNull { it.is_home == 0L } ?: activeChats.firstOrNull())?.let { ChatId(it.id) }
+                ?: ChatId(rt.store.chats.ensureHomeChat(sid.value).id)
+            if (conversationSelection.compareAndSet(current, ConversationSelection(sid, next))) {
+                persistActiveChat(rt, sid, next)
+            }
+        }
+    }
+
+    /** Runs AI Smart Rename on one or more chats using the configured Chat Naming Model + custom naming rules. */
+    fun aiRenameChats(chatIds: List<String>) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        val ids = chatIds.distinct().filter { it.isNotBlank() }
+        if (ids.isEmpty()) return
+        scope.launch(Dispatchers.Default) {
+            _ui.update { it.copy(chat = it.chat.copy(aiRenamingChatIds = it.chat.aiRenamingChatIds + ids)) }
+            try {
+                for (id in ids) {
+                    runCatching { aiRenameChatInternal(rt, sid, ChatId(id), source = "user") }
+                }
+            } finally {
+                _ui.update { it.copy(chat = it.chat.copy(aiRenamingChatIds = it.chat.aiRenamingChatIds - ids.toSet())) }
+                refreshAll()
+            }
+        }
+    }
+
+    private fun maybeAutoAiRename(rt: KiraRuntime, cid: ChatId) {
+        if (rt.store.settings.get(KiraRuntime.CHAT_NAMING_AUTO_RENAME_SETTING) != "1") return
+        val sid = conversationSelection.value.spaceId ?: return
+        val chat = rt.store.chats.get(cid.value) ?: return
+        if (chat.is_home != 0L || chat.title_source == "user") return
+        val msgCount = rt.store.messages.list(cid.value).size
+        if (msgCount !in 2..4) return
+        scope.launch(Dispatchers.Default) {
+            runCatching { aiRenameChatInternal(rt, sid, cid, source = "auto") }
+            refreshAll()
+        }
+    }
+
+    private suspend fun aiRenameChatInternal(
+        rt: KiraRuntime,
+        sid: SpaceId,
+        cid: ChatId,
+        source: String,
+    ) {
+        val chat = rt.store.chats.get(cid.value)?.takeIf { it.is_home == 0L } ?: return
+        if (source == "auto" && chat.title_source == "user") return
+        val partsByMsg = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
+        val msgs = rt.store.messages.list(cid.value)
+            .map { it.toModel(partsByMsg[it.id].orEmpty()) }
+            .filter { it.text.isNotBlank() && !it.text.startsWith("Branched thread context:\n") }
+        val excerpt = buildString {
+            msgs.take(4).forEach { m ->
+                append(if (m.role == dev.kira.core.model.MessageRole.USER) "User: " else "Assistant: ")
+                appendLine(m.text.replace('\n', ' ').trim().take(240))
+            }
+            if (msgs.size > 6) {
+                msgs.takeLast(2).forEach { m ->
+                    append(if (m.role == dev.kira.core.model.MessageRole.USER) "User: " else "Assistant: ")
+                    appendLine(m.text.replace('\n', ' ').trim().take(200))
+                }
+            }
+        }.trim()
+        if (excerpt.isEmpty()) return
+
+        val resolved = resolveChatNamingRoute(rt) ?: run {
+            val fallbackTitle = TitleService.heuristicTitle(msgs.first().text)
+            if (fallbackTitle.isNotBlank()) rt.store.chats.rename(cid.value, fallbackTitle, source)
+            return
+        }
+        val port = (rt.dialects.requirePort(resolved.account.dialect) as? Outcome.Success)?.value ?: return
+        val customRules = rt.store.settings.get(KiraRuntime.CHAT_NAMING_RULES_SETTING)?.trim().orEmpty()
+        val systemPrompt = buildString {
+            appendLine("Generate a concise, clear title for this conversation.")
+            appendLine("Output ONLY the plain title text — no quotes, no markdown, no labels, no trailing period, single line.")
+            if (customRules.isNotEmpty()) {
+                appendLine()
+                appendLine("Follow these user naming rules strictly:")
+                appendLine(customRules)
+            } else {
+                appendLine("Match the user's primary language (e.g. Arabic or English), 2 to 6 words.")
+            }
+        }
+        val req = dev.kira.domain.providers.InferenceRequest(
+            route = resolved.route,
+            account = resolved.account,
+            systemPrompt = systemPrompt,
+            messages = listOf(
+                dev.kira.domain.providers.InferenceMessage(
+                    role = dev.kira.core.model.MessageRole.USER,
+                    parts = listOf(dev.kira.domain.providers.InferencePart.Text("Conversation excerpt:\n$excerpt")),
+                ),
+            ),
+            tools = emptyList(),
+            toolChoice = dev.kira.domain.providers.ToolChoice.None,
+            maxOutputTokens = 48,
+            temperature = 0.2,
+        )
+        val started = kotlin.time.TimeSource.Monotonic.markNow()
+        val buf = StringBuilder()
+        var usage: dev.kira.domain.providers.TokenUsage? = null
+        runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                port.stream(req).collect { ev ->
+                    when (ev) {
+                        is dev.kira.domain.providers.InferenceEvent.TextDelta -> buf.append(ev.text)
+                        is dev.kira.domain.providers.InferenceEvent.Usage -> usage = ev.usage
+                        else -> Unit
+                    }
+                }
+            }
+        }
+        val latencyMs = started.elapsedNow().inWholeMilliseconds
+        usage?.let { u ->
+            runCatching {
+                rt.backgroundUsage.record(
+                    dev.kira.domain.providers.BackgroundCall(
+                        purpose = "chat_naming",
+                        route = resolved,
+                        usage = u,
+                        chatId = cid,
+                        spaceId = sid,
+                        latencyMs = latencyMs,
+                    ),
+                )
+            }
+        }
+        val cleaned = buf.toString()
+            .lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() }
+            ?.removePrefix("Title:")
+            ?.removePrefix("title:")
+            ?.trim()
+            ?.trim('"', '\'', '`', '*', '#', '«', '»', '.')
+            ?.take(80)
+            .orEmpty()
+        if (cleaned.isNotBlank()) {
+            rt.store.chats.rename(cid.value, cleaned, source)
+        }
+    }
+
+    private fun resolveChatNamingRoute(rt: KiraRuntime): dev.kira.domain.providers.ResolvedRoute? {
+        val savedKey = rt.store.settings.get(KiraRuntime.CHAT_NAMING_MODEL_SETTING)?.trim()?.takeIf { it.isNotEmpty() }
+        if (savedKey != null) {
+            parseSettingsModelKey(savedKey)?.let { (accId, modelId) ->
+                val acc = rt.accounts.getCached(dev.kira.core.model.ProviderAccountId(accId))
+                if (acc != null && acc.enabled) {
+                    val existing = rt.routes.listCached().firstOrNull { it.accountId == acc.id && it.modelId == modelId && it.enabled }
+                    val cat = rt.catalog.lookup(acc.dialect, modelId)
+                    val route = existing ?: dev.kira.domain.providers.ProviderRoute(
+                        id = RouteId("chat-naming:${acc.id.value}:$modelId"),
+                        accountId = acc.id,
+                        modelId = modelId,
+                        displayName = cat?.displayName ?: modelId,
+                        role = ModelRole.FAST,
+                        priority = 0,
+                        enabled = true,
+                        createdAt = 0L,
+                        updatedAt = 0L,
+                    )
+                    return dev.kira.domain.providers.ResolvedRoute(
+                        account = acc,
+                        route = route,
+                        capabilities = cat?.capabilities ?: dev.kira.domain.providers.CapabilitySet(),
+                        pricing = cat?.pricing,
+                    )
+                }
+            }
+        }
+        val resolvedAll = rt.routeSelector.resolveAll()
+        return resolvedAll.filter { it.route.role == ModelRole.FAST }.minByOrNull { it.route.priority }
+            ?: resolvedAll.filter { it.route.role == ModelRole.MAIN }.minByOrNull { it.route.priority }
+            ?: resolvedAll.firstOrNull()
+    }
+
     /** Configures (or resets to Auto when null) the user-selected Fast / Background model (`ModelRole.FAST`). */
     fun setFastModel(optionKey: String?) {
         val rt = runtime ?: return
@@ -5366,7 +5756,23 @@ class KiraAppController(
             val (msgSnapshot, costInputs, spawnedBySourceMsgPair) = rt.store.read {
                 val p = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
                 val attachmentMetaRows = rt.store.messages.attachmentsForChat(sid.value, cid.value)
-                val a = attachmentMetaRows.associate { it.sha256 to (it.mime to it.bytes) }
+                val a = attachmentMetaRows.associate { it.sha256 to (it.mime to it.bytes) }.toMutableMap()
+                val attGenModelBySha = mutableMapOf<String, String>()
+                p.values.asSequence().flatten()
+                    .filter { it.kind == PartKind.ATTACHMENT.wire && !it.ref.isNullOrBlank() }
+                    .mapNotNull { it.ref }
+                    .distinct()
+                    .forEach { sha ->
+                        if (sha !in a) {
+                            rt.attachmentStore.getMetadata(sha)?.let { meta ->
+                                a[sha] = meta.mime to meta.bytes
+                            }
+                        }
+                        rt.store.settings.get("${KiraRuntime.ATTACHMENT_MODEL_SETTING_PREFIX}$sha")
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { attGenModelBySha[sha] = it }
+                    }
                 val m = rt.store.messages.list(cid.value).map { it.toModel(p[it.id].orEmpty()) }
                 val runs = rt.store.runs.forChat(cid.value)
                 val usageRows = rt.store.usage.forChat(cid.value)
@@ -5424,9 +5830,10 @@ class KiraAppController(
                         )
                     }
                 }
-                Triple(Triple(a, m, toolsByMsgId), Triple(runs, runByAssistantMsgId, usageRows), spawned to surfacedByTrigger)
+                Triple(Triple(a to attGenModelBySha, m, toolsByMsgId), Triple(runs, runByAssistantMsgId, usageRows), spawned to surfacedByTrigger)
             }
-            val (attachmentMetaBySha, messages, toolCallsByMsgId) = msgSnapshot
+            val (attachmentMetaPair, messages, toolCallsByMsgId) = msgSnapshot
+            val (attachmentMetaBySha, attGenModelBySha) = attachmentMetaPair
             val (runsForCost, runByAssistantMsgId, usageRowsForCost) = costInputs
             // Compute turn cost map outside `rt.store.read` so `routes/accounts.listCached()` never runs inside a WAL-pinned read snapshot.
             val (costByMsgId, breakdownByMsgId) = buildTurnCostMapByMessage(
@@ -5439,6 +5846,7 @@ class KiraAppController(
             val (spawnedBySourceMsg, surfacedByTriggerMsg) = spawnedBySourceMsgPair
             val versions = ActiveBranchResolver.versions(messages)
             val visibleMessages = ActiveBranchResolver.visible(messages, resolved.branch)
+                .filterNot { it.role.wire == "assistant" && it.text.startsWith("Branched thread context:\n") }
             val userIdsWithReply = visibleMessages.mapNotNull { msg ->
                 if (msg.role.wire == "assistant") msg.parentId?.value else null
             }.toSet()
@@ -5448,13 +5856,15 @@ class KiraAppController(
                 val attachments = attParts.map { it.body.ifBlank { it.ref.orEmpty() } }
                 val mediaAttachments = attParts.mapNotNull { part ->
                     val sha = part.ref.orEmpty()
-                    val (mime, size) = attachmentMetaBySha[sha] ?: ("application/octet-stream" to 0L)
+                    val displayName = part.body.ifBlank { sha.take(12) }
+                    val (mime, size) = attachmentMetaBySha[sha] ?: (inferMimeFromFileName(displayName) to 0L)
                     if (mime.startsWith("audio/", ignoreCase = true)) return@mapNotNull null
                     MessageAttachmentUi(
                         sha256 = sha,
-                        name = part.body.ifBlank { sha.take(12) },
+                        name = displayName,
                         mimeType = mime,
                         sizeBytes = size,
+                        generatedByModel = attGenModelBySha[sha],
                     )
                 }
                 val reasoning = m.parts
@@ -5762,6 +6172,19 @@ class KiraAppController(
             defaultChatModelOptions.firstOrNull { it.key == key }
         }
         val fastLabel = fastSelected?.label ?: savedFastKey?.let { parseSettingsModelKey(it)?.second }
+        val imageGenModelOptions = buildImageGenModelOptions(rt, enabledAccounts, allRoutes, modelPicker)
+        val savedImageGenKey = rt.store.settings.get(KiraRuntime.IMAGE_GEN_MODEL_SETTING)?.takeIf { it.isNotBlank() }
+        val imageGenSelected = savedImageGenKey?.let { key ->
+            imageGenModelOptions.firstOrNull { it.key == key }
+        }
+        val imageGenLabel = imageGenSelected?.label ?: savedImageGenKey?.let { parseSettingsModelKey(it)?.second }
+        val savedChatNamingKey = rt.store.settings.get(KiraRuntime.CHAT_NAMING_MODEL_SETTING)?.takeIf { it.isNotBlank() }
+        val chatNamingSelected = savedChatNamingKey?.let { key ->
+            defaultChatModelOptions.firstOrNull { it.key == key }
+        }
+        val chatNamingLabel = chatNamingSelected?.label ?: savedChatNamingKey?.let { parseSettingsModelKey(it)?.second }
+        val chatNamingRules = rt.store.settings.get(KiraRuntime.CHAT_NAMING_RULES_SETTING)?.trim().orEmpty()
+        val chatNamingAutoRename = rt.store.settings.get(KiraRuntime.CHAT_NAMING_AUTO_RENAME_SETTING) == "1"
         val decisionModelOptions = buildDecisionModelOptions(rt, enabledAccounts, allRoutes, modelPicker)
         val savedDecisionKey = rt.store.settings.get(DECISION_MODEL_SETTING)?.takeIf { it.isNotBlank() }
         val decisionEnabledFlag = rt.store.settings.get(DECISION_MODEL_ENABLED_SETTING)?.trim()
@@ -5816,7 +6239,14 @@ class KiraAppController(
         val transcriptionSelectedLabel = activeTxChoice?.let { "${it.account.label} · ${it.modelId}" }
         val spaceSkills = rt.skills.listForSpace(sid).map { it.toSkillItemUi() }
         val skillSlashCommands = spaceSkills.map { it.slug to it.description.ifBlank { it.name } }
+        val latestVer = latestDaemonRelease?.version
+        val (updatingSnapshot, updateMsgSnapshot) = draftLock.withLock {
+            updatingDaemonIds.toSet() to daemonUpdateMessages.toMap()
+        }
         val daemonUis = rt.store.daemons.list().map { d ->
+            val avail = latestVer?.takeIf {
+                dev.kira.integrations.daemon.KiraDaemonClient.isNewerVersion(it, d.version)
+            }
             DaemonServerUi(
                 id = d.id,
                 label = d.label,
@@ -5826,8 +6256,14 @@ class KiraAppController(
                 osArch = d.os_arch,
                 viaSshTunnel = rt.daemonClient.hasSavedTunnel(d.id),
                 transportMode = rt.daemonClient.transportModeFor(d.id, d.status),
+                availableUpdateVersion = avail,
+                updating = d.id in updatingSnapshot,
+                updateStatus = updateMsgSnapshot[d.id],
             )
         }
+        val activeSubChatCount = activeChat?.takeIf { it.is_home == 0L }
+            ?.let { rt.store.chats.descendantIds(sid.value, it.id, includeArchived = true).size }
+            ?: 0
         val parentChatRow = activeChat?.parent_chat_id
             ?.takeIf { it != activeChat.id }
             ?.let { pid -> chats.firstOrNull { it.id == pid } ?: rt.store.chats.get(pid)?.takeIf { it.state != "trashed" } }
@@ -5885,6 +6321,7 @@ class KiraAppController(
                     title = activeChat?.title.orEmpty(),
                     pinned = activeChat?.pinned == 1L,
                     isHome = activeChat?.is_home != 0L,
+                    activeSubChatCount = activeSubChatCount,
                     archived = archivedChats,
                     trashed = trashedChats,
                     otherSpaces = spaces.filter { it.id != sid.value }.map { ChatSpaceUi(it.id, it.name) },
@@ -5950,6 +6387,14 @@ class KiraAppController(
                     fastModel = fastLabel,
                     fastModelKey = savedFastKey,
                     fastModelOptions = defaultChatModelOptions,
+                    imageGenModel = imageGenLabel,
+                    imageGenModelKey = savedImageGenKey,
+                    imageGenModelOptions = imageGenModelOptions,
+                    chatNamingModel = chatNamingLabel,
+                    chatNamingModelKey = savedChatNamingKey,
+                    chatNamingModelOptions = defaultChatModelOptions,
+                    chatNamingRules = chatNamingRules,
+                    chatNamingAutoRename = chatNamingAutoRename,
                     liveVoiceModel = idleVoiceRouteLabel,
                     liveVoiceModelKey = liveVoiceSelectedKey,
                     liveVoiceModelOptions = liveVoiceModelOptions,
@@ -6083,6 +6528,61 @@ private fun parseSettingsModelKey(key: String): Pair<String, String>? {
     val idx = key.indexOf("::")
     if (idx <= 0 || idx + 2 >= key.length) return null
     return key.substring(0, idx) to key.substring(idx + 2)
+}
+
+private fun buildImageGenModelOptions(
+    rt: KiraRuntime,
+    accounts: List<ProviderAccount>,
+    routes: List<dev.kira.domain.providers.ProviderRoute>,
+    picker: ChatModelPicker? = null,
+): List<SettingsModelOptionUi> {
+    fun looksLikeImageModel(modelId: String): Boolean {
+        val lower = modelId.lowercase()
+        return "nano-banana" in lower ||
+            lower.startsWith("imagen") ||
+            ("image" in lower && ("gemini" in lower || "flash" in lower || "pro" in lower))
+    }
+    val accountById = accounts.associateBy { it.id }
+    val seen = linkedMapOf<String, SettingsModelOptionUi>()
+    // 1. Configured image-capable routes
+    routes.filter { r ->
+        val acc = accountById[r.accountId] ?: return@filter false
+        val cat = rt.catalog.lookup(acc.dialect, r.modelId)
+        cat?.capabilities?.imageOut == true || looksLikeImageModel(r.modelId)
+    }.sortedBy { it.priority }.forEach { r ->
+        val acc = accountById[r.accountId] ?: return@forEach
+        val key = "${acc.id.value}::${r.modelId}"
+        seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · ${r.displayName}", r.modelId) }
+    }
+    // 2. Discovered remote image-capable models
+    picker?.service?.discoveredChatModels().orEmpty().forEach { (acc, remote) ->
+        val cat = rt.catalog.lookup(acc.dialect, remote.id)
+        if (cat?.capabilities?.imageOut == true || looksLikeImageModel(remote.id)) {
+            val key = "${acc.id.value}::${remote.id}"
+            val label = remote.displayName?.takeIf { it.isNotBlank() } ?: remote.id
+            seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · $label", remote.id) }
+        }
+    }
+    // 3. Bundled catalog image-generation models for connected accounts
+    val catalogImageModels = rt.catalog.state.value.catalog.models.filter { it.capabilities.imageOut && it.deprecatedAt == null }
+    accounts.forEach { acc ->
+        catalogImageModels.filter { it.dialect == acc.dialect.wire }.forEach { cm ->
+            val key = "${acc.id.value}::${cm.id}"
+            seen.getOrPut(key) { SettingsModelOptionUi(key, "${acc.label} · ${cm.displayName}", cm.id) }
+        }
+    }
+    return seen.values.toList()
+}
+
+private fun inferMimeFromFileName(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+    "png" -> "image/png"
+    "jpg", "jpeg" -> "image/jpeg"
+    "webp" -> "image/webp"
+    "gif" -> "image/gif"
+    "heic" -> "image/heic"
+    "heif" -> "image/heif"
+    "pdf" -> "application/pdf"
+    else -> "application/octet-stream"
 }
 
 private fun buildDefaultChatModelOptions(

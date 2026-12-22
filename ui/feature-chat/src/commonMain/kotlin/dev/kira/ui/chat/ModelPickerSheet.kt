@@ -888,12 +888,12 @@ internal fun ModelRow(
                 onClick = onClick,
             )
             .background(
-                if (model.selected) colors.accent.copy(alpha = 0.12f)
-                else colors.surfaceVariant.copy(alpha = 0.62f),
+                if (model.selected) colors.accent.copy(alpha = 0.13f)
+                else colors.surfaceVariant.copy(alpha = 0.78f),
             )
             .border(
-                width = if (model.selected) 1.5.dp else 1.dp,
-                color = if (model.selected) colors.accent else colors.borderSubtle.copy(alpha = 0.7f),
+                width = if (model.selected) 1.25.dp else 0.75.dp,
+                color = if (model.selected) colors.accent else colors.borderSubtle.copy(alpha = 0.42f),
                 shape = shape,
             )
             .heightIn(min = 56.dp)

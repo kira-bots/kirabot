@@ -52,6 +52,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
+/** Latest official GitHub release metadata for `kira-daemon`. */
+data class DaemonReleaseInfo(
+    val tag: String,
+    val version: String,
+    val htmlUrl: String = "",
+)
+
 /**
  * SPKI-pinned TLS + Ed25519 signed RPC client for paired `kira-daemon` companion servers.
  *
@@ -744,6 +751,43 @@ class KiraDaemonClient(
         )
     }
 
+    /** Triggers signed in-place self-update on a paired `kira-daemon` over direct HTTPS or Kira Link Relay. */
+    suspend fun selfUpdate(daemonId: String, tag: String? = null): Outcome<JsonObject> =
+        callRpc(
+            daemonId = daemonId,
+            method = "daemon.self_update",
+            params = buildJsonObject {
+                if (!tag.isNullOrBlank()) put("tag", tag.trim())
+                put("restart", true)
+            },
+        )
+
+    /** Queries the latest official `kira-daemon` release from GitHub Releases via the egress broker. */
+    suspend fun fetchLatestRelease(): Outcome<DaemonReleaseInfo> {
+        val url = "https://api.github.com/repos/kira-bots/kirabot/releases/latest"
+        val res = broker.urlReader().read(
+            url,
+            headers = mapOf(
+                "Accept" to "application/vnd.github+json",
+                "User-Agent" to "KiraBot-App/1.0",
+            ),
+        )
+        return when (res) {
+            is Outcome.Failure -> res
+            is Outcome.Success -> {
+                val obj = runCatching { json.parseToJsonElement(res.value.body.decodeToString()).jsonObject }.getOrNull()
+                    ?: return Outcome.Failure(KiraError.ProviderUnavailable("Invalid GitHub release JSON"))
+                val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (tag.isEmpty()) {
+                    return Outcome.Failure(KiraError.ProviderUnavailable("Missing tag_name in release response"))
+                }
+                val version = tag.removePrefix("daemon-v").removePrefix("v")
+                val htmlUrl = obj["html_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                Outcome.Success(DaemonReleaseInfo(tag = tag, version = version, htmlUrl = htmlUrl))
+            }
+        }
+    }
+
     /** Submits an Ed25519-signed HITL approval decision for a paused `daemon_effects` row. */
     suspend fun submitApprovalDecision(
         daemonId: String,
@@ -1196,6 +1240,29 @@ class KiraDaemonClient(
         fun relayUrlSettingKey(daemonId: String): String = "daemon.relay_url.$daemonId"
         fun tunnelSecretRef(daemonId: String): SecretRef = SecretRef("daemon/ssh_tunnel/$daemonId")
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")
+
+        /** Numeric semver comparison (`"0.2.2"` > `"0.2.1"`, `"0.10.0"` > `"0.2.9"`). */
+        fun isNewerVersion(candidate: String, current: String): Boolean {
+            val a = parseVersionParts(candidate)
+            val b = parseVersionParts(current)
+            if (a.isEmpty() || b.isEmpty()) return false
+            val maxLen = maxOf(a.size, b.size)
+            for (i in 0 until maxLen) {
+                val va = a.getOrElse(i) { 0 }
+                val vb = b.getOrElse(i) { 0 }
+                if (va != vb) return va > vb
+            }
+            return false
+        }
+
+        private fun parseVersionParts(raw: String): List<Int> =
+            raw.trim()
+                .removePrefix("daemon-v")
+                .removePrefix("v")
+                .substringBefore('-')
+                .substringBefore('+')
+                .split('.')
+                .mapNotNull { it.toIntOrNull() }
 
         internal fun isLocalOrTailscaleHost(host: String): Boolean {
             val clean = host.trim().lowercase().trim('[', ']')

@@ -611,6 +611,11 @@ class KiraRuntime(
         const val DEBUG_DEEP_MODE_SETTING = "local.debug.deep_mode"
         const val DEBUG_SINK_ENABLED_SETTING = "local.debug.sink_enabled"
         const val DEBUG_SINK_URL_SETTING = "local.debug.sink_url"
+        const val IMAGE_GEN_MODEL_SETTING = "models.image_gen_model"
+        const val ATTACHMENT_MODEL_SETTING_PREFIX = "attachment.model."
+        const val CHAT_NAMING_MODEL_SETTING = "models.chat_naming_model"
+        const val CHAT_NAMING_RULES_SETTING = "models.chat_naming_rules"
+        const val CHAT_NAMING_AUTO_RENAME_SETTING = "models.chat_naming_auto_rename"
 
         @OptIn(ExperimentalEncodingApi::class)
         suspend fun create(
@@ -1309,27 +1314,45 @@ class KiraRuntime(
             )
             toolRegistry.register(
                 ImageGenerateTool { spaceId, chatId, assistantMessageId, triggerMessageId, prompt, aspectRatio ->
-                    val geminiAccount = accounts.listCached().firstOrNull { acc ->
-                        acc.enabled && acc.dialect == Dialect.GEMINI && acc.secretRef != null
-                    } ?: return@ImageGenerateTool Outcome.Failure(
-                        KiraError.Auth("Add a Google Gemini API key in Settings to generate images."),
-                    )
-                    val port = (dialects.requirePort(Dialect.GEMINI) as? Outcome.Success)?.value
-                        ?: return@ImageGenerateTool Outcome.Failure(KiraError.ProviderUnavailable("Gemini adapter unavailable"))
-                    val existingImageRoute = routes.listCached().firstOrNull { r ->
-                        r.accountId == geminiAccount.id && r.enabled && (
-                            "nano-banana" in r.modelId.lowercase() ||
-                                ("image" in r.modelId.lowercase() && "gemini" in r.modelId.lowercase()) ||
-                                r.modelId.lowercase().startsWith("imagen")
-                            )
+                    val enabledAccounts = accounts.listCached().filter { it.enabled && it.secretRef != null }
+                    val savedSelection = store.settings.get(IMAGE_GEN_MODEL_SETTING)?.trim()?.takeIf { it.isNotEmpty() }
+                    val parsedSelection = savedSelection?.let { raw ->
+                        val sep = raw.indexOf("::")
+                        if (sep in 1 until raw.length - 2) raw.substring(0, sep) to raw.substring(sep + 2) else null
                     }
-                    val modelId = existingImageRoute?.modelId ?: "gemini-nano-banana-3"
-                    val entry = catalog.lookup(Dialect.GEMINI, modelId)
+                    val selectedAccount = parsedSelection?.let { (accId, _) ->
+                        enabledAccounts.firstOrNull { it.id.value == accId }
+                    }
+                    val targetAccount = selectedAccount
+                        ?: enabledAccounts.firstOrNull { it.dialect == Dialect.GEMINI }
+                        ?: return@ImageGenerateTool Outcome.Failure(
+                            KiraError.Auth("Add a Google Gemini API key in Settings to generate images."),
+                        )
+                    val port = (dialects.requirePort(targetAccount.dialect) as? Outcome.Success)?.value
+                        ?: return@ImageGenerateTool Outcome.Failure(
+                            KiraError.ProviderUnavailable("${targetAccount.label} adapter unavailable"),
+                        )
+                    val selectedModelId = if (selectedAccount != null) parsedSelection.second else null
+                    val existingImageRoute = if (selectedModelId != null) {
+                        routes.listCached().firstOrNull { r ->
+                            r.accountId == targetAccount.id && r.enabled && r.modelId == selectedModelId
+                        }
+                    } else {
+                        routes.listCached().firstOrNull { r ->
+                            r.accountId == targetAccount.id && r.enabled && (
+                                "nano-banana" in r.modelId.lowercase() ||
+                                    ("image" in r.modelId.lowercase() && "gemini" in r.modelId.lowercase()) ||
+                                    r.modelId.lowercase().startsWith("imagen")
+                                )
+                        }
+                    }
+                    val modelId = selectedModelId ?: existingImageRoute?.modelId ?: "gemini-nano-banana-3"
+                    val entry = catalog.lookup(targetAccount.dialect, modelId)
                     val route = existingImageRoute ?: ProviderRoute(
-                        id = dev.kira.core.model.RouteId("image-gen:${geminiAccount.id.value}:$modelId"),
-                        accountId = geminiAccount.id,
+                        id = dev.kira.core.model.RouteId("image-gen:${targetAccount.id.value}:$modelId"),
+                        accountId = targetAccount.id,
                         modelId = modelId,
-                        displayName = entry?.displayName ?: "Nano Banana 3",
+                        displayName = entry?.displayName ?: if (modelId == "gemini-nano-banana-3") "Nano Banana 3" else modelId,
                         role = null,
                         priority = 0,
                         enabled = true,
@@ -1337,7 +1360,7 @@ class KiraRuntime(
                         updatedAt = 0L,
                     )
                     val resolved = ResolvedRoute(
-                        account = geminiAccount,
+                        account = targetAccount,
                         route = route,
                         capabilities = entry?.capabilities ?: dev.kira.domain.providers.CapabilitySet(vision = true, imageOut = true, tools = false),
                         pricing = entry?.pricing,
@@ -1348,7 +1371,7 @@ class KiraRuntime(
                     }
                     val req = InferenceRequest(
                         route = route,
-                        account = geminiAccount,
+                        account = targetAccount,
                         messages = listOf(
                             InferenceMessage(
                                 role = dev.kira.core.model.MessageRole.USER,
@@ -1389,6 +1412,10 @@ class KiraRuntime(
                         else -> "png"
                     }
                     val fileName = "kira-image-${stored.sha256.take(8)}.$ext"
+                    val resolvedModelLabel = route.displayName.ifBlank { modelId }
+                    runCatching {
+                        store.settings.putQuiet("$ATTACHMENT_MODEL_SETTING_PREFIX${stored.sha256}", resolvedModelLabel)
+                    }
                     if (!assistantMessageId.isNullOrBlank()) {
                         runCatching {
                             store.messages.attachPart(assistantMessageId, dev.kira.core.model.PartKind.ATTACHMENT.wire, fileName, stored.sha256)
@@ -1415,7 +1442,7 @@ class KiraRuntime(
                             sha256 = stored.sha256,
                             fileName = fileName,
                             mimeType = img.mimeType,
-                            modelLabel = route.displayName.ifBlank { modelId },
+                            modelLabel = resolvedModelLabel,
                             caption = captionBuf.toString().trim().takeIf { it.isNotBlank() },
                         ),
                     )

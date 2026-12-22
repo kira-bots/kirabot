@@ -2,6 +2,8 @@
 
 package dev.kira.ui.memory
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -32,15 +35,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.kira.ui.designsystem.components.KiraApprovalCard
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
@@ -53,11 +57,13 @@ import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraMenu
 import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraPlainIconButton
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.components.kiraActionSemantics
 import dev.kira.ui.designsystem.components.kiraClickable
@@ -268,11 +274,25 @@ private enum class MemoryHubTab(val key: String) {
     TRASH("trash"),
 }
 
-private fun Modifier.bleedHorizontal(padding: Dp): Modifier = this.layout { measurable, constraints ->
-    val extra = padding.roundToPx() * 2
-    val placeable = measurable.measure(constraints.copy(maxWidth = constraints.maxWidth + extra))
-    layout(placeable.width, placeable.height) {
-        placeable.place(0, 0)
+/**
+ * Pure-Compose quiet borderless icon button for `LazyColumn` cards inside [MemoryScreen].
+ * Never mounts a native iOS `UIKitView` inside scrolling lists (eliminating Metal/Skia canvas
+ * tearing and blanking frames on open/scroll) while preserving accessible touch targets.
+ */
+@Composable
+private fun MemoryPlainActionIcon(
+    icon: KiraIconKind,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = Kira.colors.onSurfaceVariant,
+) {
+    KiraPlainIconButton(
+        contentDescription = contentDescription,
+        onClick = onClick,
+        modifier = modifier.size(32.dp),
+    ) {
+        KiraVectorIcon(kind = icon, tint = tint, size = 16.dp)
     }
 }
 
@@ -338,20 +358,24 @@ fun MemoryScreen(
     var reviewingSkill by remember { mutableStateOf<SkillItemUi?>(null) }
     var skillToDelete by remember { mutableStateOf<SkillItemUi?>(null) }
 
-    val filteredMemories = state.activeMemories.filter { mem ->
-        val matchesCategory = when (categoryFilter) {
-            "preference" -> mem.type.contains("pref", ignoreCase = true)
-            "fact" -> mem.type.contains("fact", ignoreCase = true) || mem.type.contains("profile", ignoreCase = true)
-            "commitment" -> mem.type.contains("commit", ignoreCase = true) || mem.type.contains("task", ignoreCase = true)
-            "person", "project", "decision", "date", "instruction" -> mem.type.equals(categoryFilter, ignoreCase = true)
-            else -> true
-        }
+    val filteredMemories = remember(state.activeMemories, categoryFilter, searchQuery) {
         val q = searchQuery.trim()
-        matchesCategory && (q.isEmpty() || mem.displayText.contains(q, ignoreCase = true) || mem.type.contains(q, ignoreCase = true))
+        state.activeMemories.filter { mem ->
+            val matchesCategory = when (categoryFilter) {
+                "preference" -> mem.type.contains("pref", ignoreCase = true)
+                "fact" -> mem.type.contains("fact", ignoreCase = true) || mem.type.contains("profile", ignoreCase = true)
+                "commitment" -> mem.type.contains("commit", ignoreCase = true) || mem.type.contains("task", ignoreCase = true)
+                "person", "project", "decision", "date", "instruction" -> mem.type.equals(categoryFilter, ignoreCase = true)
+                else -> true
+            }
+            matchesCategory && (q.isEmpty() || mem.displayText.contains(q, ignoreCase = true) || mem.type.contains(q, ignoreCase = true))
+        }
     }
 
-    val filteredLifeItems = state.lifeItems.filter { item ->
-        lifeArchetypeFilter == "all" || item.archetype.equals(lifeArchetypeFilter, ignoreCase = true)
+    val filteredLifeItems = remember(state.lifeItems, lifeArchetypeFilter) {
+        state.lifeItems.filter { item ->
+            lifeArchetypeFilter == "all" || item.archetype.equals(lifeArchetypeFilter, ignoreCase = true)
+        }
     }
 
     val overlay = LocalKiraOverlayInsets.current
@@ -381,9 +405,8 @@ fun MemoryScreen(
                         color = Kira.colors.onSurfaceVariant,
                     )
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = KiraSpacing.l),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().bleedHorizontal(KiraSpacing.l).testTag("memory.tabs"),
+                        modifier = Modifier.fillMaxWidth().testTag("memory.tabs"),
                     ) {
                         val tabs = listOf(
                             Triple(MemoryHubTab.MEMORIES, Res.string.memory_tab_memories, state.activeMemories.size),
@@ -463,10 +486,11 @@ fun MemoryScreen(
                                     .semantics { contentDescription = confirmLabel },
                             )
                             MemoryDetailsButton(mem) { memoryToInspect = MemoryInspection(mem.id) }
-                            KiraCircleIconButton(
+                            MemoryPlainActionIcon(
                                 icon = KiraIconKind.DELETE,
-                                contentDescriptionText = forgetLabel,
+                                contentDescription = forgetLabel,
                                 onClick = { memoryToForget = mem.id },
+                                tint = Kira.colors.danger.copy(alpha = 0.85f),
                                 modifier = Modifier.testTag("memory.forget.pending.${mem.id}"),
                             )
                         }
@@ -479,42 +503,59 @@ fun MemoryScreen(
                     item(key = "memories.controls") {
                         var moreMenuOpen by remember { mutableStateOf(false) }
                         val hasOverflowActions = onToggleLearningPaused != null || (onExportMemories != null && state.activeMemories.isNotEmpty())
+                        val showSearch = state.activeMemories.isNotEmpty() || searchQuery.isNotEmpty()
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (state.activeMemories.isNotEmpty() || searchQuery.isNotEmpty()) {
-                                KiraTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    placeholder = stringResource(Res.string.memory_search_placeholder),
-                                    leadingIcon = KiraIconKind.SEARCH,
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    inputModifier = Modifier.testTag("memory.search"),
-                                )
-                            }
-                            if (onAddMemory != null || hasOverflowActions) {
+                            if (showSearch || onAddMemory != null || hasOverflowActions) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    if (onAddMemory != null) {
-                                        KiraPrimaryPillButton(
-                                            text = stringResource(Res.string.memory_add_action),
-                                            icon = KiraIconKind.PLUS,
-                                            onClick = { showAddMemory = true },
-                                            modifier = Modifier.testTag("memory.add"),
+                                    if (showSearch) {
+                                        KiraTextField(
+                                            value = searchQuery,
+                                            onValueChange = { searchQuery = it },
+                                            placeholder = stringResource(Res.string.memory_search_placeholder),
+                                            leadingIcon = KiraIconKind.SEARCH,
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                            inputModifier = Modifier.testTag("memory.search"),
                                         )
+                                    } else {
+                                        Spacer(Modifier.weight(1f))
                                     }
-                                    Spacer(Modifier.weight(1f))
+                                    if (onAddMemory != null) {
+                                        if (showSearch) {
+                                            MemoryPlainActionIcon(
+                                                icon = KiraIconKind.PLUS,
+                                                contentDescription = stringResource(Res.string.memory_add_action),
+                                                onClick = { showAddMemory = true },
+                                                tint = Kira.colors.onPrimary,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Kira.colors.primary)
+                                                    .testTag("memory.add"),
+                                            )
+                                        } else {
+                                            KiraPrimaryPillButton(
+                                                text = stringResource(Res.string.memory_add_action),
+                                                icon = KiraIconKind.PLUS,
+                                                onClick = { showAddMemory = true },
+                                                modifier = Modifier.testTag("memory.add"),
+                                            )
+                                        }
+                                    }
                                     if (hasOverflowActions) {
                                         Box {
-                                            KiraCircleIconButton(
+                                            MemoryPlainActionIcon(
                                                 icon = KiraIconKind.MORE,
-                                                contentDescriptionText = stringResource(Res.string.memory_more_actions),
+                                                contentDescription = stringResource(Res.string.memory_more_actions),
                                                 onClick = { moreMenuOpen = true },
-                                                sizeDp = 34,
-                                                compact = true,
-                                                modifier = Modifier.testTag("memory.more"),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Kira.colors.surfaceVariant)
+                                                    .border(0.5.dp, Kira.colors.borderSubtle.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                                    .testTag("memory.more"),
                                             )
                                             val pauseLabel = stringResource(
                                                 if (state.learningPaused) Res.string.memory_learning_paused else Res.string.memory_pause_learning,
@@ -582,9 +623,8 @@ fun MemoryScreen(
                                 }
                             }
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = KiraSpacing.l),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth().bleedHorizontal(KiraSpacing.l),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 items(filterItems, key = { it.first }) { (key, label, tag) ->
                                     KiraChip(
@@ -619,10 +659,44 @@ fun MemoryScreen(
                             val scopeLabel = stringResource(
                                 if (mem.scope == "space") Res.string.memory_scope_space else Res.string.memory_scope_personal,
                             )
-                            KiraCard(
-                                containerColor = Kira.colors.surfaceVariant,
-                                modifier = Modifier.fillMaxWidth().testTag("memory.item.${mem.id}"),
+                            val detailsDesc = stringResource(Res.string.memory_details_named, mem.displayText)
+                            val openDetails = { memoryToInspect = MemoryInspection(mem.id) }
+                            val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
+                            val shape = RoundedCornerShape(14.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(shape)
+                                    .background(Kira.colors.surfaceVariant)
+                                    .border(0.5.dp, Kira.colors.borderSubtle.copy(alpha = 0.5f), shape)
+                                    .padding(horizontal = 13.dp, vertical = 10.dp)
+                                    .testTag("memory.item.${mem.id}"),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 28.dp)
+                                        .testTag("memory.details.${mem.id}")
+                                        .kiraClickable(
+                                            shape = RoundedCornerShape(8.dp),
+                                            role = Role.Button,
+                                            contentDescriptionText = detailsDesc,
+                                            onClick = openDetails,
+                                        )
+                                        .kiraActionSemantics(detailsDesc, Role.Button, onClick = openDetails)
+                                        .padding(vertical = 2.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    Text(
+                                        text = mem.displayText,
+                                        style = Kira.typography.body.copy(
+                                            lineHeight = 22.sp,
+                                            textDirection = TextDirection.Content,
+                                        ),
+                                        color = Kira.colors.onSurface,
+                                    )
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -636,53 +710,31 @@ fun MemoryScreen(
                                     ) {
                                         Text(
                                             text = "${memoryTypeLabel(mem.type)} · $scopeLabel",
-                                            style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Kira.colors.primary,
+                                            style = Kira.typography.caption.copy(
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            color = Kira.colors.primary.copy(alpha = 0.9f),
                                         )
                                         if (mem.pinned) {
                                             KiraStatusPill(stringResource(Res.string.memory_pinned), tone = KiraPillTone.SUCCESS)
                                         }
                                     }
                                     if (onTogglePinMemory != null) {
-                                        KiraCircleIconButton(
+                                        MemoryPlainActionIcon(
                                             icon = if (mem.pinned) KiraIconKind.UNPIN else KiraIconKind.PIN,
-                                            contentDescriptionText = stringResource(if (mem.pinned) Res.string.memory_pinned else Res.string.memory_pin),
+                                            contentDescription = stringResource(if (mem.pinned) Res.string.memory_pinned else Res.string.memory_pin),
                                             onClick = { onTogglePinMemory(mem.id, !mem.pinned) },
-                                            active = mem.pinned,
-                                            sizeDp = 32,
+                                            tint = if (mem.pinned) Kira.colors.primary else Kira.colors.onSurfaceVariant.copy(alpha = 0.78f),
                                             modifier = Modifier.testTag("memory.pin.${mem.id}"),
                                         )
                                     }
-                                    val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
-                                    KiraCircleIconButton(
+                                    MemoryPlainActionIcon(
                                         icon = KiraIconKind.DELETE,
-                                        contentDescriptionText = forgetLabel,
+                                        contentDescription = forgetLabel,
                                         onClick = { memoryToForget = mem.id },
-                                        sizeDp = 32,
+                                        tint = Kira.colors.onSurfaceVariant.copy(alpha = 0.78f),
                                         modifier = Modifier.testTag("memory.forget.${mem.id}"),
-                                    )
-                                }
-                                val detailsDesc = stringResource(Res.string.memory_details_named, mem.displayText)
-                                val openDetails = { memoryToInspect = MemoryInspection(mem.id) }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 32.dp)
-                                        .testTag("memory.details.${mem.id}")
-                                        .kiraClickable(
-                                            shape = RoundedCornerShape(8.dp),
-                                            role = Role.Button,
-                                            contentDescriptionText = detailsDesc,
-                                            onClick = openDetails,
-                                        )
-                                        .kiraActionSemantics(detailsDesc, Role.Button, onClick = openDetails)
-                                        .padding(vertical = 4.dp),
-                                    contentAlignment = Alignment.CenterStart,
-                                ) {
-                                    Text(
-                                        text = mem.displayText,
-                                        style = Kira.typography.body.copy(textDirection = TextDirection.Content),
-                                        color = Kira.colors.onSurface,
                                     )
                                 }
                             }
@@ -771,11 +823,10 @@ fun MemoryScreen(
                                         }
                                     }
                                     if (onDeleteLifeItem != null) {
-                                        KiraCircleIconButton(
+                                        MemoryPlainActionIcon(
                                             icon = KiraIconKind.DELETE,
-                                            contentDescriptionText = stringResource(Res.string.life_hub_delete),
+                                            contentDescription = stringResource(Res.string.life_hub_delete),
                                             onClick = { onDeleteLifeItem(entry.id) },
-                                            sizeDp = 34,
                                             modifier = Modifier.testTag("life_hub.delete.${entry.id}"),
                                         )
                                     }
@@ -863,11 +914,10 @@ fun MemoryScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     if (onDeleteNote != null) {
-                                        KiraCircleIconButton(
+                                        MemoryPlainActionIcon(
                                             icon = KiraIconKind.DELETE,
-                                            contentDescriptionText = stringResource(Res.string.memory_note_delete, note.title),
+                                            contentDescription = stringResource(Res.string.memory_note_delete, note.title),
                                             onClick = { onDeleteNote(note.id) },
-                                            sizeDp = 34,
                                             modifier = Modifier.testTag("memory.note.delete.${note.id}"),
                                         )
                                     }
@@ -945,11 +995,10 @@ fun MemoryScreen(
                                         }
                                     }
                                     if (onDeleteReminder != null) {
-                                        KiraCircleIconButton(
+                                        MemoryPlainActionIcon(
                                             icon = KiraIconKind.DELETE,
-                                            contentDescriptionText = stringResource(Res.string.life_hub_delete),
+                                            contentDescription = stringResource(Res.string.life_hub_delete),
                                             onClick = { onDeleteReminder(rem.id) },
-                                            sizeDp = 34,
                                             modifier = Modifier.testTag("memory.reminder.delete.${rem.id}"),
                                         )
                                     }
@@ -1005,11 +1054,10 @@ fun MemoryScreen(
                                         )
                                     }
                                     if (onDeleteKnowledgeDoc != null) {
-                                        KiraCircleIconButton(
+                                        MemoryPlainActionIcon(
                                             icon = KiraIconKind.DELETE,
-                                            contentDescriptionText = stringResource(Res.string.memory_knowledge_delete, doc.title),
+                                            contentDescription = stringResource(Res.string.memory_knowledge_delete, doc.title),
                                             onClick = { docToDelete = doc },
-                                            sizeDp = 34,
                                             modifier = Modifier.testTag("memory.doc.delete.${doc.docId}"),
                                         )
                                     }

@@ -12,7 +12,7 @@ use crate::db::{
     ScheduledOccurrenceRow, VaultGrantRow,
 };
 use crate::mcp_supervisor::{McpSupervisor, McpSupervisorError};
-use crate::ota::{execute_ota_update, OtaUpdateRequest};
+use crate::ota::{execute_github_self_update, execute_ota_update, schedule_self_restart, OtaUpdateRequest};
 use crate::scheduler::{deterministic_occurrence_id, RoutineScheduler};
 use axum::body::{to_bytes, Body};
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -91,6 +91,7 @@ impl AppState {
             "mcp.http".to_string(),
             "vault.xchacha20".to_string(),
             "ota.ed25519".to_string(),
+            "daemon.self_update".to_string(),
             "sync.hub".to_string(),
             "ws.multiplex".to_string(),
             "workspace.fs".to_string(),
@@ -1357,6 +1358,69 @@ async fn dispatch_rpc(
                 })
                 .collect();
             Ok(json!({ "enabled": !subs.is_empty(), "count": subs.len(), "devices": devices }))
+        }
+        "daemon.self_update" => {
+            let requested_tag = params
+                .get("tag")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let should_restart = params
+                .get("restart")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let current_bin = std::env::current_exe().map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "self_update_exe_error",
+                    format!("cannot locate current executable: {e}"),
+                )
+            })?;
+            let report = execute_github_self_update(
+                &current_bin,
+                DAEMON_VERSION,
+                requested_tag.as_deref(),
+                None,
+                None,
+            )
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "self_update_failed",
+                    e.to_string(),
+                )
+            })?;
+            let _ = state
+                .db
+                .append_event(
+                    "daemon.self_update",
+                    None,
+                    None,
+                    json!({
+                        "from": report.from_version,
+                        "to": report.to_version,
+                        "tag": report.tag,
+                        "alreadyLatest": report.already_latest,
+                        "sha256": report.sha256,
+                    })
+                    .to_string(),
+                )
+                .await;
+            let restarting = !report.already_latest && should_restart;
+            if restarting {
+                schedule_self_restart(current_bin);
+            }
+            Ok(json!({
+                "ok": true,
+                "updated": !report.already_latest,
+                "alreadyLatest": report.already_latest,
+                "from": report.from_version,
+                "to": report.to_version,
+                "tag": report.tag,
+                "sha256": report.sha256,
+                "restarting": restarting,
+            }))
         }
         _ => Err((
             StatusCode::NOT_FOUND,

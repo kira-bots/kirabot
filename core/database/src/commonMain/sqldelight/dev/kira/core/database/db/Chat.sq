@@ -42,6 +42,13 @@ listChildThreads:
 SELECT * FROM chat WHERE space_id = :space_id AND parent_chat_id = :parent_chat_id AND state != 'trashed'
 ORDER BY updated_at DESC, id DESC LIMIT :limit;
 
+listAllChildThreads:
+SELECT * FROM chat WHERE space_id = :space_id AND parent_chat_id = :parent_chat_id
+ORDER BY updated_at DESC, id DESC;
+
+reparentChat:
+UPDATE chat SET parent_chat_id = :new_parent_id, updated_at = :now WHERE id = :id;
+
 listThreadsInSpace:
 SELECT * FROM chat WHERE space_id = :space_id AND is_home = 0 AND state = 'active'
 ORDER BY CASE thread_status WHEN 'waiting_approval' THEN 0 WHEN 'running' THEN 1 ELSE 2 END, pinned DESC, updated_at DESC, id DESC LIMIT :limit;

@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,7 +68,9 @@ import dev.kira.ui.designsystem.resources.chat_attach_destination
 import dev.kira.ui.designsystem.resources.chat_attachment_adding
 import dev.kira.ui.designsystem.resources.chat_attachment_remove
 import dev.kira.ui.designsystem.resources.chat_close_picker
+import dev.kira.ui.designsystem.resources.chat_image_generated_by_fmt
 import dev.kira.ui.designsystem.resources.chat_image_save
+import dev.kira.ui.designsystem.resources.chat_image_generated_by_fmt
 import dev.kira.ui.designsystem.resources.chat_image_saved
 import dev.kira.ui.designsystem.resources.chat_image_viewer_title
 import dev.kira.ui.designsystem.resources.space_create
@@ -125,6 +128,7 @@ data class MessageAttachmentUi(
     val mimeType: String,
     val sizeBytes: Long = 0L,
     val inlinePreviewBytes: ByteArray? = null,
+    val generatedByModel: String? = null,
 ) {
     val isImage: Boolean
         get() = mimeType.startsWith("image/", ignoreCase = true) ||
@@ -137,6 +141,7 @@ data class MessageAttachmentUi(
             name == other.name &&
             mimeType == other.mimeType &&
             sizeBytes == other.sizeBytes &&
+            generatedByModel == other.generatedByModel &&
             (inlinePreviewBytes?.size == other.inlinePreviewBytes?.size)
     }
 
@@ -145,6 +150,7 @@ data class MessageAttachmentUi(
         result = 31 * result + name.hashCode()
         result = 31 * result + mimeType.hashCode()
         result = 31 * result + sizeBytes.hashCode()
+        result = 31 * result + (generatedByModel?.hashCode() ?: 0)
         result = 31 * result + (inlinePreviewBytes?.size ?: 0)
         return result
     }
@@ -381,16 +387,22 @@ internal fun MessageAttachmentsGallery(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 val multi = images.size > 1
+                val latestLoadBytes by rememberUpdatedState(loadBytes)
+                val hasLoader = loadBytes != null
                 images.forEach { img ->
                     var rawBytes by remember(img.sha256) { mutableStateOf(img.inlinePreviewBytes) }
                     var bitmap by remember(img.sha256) { mutableStateOf(AttachmentBitmapCache.get(img.sha256)) }
-                    LaunchedEffect(img.sha256, img.inlinePreviewBytes, loadBytes) {
+                    LaunchedEffect(img.sha256, img.inlinePreviewBytes, hasLoader) {
                         val cached = AttachmentBitmapCache.get(img.sha256)
                         if (cached != null) {
                             bitmap = cached
                         }
-                        if (rawBytes == null && loadBytes != null && img.sha256.isNotBlank()) {
-                            rawBytes = loadBytes(img.sha256)
+                        if (rawBytes == null && img.inlinePreviewBytes != null) {
+                            rawBytes = img.inlinePreviewBytes
+                        }
+                        val loader = latestLoadBytes
+                        if (rawBytes == null && loader != null && img.sha256.isNotBlank()) {
+                            rawBytes = loader(img.sha256)
                         }
                         if (bitmap == null) {
                             val bytes = rawBytes
@@ -409,37 +421,54 @@ internal fun MessageAttachmentsGallery(
                     } else {
                         Modifier.widthIn(min = 160.dp, max = 260.dp).heightIn(min = 120.dp, max = 260.dp)
                     }
-                    Box(
-                        modifier = cardMod
-                            .clip(shape)
-                            .background(colors.surfaceVariant)
-                            .border(1.dp, colors.borderSubtle, shape)
-                            .then(
-                                if (rawBytes != null) {
-                                    Modifier.kiraClickable(
-                                        shape = shape,
-                                        role = Role.Button,
-                                        contentDescriptionText = stringResource(Res.string.chat_image_viewer_title),
-                                        onClick = { rawBytes?.let { onOpenImage(img, it) } },
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .testTag("chat.msg.image.${img.sha256.take(8)}"),
-                        contentAlignment = Alignment.Center,
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
                     ) {
-                        val bm = bitmap
-                        if (bm != null) {
-                            val ratio = (bm.width.toFloat() / bm.height.coerceAtLeast(1).toFloat()).coerceIn(0.65f, 1.85f)
-                            Image(
-                                bitmap = bm,
-                                contentDescription = img.name,
-                                contentScale = if (multi) ContentScale.Crop else ContentScale.Fit,
-                                modifier = if (multi) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(ratio),
+                        Box(
+                            modifier = cardMod
+                                .clip(shape)
+                                .background(colors.surfaceVariant)
+                                .border(1.dp, colors.borderSubtle, shape)
+                                .then(
+                                    if (rawBytes != null) {
+                                        Modifier.kiraClickable(
+                                            shape = shape,
+                                            role = Role.Button,
+                                            contentDescriptionText = stringResource(Res.string.chat_image_viewer_title),
+                                            onClick = { rawBytes?.let { onOpenImage(img, it) } },
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .testTag("chat.msg.image.${img.sha256.take(8)}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val bm = bitmap
+                            if (bm != null) {
+                                val ratio = (bm.width.toFloat() / bm.height.coerceAtLeast(1).toFloat()).coerceIn(0.65f, 1.85f)
+                                Image(
+                                    bitmap = bm,
+                                    contentDescription = img.name,
+                                    contentScale = if (multi) ContentScale.Crop else ContentScale.Fit,
+                                    modifier = if (multi) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(ratio),
+                                )
+                            } else {
+                                KiraProgress(modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        if (!isUser && !img.generatedByModel.isNullOrBlank()) {
+                            Text(
+                                text = stringResource(Res.string.chat_image_generated_by_fmt, img.generatedByModel),
+                                style = Kira.typography.caption.copy(fontSize = 11.sp),
+                                color = colors.onSurfaceVariant.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("chat.msg.image.model.${img.sha256.take(8)}"),
                             )
-                        } else {
-                            KiraProgress(modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -527,12 +556,22 @@ internal fun FullscreenImageViewerSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = stringResource(Res.string.chat_image_viewer_title),
-                    style = Kira.typography.title,
-                    color = colors.onSurface,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(Res.string.chat_image_viewer_title),
+                        style = Kira.typography.title,
+                        color = colors.onSurface,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    if (!attachment.generatedByModel.isNullOrBlank()) {
+                        Text(
+                            text = stringResource(Res.string.chat_image_generated_by_fmt, attachment.generatedByModel),
+                            style = Kira.typography.caption,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.testTag("chat.image.viewer.model"),
+                        )
+                    }
+                }
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
                     contentDescriptionText = stringResource(Res.string.chat_close_picker),

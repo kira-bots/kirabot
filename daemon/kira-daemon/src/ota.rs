@@ -24,6 +24,10 @@ pub enum OtaError {
     Io(#[from] std::io::Error),
     #[error("post-swap health check failed; rolled back to previous binary: {0}")]
     RolledBack(String),
+    #[error("release URL is not an official Kira release origin: {0}")]
+    UntrustedReleaseUrl(String),
+    #[error("unsupported host OS/architecture for automatic release asset: {0}")]
+    UnsupportedPlatform(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +50,226 @@ pub struct OtaSwapReport {
     pub binary_path: PathBuf,
     pub backup_path: PathBuf,
     pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GithubSelfUpdateReport {
+    pub from_version: String,
+    pub to_version: String,
+    pub tag: String,
+    pub asset_name: String,
+    pub sha256: String,
+    pub already_latest: bool,
+    pub backup_path: Option<PathBuf>,
+}
+
+const OFFICIAL_GITHUB_REPO: &str = "kira-bots/kirabot";
+
+/// Returns the expected GitHub Release binary filename for the host OS/architecture.
+pub fn expected_release_asset_name() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => Some("kira-daemon-x86_64-unknown-linux-musl"),
+        ("linux", "aarch64") => Some("kira-daemon-aarch64-unknown-linux-musl"),
+        ("macos", "aarch64") => Some("kira-daemon-aarch64-apple-darwin"),
+        ("macos", "x86_64") => Some("kira-daemon-x86_64-apple-darwin"),
+        _ => None,
+    }
+}
+
+/// Restricts self-update downloads strictly to official GitHub release origins for `kira-bots/kirabot`.
+pub fn validate_official_release_url(url_str: &str, allow_loopback: bool) -> Result<url::Url, OtaError> {
+    let parsed = url::Url::parse(url_str)
+        .map_err(|e| OtaError::UntrustedReleaseUrl(format!("invalid url: {e}")))?;
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    if allow_loopback && (host == "127.0.0.1" || host == "localhost") {
+        return Ok(parsed);
+    }
+    if parsed.scheme() != "https" {
+        return Err(OtaError::UntrustedReleaseUrl(format!("must use https: {url_str}")));
+    }
+    match host.as_str() {
+        "github.com" => {
+            if parsed.path().starts_with(&format!("/{OFFICIAL_GITHUB_REPO}/releases/download/")) {
+                Ok(parsed)
+            } else {
+                Err(OtaError::UntrustedReleaseUrl(format!("unexpected github path: {}", parsed.path())))
+            }
+        }
+        "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => Ok(parsed),
+        _ => Err(OtaError::UntrustedReleaseUrl(format!("disallowed host '{host}'"))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubReleaseDto {
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<GithubAssetDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAssetDto {
+    name: String,
+    browser_download_url: String,
+}
+
+/// Signed-RPC self-update from official `kira-bots/kirabot` GitHub Releases:
+/// 1. Queries GitHub Release metadata (latest or explicit `requested_tag`).
+/// 2. Validates official release asset URLs (`github.com/kira-bots/kirabot/releases/download/...`).
+/// 3. Fetches `SHA256SUMS` + host-arch binary, verifies SHA-256 digest & `--self-check`,
+///    and atomically swaps `<current_bin>` while preserving `<current_bin>.prev` and all data.
+pub async fn execute_github_self_update(
+    current_bin: &Path,
+    current_version: &str,
+    requested_tag: Option<&str>,
+    api_base_override: Option<&str>,
+    asset_name_override: Option<&str>,
+) -> Result<GithubSelfUpdateReport, OtaError> {
+    let asset_name: String = asset_name_override
+        .map(str::to_string)
+        .or_else(|| expected_release_asset_name().map(str::to_string))
+        .ok_or_else(|| {
+            OtaError::UnsupportedPlatform(format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH))
+        })?;
+    let allow_loopback = api_base_override.is_some();
+    let api_base = api_base_override
+        .unwrap_or("https://api.github.com")
+        .trim_end_matches('/');
+
+    let clean_tag = requested_tag
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    if let Some(tag) = clean_tag {
+        if !tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+            return Err(OtaError::Download(format!("invalid release tag '{tag}'")));
+        }
+    }
+    let meta_url = match clean_tag {
+        Some(tag) => format!("{api_base}/repos/{OFFICIAL_GITHUB_REPO}/releases/tags/{tag}"),
+        None => format!("{api_base}/repos/{OFFICIAL_GITHUB_REPO}/releases/latest"),
+    };
+
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .user_agent(format!("kira-daemon/{current_version}"))
+        .build()
+        .map_err(|e| OtaError::Download(e.to_string()))?;
+
+    let meta_resp = http
+        .get(&meta_url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| OtaError::Download(format!("fetch release metadata: {e}")))?;
+    if !meta_resp.status().is_success() {
+        return Err(OtaError::Download(format!(
+            "fetch release metadata HTTP {}",
+            meta_resp.status()
+        )));
+    }
+    let release: GithubReleaseDto = meta_resp
+        .json()
+        .await
+        .map_err(|e| OtaError::Download(format!("parse release metadata: {e}")))?;
+    let target_version = release
+        .tag_name
+        .trim()
+        .trim_start_matches("daemon-v")
+        .trim_start_matches('v')
+        .to_string();
+
+    if clean_tag.is_none() && target_version == current_version.trim() {
+        return Ok(GithubSelfUpdateReport {
+            from_version: current_version.to_string(),
+            to_version: target_version,
+            tag: release.tag_name,
+            asset_name: asset_name.clone(),
+            sha256: String::new(),
+            already_latest: true,
+            backup_path: None,
+        });
+    }
+
+    let bin_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == asset_name)
+        .ok_or_else(|| OtaError::Download(format!("release {} missing asset '{}'", release.tag_name, asset_name)))?;
+    let sums_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS")
+        .ok_or_else(|| OtaError::Download(format!("release {} missing SHA256SUMS", release.tag_name)))?;
+
+    let bin_url = validate_official_release_url(&bin_asset.browser_download_url, allow_loopback)?;
+    let sums_url = validate_official_release_url(&sums_asset.browser_download_url, allow_loopback)?;
+
+    let sums_resp = http
+        .get(sums_url)
+        .send()
+        .await
+        .map_err(|e| OtaError::Download(format!("fetch SHA256SUMS: {e}")))?;
+    if !sums_resp.status().is_success() {
+        return Err(OtaError::Download(format!("fetch SHA256SUMS HTTP {}", sums_resp.status())));
+    }
+    let manifest_text = sums_resp
+        .text()
+        .await
+        .map_err(|e| OtaError::Download(format!("read SHA256SUMS: {e}")))?;
+    let expected_sha = lookup_checksum_in_manifest(&manifest_text, &asset_name)?;
+
+    let bin_resp = http
+        .get(bin_url)
+        .send()
+        .await
+        .map_err(|e| OtaError::Download(format!("fetch release binary: {e}")))?;
+    if !bin_resp.status().is_success() {
+        return Err(OtaError::Download(format!("fetch release binary HTTP {}", bin_resp.status())));
+    }
+    let bin_bytes = bin_resp
+        .bytes()
+        .await
+        .map_err(|e| OtaError::Download(format!("read release binary: {e}")))?;
+
+    let swap = stage_verify_and_swap(
+        current_bin,
+        &bin_bytes,
+        &expected_sha,
+        &target_version,
+        Duration::from_secs(20),
+    )
+    .await?;
+
+    Ok(GithubSelfUpdateReport {
+        from_version: current_version.to_string(),
+        to_version: target_version,
+        tag: release.tag_name,
+        asset_name: asset_name.to_string(),
+        sha256: swap.sha256,
+        already_latest: false,
+        backup_path: Some(swap.backup_path),
+    })
+}
+
+/// Replaces the current daemon process in-place with the newly swapped binary after a brief delay
+/// so the RPC response flushes cleanly back to the mobile client. Preserves PID, CLI args, and data dir.
+pub fn schedule_self_restart(binary_path: PathBuf) {
+    let orig_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(650));
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            let err = std::process::Command::new(&binary_path).args(&orig_args).exec();
+            tracing::error!(error = %err, bin = %binary_path.display(), "daemon self-update exec failed");
+            std::process::exit(1);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = std::process::Command::new(&binary_path).args(&orig_args).spawn();
+            std::process::exit(0);
+        }
+    });
 }
 
 /// Verifies the detached Ed25519 signature (`SHA256SUMS.sig` hex) over `sha256sums_bytes`.
@@ -391,5 +615,119 @@ mod tests {
         .await;
         assert!(matches!(rb, Err(OtaError::RolledBack(_))));
         assert_eq!(std::fs::read(&bin).unwrap(), v1);
+    }
+
+    #[test]
+    fn official_release_url_validator_blocks_untrusted_hosts_and_cleartext() {
+        assert!(validate_official_release_url(
+            "https://github.com/kira-bots/kirabot/releases/download/daemon-v0.2.2/kira-daemon-x86_64-unknown-linux-musl",
+            false
+        )
+        .is_ok());
+        assert!(validate_official_release_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/123",
+            false
+        )
+        .is_ok());
+        assert!(matches!(
+            validate_official_release_url(
+                "http://github.com/kira-bots/kirabot/releases/download/daemon-v0.2.2/bin",
+                false
+            ),
+            Err(OtaError::UntrustedReleaseUrl(_))
+        ));
+        assert!(matches!(
+            validate_official_release_url(
+                "https://evil.example.com/kira-bots/kirabot/releases/download/daemon-v0.2.2/bin",
+                false
+            ),
+            Err(OtaError::UntrustedReleaseUrl(_))
+        ));
+        assert!(matches!(
+            validate_official_release_url(
+                "https://github.com/other-org/other-repo/releases/download/v1/bin",
+                false
+            ),
+            Err(OtaError::UntrustedReleaseUrl(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn github_self_update_verifies_sha256_self_check_and_swaps_atomically() {
+        use axum::{routing::get, Router};
+        use tokio::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("kira-daemon");
+        let v1 = b"#!/bin/sh\necho old-v0.2.1\nexit 0\n";
+        write_executable(&bin, v1).unwrap();
+
+        let v2: &'static [u8] = b"#!/bin/sh\necho new-v0.2.2\nexit 0\n";
+        let v2_sha = sha256_hex(v2);
+        let sums = format!("{v2_sha}  kira-daemon-test-bin\n");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let meta = serde_json::json!({
+            "tag_name": "daemon-v0.2.2",
+            "assets": [
+                { "name": "kira-daemon-test-bin", "browser_download_url": format!("{base}/dl/bin") },
+                { "name": "SHA256SUMS", "browser_download_url": format!("{base}/dl/SHA256SUMS") }
+            ]
+        })
+        .to_string();
+
+        let app = Router::new()
+            .route(
+                "/repos/kira-bots/kirabot/releases/latest",
+                get({
+                    let m = meta.clone();
+                    move || async move { m }
+                }),
+            )
+            .route(
+                "/dl/SHA256SUMS",
+                get({
+                    let s = sums.clone();
+                    move || async move { s }
+                }),
+            )
+            .route("/dl/bin", get(move || async move { v2 }));
+
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let report = execute_github_self_update(
+            &bin,
+            "0.2.1",
+            None,
+            Some(&base),
+            Some("kira-daemon-test-bin"),
+        )
+        .await
+        .expect("self-update succeeds");
+
+        assert!(!report.already_latest);
+        assert_eq!(report.from_version, "0.2.1");
+        assert_eq!(report.to_version, "0.2.2");
+        assert_eq!(report.sha256, v2_sha);
+        assert_eq!(std::fs::read(&bin).unwrap(), v2);
+        assert_eq!(std::fs::read(report.backup_path.unwrap()).unwrap(), v1);
+
+        // Calling again when already on 0.2.2 returns already_latest=true without swapping.
+        let second = execute_github_self_update(
+            &bin,
+            "0.2.2",
+            None,
+            Some(&base),
+            Some("kira-daemon-test-bin"),
+        )
+        .await
+        .expect("already latest");
+        assert!(second.already_latest);
+
+        srv.abort();
     }
 }

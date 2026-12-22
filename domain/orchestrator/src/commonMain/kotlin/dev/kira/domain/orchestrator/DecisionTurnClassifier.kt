@@ -103,7 +103,7 @@ class DecisionTurnClassifier(
             hasMemories = hasMemories,
             hasSpaceDocs = hasSpaceDocs,
         )
-        val allowSpawnQuestion = isHomeChat && !incognito
+        val allowSpawnQuestion = isHomeChat && !incognito && !isExplicitNewChatRequest(trimmed)
         val questions = if (allowSpawnQuestion) {
             ROUTING_QUESTIONS + (Q_SPAWN_THREAD to SPAWN_THREAD_QUESTION)
         } else {
@@ -358,6 +358,34 @@ class DecisionTurnClassifier(
             "ساعدني نخطط", "ساعدني نبحث", "عايز نخطط", "عاوز نخطط", "نقارن بين",
         ).map { dev.kira.core.common.ArabicNormalizer.normalizeText(it) }
 
+        private val EXPLICIT_NEW_CHAT_EN = listOf(
+            "create a new chat", "create new chat", "start a new chat", "start new chat",
+            "open a new chat", "open new chat", "make a new chat", "make new chat",
+            "create a new thread", "create new thread", "start a new thread", "open a new thread",
+            "branch a new chat", "branch a new thread", "spawn a new chat", "spawn a chat",
+        )
+
+        private val EXPLICIT_NEW_CHAT_AR = listOf(
+            "كريت شات", "تكريت شات", "اعمل شات", "تعمل شات", "افتح شات", "تفتح شات",
+            "انشئ شات", "انشاء شات", "ابدا شات", "ابدأ شات", "شات جديد",
+            "اعمل محادثه", "تعمل محادثه", "افتح محادثه", "انشئ محادثه", "محادثه جديده",
+            "كريت ثريد", "اعمل ثريد", "افتح ثريد", "ثريد جديد",
+        ).map { dev.kira.core.common.ArabicNormalizer.normalizeText(it) }
+
+        /**
+         * True when the user explicitly asked Kira to create/open a new chat or thread.
+         * In that case `kira_thread_spawn` owns creation exclusively so auto-spawn NEVER collides
+         * and creates a duplicate second chat for the same message.
+         */
+        fun isExplicitNewChatRequest(userMessage: String): Boolean {
+            val trimmed = userMessage.trim()
+            if (trimmed.isEmpty()) return false
+            val lower = trimmed.lowercase()
+            if (EXPLICIT_NEW_CHAT_EN.any { it in lower }) return true
+            val normAr = dev.kira.core.common.ArabicNormalizer.normalizeText(lower)
+            return EXPLICIT_NEW_CHAT_AR.any { it in normAr }
+        }
+
         /**
          * EN + AR broad-discussion and multi-turn topic heuristic so open-ended discussions in `Main Kira`
          * reliably auto-spawn a focused thread while quick 1-shot commands stay inline.
@@ -371,6 +399,7 @@ class DecisionTurnClassifier(
             val trimmed = userMessage.trim()
             if (trimmed.length < 18) return false
             if (trimmed.startsWith("/")) return false
+            if (isExplicitNewChatRequest(trimmed)) return false
             if (QUICK_INLINE_PATTERNS.any { it.containsMatchIn(trimmed) }) return false
             val normAr = dev.kira.core.common.ArabicNormalizer.normalizeText(trimmed.lowercase())
             if (AR_QUICK_INLINE_PREFIXES.any { normAr == it || normAr.startsWith("$it ") }) return false

@@ -674,7 +674,9 @@ fun KiraApp(
                                         onDismissBrowserSecret = { controller?.dismissInlineBrowserSecret() },
                                         onContinueMessage = { controller?.continueStepLimitMessage(it, marathon = false) },
                                         onContinueUntilFinished = { controller?.continueStepLimitMessage(it, marathon = true) },
-                                        loadAttachmentBytes = { sha -> controller?.loadAttachmentBytes(sha) },
+                                        loadAttachmentBytes = remember(controller) {
+                                            { sha: String -> controller?.loadAttachmentBytes(sha) }
+                                        },
                                     )
                                     KiraRoute.Chats -> ChatsDirectoryScreen(
                                         chats = ui.chat.chats,
@@ -691,6 +693,11 @@ fun KiraApp(
                                             controller?.openHomeChat()
                                             navigate(KiraRoute.Chat())
                                         },
+                                        onTogglePinChats = { ids -> controller?.togglePinChats(ids) },
+                                        onAiRenameChats = { ids -> controller?.aiRenameChats(ids) },
+                                        onArchiveChats = { ids, cascade -> controller?.archiveChats(ids, cascade) },
+                                        onDeleteChats = { ids, cascade -> controller?.deleteChats(ids, cascade) },
+                                        aiRenamingChatIds = ui.chat.aiRenamingChatIds,
                                     )
                                     is KiraRoute.Search -> SearchScreen(
                                         state = ui.search,
@@ -796,6 +803,8 @@ fun KiraApp(
                                                         onAddDaemon = { controller?.openDaemonSetup() },
                                                         onRefreshMachine = { controller?.refreshMachine(it) },
                                                         onRefreshDaemon = { controller?.refreshDaemon(it) },
+                                                        onCheckDaemonUpdate = { controller?.checkDaemonUpdate(it) },
+                                                        onUpdateDaemon = { controller?.selfUpdateDaemon(it) },
                                                         readThreadItems = { machineId, threadId -> controller?.readThreadItems(machineId, threadId).orEmpty() },
                                                         onSummarizeThread = { mid, tid -> controller?.summarizeThread(mid, tid) },
                                                         onRemoveMachine = { controller?.removeMachine(it) },
@@ -882,6 +891,10 @@ fun KiraApp(
                                             onSetMonthlyBudgetDollars = { controller?.setMonthlyBudgetDollars(it) },
                                             onSelectDefaultChatModel = { controller?.setDefaultChatModel(it) },
                                             onSelectFastModel = { controller?.setFastModel(it) },
+                                            onSelectImageGenModel = { controller?.setImageGenModel(it) },
+                                            onSelectChatNamingModel = { controller?.setChatNamingModel(it) },
+                                            onSaveChatNamingRules = { controller?.setChatNamingRules(it) },
+                                            onToggleChatNamingAutoRename = { controller?.setChatNamingAutoRename(it) },
                                             onToggleDecisionModelEnabled = { controller?.setDecisionModelEnabled(it) },
                                             onSelectDecisionModel = { controller?.setDecisionModel(it) },
                                             onSelectLiveVoiceModel = { controller?.setLiveVoiceModel(it) },

@@ -62,6 +62,7 @@ class TurnRouter(
     }
 
     override suspend fun maySpawnThread(spaceId: SpaceId, userText: String): Boolean {
+        if (DecisionTurnClassifier.isExplicitNewChatRequest(userText)) return false
         if (DecisionTurnClassifier.shouldSpawnThreadHeuristic(userText, isHomeChat = true, incognito = false)) {
             return true
         }
@@ -229,18 +230,19 @@ class TurnRouter(
                 RetrievalPlan()
             }
         }
-        val heuristicSpawn = DecisionTurnClassifier.shouldSpawnThreadHeuristic(
+        val explicitNewChat = DecisionTurnClassifier.isExplicitNewChatRequest(userText)
+        val heuristicSpawn = !explicitNewChat && DecisionTurnClassifier.shouldSpawnThreadHeuristic(
             userMessage = userText,
             isHomeChat = isHomeChat,
             incognito = incognito,
         )
-        val finalPlan = if (heuristicSpawn && !plan.spawnThread) {
-            plan.copy(
+        val finalPlan = when {
+            explicitNewChat && plan.spawnThread -> plan.copy(spawnThread = false, suggestedThreadTitle = null)
+            heuristicSpawn && !plan.spawnThread -> plan.copy(
                 spawnThread = true,
                 suggestedThreadTitle = plan.suggestedThreadTitle ?: dev.kira.domain.conversations.TitleService.heuristicTitle(userText),
             )
-        } else {
-            plan
+            else -> plan
         }
         val planned = Planned(userText, finalPlan, route.copy(plan = finalPlan))
         lock.withLock {

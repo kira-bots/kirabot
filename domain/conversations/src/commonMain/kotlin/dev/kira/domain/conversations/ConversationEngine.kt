@@ -1330,9 +1330,14 @@ class ConversationEngine(
         val skillBlock = spaceSkillsProvider?.invoke(spaceId)?.takeIf { it.isNotBlank() }
         val retrievalMs = tRet.elapsedNow().inWholeMilliseconds
         val tAsm = kotlin.time.TimeSource.Monotonic.markNow()
+        val parentThreadContext = store.settings.get("thread.parent_context.${chatId.value}")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { "## Parent Thread Context (Background Only — Do Not Quote or Repeat Verbatim)\n$it" }
         val effectiveSpaceInstructions = listOfNotNull(
             spaceInstructions?.trim()?.takeIf { it.isNotEmpty() },
             skillBlock,
+            parentThreadContext,
         ).joinToString("\n\n").takeIf { it.isNotEmpty() }
 
         val contextPreset = ChatContextPreset.fromStorage(store.settings.get(CHAT_CONTEXT_SIZE_SETTING))
@@ -1979,6 +1984,8 @@ class ConversationEngine(
                                                 val idx = maxOf(nextExtraPartIdx, store.messages.nextPartIdx(assistantId.value))
                                                 nextExtraPartIdx = idx + 1
                                                 store.messages.checkpoint(assistantId.value, idx, PartKind.ATTACHMENT.wire, fileName, sha)
+                                                val genModelLabel = servedRoute.route.displayName.ifBlank { servedRoute.route.modelId }
+                                                runCatching { store.settings.putQuiet("attachment.model.$sha", genModelLabel) }
                                             }
                                         }
                                     }

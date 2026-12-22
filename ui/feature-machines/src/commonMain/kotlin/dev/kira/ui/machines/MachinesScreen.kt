@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -55,11 +56,14 @@ import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraPlainIconButton
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
+import dev.kira.ui.designsystem.components.KiraProgress
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
+import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
@@ -73,6 +77,12 @@ import dev.kira.ui.designsystem.resources.daemon_servers_heading
 import dev.kira.ui.designsystem.resources.daemon_setup_title
 import dev.kira.ui.designsystem.resources.daemon_status_offline
 import dev.kira.ui.designsystem.resources.daemon_status_online
+import dev.kira.ui.designsystem.resources.daemon_check_update
+import dev.kira.ui.designsystem.resources.daemon_up_to_date
+import dev.kira.ui.designsystem.resources.daemon_update_manual_hint
+import dev.kira.ui.designsystem.resources.daemon_update_to_fmt
+import dev.kira.ui.designsystem.resources.daemon_updated_fmt
+import dev.kira.ui.designsystem.resources.daemon_updating
 import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.resources.workspaces_connect_action
 import dev.kira.ui.designsystem.resources.workspaces_connect_daemon_desc
@@ -134,6 +144,11 @@ data class DaemonServerUi(
     val viaSshTunnel: Boolean = false,
     /** `"direct"`, `"relay"`, `"ssh_tunnel"`, or `"offline"`. */
     val transportMode: String = "",
+    /** Latest official GitHub release version when newer than [version] (e.g. `"0.2.2"`). */
+    val availableUpdateVersion: String? = null,
+    val updating: Boolean = false,
+    /** Status token (`"up_to_date"`, `"updated:<ver>"`, `"manual_upgrade"`, or error detail). */
+    val updateStatus: String? = null,
 )
 
 @Immutable
@@ -185,6 +200,8 @@ fun MachinesScreen(
     onAddDaemon: (() -> Unit)? = null,
     onRefreshDaemon: ((String) -> Unit)? = null,
     onRemoveDaemon: ((String) -> Unit)? = null,
+    onCheckDaemonUpdate: ((String) -> Unit)? = null,
+    onUpdateDaemon: ((String) -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var reading by remember { mutableStateOf<RawSelection?>(null) }
@@ -314,30 +331,84 @@ fun MachinesScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        Row(
+                        if (d.updating) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.testTag("machines.daemon.updating.${d.id}"),
+                            ) {
+                                KiraProgress(modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = stringResource(Res.string.daemon_updating),
+                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                                    color = Kira.colors.primary,
+                                )
+                            }
+                        } else if (!d.updateStatus.isNullOrBlank()) {
+                            val statusText = when {
+                                d.updateStatus == "up_to_date" -> stringResource(Res.string.daemon_up_to_date)
+                                d.updateStatus == "manual_upgrade" -> stringResource(Res.string.daemon_update_manual_hint)
+                                d.updateStatus.startsWith("updated:") -> stringResource(
+                                    Res.string.daemon_updated_fmt,
+                                    d.updateStatus.removePrefix("updated:"),
+                                )
+                                else -> d.updateStatus
+                            }
+                            val statusColor = when {
+                                d.updateStatus == "up_to_date" || d.updateStatus.startsWith("updated:") -> Kira.colors.success
+                                d.updateStatus == "manual_upgrade" -> Kira.colors.warning
+                                else -> Kira.colors.danger
+                            }
+                            Text(
+                                text = statusText,
+                                style = Kira.typography.caption,
+                                color = statusColor,
+                                modifier = Modifier.testTag("machines.daemon.update-status.${d.id}"),
+                            )
+                        }
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (isOnline && !d.availableUpdateVersion.isNullOrBlank() && onUpdateDaemon != null) {
+                                KiraButton(
+                                    text = stringResource(Res.string.daemon_update_to_fmt, d.availableUpdateVersion),
+                                    onClick = { onUpdateDaemon(d.id) },
+                                    icon = KiraIconKind.DOWNLOAD,
+                                    enabled = !d.updating,
+                                    style = KiraButtonStyle.Primary,
+                                    modifier = Modifier.testTag("machines.daemon.update.${d.id}"),
+                                )
+                            } else if (isOnline && onCheckDaemonUpdate != null) {
+                                KiraButton(
+                                    text = stringResource(Res.string.daemon_check_update),
+                                    onClick = { onCheckDaemonUpdate(d.id) },
+                                    icon = KiraIconKind.DOWNLOAD,
+                                    enabled = !d.updating,
+                                    style = KiraButtonStyle.Secondary,
+                                    modifier = Modifier.testTag("machines.daemon.check-update.${d.id}"),
+                                )
+                            }
                             if (onRefreshDaemon != null) {
                                 KiraButton(
                                     text = stringResource(if (isOnline) Res.string.refresh else Res.string.daemon_reconnect),
                                     onClick = { onRefreshDaemon(d.id) },
                                     icon = KiraIconKind.REFRESH,
+                                    enabled = !d.updating,
                                     style = if (isOnline) KiraButtonStyle.Secondary else KiraButtonStyle.Primary,
                                     modifier = Modifier.testTag("machines.daemon.refresh.${d.id}"),
                                 )
                             }
-                            Spacer(Modifier.weight(1f))
                             if (onRemoveDaemon != null) {
-                                KiraCircleIconButton(
-                                    icon = KiraIconKind.DELETE,
-                                    contentDescriptionText = stringResource(Res.string.machine_remove_named, d.label),
+                                KiraPlainIconButton(
+                                    contentDescription = stringResource(Res.string.machine_remove_named, d.label),
                                     onClick = { daemonToRemove = d.id },
-                                    sizeDp = 32,
-                                    compact = true,
-                                    modifier = Modifier.testTag("machines.daemon.remove.${d.id}"),
-                                )
+                                    modifier = Modifier.size(34.dp).testTag("machines.daemon.remove.${d.id}"),
+                                ) {
+                                    KiraVectorIcon(kind = KiraIconKind.DELETE, tint = Kira.colors.onSurfaceVariant, size = 16.dp)
+                                }
                             }
                         }
                     }
@@ -413,12 +484,13 @@ fun MachinesScreen(
                                 )
                             }
                             KiraButton(stringResource(Res.string.refresh), onClick = { onRefreshMachine(m.id) }, icon = KiraIconKind.REFRESH, style = KiraButtonStyle.Secondary)
-                            KiraCircleIconButton(
-                                icon = KiraIconKind.DELETE,
-                                contentDescriptionText = stringResource(Res.string.machine_remove_named, m.label),
+                            KiraPlainIconButton(
+                                contentDescription = stringResource(Res.string.machine_remove_named, m.label),
                                 onClick = { machineToRemove = m.id },
-                                modifier = Modifier.testTag("machines.remove.${m.id}"),
-                            )
+                                modifier = Modifier.size(34.dp).testTag("machines.remove.${m.id}"),
+                            ) {
+                                KiraVectorIcon(kind = KiraIconKind.DELETE, tint = Kira.colors.onSurfaceVariant, size = 16.dp)
+                            }
                         }
                         if (idx < state.machines.lastIndex) {
                             Spacer(Modifier.height(4.dp))

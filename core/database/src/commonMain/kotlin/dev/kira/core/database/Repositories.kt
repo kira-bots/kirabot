@@ -220,14 +220,124 @@ class ChatRepository internal constructor(private val store: KiraStore) {
         event(chat.space_id, "chat", id, if (pinned) "pin" else "unpin")
     }
 
-    fun archive(id: String) = setState(id, "archived")
+    /** Returns all non-trashed descendant chat IDs of [chatId] (cycle-safe BFS). */
+    fun descendantIds(spaceId: String, chatId: String, includeArchived: Boolean = true): List<String> {
+        val result = mutableListOf<String>()
+        val visited = mutableSetOf(chatId)
+        val queue = ArrayDeque<String>()
+        queue.addLast(chatId)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            val children = store.db.chatQueries.listAllChildThreads(space_id = spaceId, parent_chat_id = current).executeAsList()
+            for (child in children) {
+                if (child.state == "trashed") continue
+                if (!includeArchived && child.state != "active") continue
+                if (visited.add(child.id)) {
+                    result += child.id
+                    queue.addLast(child.id)
+                }
+            }
+        }
+        return result
+    }
 
-    fun trash(id: String) = setState(id, "trashed")
+    /** Re-parents direct children of [fromParentId] to [toParentId] (preventing self-parenting or cycles). */
+    fun reparentDirectChildren(spaceId: String, fromParentId: String, toParentId: String?) = store.write {
+        val children = db.chatQueries.listAllChildThreads(space_id = spaceId, parent_chat_id = fromParentId).executeAsList()
+        for (child in children) {
+            val safeTarget = toParentId?.takeIf { it != child.id && !wouldCreateCycle(child.id, it) }
+            db.chatQueries.reparentChat(new_parent_id = safeTarget, now = now, id = child.id)
+            event(spaceId, "chat", child.id, "reparent", buildJsonObject {
+                put("from", fromParentId)
+                put("to", safeTarget.orEmpty())
+            })
+        }
+    }
+
+    private fun wouldCreateCycle(childId: String, candidateParentId: String): Boolean {
+        val seen = mutableSetOf(childId)
+        var cursor: String? = candidateParentId
+        while (cursor != null) {
+            if (!seen.add(cursor)) return true
+            cursor = store.db.chatQueries.getChat(cursor).executeAsOneOrNull()?.parent_chat_id
+        }
+        return false
+    }
+
+    fun archive(id: String) = archive(id, cascadeChildren = false)
+
+    fun archive(id: String, cascadeChildren: Boolean) = store.write {
+        val chat = requireNotNull(db.chatQueries.getChat(id).executeAsOneOrNull()) { "no chat $id" }
+        if (chat.is_home != 0L) return@write
+        if (cascadeChildren) {
+            val descendants = collectDescendantsInTx(chat.space_id, id, includeArchived = false)
+            descendants.forEach { descId ->
+                val d = db.chatQueries.getChat(descId).executeAsOneOrNull() ?: return@forEach
+                if (d.is_home == 0L && d.state == "active") {
+                    db.chatQueries.setChatState(state = "archived", trashed_at = null, now = now, id = descId)
+                    event(d.space_id, "chat", descId, "state", buildJsonObject { put("from", d.state); put("to", "archived") })
+                }
+            }
+        } else {
+            promoteChildrenInTx(chat.space_id, id, chat.parent_chat_id)
+        }
+        db.chatQueries.setChatState(state = "archived", trashed_at = null, now = now, id = id)
+        event(chat.space_id, "chat", id, "state", buildJsonObject { put("from", chat.state); put("to", "archived") })
+    }
+
+    fun trash(id: String) = trash(id, cascadeChildren = false)
+
+    fun trash(id: String, cascadeChildren: Boolean) = store.write {
+        val chat = requireNotNull(db.chatQueries.getChat(id).executeAsOneOrNull()) { "no chat $id" }
+        if (chat.is_home != 0L) return@write
+        if (cascadeChildren) {
+            val descendants = collectDescendantsInTx(chat.space_id, id, includeArchived = true)
+            descendants.forEach { descId ->
+                val d = db.chatQueries.getChat(descId).executeAsOneOrNull() ?: return@forEach
+                if (d.is_home == 0L && d.state != "trashed") {
+                    db.chatQueries.setChatState(state = "trashed", trashed_at = now, now = now, id = descId)
+                    event(d.space_id, "chat", descId, "state", buildJsonObject { put("from", d.state); put("to", "trashed") })
+                }
+            }
+        } else {
+            promoteChildrenInTx(chat.space_id, id, chat.parent_chat_id)
+        }
+        db.chatQueries.setChatState(state = "trashed", trashed_at = now, now = now, id = id)
+        event(chat.space_id, "chat", id, "state", buildJsonObject { put("from", chat.state); put("to", "trashed") })
+    }
 
     fun restore(id: String) = setState(id, "active")
 
     /** Permanently deletes one chat now, only if it is already in the trash; returns whether it was deleted. */
     fun deleteTrashedNow(id: String): Boolean = purgeTrashed(Long.MAX_VALUE, onlyId = id) == 1
+
+    private fun WriteScope.collectDescendantsInTx(spaceId: String, rootId: String, includeArchived: Boolean): List<String> {
+        val result = mutableListOf<String>()
+        val visited = mutableSetOf(rootId)
+        val queue = ArrayDeque<String>()
+        queue.addLast(rootId)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            val children = db.chatQueries.listAllChildThreads(space_id = spaceId, parent_chat_id = current).executeAsList()
+            for (child in children) {
+                if (child.state == "trashed") continue
+                if (!includeArchived && child.state != "active") continue
+                if (visited.add(child.id)) {
+                    result += child.id
+                    queue.addLast(child.id)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun WriteScope.promoteChildrenInTx(spaceId: String, fromParentId: String, toParentId: String?) {
+        val children = db.chatQueries.listAllChildThreads(space_id = spaceId, parent_chat_id = fromParentId).executeAsList()
+        for (child in children) {
+            val safeTarget = toParentId?.takeIf { it != child.id && it != fromParentId }
+            db.chatQueries.reparentChat(new_parent_id = safeTarget, now = now, id = child.id)
+        }
+    }
 
     private fun setState(id: String, state: String) = store.write {
         val chat = requireNotNull(db.chatQueries.getChat(id).executeAsOneOrNull()) { "no chat $id" }
@@ -243,6 +353,9 @@ class ChatRepository internal constructor(private val store: KiraStore) {
     fun purgeTrashed(cutoff: Long, onlyId: String? = null): Int = store.write {
         val doomed = db.chatQueries.trashedBefore(cutoff).executeAsList().filter { onlyId == null || it.id == onlyId }
         doomed.forEach { chat ->
+            // Promote any surviving child chats so no dangling parent pointers remain after permanent purge.
+            promoteChildrenInTx(chat.space_id, chat.id, chat.parent_chat_id)
+            db.settingsQueries.deleteSetting("thread.parent_context.${chat.id}")
             // Purge event_log rows referencing this chat's entities BEFORE deleting the entities themselves.
             db.eventLogQueries.deleteEventsForToolCallsInChat(chat.id)
             db.eventLogQueries.deleteEventsForRunsInChat(chat.id)
@@ -377,7 +490,9 @@ class MessageRepository internal constructor(private val store: KiraStore) {
     /** Appends a non-streaming part (such as an `attachment` or `audio` part) onto [messageId]. */
     fun attachPart(messageId: String, kind: String, body: String, ref: String? = null): Long = store.write {
         val message = requireNotNull(db.messageQueries.getMessage(messageId).executeAsOneOrNull()) { "no message $messageId" }
-        val idx = db.messageQueries.lastPartIdx(messageId).executeAsOne() + 1
+        // Assistant messages reserve idx 0 (streaming TEXT) and idx 1 (REASONING_SUMMARY) for checkpoint() overwrites.
+        val minIdx = if (message.role == "assistant") 2L else 0L
+        val idx = maxOf(minIdx, db.messageQueries.lastPartIdx(messageId).executeAsOne() + 1)
         putPart(message.space_id, messageId, idx, kind, body, ref)
         SearchIndexer.index(this, message)
         idx

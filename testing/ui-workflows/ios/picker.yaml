@@ -704,7 +704,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "Answered by"
+            "accessibility_id": "chat.reply.route"
           },
           "state": "present"
         },

@@ -68,6 +68,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +77,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.kira.ui.designsystem.components.KiraActionBanner
 import dev.kira.ui.designsystem.components.KiraApprovalCard
 import dev.kira.ui.designsystem.components.KiraArtifactSheet
@@ -372,6 +374,8 @@ data class ChatScreenState(
     val pendingBrowserSecret: PendingBrowserSecretUi? = null,
     /** Space-scoped skills (`slug` to `description`) surfaced in the `/` quick-trigger popover. */
     val skillSlashCommands: List<Pair<String, String>> = emptyList(),
+    /** Chat IDs currently undergoing AI Smart Rename (shows live indicator on rows). */
+    val aiRenamingChatIds: Set<String> = emptySet(),
 )
 
 enum class ChatIssue(val message: StringResource) {
@@ -1034,13 +1038,20 @@ fun ChatScreen(
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
                                             if (hasRouteMeta) {
-                                                Text(
-                                                    text = msg.routeLabel?.let { stringResource(Res.string.chat_answered_by, it) }
-                                                        ?: stringResource(Res.string.chat_answered_by_removed),
-                                                    style = Kira.typography.caption,
-                                                    color = colors.onSurfaceVariant.copy(alpha = 0.78f),
-                                                    modifier = Modifier.testTag("chat.msg.${msg.id}.route"),
-                                                )
+                                                val displayRoute = msg.routeLabel?.takeIf { it.isNotBlank() }
+                                                    ?: stringResource(Res.string.chat_answered_by_removed)
+                                                val a11yRoute = msg.routeLabel?.let { stringResource(Res.string.chat_answered_by, it) }
+                                                    ?: stringResource(Res.string.chat_answered_by_removed)
+                                                Box(modifier = Modifier.testTag("chat.reply.route")) {
+                                                    Text(
+                                                        text = displayRoute,
+                                                        style = Kira.typography.caption.copy(fontSize = 11.5.sp),
+                                                        color = colors.onSurfaceVariant.copy(alpha = 0.74f),
+                                                        modifier = Modifier
+                                                            .testTag("chat.msg.${msg.id}.route")
+                                                            .semantics { contentDescription = a11yRoute },
+                                                    )
+                                                }
                                             }
                                             if (costMicros != null) {
                                                 val prefix = if (hasRouteMeta) "· " else ""
@@ -1109,8 +1120,8 @@ fun ChatScreen(
                         .background(
                             Brush.verticalGradient(
                                 0.0f to colors.surface,
-                                0.82f to colors.surface.copy(alpha = 0.96f),
-                                0.94f to colors.surface.copy(alpha = 0.72f),
+                                0.88f to colors.surface.copy(alpha = 0.98f),
+                                0.96f to colors.surface.copy(alpha = 0.82f),
                                 1.0f to Color.Transparent,
                             ),
                         )

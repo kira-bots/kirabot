@@ -477,11 +477,13 @@ fun SettingsScreen(
     var revealDiagnosticsResult by remember { mutableStateOf(false) }
 
     val overlay = LocalKiraOverlayInsets.current
+    val sectionListState = remember(section) { androidx.compose.foundation.lazy.LazyListState() }
     Box(
         modifier = modifier.fillMaxSize().testTag("settings.root"),
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
+            state = sectionListState,
             modifier = Modifier
                 .widthIn(max = 760.dp)
                 .fillMaxSize()

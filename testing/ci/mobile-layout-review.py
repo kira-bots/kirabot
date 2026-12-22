@@ -351,7 +351,9 @@ class LayoutReview:
             self.command("Scroll the Workspaces header fully into view", "element.scroll",
                          {"selector": tag("machines.root"), "direction": "up", "distance": 0.6},
                          on_screen(tag("machines.add")))
-        self.open_and_cancel("machine pairing", "machines.add", "machines.pair.name", "machines.pair.cancel", "machines.root", True)
+        self.reveal("machines.add")
+        self.tap("Open Connect Workspace chooser", tag("machines.add"), tag("machines.add_t3"))
+        self.open_and_cancel("machine pairing", "machines.add_t3", "machines.pair.name", "machines.pair.cancel", "machines.root", False)
         self.tap("Select MCP Tools", tag("agents.tab.1"), tag("mcp.root"))
         self.open_and_cancel("MCP server setup", "mcp.add", "mcp.add.address", "mcp.add.cancel", "mcp.root", True)
         self.tap("Restore the Workspaces tab", tag("agents.tab.0"), tag("machines.root"))

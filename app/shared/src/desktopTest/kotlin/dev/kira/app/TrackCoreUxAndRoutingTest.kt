@@ -154,7 +154,7 @@ class TrackCoreUxAndRoutingTest {
                     openAppSettings = { openedSettings++ },
                 )
             }
-            waitUntil(timeoutMillis = 20_000) { controller.ui.value.ready }
+            waitUntil(timeoutMillis = 20_000) { controller.ui.value.ready && controller.ui.value.chat.activeChatId != null }
             waitForIdle()
 
             onNodeWithTag("chat.composer.attach").performClick()
@@ -190,7 +190,7 @@ class TrackCoreUxAndRoutingTest {
         val controller = KiraAppController(koin, scope)
         try {
             setContent { KiraApp(controller = controller) }
-            waitUntil(timeoutMillis = 20_000) { controller.ui.value.ready }
+            waitUntil(timeoutMillis = 20_000) { controller.ui.value.ready && controller.ui.value.chat.activeChatId != null }
             val rt = assertNotNull(controller.runtimeForTests)
             val spaceId = rt.store.spaces.list().single().id
             val home = rt.store.chats.ensureHomeChat(spaceId)
@@ -344,7 +344,7 @@ class TrackCoreUxAndRoutingTest {
         val links = MutableStateFlow<String?>(null)
         try {
             setContent { KiraApp(controller = controller, deepLinks = links) }
-            waitUntil(timeoutMillis = 20_000) { controller.ui.value.ready }
+            waitUntil(timeoutMillis = 20_000) { controller.ui.value.ready && controller.ui.value.chat.activeChatId != null }
             waitForIdle()
             val initialChatId = assertNotNull(controller.ui.value.chat.activeChatId)
 

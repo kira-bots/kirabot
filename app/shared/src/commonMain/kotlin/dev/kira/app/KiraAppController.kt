@@ -6031,27 +6031,30 @@ class KiraAppController(
         scope.launch {
             try {
                 val status = operation()
+                val hasBackup = rt.backupVault.hasBackup()
+                cachedBackupAvailable = hasBackup
                 _ui.update {
-                    val hasBackup = rt.backupVault.hasBackup()
-                    cachedBackupAvailable = hasBackup
-                    it.copy(settings = it.settings.copy(status = status, backupAvailable = hasBackup))
+                    it.copy(settings = it.settings.copy(status = status, backupAvailable = hasBackup, backupBusy = false))
                 }
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
                 KiraLog.e("Backup", "Backup operation failed: ${t::class.simpleName}: ${t.message}")
+                val hasBackup = runCatching { rt.backupVault.hasBackup() }.getOrDefault(cachedBackupAvailable ?: false)
+                cachedBackupAvailable = hasBackup
                 _ui.update {
-                    val hasBackup = runCatching { rt.backupVault.hasBackup() }.getOrDefault(cachedBackupAvailable ?: false)
-                    cachedBackupAvailable = hasBackup
                     it.copy(
                         settings = it.settings.copy(
                             status = SettingsStatus.BackupFailed(BackupFailure.FAILED),
                             backupAvailable = hasBackup,
+                            backupBusy = false,
                         ),
                     )
                 }
             } finally {
-                _ui.update { it.copy(settings = it.settings.copy(backupBusy = false)) }
+                if (_ui.value.settings.backupBusy) {
+                    _ui.update { it.copy(settings = it.settings.copy(backupBusy = false)) }
+                }
             }
         }
     }

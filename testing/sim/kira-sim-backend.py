@@ -382,9 +382,19 @@ class SimState:
             }
 
 
+def _is_internal_wrapup_cue(msg: dict[str, Any]) -> bool:
+    if msg.get("role") != "user":
+        return False
+    content = msg.get("content")
+    text = content if isinstance(content, str) else ""
+    return text.startswith("## Approval Pending") or text.startswith("## Step Budget Reached")
+
+
 def extract_last_user_text(messages: list[dict[str, Any]]) -> str:
     for msg in reversed(messages):
         if msg.get("role") == "user":
+            if _is_internal_wrapup_cue(msg):
+                continue
             content = msg.get("content")
             if isinstance(content, str):
                 return content
@@ -411,6 +421,8 @@ def extract_last_tool_results(messages: list[dict[str, Any]]) -> list[dict[str, 
         if msg.get("role") == "tool":
             results.append(msg)
         elif msg.get("role") == "user":
+            if not results and _is_internal_wrapup_cue(msg):
+                continue
             break
     results.reverse()
     return results
@@ -1185,12 +1197,14 @@ def make_handler(state: SimState):
                 return
 
             # 5. Tool-calling turn (if no tool results yet, or chained calendar -> reminder)
-            if not tool_results and tool_names:
+            tool_choice = req.get("tool_choice")
+            allow_tools = bool(tool_names) and tool_choice != "none"
+            if not tool_results and allow_tools:
                 planned_calls = self._plan_tool_calls(user_text, tool_names, tools)
                 if planned_calls:
                     self._stream_tool_calls(model, planned_calls)
                     return
-            elif tool_results and tool_names and "calendar then reminder" in user_text.lower():
+            elif tool_results and allow_tools and "calendar then reminder" in user_text.lower():
                 joined_tr = " ".join(str(tr.get("content", "")) for tr in tool_results).lower()
                 if "reminder" not in joined_tr and "action_proposed" not in joined_tr and "follow up on calendar" not in joined_tr:
                     t_rem = next((n for n in tool_names if n == "reminder_create" or n.endswith(".reminder_create")), None)

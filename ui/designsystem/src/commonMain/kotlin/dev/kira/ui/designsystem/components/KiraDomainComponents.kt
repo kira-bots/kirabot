@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -557,12 +558,13 @@ fun KiraComposerBox(
         animationSpec = tween(KiraMotion.SHORT_MS),
         label = "composer-border",
     )
+    val borderWidth = if (value.text.isNotBlank()) 1.dp else 0.5.dp
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(colors.surfaceElevated)
-            .border(1.dp, borderColor, shape)
+            .border(borderWidth, borderColor, shape)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         // Keep a usable text column when three independently tappable controls would squeeze it.
@@ -1325,8 +1327,8 @@ fun KiraWorkLogAccordion(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(colors.surfaceVariant.copy(alpha = 0.55f))
-            .border(1.dp, colors.borderSubtle, shape),
+            .background(colors.surfaceVariant.copy(alpha = 0.82f))
+            .border(0.5.dp, colors.borderSubtle, shape),
     ) {
         Row(
             modifier = Modifier
@@ -1654,45 +1656,63 @@ fun KiraMessageBubble(
 
             if (scheduled != null) {
                 val accent = if (scheduled.failed) colors.danger else colors.primary
-                KiraCard(
-                    containerColor = colors.surfaceElevated,
-                    borderColor = accent.copy(alpha = 0.28f),
-                    modifier = Modifier.testTag("chat.msg.$messageId.schedule-card"),
+                val cardShape = RoundedCornerShape(KiraRadius.l)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .clip(cardShape)
+                        .background(colors.surfaceElevated)
+                        .border(0.5.dp, colors.borderSubtle, cardShape)
+                        .testTag("chat.msg.$messageId.schedule-card"),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        KiraStatusPill(
-                            text = stringResource(if (scheduled.failed) Res.string.chat_schedule_failed_badge else Res.string.chat_schedule_badge),
-                            tone = if (scheduled.failed) KiraPillTone.DANGER else KiraPillTone.ACCENT,
-                            showDot = true,
-                        )
-                        if (scheduled.daemon.isNotBlank()) {
-                            KiraStatusPill(text = scheduled.daemon, tone = KiraPillTone.NEUTRAL)
-                        }
-                    }
-                    Text(
-                        text = scheduled.title,
-                        style = Kira.typography.label.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            textDirection = TextDirection.Content,
-                        ),
-                        color = colors.onSurface,
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .fillMaxHeight()
+                            .background(accent.copy(alpha = 0.82f)),
                     )
-                    if (scheduled.body.isNotBlank()) {
-                        val isRtl = isFirstStrongRtl(scheduled.body)
-                        CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
-                            SelectionContainer {
-                                Text(
-                                    text = formatInlineMarkdown(scheduled.body, inlineCodeBg, inlineCodeFg, linkColor, isRtl),
-                                    style = assistantBodyStyle.copy(
-                                        textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
-                                    ),
-                                    color = colors.onSurface,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            KiraStatusPill(
+                                text = stringResource(if (scheduled.failed) Res.string.chat_schedule_failed_badge else Res.string.chat_schedule_badge),
+                                tone = if (scheduled.failed) KiraPillTone.DANGER else KiraPillTone.ACCENT,
+                                showDot = true,
+                            )
+                            if (scheduled.daemon.isNotBlank()) {
+                                KiraStatusPill(text = scheduled.daemon, tone = KiraPillTone.NEUTRAL)
+                            }
+                        }
+                        Text(
+                            text = scheduled.title,
+                            style = Kira.typography.label.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                textDirection = TextDirection.Content,
+                            ),
+                            color = colors.onSurface,
+                        )
+                        if (scheduled.body.isNotBlank()) {
+                            val isRtl = isFirstStrongRtl(scheduled.body)
+                            CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+                                SelectionContainer {
+                                    Text(
+                                        text = formatInlineMarkdown(scheduled.body, inlineCodeBg, inlineCodeFg, linkColor, isRtl),
+                                        style = assistantBodyStyle.copy(
+                                            textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                        ),
+                                        color = colors.onSurface,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
                     }

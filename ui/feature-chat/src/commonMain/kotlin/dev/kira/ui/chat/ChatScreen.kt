@@ -20,6 +20,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -607,6 +611,42 @@ fun ChatScreen(
                             modifier = Modifier.testTag("chat.incognito.badge"),
                         )
                     }
+                    if (!state.isHomeChat && organize.title.isNotBlank() && state.activeChatId != null && chatActions !== ChatActions.None) {
+                        val titleDisplay = localizedChatTitle(organize.title, isHome = false)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .kiraClickable(
+                                    shape = RoundedCornerShape(8.dp),
+                                    role = Role.Button,
+                                    contentDescriptionText = titleDisplay,
+                                    onClick = { showChatActions = true },
+                                )
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .testTag("chat.active-title"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = titleDisplay,
+                                style = Kira.typography.caption.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    textDirection = TextDirection.Content,
+                                ),
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics {},
+                            )
+                            KiraVectorIcon(
+                                kind = KiraIconKind.EDIT,
+                                tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                                size = 11.dp,
+                            )
+                        }
+                    }
                     // Compact control bar: fits on one crisp row in standard sizes and wraps cleanly inside the top
                     // scrim at 2x accessibility font scale so long model/space names never clip.
                     Row(
@@ -649,7 +689,6 @@ fun ChatScreen(
                                         .testTag("chat.space")
                                         .clip(spacePillShape)
                                         .background(colors.surfaceElevated)
-                                        .border(1.dp, colors.borderSubtle, spacePillShape)
                                         .then(spaceAction)
                                         .heightIn(min = 30.dp)
                                         .padding(horizontal = 9.dp, vertical = 4.dp),
@@ -891,6 +930,7 @@ fun ChatScreen(
                             detectTapGestures { dismissKeyboard() }
                         },
                 ) {
+                    val reversedMessages = remember(state.messages) { state.messages.asReversed() }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -898,30 +938,43 @@ fun ChatScreen(
                             .testTag("chat.messages"),
                         reverseLayout = true,
                         contentPadding = PaddingValues(top = effectiveTopClearance, bottom = bottomDockHeight + 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (scrollControls) item(key = "chat-context-controls") { controls() }
-                        items(state.messages.asReversed(), key = { it.id }) { msg ->
-                            MessageActionHost(
-                                message = msg,
-                                showActions = if (expandedActions == null) msg.id == latestPrompt || msg.id == latestReply else expandedActions == msg.id,
-                                expanded = expandedActions == msg.id,
-                                onExpandedChange = { open -> expandedActions = if (open) msg.id else null },
-                                enabled = !state.streaming,
-                                onAction = { if (msg.isUser) editing = msg else onRegenerate(msg.id) },
-                                onSelectVersion = onSelectVersion,
-                                readingAloud = state.voice.readingMessageId == msg.id,
-                                onReadAloud = if (voiceActions === VoiceMessageActions.None) {
-                                    null
-                                } else {
-                                    { voiceActions.toggleReadAloud(msg.id, msg.text) }
-                                },
-                                onDelete = if (onExcludeMessageFromContext != null || onDeleteMessageFromChat != null) {
-                                    { deleting = msg }
-                                } else {
-                                    null
-                                },
+                        itemsIndexed(reversedMessages, key = { _, m -> m.id }) { revIdx, msg ->
+                            val isVeryFirstMessage = revIdx == reversedMessages.lastIndex
+                            val isNewTurnStart = msg.isUser && !isVeryFirstMessage
+                            val isPrimaryActions = if (expandedActions == null) {
+                                msg.id == latestPrompt || msg.id == latestReply
+                            } else {
+                                expandedActions == msg.id
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = if (isNewTurnStart) 14.dp else 0.dp),
                             ) {
+                                MessageActionHost(
+                                    message = msg,
+                                    showActions = msg.stateLabel != "streaming",
+                                    expanded = expandedActions == msg.id,
+                                    onExpandedChange = { open -> expandedActions = if (open) msg.id else null },
+                                    enabled = !state.streaming,
+                                    onAction = { if (msg.isUser) editing = msg else onRegenerate(msg.id) },
+                                    onSelectVersion = onSelectVersion,
+                                    readingAloud = state.voice.readingMessageId == msg.id,
+                                    onReadAloud = if (voiceActions === VoiceMessageActions.None) {
+                                        null
+                                    } else {
+                                        { voiceActions.toggleReadAloud(msg.id, msg.text) }
+                                    },
+                                    onDelete = if (onExcludeMessageFromContext != null || onDeleteMessageFromChat != null) {
+                                        { deleting = msg }
+                                    } else {
+                                        null
+                                    },
+                                    primaryActionTags = isPrimaryActions,
+                                ) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     KiraMessageBubble(
                                         roleLabel = stringResource(if (msg.isUser) Res.string.chat_role_you else Res.string.chat_role_kira),
@@ -1086,6 +1139,7 @@ fun ChatScreen(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -1652,20 +1706,32 @@ private fun SpawnedThreadCard(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .height(IntrinsicSize.Min)
             .testTag("chat.thread-card.${card.threadId}")
             .clip(shape)
             .background(colors.surfaceElevated)
-            .border(1.dp, colors.borderSubtle, shape)
+            .border(0.5.dp, colors.borderSubtle, shape)
             .kiraClickable(
                 shape = shape,
                 role = Role.Button,
                 contentDescriptionText = localizedChatTitle(card.title),
                 onClick = onOpen,
-            )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .background(colors.primary.copy(alpha = 0.72f)),
+        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
         Box(
             modifier = Modifier
                 .size(32.dp)
@@ -1741,6 +1807,7 @@ private fun SpawnedThreadCard(
                 tint = colors.onSurfaceVariant,
                 size = 16.dp,
             )
+        }
         }
     }
 }

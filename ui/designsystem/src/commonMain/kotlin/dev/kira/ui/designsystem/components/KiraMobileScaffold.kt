@@ -328,14 +328,21 @@ fun KiraMobileScaffold(
             }
             val toolbarVisible = showTopBar && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed
             val scrimAlpha by animateFloatAsState(
-                targetValue = if (toolbarVisible) 1f else if (statusTop > 0.dp) 0.96f else 0f,
+                targetValue = if (toolbarVisible || statusTop > 0.dp) 1f else 0f,
                 animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                 label = "top-bar-scrim",
             )
             val scrimHeight = when {
-                toolbarVisible -> topInset + 16.dp
-                statusTop > 0.dp -> statusTop + 20.dp
+                toolbarVisible -> topInset + 18.dp
+                statusTop > 0.dp -> statusTop + 22.dp
                 else -> 0.dp
+            }
+            // Keep the status-bar band (clock, Dynamic Island, battery) 100% opaque surface color
+            // even when the top toolbar collapses so scrolled text never bleeds over system icons.
+            val solidStop = if (scrimHeight > 0.dp) {
+                ((if (toolbarVisible) topInset * 0.72f else statusTop + 4.dp) / scrimHeight).coerceIn(0.45f, 0.85f)
+            } else {
+                0.7f
             }
             CompositionLocalProvider(
                 LocalKiraOverlayInsets provides publishedOverlay,
@@ -356,9 +363,9 @@ fun KiraMobileScaffold(
                                 .height(scrimHeight)
                                 .background(
                                     Brush.verticalGradient(
-                                        0.0f to colors.surface.copy(alpha = 0.96f * scrimAlpha),
-                                        0.52f to colors.surface.copy(alpha = 0.80f * scrimAlpha),
-                                        0.82f to colors.surface.copy(alpha = 0.28f * scrimAlpha),
+                                        0.0f to colors.surface.copy(alpha = scrimAlpha),
+                                        solidStop to colors.surface.copy(alpha = scrimAlpha),
+                                        (solidStop + (1f - solidStop) * 0.55f) to colors.surface.copy(alpha = 0.62f * scrimAlpha),
                                         1.0f to Color.Transparent,
                                     ),
                                 ),

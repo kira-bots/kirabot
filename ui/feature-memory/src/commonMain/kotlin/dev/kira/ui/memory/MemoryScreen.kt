@@ -389,22 +389,22 @@ fun MemoryScreen(
                 .fillMaxSize()
                 .testTag("memory.list"),
             contentPadding = PaddingValues(
-                start = KiraSpacing.l,
-                end = KiraSpacing.l,
                 top = overlay.calculateTopPadding() + KiraSpacing.s,
                 bottom = overlay.calculateBottomPadding() + KiraSpacing.xl,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Single clean header (native top bar owns the "Memory" title) + edge-to-edge scrollable sub-tabs
+            // Single clean header (native top bar owns the "Memory" title) + full-bleed scrollable sub-tabs
             item(key = "hub.header") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(Res.string.what_kira_remembers_for_you_stored),
                         style = Kira.typography.caption,
                         color = Kira.colors.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = KiraSpacing.l),
                     )
                     LazyRow(
+                        contentPadding = PaddingValues(horizontal = KiraSpacing.l),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth().testTag("memory.tabs"),
                     ) {
@@ -436,6 +436,7 @@ fun MemoryScreen(
                     KiraSectionHeader(
                         title = stringResource(Res.string.pending_approvals),
                         subtitle = stringResource(Res.string.external_actions_waiting_for_your_explicit),
+                        modifier = Modifier.padding(horizontal = KiraSpacing.l),
                     )
                 }
                 items(state.pendingApprovals, key = { "appr:${it.effectId}" }) { appr ->
@@ -449,6 +450,7 @@ fun MemoryScreen(
                         onApprove = { onApproveEffect(appr.effectId) },
                         onDeny = { onDenyEffect(appr.effectId) },
                         onApproveAlways = if (appr.tainted) null else ({ onApproveEffectAlways(appr.effectId) }),
+                        modifier = Modifier.padding(horizontal = KiraSpacing.l),
                     )
                 }
             }
@@ -458,12 +460,13 @@ fun MemoryScreen(
                     KiraSectionHeader(
                         title = strings.memoryPendingTitle,
                         subtitle = stringResource(Res.string.confirm_details_kira_noticed_before_saving),
+                        modifier = Modifier.padding(horizontal = KiraSpacing.l),
                     )
                 }
                 items(state.pendingConfirmations, key = { "pend:${it.id}" }) { mem ->
                     KiraCard(
-                        modifier = Modifier.testTag("memory.pending.${mem.id}"),
-                        borderColor = Kira.colors.warning.copy(alpha = 0.35f),
+                        modifier = Modifier.padding(horizontal = KiraSpacing.l).testTag("memory.pending.${mem.id}"),
+                        borderColor = Kira.colors.warning.copy(alpha = 0.28f),
                     ) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             KiraStatusPill(memoryTypeLabel(mem.type), tone = KiraPillTone.WARNING, showDot = true)
@@ -507,7 +510,7 @@ fun MemoryScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (showSearch || onAddMemory != null || hasOverflowActions) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -553,8 +556,7 @@ fun MemoryScreen(
                                                 onClick = { moreMenuOpen = true },
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(Kira.colors.surfaceVariant)
-                                                    .border(0.5.dp, Kira.colors.borderSubtle.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                                    .background(Kira.colors.surfaceElevated)
                                                     .testTag("memory.more"),
                                             )
                                             val pauseLabel = stringResource(
@@ -592,18 +594,22 @@ fun MemoryScreen(
                                 }
                             }
                             if (state.learningPaused) {
-                                KiraStatusPill(
-                                    text = stringResource(Res.string.memory_learning_paused),
-                                    tone = KiraPillTone.WARNING,
-                                    showDot = true,
-                                )
+                                Box(Modifier.padding(horizontal = KiraSpacing.l)) {
+                                    KiraStatusPill(
+                                        text = stringResource(Res.string.memory_learning_paused),
+                                        tone = KiraPillTone.WARNING,
+                                        showDot = true,
+                                    )
+                                }
                             }
                             state.exportedChars?.let { chars ->
-                                KiraStatusPill(
-                                    text = stringResource(Res.string.memory_exported_notice, chars),
-                                    tone = KiraPillTone.SUCCESS,
-                                    modifier = Modifier.testTag("memory.export.status"),
-                                )
+                                Box(Modifier.padding(horizontal = KiraSpacing.l)) {
+                                    KiraStatusPill(
+                                        text = stringResource(Res.string.memory_exported_notice, chars),
+                                        tone = KiraPillTone.SUCCESS,
+                                        modifier = Modifier.testTag("memory.export.status"),
+                                    )
+                                }
                             }
                             val filterItems = buildList {
                                 add(Triple("all", stringResource(Res.string.memory_filter_all, state.activeMemories.size), null as String?))
@@ -623,6 +629,7 @@ fun MemoryScreen(
                                 }
                             }
                             LazyRow(
+                                contentPadding = PaddingValues(horizontal = KiraSpacing.l),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -652,6 +659,7 @@ fun MemoryScreen(
                                     stringResource(Res.string.switch_back_to_all_to_see)
                                 },
                                 icon = KiraIconKind.MEMORY,
+                                modifier = Modifier.padding(horizontal = KiraSpacing.l),
                             )
                         }
                     } else {
@@ -666,10 +674,10 @@ fun MemoryScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(horizontal = KiraSpacing.l)
                                     .clip(shape)
                                     .background(Kira.colors.surfaceVariant)
-                                    .border(0.5.dp, Kira.colors.borderSubtle.copy(alpha = 0.5f), shape)
-                                    .padding(horizontal = 13.dp, vertical = 10.dp)
+                                    .padding(horizontal = 14.dp, vertical = 11.dp)
                                     .testTag("memory.item.${mem.id}"),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -748,7 +756,7 @@ fun MemoryScreen(
                 MemoryHubTab.LIFE_HUB -> {
                     item(key = "lifehub.controls") {
                         Column(
-                            modifier = Modifier.fillMaxWidth().testTag("life_hub.section"),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("life_hub.section"),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
@@ -783,6 +791,7 @@ fun MemoryScreen(
                                 title = stringResource(Res.string.life_hub_empty_title),
                                 subtitle = stringResource(Res.string.life_hub_empty_subtitle),
                                 icon = KiraIconKind.LAYERS,
+                                modifier = Modifier.padding(horizontal = KiraSpacing.l),
                             )
                         }
                     } else {
@@ -794,8 +803,8 @@ fun MemoryScreen(
                             }
                             KiraCard(
                                 containerColor = Kira.colors.surfaceVariant,
-                                borderColor = if (entry.staleDays != null) Kira.colors.warning.copy(alpha = 0.4f) else Kira.colors.borderSubtle,
-                                modifier = Modifier.fillMaxWidth().testTag("life_hub.item.${entry.id}"),
+                                borderColor = if (entry.staleDays != null) Kira.colors.warning.copy(alpha = 0.3f) else Color.Transparent,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("life_hub.item.${entry.id}"),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -877,7 +886,7 @@ fun MemoryScreen(
                 MemoryHubTab.NOTES -> {
                     if (onCreateNote != null) {
                         item(key = "notes.add") {
-                            Row(modifier = Modifier.fillMaxWidth().testTag("memory.notes.section")) {
+                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("memory.notes.section")) {
                                 KiraButton(
                                     text = stringResource(Res.string.memory_notes_add),
                                     icon = KiraIconKind.PLUS,
@@ -894,13 +903,14 @@ fun MemoryScreen(
                                 title = stringResource(Res.string.memory_notes_empty_title),
                                 subtitle = stringResource(Res.string.memory_notes_empty_subtitle),
                                 icon = KiraIconKind.EDIT,
+                                modifier = Modifier.padding(horizontal = KiraSpacing.l),
                             )
                         }
                     } else {
                         items(state.notes, key = { "note:${it.id}" }) { note ->
                             KiraCard(
                                 containerColor = Kira.colors.surfaceVariant,
-                                modifier = Modifier.fillMaxWidth().testTag("memory.note.${note.id}"),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("memory.note.${note.id}"),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -959,6 +969,7 @@ fun MemoryScreen(
                                 title = stringResource(Res.string.memory_reminders_empty_title),
                                 subtitle = stringResource(Res.string.memory_reminders_empty_subtitle),
                                 icon = KiraIconKind.CLOCK,
+                                modifier = Modifier.padding(horizontal = KiraSpacing.l),
                             )
                         }
                     } else {
@@ -966,7 +977,7 @@ fun MemoryScreen(
                             val isDone = rem.state == "done"
                             KiraCard(
                                 containerColor = Kira.colors.surfaceVariant,
-                                modifier = Modifier.fillMaxWidth().testTag("memory.reminder.${rem.id}"),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("memory.reminder.${rem.id}"),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1027,14 +1038,14 @@ fun MemoryScreen(
                                 title = stringResource(Res.string.memory_docs_empty_title),
                                 subtitle = stringResource(Res.string.memory_docs_empty_subtitle),
                                 icon = KiraIconKind.LAYERS,
-                                modifier = Modifier.testTag("memory.knowledge.section"),
+                                modifier = Modifier.padding(horizontal = KiraSpacing.l).testTag("memory.knowledge.section"),
                             )
                         }
                     } else {
                         items(state.knowledgeDocs, key = { "doc:${it.docId}" }) { doc ->
                             KiraCard(
                                 containerColor = Kira.colors.surfaceVariant,
-                                modifier = Modifier.fillMaxWidth().testTag("memory.doc.${doc.docId}"),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("memory.doc.${doc.docId}"),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1093,7 +1104,7 @@ fun MemoryScreen(
                 MemoryHubTab.TRASH -> {
                     item(key = "trash.header") {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -1126,7 +1137,7 @@ fun MemoryScreen(
                                 title = stringResource(Res.string.memory_trash_empty_title),
                                 subtitle = stringResource(Res.string.memory_trash_empty_subtitle),
                                 icon = KiraIconKind.DELETE,
-                                modifier = Modifier.testTag("memory.trash.empty-state"),
+                                modifier = Modifier.padding(horizontal = KiraSpacing.l).testTag("memory.trash.empty-state"),
                             )
                         }
                     } else {
@@ -1146,7 +1157,7 @@ fun MemoryScreen(
                             }
                             KiraCard(
                                 containerColor = Kira.colors.surfaceVariant,
-                                modifier = Modifier.fillMaxWidth().testTag("memory.trash.${item.kind}.${item.id}"),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("memory.trash.${item.kind}.${item.id}"),
                             ) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),

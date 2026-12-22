@@ -2,6 +2,9 @@ package dev.kira.integrations.daemon
 
 import dev.kira.core.common.KiraClock
 import dev.kira.core.common.SecureRandomSource
+import dev.kira.core.common.SimpleLock
+import dev.kira.core.logging.KiraLog
+import dev.kira.core.logging.LogCategory
 import dev.kira.core.crypto.Ed25519
 import dev.kira.core.crypto.KiraLinkCrypto
 import dev.kira.core.crypto.Sha256
@@ -77,7 +80,10 @@ class KiraDaemonClient(
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val keyMutex = Mutex()
     private val tunnelMutex = Mutex()
+    private val stateLock = SimpleLock()
     private val activeTunnels = mutableMapOf<String, SshTunnelInfo>()
+    private val savedTunnelDaemonIds = mutableSetOf<String>()
+    private val lastErrors = mutableMapOf<String, String>()
     private val relayPreferredDaemons = mutableSetOf<String>()
 
     @Serializable
@@ -139,7 +145,26 @@ class KiraDaemonClient(
     }
 
     /** True when [daemonId] has an active or saved SSH tunnel configuration. */
-    fun hasSavedTunnel(daemonId: String): Boolean = activeTunnels.containsKey(daemonId)
+    fun hasSavedTunnel(daemonId: String): Boolean =
+        stateLock.withLock { daemonId in savedTunnelDaemonIds } || activeTunnels.containsKey(daemonId)
+
+    /** Concise last transport/auth error recorded for [daemonId], cleared on the next successful call. */
+    fun lastErrorFor(daemonId: String): String? = stateLock.withLock { lastErrors[daemonId] }
+
+    private fun recordError(daemonId: String, error: KiraError) {
+        val raw = error.detail?.trim().orEmpty().ifBlank { error.messageKey }
+        val friendly = when {
+            error is KiraError.Auth && ("ssh" in raw.lowercase() || "auth" in raw.lowercase()) ->
+                "SSH authentication failed — credentials may have rotated. Update SSH credentials or set a Kira Link Relay URL."
+            else -> raw.take(180)
+        }
+        stateLock.withLock { lastErrors[daemonId] = friendly }
+        KiraLog.w(LogCategory.NET, "Daemon", "daemon $daemonId error: $friendly")
+    }
+
+    private fun clearError(daemonId: String) {
+        stateLock.withLock { lastErrors.remove(daemonId) }
+    }
 
     fun setDefaultRelayUrl(relayUrl: String?) {
         val clean = relayUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
@@ -199,10 +224,68 @@ class KiraDaemonClient(
         }
         if (clearSavedConfig) {
             secrets.delete(tunnelSecretRef(daemonId))
+            stateLock.withLock {
+                savedTunnelDaemonIds.remove(daemonId)
+                lastErrors.remove(daemonId)
+            }
             store.settings.delete(relayUrlSettingKey(daemonId))
             relayPreferredDaemons.remove(daemonId)
         }
         syncDestinations()
+    }
+
+    /**
+     * Forces a fresh connection attempt for [daemonId]: tears down any stale/half-open SSH tunnel,
+     * clears cached relay preference, refreshes allowed destinations, and runs `/v1/host` health check.
+     */
+    suspend fun forceReconnect(daemonId: String): Outcome<DaemonHostInfo> {
+        invalidateTunnel(daemonId)
+        relayPreferredDaemons.remove(daemonId)
+        syncDestinations()
+        return health(daemonId)
+    }
+
+    /**
+     * Updates rotated SSH tunnel credentials (e.g. ephemeral Oblien bastion username/password) and/or
+     * attaches a persistent Kira Link Relay URL for an already-paired daemon without losing its schedules,
+     * then immediately forces a live reconnect.
+     */
+    suspend fun updateConnectionCredentials(
+        daemonId: String,
+        sshUsername: String? = null,
+        sshPassword: String? = null,
+        sshPrivateKeyPem: String? = null,
+        relayUrl: String? = null,
+    ): Outcome<DaemonHostInfo> {
+        val daemon = store.daemons.get(daemonId)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
+        val cleanRelay = relayUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        if (cleanRelay != null) {
+            setRelayUrl(daemonId, cleanRelay)
+        }
+        val existingTunnel = loadTunnelConfig(daemonId)
+        val cleanUser = sshUsername?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanPass = sshPassword?.takeIf { it.isNotEmpty() }
+        val cleanKey = sshPrivateKeyPem?.trim()?.takeIf { it.isNotEmpty() }
+        if (existingTunnel != null && (cleanUser != null || cleanPass != null || cleanKey != null)) {
+            val updatedCfg = existingTunnel.copy(
+                username = cleanUser ?: existingTunnel.username,
+                privateKeyPem = when {
+                    cleanKey != null -> cleanKey
+                    cleanPass != null -> null
+                    else -> existingTunnel.privateKeyPem
+                },
+                password = when {
+                    cleanPass != null -> cleanPass
+                    cleanKey != null -> null
+                    else -> existingTunnel.password
+                },
+            )
+            saveTunnelConfig(daemonId, updatedCfg)
+        } else if (existingTunnel == null && cleanRelay == null) {
+            KiraLog.w(LogCategory.NET, "Daemon", "updateConnectionCredentials called without saved tunnel or relay for ${daemon.id}")
+        }
+        return forceReconnect(daemonId)
     }
 
     /** Best-effort reconnect and health check for all enabled paired daemons (direct + Kira Link relay + legacy tunnels). */
@@ -210,6 +293,16 @@ class KiraDaemonClient(
         val enabledDaemons = store.daemons.list().filter { it.enabled != 0L }
         for (daemon in enabledDaemons) {
             if (sshTransport.supported && loadTunnelConfig(daemon.id) != null) {
+                // Recycle any tunnel whose underlying SSH session died while app was backgrounded/idle.
+                val stale = tunnelMutex.withLock {
+                    val cur = activeTunnels[daemon.id]
+                    if (cur != null && !sshTransport.isTunnelAlive(cur.tunnelId)) {
+                        activeTunnels.remove(daemon.id)
+                    } else {
+                        null
+                    }
+                }
+                if (stale != null) runCatching { sshTransport.stopTunnel(stale.tunnelId) }
                 resolveActiveEndpoint(daemon)
             }
             runCatching { health(daemon.id) }
@@ -472,6 +565,7 @@ class KiraDaemonClient(
             )
         ) {
             is Outcome.Failure -> {
+                recordError(daemonId, r.error)
                 store.daemons.updateStatus(daemonId, status = "offline")
                 return r
             }
@@ -480,8 +574,10 @@ class KiraDaemonClient(
         return try {
             val text = resp.body
             httpStatusToKiraError(resp.status)?.let { err ->
+                val detailed = withDetail(err, text)
+                recordError(daemonId, detailed)
                 store.daemons.updateStatus(daemonId, status = "error")
-                return Outcome.Failure(withDetail(err, text))
+                return Outcome.Failure(detailed)
             }
             val obj = json.parseToJsonElement(text).jsonObject
             val info = DaemonHostInfo(
@@ -504,8 +600,10 @@ class KiraDaemonClient(
             if (!info.spkiSha256.equals(expectedSpkiHex, ignoreCase = true) ||
                 !info.hostPubkeyHex.equals(daemon.host_pubkey_hex, ignoreCase = true)
             ) {
+                val mismatchErr = KiraError.Auth("daemon SPKI or Ed25519 host identity mismatch")
+                recordError(daemonId, mismatchErr)
                 store.daemons.updateStatus(daemonId, status = "error")
-                return Outcome.Failure(KiraError.Auth("daemon SPKI or Ed25519 host identity mismatch"))
+                return Outcome.Failure(mismatchErr)
             }
             val capsJson = JsonObject(info.capabilities.associateWith { JsonPrimitive(true) }).toString()
             store.daemons.updateStatus(
@@ -516,12 +614,15 @@ class KiraDaemonClient(
                 capabilitiesJson = capsJson,
                 lastSeenAt = clock.nowMillis(),
             )
+            clearError(daemonId)
             Outcome.Success(info)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
+            val err = t.toKiraError()
+            recordError(daemonId, err)
             store.daemons.updateStatus(daemonId, status = "offline")
-            Outcome.Failure(t.toKiraError())
+            Outcome.Failure(err)
         }
     }
 
@@ -591,8 +692,11 @@ class KiraDaemonClient(
             )
         ) {
             is Outcome.Failure -> {
-                if (isTransportConnectivityError(r.error) && daemon.status.equals("online", ignoreCase = true)) {
-                    store.daemons.updateStatus(daemonId, status = "offline")
+                if (isTransportConnectivityError(r.error) || r.error is KiraError.Auth) {
+                    recordError(daemonId, r.error)
+                    if (daemon.status.equals("online", ignoreCase = true)) {
+                        store.daemons.updateStatus(daemonId, status = "offline")
+                    }
                 }
                 return r
             }
@@ -603,6 +707,7 @@ class KiraDaemonClient(
             httpStatusToKiraError(resp.status)?.let { err ->
                 return Outcome.Failure(withDetail(err, text))
             }
+            clearError(daemonId)
             if (!daemon.status.equals("online", ignoreCase = true)) {
                 store.daemons.updateStatus(daemonId, status = "online", lastSeenAt = clock.nowMillis())
             }
@@ -983,7 +1088,7 @@ class KiraDaemonClient(
             return directOutcome
         }
 
-        if (relayUrl != null && isTransportConnectivityError((directOutcome as Outcome.Failure).error)) {
+        if (relayUrl != null && (isTransportConnectivityError((directOutcome as Outcome.Failure).error) || directOutcome.error is KiraError.Auth)) {
             val relayed = sendViaRelay(
                 nodeId = daemon.id,
                 hostPubkeyHex = daemon.host_pubkey_hex,
@@ -1160,7 +1265,14 @@ class KiraDaemonClient(
                         remoteHost = tunnelCfg.remoteHost,
                         remotePort = tunnelCfg.remotePort,
                     )) {
-                        is Outcome.Failure -> return started
+                        is Outcome.Failure -> {
+                            KiraLog.w(
+                                LogCategory.NET,
+                                "Daemon",
+                                "SSH tunnel start failed for ${daemon.id} (${tunnelCfg.sshHost}): ${started.error.detail ?: started.error.messageKey}",
+                            )
+                            return started
+                        }
                         is Outcome.Success -> {
                             activeTunnels[daemon.id] = started.value
                             started.value
@@ -1184,12 +1296,14 @@ class KiraDaemonClient(
         val encoded = json.encodeToString(config).encodeToByteArray()
         secrets.put(tunnelSecretRef(daemonId), encoded)
         encoded.fill(0)
+        stateLock.withLock { savedTunnelDaemonIds.add(daemonId) }
     }
 
     private suspend fun loadTunnelConfig(daemonId: String): SshTunnelConfig? {
         val bytes = secrets.get(tunnelSecretRef(daemonId)) ?: return null
         return try {
             runCatching { json.decodeFromString<SshTunnelConfig>(bytes.decodeToString()) }.getOrNull()
+                ?.also { stateLock.withLock { savedTunnelDaemonIds.add(daemonId) } }
         } finally {
             bytes.fill(0)
         }

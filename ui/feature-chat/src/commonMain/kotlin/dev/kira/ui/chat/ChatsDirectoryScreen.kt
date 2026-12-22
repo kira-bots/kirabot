@@ -81,6 +81,10 @@ import dev.kira.ui.designsystem.resources.chat_actions_pin
 import dev.kira.ui.designsystem.resources.chat_actions_trash
 import dev.kira.ui.designsystem.resources.chat_actions_unpin
 import dev.kira.ui.designsystem.resources.chat_main_kira
+import dev.kira.ui.designsystem.resources.chat_actions_rename
+import dev.kira.ui.designsystem.resources.chat_actions_title
+import dev.kira.ui.designsystem.resources.chats_rename_save
+import dev.kira.ui.designsystem.resources.chats_rename_title
 import dev.kira.ui.designsystem.resources.chats_ai_rename
 import dev.kira.ui.designsystem.resources.chats_ai_renaming
 import dev.kira.ui.designsystem.resources.chats_bulk_delete_fmt
@@ -143,6 +147,7 @@ fun ChatsDirectoryScreen(
     onOpenHome: () -> Unit,
     modifier: Modifier = Modifier,
     onTogglePinChats: (List<String>) -> Unit = {},
+    onRenameChat: (chatId: String, title: String) -> Unit = { _, _ -> },
     onAiRenameChats: (List<String>) -> Unit = {},
     onArchiveChats: (List<String>, Boolean) -> Unit = { _, _ -> },
     onDeleteChats: (List<String>, Boolean) -> Unit = { _, _ -> },
@@ -161,6 +166,7 @@ fun ChatsDirectoryScreen(
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var swipedChatId by remember { mutableStateOf<String?>(null) }
     var menuChatId by remember { mutableStateOf<String?>(null) }
+    var renamingChat by remember { mutableStateOf<ChatListItemUi?>(null) }
     var pendingDeleteRequest by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
 
     val homeChat = remember(chats) { chats.firstOrNull { it.isHome } }
@@ -409,7 +415,7 @@ fun ChatsDirectoryScreen(
                     Box(modifier = Modifier.padding(horizontal = KiraSpacing.l)) {
                         KiraCard(
                             containerColor = if (homeSelected) colors.navPill.copy(alpha = 0.14f) else colors.surfaceVariant,
-                            borderColor = if (homeSelected) colors.primary.copy(alpha = 0.35f) else colors.borderSubtle,
+                            borderColor = if (homeSelected) colors.primary.copy(alpha = 0.25f) else Color.Transparent,
                         ) {
                             Row(
                                 modifier = Modifier
@@ -610,7 +616,7 @@ fun ChatsDirectoryScreen(
                                 }
                             }
 
-                            // Foreground Chat Card
+                            // Foreground Chat Card — clean layered dark surface, zero bright wireframe outline
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -623,14 +629,16 @@ fun ChatsDirectoryScreen(
                                             else -> colors.surfaceVariant
                                         },
                                     )
-                                    .border(
-                                        width = if (isChecked || selected) 1.dp else 0.5.dp,
-                                        color = when {
-                                            isChecked -> colors.primary.copy(alpha = 0.55f)
-                                            selected -> colors.primary.copy(alpha = 0.45f)
-                                            else -> colors.borderSubtle.copy(alpha = 0.5f)
+                                    .then(
+                                        if (isChecked || selected) {
+                                            Modifier.border(
+                                                width = 1.dp,
+                                                color = if (isChecked) colors.primary.copy(alpha = 0.45f) else colors.primary.copy(alpha = 0.30f),
+                                                shape = RoundedCornerShape(14.dp),
+                                            )
+                                        } else {
+                                            Modifier
                                         },
-                                        shape = RoundedCornerShape(14.dp),
                                     )
                                     .then(
                                         if (!multiSelectMode) {
@@ -858,14 +866,21 @@ fun ChatsDirectoryScreen(
                                     onDismiss = { menuChatId = null },
                                     items = listOf(
                                         KiraMenuItem(
-                                            title = stringResource(if (thread.pinned) Res.string.chat_actions_unpin else Res.string.chat_actions_pin),
-                                            icon = if (thread.pinned) KiraIconKind.UNPIN else KiraIconKind.PIN,
-                                            onClick = { onTogglePinChats(listOf(thread.id)) },
+                                            title = stringResource(Res.string.chat_actions_rename),
+                                            icon = KiraIconKind.EDIT,
+                                            testTag = "chats.menu.rename.${thread.id}",
+                                            onClick = { renamingChat = thread },
                                         ),
                                         KiraMenuItem(
                                             title = stringResource(Res.string.chats_ai_rename),
                                             icon = KiraIconKind.SPARKLES,
+                                            testTag = "chats.menu.ai_rename.${thread.id}",
                                             onClick = { onAiRenameChats(listOf(thread.id)) },
+                                        ),
+                                        KiraMenuItem(
+                                            title = stringResource(if (thread.pinned) Res.string.chat_actions_unpin else Res.string.chat_actions_pin),
+                                            icon = if (thread.pinned) KiraIconKind.UNPIN else KiraIconKind.PIN,
+                                            onClick = { onTogglePinChats(listOf(thread.id)) },
                                         ),
                                         KiraMenuItem(
                                             title = stringResource(Res.string.chat_actions_archive),
@@ -913,7 +928,6 @@ fun ChatsDirectoryScreen(
                     )
                     .clip(RoundedCornerShape(18.dp))
                     .background(colors.surfaceElevated)
-                    .border(0.75.dp, colors.borderSubtle, RoundedCornerShape(18.dp))
                     .padding(horizontal = 10.dp, vertical = 8.dp)
                     .testTag("chats.multiselect.bar"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -959,6 +973,76 @@ fun ChatsDirectoryScreen(
                     onClick = { requestDelete(selectedList) },
                     modifier = Modifier.testTag("chats.bulk.delete"),
                 )
+            }
+        }
+    }
+
+    // Manual Rename sheet triggered from Chats directory long-press menu
+    renamingChat?.let { target ->
+        var draftTitle by remember(target.id) { mutableStateOf(target.title) }
+        val dirty = draftTitle.trim().isNotEmpty() && draftTitle.trim() != target.title.trim()
+        KiraSheet(
+            onDismiss = { renamingChat = null },
+            modifier = Modifier.testTag("chats.rename.sheet"),
+        ) { close ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(Res.string.chats_rename_title),
+                        style = Kira.typography.title,
+                        color = colors.onSurface,
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                    )
+                    KiraPlainIconButton(
+                        contentDescription = stringResource(Res.string.dismiss),
+                        onClick = close,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        KiraVectorIcon(kind = KiraIconKind.CLOSE, tint = colors.onSurfaceVariant, size = 18.dp)
+                    }
+                }
+                KiraTextField(
+                    value = draftTitle,
+                    onValueChange = { draftTitle = it },
+                    placeholder = stringResource(Res.string.chat_actions_title),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    inputModifier = Modifier.testTag("chats.rename.input"),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    KiraButton(
+                        text = stringResource(Res.string.dismiss),
+                        style = KiraButtonStyle.Secondary,
+                        onClick = close,
+                        modifier = Modifier.testTag("chats.rename.cancel"),
+                    )
+                    KiraButton(
+                        text = stringResource(Res.string.chats_rename_save),
+                        icon = KiraIconKind.CHECK,
+                        enabled = dirty,
+                        onClick = {
+                            val trimmed = draftTitle.trim()
+                            if (trimmed.isNotEmpty()) {
+                                onRenameChat(target.id, trimmed)
+                                renamingChat = null
+                                close()
+                            }
+                        },
+                        modifier = Modifier.testTag("chats.rename.save"),
+                    )
+                }
             }
         }
     }

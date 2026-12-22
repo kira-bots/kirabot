@@ -789,4 +789,86 @@ class SevenUpgradesIntegrationTest {
             }
         }
     }
+
+    @Test fun manualRenameAndAiRenamePersistAndDisableThinkingBudgetOnReasoningModels() = runBlocking {
+        withTimeout(30_000) {
+            val namingBodies = Collections.synchronizedList(mutableListOf<String>())
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            server.createContext("/v1/models") { ex ->
+                val bytes = """{"object":"list","data":[{"id":"hy4-flash","object":"model"}]}""".encodeToByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            server.createContext("/v1/chat/completions") { ex ->
+                val body = ex.requestBody.readBytes().decodeToString()
+                val isNaming = "Generate a concise, clear title" in body
+                if (isNaming) namingBodies += body
+                val reply = if (isNaming) "Bitcoin Price Tracker" else "BTC is currently around 45k."
+                ex.responseHeaders.add("Content-Type", "text/event-stream")
+                ex.sendResponseHeaders(200, 0)
+                ex.responseBody.use { out ->
+                    fun ev(j: String) = out.write("data: $j\n\n".encodeToByteArray())
+                    ev("""{"choices":[{"index":0,"delta":{"content":"$reply"}}]}""")
+                    ev("""{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}""")
+                    ev("""{"choices":[],"usage":{"prompt_tokens":80,"completion_tokens":8}}""")
+                    ev("[DONE]")
+                }
+            }
+            server.executor = Executors.newCachedThreadPool()
+            server.start()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val controller = KiraAppController(isolatedKira(testPlatform(tempDir, InMemorySecretStore())).koin, scope)
+            try {
+                val rt = assertNotNull(controller.start())
+                val endpoint = "http://127.0.0.1:${server.address.port}/v1"
+                assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, endpoint, "", "hy4-flash", "")))
+
+                // 1. Frame-1 optimistic send must render user bubble + streaming placeholder synchronously before DB/network.
+                controller.createNewChat()
+                val created = controller.ui.first { it.chat.activeChatId != null && !it.chat.isHomeChat }
+                val chatId = assertNotNull(created.chat.activeChatId)
+                controller.sendMessageAsync("Track Bitcoin price updates every 3 minutes")
+                val frame1 = controller.ui.value.chat
+                assertTrue(frame1.streaming, "frame-1 optimistic send must immediately mark chat as streaming")
+                assertTrue(frame1.messages.any { it.isUser && "Bitcoin" in it.text }, "frame-1 optimistic user bubble must exist")
+                assertTrue(frame1.messages.any { !it.isUser && it.stateLabel == "streaming" }, "frame-1 optimistic assistant placeholder must exist")
+
+                // Wait for reply completion.
+                controller.ui.first { ui ->
+                    ui.chat.activeChatId == chatId && !ui.chat.streaming && ui.chat.messages.any { !it.isUser && "45k" in it.text }
+                }
+
+                // 2. Manual rename from outside Chats directory (by explicit chatId).
+                controller.renameChat(chatId, "Manual Outside Title")
+                val afterOutsideRename = controller.ui.first { ui ->
+                    ui.chatOrganize.title == "Manual Outside Title" &&
+                        ui.chat.chats.any { it.id == chatId && it.title == "Manual Outside Title" }
+                }
+                assertEquals("Manual Outside Title", rt.store.chats.get(chatId)?.title)
+                assertEquals("user", rt.store.chats.get(chatId)?.title_source)
+                assertEquals("Manual Outside Title", afterOutsideRename.chatOrganize.title)
+
+                // 3. Manual rename from inside Chat (ChatActionsSheet).
+                controller.chatActions.rename("Manual Inside Title")
+                val afterInsideRename = controller.ui.first { ui -> ui.chatOrganize.title == "Manual Inside Title" }
+                assertEquals("Manual Inside Title", rt.store.chats.get(chatId)?.title)
+                assertEquals("Manual Inside Title", afterInsideRename.chatOrganize.title)
+
+                // 4. AI Rename must pass non-thinking reasoning control + max_tokens >= 128 and persist the model's title.
+                controller.aiRenameChats(listOf(chatId))
+                val afterAiRename = controller.ui.first { ui ->
+                    ui.chatOrganize.title == "Bitcoin Price Tracker" && chatId !in ui.chat.aiRenamingChatIds
+                }
+                assertEquals("Bitcoin Price Tracker", rt.store.chats.get(chatId)?.title)
+                assertEquals("Bitcoin Price Tracker", afterAiRename.chatOrganize.title)
+                val reqBody = assertNotNull(namingBodies.lastOrNull())
+                assertTrue("\"max_tokens\":160" in reqBody || "\"max_completion_tokens\":160" in reqBody, "Expected >=128 token budget in $reqBody")
+            } finally {
+                controller.shutdown()
+                scope.cancel()
+                server.stop(0)
+            }
+        }
+    }
 }

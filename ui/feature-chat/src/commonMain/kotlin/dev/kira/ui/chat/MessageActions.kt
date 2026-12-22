@@ -105,6 +105,8 @@ internal fun MessageActionHost(
     readingAloud: Boolean = false,
     onReadAloud: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    /** When true (latest prompt/reply or expanded message), attaches unqualified legacy testTags for UI flows. */
+    primaryActionTags: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     @Suppress("DEPRECATION")
@@ -116,7 +118,17 @@ internal fun MessageActionHost(
         else -> stringResource(Res.string.chat_regenerate)
     }
     val kind = if (message.isUser) "prompt" else "reply"
-    val actionTag = if (message.isUser) "chat.message.edit" else "chat.message.regenerate"
+    val copyTag = if (primaryActionTags) "chat.message.$kind.copy" else "chat.message.${message.id}.copy"
+    val speakTag = if (primaryActionTags) "chat.message.$kind.speak" else "chat.message.${message.id}.speak"
+    val actionTag = when {
+        primaryActionTags -> if (message.isUser) "chat.message.edit" else "chat.message.regenerate"
+        message.isUser -> "chat.message.${message.id}.edit"
+        else -> "chat.message.${message.id}.regenerate"
+    }
+    val deleteTag = if (primaryActionTags) "chat.message.$kind.delete" else "chat.message.${message.id}.delete"
+    val prevTag = if (primaryActionTags) "chat.message.$kind.previous" else "chat.message.${message.id}.previous"
+    val versionTag = if (primaryActionTags) "chat.message.$kind.version" else "chat.message.${message.id}.version"
+    val nextTag = if (primaryActionTags) "chat.message.$kind.next" else "chat.message.${message.id}.next"
     val actionIcon = if (message.isUser) KiraIconKind.EDIT else KiraIconKind.REFRESH
     var copied by remember(message.id) { mutableStateOf(false) }
     val copyText = {
@@ -177,55 +189,44 @@ internal fun MessageActionHost(
         }
         if (showActions && accessibleActions.isNotEmpty()) {
             LaunchedEffect(expanded) { if (expanded) actionPosition.bringIntoView() }
-            val pillShape = RoundedCornerShape(999.dp)
+            val versionShape = RoundedCornerShape(999.dp)
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 5.dp)
+                    .padding(top = 4.dp)
                     .bringIntoViewRequester(actionPosition)
                     .testTag("chat.message.${message.id}.toolbar"),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, if (message.isUser) Alignment.End else Alignment.Start),
-                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, if (message.isUser) Alignment.End else Alignment.Start),
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
             ) {
                 Row(
-                    modifier = Modifier
-                        .clip(pillShape)
-                        .background(Kira.colors.surfaceVariant.copy(alpha = 0.72f))
-                        .border(0.75.dp, Kira.colors.borderSubtle.copy(alpha = 0.45f), pillShape)
-                        .padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    var rendered = 0
                     if (canCopy) {
-                        ActionIcon(copy, KiraIconKind.COPY, "chat.message.$kind.copy", copyText)
-                        rendered++
+                        ActionIcon(copy, KiraIconKind.COPY, copyTag, copyText)
                     }
                     if (canReadAloud) {
-                        if (rendered > 0) ActionPillDivider()
                         ActionIcon(
                             label = readAloudLabel,
                             icon = if (readingAloud) KiraIconKind.STOP else KiraIconKind.VOLUME,
-                            tag = "chat.message.$kind.speak",
+                            tag = speakTag,
+                            active = readingAloud,
                             onClick = { onReadAloud.invoke() },
                         )
-                        rendered++
                     }
                     if (canModify) {
-                        if (rendered > 0) ActionPillDivider()
                         ActionIcon(action, actionIcon, actionTag, modifyMessage)
-                        rendered++
                     }
                     if (canDelete) {
-                        if (rendered > 0) ActionPillDivider()
-                        ActionIcon(deleteLabel, KiraIconKind.DELETE, "chat.message.$kind.delete", deleteMessage)
+                        ActionIcon(deleteLabel, KiraIconKind.DELETE, deleteTag, deleteMessage)
                     }
                 }
                 if (hasVersions) {
                     Row(
                         modifier = Modifier
-                            .clip(pillShape)
+                            .clip(versionShape)
                             .background(Kira.colors.surfaceVariant.copy(alpha = 0.72f))
-                            .border(0.75.dp, Kira.colors.borderSubtle.copy(alpha = 0.45f), pillShape)
                             .padding(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -234,11 +235,11 @@ internal fun MessageActionHost(
                             contentDescription = previousLabel,
                             onClick = { previous?.let(selectVersion) },
                             enabled = prevEnabled,
-                            modifier = Modifier.width(36.dp).height(32.dp).testTag("chat.message.$kind.previous"),
+                            modifier = Modifier.width(34.dp).height(30.dp).testTag(prevTag),
                         ) {
                             KiraVectorIcon(
                                 kind = KiraIconKind.BACK,
-                                tint = if (prevEnabled) Kira.colors.onSurfaceVariant else Kira.colors.onSurfaceVariant.copy(alpha = 0.4f),
+                                tint = if (prevEnabled) Kira.colors.onSurfaceVariant else Kira.colors.onSurfaceVariant.copy(alpha = 0.38f),
                                 size = 14.dp,
                             )
                         }
@@ -246,18 +247,18 @@ internal fun MessageActionHost(
                             text = stringResource(Res.string.chat_version_count, index + 1, message.versions.size),
                             style = Kira.typography.caption,
                             color = Kira.colors.onSurfaceVariant,
-                            modifier = Modifier.testTag("chat.message.$kind.version"),
+                            modifier = Modifier.testTag(versionTag),
                         )
                         val nextEnabled = enabled && next != null
                         KiraPlainIconButton(
                             contentDescription = nextLabel,
                             onClick = { next?.let(selectVersion) },
                             enabled = nextEnabled,
-                            modifier = Modifier.width(36.dp).height(32.dp).testTag("chat.message.$kind.next"),
+                            modifier = Modifier.width(34.dp).height(30.dp).testTag(nextTag),
                         ) {
                             KiraVectorIcon(
                                 kind = KiraIconKind.CHEVRON_RIGHT,
-                                tint = if (nextEnabled) Kira.colors.onSurfaceVariant else Kira.colors.onSurfaceVariant.copy(alpha = 0.4f),
+                                tint = if (nextEnabled) Kira.colors.onSurfaceVariant else Kira.colors.onSurfaceVariant.copy(alpha = 0.38f),
                                 size = 14.dp,
                             )
                         }
@@ -276,19 +277,15 @@ internal fun MessageActionHost(
     }
 }
 
-@Composable
-private fun ActionPillDivider() {
-    Box(
-        modifier = Modifier
-            .width(0.5.dp)
-            .height(14.dp)
-            .background(Kira.colors.borderSubtle.copy(alpha = 0.55f)),
-    )
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ActionIcon(label: String, icon: KiraIconKind, tag: String, onClick: () -> Unit) {
+private fun ActionIcon(
+    label: String,
+    icon: KiraIconKind,
+    tag: String,
+    onClick: () -> Unit,
+    active: Boolean = false,
+) {
     TooltipBox(
         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { Text(label) } },
@@ -300,7 +297,11 @@ private fun ActionIcon(label: String, icon: KiraIconKind, tag: String, onClick: 
             onClick = onClick,
             modifier = Modifier.width(48.dp).height(32.dp),
         ) {
-            KiraVectorIcon(kind = icon, tint = Kira.colors.onSurfaceVariant.copy(alpha = 0.85f), size = 15.5.dp)
+            KiraVectorIcon(
+                kind = icon,
+                tint = if (active) Kira.colors.primary else Kira.colors.onSurfaceVariant.copy(alpha = 0.72f),
+                size = 16.dp,
+            )
         }
     }
 }

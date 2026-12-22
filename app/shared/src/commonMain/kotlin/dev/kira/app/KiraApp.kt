@@ -699,6 +699,7 @@ fun KiraApp(
                                             navigate(KiraRoute.Chat())
                                         },
                                         onTogglePinChats = { ids -> controller?.togglePinChats(ids) },
+                                        onRenameChat = { id, title -> controller?.renameChat(id, title) },
                                         onAiRenameChats = { ids -> controller?.aiRenameChats(ids) },
                                         onArchiveChats = { ids, cascade -> controller?.archiveChats(ids, cascade) },
                                         onDeleteChats = { ids, cascade -> controller?.deleteChats(ids, cascade) },
@@ -810,6 +811,9 @@ fun KiraApp(
                                                         onRefreshDaemon = { controller?.refreshDaemon(it) },
                                                         onCheckDaemonUpdate = { controller?.checkDaemonUpdate(it) },
                                                         onUpdateDaemon = { controller?.selfUpdateDaemon(it) },
+                                                        onUpdateDaemonConnection = { id, user, pass, relay ->
+                                                            controller?.updateDaemonConnection(id, user, pass, relay)
+                                                        },
                                                         readThreadItems = { machineId, threadId -> controller?.readThreadItems(machineId, threadId).orEmpty() },
                                                         onSummarizeThread = { mid, tid -> controller?.summarizeThread(mid, tid) },
                                                         onRemoveMachine = { controller?.removeMachine(it) },

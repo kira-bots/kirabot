@@ -351,9 +351,9 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
             )
             .heightIn(min = 34.dp)
             .padding(vertical = 2.dp)
-            .background(if (warn) Kira.colors.warning.copy(alpha = 0.14f) else Kira.colors.surfaceVariant, shape)
-            .border(1.dp, if (warn) Kira.colors.warning else Kira.colors.borderSubtle, shape)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .background(if (warn) Kira.colors.warning.copy(alpha = 0.14f) else Kira.colors.surfaceElevated, shape)
+            .then(if (warn) Modifier.border(0.75.dp, Kira.colors.warning.copy(alpha = 0.6f), shape) else Modifier)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -889,12 +889,14 @@ internal fun ModelRow(
             )
             .background(
                 if (model.selected) colors.accent.copy(alpha = 0.13f)
-                else colors.surfaceVariant.copy(alpha = 0.78f),
+                else colors.surfaceVariant,
             )
-            .border(
-                width = if (model.selected) 1.25.dp else 0.75.dp,
-                color = if (model.selected) colors.accent else colors.borderSubtle.copy(alpha = 0.42f),
-                shape = shape,
+            .then(
+                if (model.selected) {
+                    Modifier.border(width = 1.dp, color = colors.accent.copy(alpha = 0.72f), shape = shape)
+                } else {
+                    Modifier
+                },
             )
             .heightIn(min = 56.dp)
             .padding(horizontal = 14.dp, vertical = 10.dp)

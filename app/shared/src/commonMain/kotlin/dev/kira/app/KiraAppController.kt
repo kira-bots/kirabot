@@ -344,7 +344,16 @@ class KiraAppController(
     private var latestDaemonRelease: dev.kira.integrations.daemon.DaemonReleaseInfo? = null
     private var lastDaemonReleaseCheckMs: Long = 0L
     private val updatingDaemonIds = mutableSetOf<String>()
+    private val reconnectingDaemonIds = mutableSetOf<String>()
     private val daemonUpdateMessages = mutableMapOf<String, String>()
+    private data class PendingOptimisticSend(
+        val seq: Long,
+        val text: String,
+        val attachments: List<String>,
+        val mediaAttachments: List<MessageAttachmentUi>,
+        val createdAtMs: Long,
+    )
+    private val pendingOptimisticSends = mutableMapOf<String, PendingOptimisticSend>()
     private data class PendingNativePushToken(
         val platform: String,
         val token: String,
@@ -540,6 +549,7 @@ class KiraAppController(
         scope.launch {
             runCatching { rt.broker.resetAllowlistedConnections() }
             runCatching { rt.daemonClient.reconnectTunnels() }
+            runCatching { syncDaemonPushRegistrationsFromSaved(rt) }
             runCatching { pollDaemonEventsOnce(rt) }
             runCatching { rt.notificationReconciler.reconcile() }
             runCatching { rt.reminderService.sweepMissed() }
@@ -1083,6 +1093,7 @@ class KiraAppController(
             }
             rt.logs.log(LogLevel.INFO, "push", "remote push unavailable ($short); BGAppRefreshTask catch-up active")
             KiraLog.w(LogCategory.NET, "Push", "remote push registration failed: $short")
+            refreshAll()
         }
     }
 
@@ -2942,7 +2953,11 @@ class KiraAppController(
     }
 
     /** Sends a user message through [ConversationEngine], persisting to SQLCipher and streaming any configured route. */
-    suspend fun sendMessage(text: String, voiceClip: OutgoingAttachment? = null) {
+    suspend fun sendMessage(
+        text: String,
+        voiceClip: OutgoingAttachment? = null,
+        optimisticSendSeq: Long? = null,
+    ) {
         val rt = runtime ?: return
         val selection = conversationSelection.value
         val sid = selection.spaceId ?: return
@@ -2955,6 +2970,11 @@ class KiraAppController(
         }
         if (text.trim().equals("/compact", ignoreCase = true)) {
             val cid = selection.chatId ?: return
+            if (optimisticSendSeq != null) {
+                draftLock.withLock {
+                    if (pendingOptimisticSends[cid.value]?.seq == optimisticSendSeq) pendingOptimisticSends.remove(cid.value)
+                }
+            }
             scope.launch {
                 rt.conversationEngine.compactChat(sid, cid)
                 refreshAll()
@@ -2965,79 +2985,93 @@ class KiraAppController(
         val cid = selection.chatId ?: ChatId(rt.store.chats.ensureHomeChat(sid.value).id).also {
             conversationSelection.compareAndSet(selection, ConversationSelection(sid, it))
         }
-        // Clear any stale branch selection (e.g. an older `< 4/4 >` Interrupted sibling) before sending a new user turn
-        // so the new user bubble and streaming reply are always guaranteed visible on the active branch.
-        val hadStaleBranch = selection.branch != null
-        val activeParentId = if (hadStaleBranch && _ui.value.chat.activeChatId == cid.value) {
-            _ui.value.chat.messages.lastOrNull { message ->
-                message.stateLabel == null && !message.id.startsWith("optimistic-")
-            }?.id?.let(::MessageId)
-        } else {
-            null
-        }
-        if (hadStaleBranch) {
-            conversationSelection.update { cur ->
-                if (cur.chatId == cid) cur.copy(branch = null) else cur
-            }
-        }
-        val res = chatMutation.withLock {
-            rt.conversationEngine.send(
-                sid, cid, text, explicitRouteId = modelPicker?.explicitRoute(cid.value), parentId = activeParentId,
-                attachments = attachments,
-                voiceClip = voiceClip,
-            )
-        }
-        // Once the message is stored the files belong to it, even when no model can read them, so they are not
-        // listed again. A message that was never stored keeps them for the next try.
-        val stored = res is Outcome.Success ||
-            (res is Outcome.Failure && res.error == KiraError.InvalidRequest(ConversationEngine.ATTACHMENT_NOT_SUPPORTED))
-        if (attachments.isNotEmpty() && stored) {
-            val sent = attachments.map { it.sha256 }.toSet()
-            _ui.update { it.copy(chat = it.chat.copy(pendingAttachments = it.chat.pendingAttachments.filter { a -> a.id !in sent })) }
-        }
-        // A provider failure can still leave the first prompt safely persisted.
-        val firstPrompt = rt.store.messages.list(cid.value).firstOrNull { it.role == "user" }
-        if (firstPrompt != null) {
-            autoTitle(rt, cid, firstPrompt.toModel(rt.store.messages.parts(firstPrompt.id)).text)
-        }
-        when (res) {
-            is Outcome.Success -> {
-                _ui.update { it.copy(chat = it.chat.copy(issue = null, issueDetail = null)) }
-                val activeTurnChatId = res.value.spawnedThreadId ?: cid
-                if (res.value.spawnedThreadId != null) {
-                    // Preserve any per-chat Manual model pick from Main Kira on the spawned thread.
-                    modelPicker?.explicitRoute(cid.value)?.let { manualRoute ->
-                        modelPicker?.selections?.set(res.value.spawnedThreadId!!.value, ModelSelection.Manual(manualRoute))
+        val clearOptimistic: () -> Unit = {
+            if (optimisticSendSeq != null) {
+                draftLock.withLock {
+                    if (pendingOptimisticSends[cid.value]?.seq == optimisticSendSeq) {
+                        pendingOptimisticSends.remove(cid.value)
                     }
                 }
-                // Project the persisted user bubble + live streaming assistant row immediately before awaiting turn completion.
-                refreshAll()
-                rt.conversationEngine.awaitTurn(activeTurnChatId)
-                reportFailedReply(rt, activeTurnChatId)
-                memoryExtraction?.schedule(activeTurnChatId)
-                maybeAutoAiRename(rt, activeTurnChatId)
             }
-            is Outcome.Failure -> {
-                val mappedIssue = chatIssue(res.error)
-                _ui.update {
-                    it.copy(
-                        chat = it.chat.copy(
-                            issue = mappedIssue,
-                            issueDetail = sanitizeBannerErrorDetail(mappedIssue, res.error.detail),
-                        ),
-                    )
+        }
+        try {
+            // Clear any stale branch selection (e.g. an older `< 4/4 >` Interrupted sibling) before sending a new user turn
+            // so the new user bubble and streaming reply are always guaranteed visible on the active branch.
+            val hadStaleBranch = selection.branch != null
+            val activeParentId = if (hadStaleBranch && _ui.value.chat.activeChatId == cid.value) {
+                _ui.value.chat.messages.lastOrNull { message ->
+                    message.stateLabel == null && !message.id.startsWith("optimistic-")
+                }?.id?.let(::MessageId)
+            } else {
+                null
+            }
+            if (hadStaleBranch) {
+                conversationSelection.update { cur ->
+                    if (cur.chatId == cid) cur.copy(branch = null) else cur
                 }
             }
-        }
-        refreshAll()
-        val nextFollowUp = if (res is Outcome.Success && rt.store.messages.latest(cid.value)?.state != "stopped") {
-            draftLock.withLock { queuedFollowUps.remove(cid.value) }
-        } else {
-            null
-        }
-        if (!nextFollowUp.isNullOrBlank()) {
-            _ui.update { it.copy(chat = it.chat.copy(queuedFollowUp = null)) }
-            sendMessage(nextFollowUp)
+            val res = chatMutation.withLock {
+                rt.conversationEngine.send(
+                    sid, cid, text, explicitRouteId = modelPicker?.explicitRoute(cid.value), parentId = activeParentId,
+                    attachments = attachments,
+                    voiceClip = voiceClip,
+                )
+            }
+            clearOptimistic()
+            // Once the message is stored the files belong to it, even when no model can read them, so they are not
+            // listed again. A message that was never stored keeps them for the next try.
+            val stored = res is Outcome.Success ||
+                (res is Outcome.Failure && res.error == KiraError.InvalidRequest(ConversationEngine.ATTACHMENT_NOT_SUPPORTED))
+            if (attachments.isNotEmpty() && stored) {
+                val sent = attachments.map { it.sha256 }.toSet()
+                _ui.update { it.copy(chat = it.chat.copy(pendingAttachments = it.chat.pendingAttachments.filter { a -> a.id !in sent })) }
+            }
+            // A provider failure can still leave the first prompt safely persisted.
+            val firstPrompt = rt.store.messages.list(cid.value).firstOrNull { it.role == "user" }
+            if (firstPrompt != null) {
+                autoTitle(rt, cid, firstPrompt.toModel(rt.store.messages.parts(firstPrompt.id)).text)
+            }
+            when (res) {
+                is Outcome.Success -> {
+                    _ui.update { it.copy(chat = it.chat.copy(issue = null, issueDetail = null)) }
+                    val activeTurnChatId = res.value.spawnedThreadId ?: cid
+                    if (res.value.spawnedThreadId != null) {
+                        // Preserve any per-chat Manual model pick from Main Kira on the spawned thread.
+                        modelPicker?.explicitRoute(cid.value)?.let { manualRoute ->
+                            modelPicker?.selections?.set(res.value.spawnedThreadId!!.value, ModelSelection.Manual(manualRoute))
+                        }
+                    }
+                    // Project the persisted user bubble + live streaming assistant row immediately before awaiting turn completion.
+                    refreshAll()
+                    rt.conversationEngine.awaitTurn(activeTurnChatId)
+                    reportFailedReply(rt, activeTurnChatId)
+                    memoryExtraction?.schedule(activeTurnChatId)
+                    maybeAutoAiRename(rt, activeTurnChatId)
+                }
+                is Outcome.Failure -> {
+                    val mappedIssue = chatIssue(res.error)
+                    _ui.update {
+                        it.copy(
+                            chat = it.chat.copy(
+                                issue = mappedIssue,
+                                issueDetail = sanitizeBannerErrorDetail(mappedIssue, res.error.detail),
+                            ),
+                        )
+                    }
+                }
+            }
+            refreshAll()
+            val nextFollowUp = if (res is Outcome.Success && rt.store.messages.latest(cid.value)?.state != "stopped") {
+                draftLock.withLock { queuedFollowUps.remove(cid.value) }
+            } else {
+                null
+            }
+            if (!nextFollowUp.isNullOrBlank()) {
+                _ui.update { it.copy(chat = it.chat.copy(queuedFollowUp = null)) }
+                sendMessage(nextFollowUp)
+            }
+        } finally {
+            clearOptimistic()
         }
     }
 
@@ -3330,8 +3364,10 @@ class KiraAppController(
         }
         val hasPendingAttachments = readyPending.isNotEmpty()
         if (trimmed.isEmpty() && !hasPendingAttachments) return
-        // Optimistic frame-1 feedback: clear any stale branch pin and render user bubble + streaming indicator immediately.
-        if (cid != null) {
+        var optimisticSeqForSend: Long? = null
+        // Optimistic frame-1 feedback: clear any stale branch pin and render user bubble + streaming indicator immediately,
+        // before any SQLite write lock, route resolution, or Decision Model pre-call runs.
+        if (cid != null && !trimmed.equals("/compact", ignoreCase = true)) {
             conversationSelection.update { cur ->
                 if (cur.chatId == cid && cur.branch != null) cur.copy(branch = null) else cur
             }
@@ -3340,6 +3376,7 @@ class KiraAppController(
                 staleJob.cancel()
             }
             val seq = ++optimisticSeq
+            optimisticSeqForSend = seq
             val pendingNames = readyPending.map { it.name }
             val optimisticMedia = readyPending.map { p ->
                 MessageAttachmentUi(
@@ -3348,6 +3385,15 @@ class KiraAppController(
                     mimeType = p.mimeType,
                     sizeBytes = p.sizeBytes,
                     inlinePreviewBytes = p.previewBytes,
+                )
+            }
+            draftLock.withLock {
+                pendingOptimisticSends[cid.value] = PendingOptimisticSend(
+                    seq = seq,
+                    text = trimmed,
+                    attachments = pendingNames,
+                    mediaAttachments = optimisticMedia,
+                    createdAtMs = rt.clock.nowMillis(),
                 )
             }
             KiraLog.trace(LogCategory.UI, "Chat", "send_optimistic") {
@@ -3380,12 +3426,15 @@ class KiraAppController(
             }
         }
         val key = cid?.value
-        val job = scope.launch { sendMessage(text) }
+        val job = scope.launch(Dispatchers.Default) { sendMessage(text, optimisticSendSeq = optimisticSeqForSend) }
         if (key != null) {
             draftLock.withLock { activeSendJobs[key] = job }
             job.invokeOnCompletion {
                 draftLock.withLock {
                     if (activeSendJobs[key] === job) activeSendJobs.remove(key)
+                    if (optimisticSeqForSend != null && pendingOptimisticSends[key]?.seq == optimisticSeqForSend) {
+                        pendingOptimisticSends.remove(key)
+                    }
                 }
             }
         }
@@ -3396,6 +3445,7 @@ class KiraAppController(
         val cid = conversationSelection.value.chatId ?: return
         val pendingSend = draftLock.withLock {
             queuedFollowUps.remove(cid.value)
+            pendingOptimisticSends.remove(cid.value)
             activeSendJobs.remove(cid.value)
         }
         pendingSend?.cancel()
@@ -4147,6 +4197,9 @@ class KiraAppController(
                 is Outcome.Success -> {
                     val persisted = withContext(storeDispatcher) { rt.store.daemons.get(res.value.daemon.id) != null }
                     rt.syncAllDestinations()
+                    if (persisted) {
+                        syncDaemonPushRegistrationsFromSaved(rt)
+                    }
                     refreshAll()
                     if (persisted) {
                         _ui.update { s -> s.copy(daemonSetup = null) }
@@ -4307,12 +4360,54 @@ class KiraAppController(
 
     fun refreshDaemon(daemonId: String) {
         val rt = runtime ?: return
-        scope.launch {
-            rt.daemonClient.health(daemonId)
-            if (rt.clock.nowMillis() - lastDaemonReleaseCheckMs > 15L * 60_000L) {
-                runCatching { checkLatestDaemonReleaseInternal(rt, daemonId, reportUpToDate = false) }
-            }
+        val started = draftLock.withLock { reconnectingDaemonIds.add(daemonId) }
+        if (!started) return
+        scope.launch(Dispatchers.Default) {
             refreshAll()
+            try {
+                val res = rt.daemonClient.forceReconnect(daemonId)
+                if (res is Outcome.Success) {
+                    runCatching { syncDaemonPushRegistrationsFromSaved(rt) }
+                    runCatching { pollDaemonEventsOnce(rt) }
+                    if (rt.clock.nowMillis() - lastDaemonReleaseCheckMs > 15L * 60_000L) {
+                        runCatching { checkLatestDaemonReleaseInternal(rt, daemonId, reportUpToDate = false) }
+                    }
+                }
+            } finally {
+                draftLock.withLock { reconnectingDaemonIds.remove(daemonId) }
+                refreshAll()
+            }
+        }
+    }
+
+    /** Updates rotated SSH credentials and/or persistent Kira Link Relay URL for a paired daemon and reconnects. */
+    fun updateDaemonConnection(
+        daemonId: String,
+        sshUsername: String? = null,
+        sshPassword: String? = null,
+        relayUrl: String? = null,
+    ) {
+        val rt = runtime ?: return
+        val started = draftLock.withLock { reconnectingDaemonIds.add(daemonId) }
+        if (!started) return
+        scope.launch(Dispatchers.Default) {
+            refreshAll()
+            try {
+                val res = rt.daemonClient.updateConnectionCredentials(
+                    daemonId = daemonId,
+                    sshUsername = sshUsername,
+                    sshPassword = sshPassword,
+                    relayUrl = relayUrl,
+                )
+                if (res is Outcome.Success) {
+                    rt.syncAllDestinations()
+                    runCatching { syncDaemonPushRegistrationsFromSaved(rt) }
+                    runCatching { pollDaemonEventsOnce(rt) }
+                }
+            } finally {
+                draftLock.withLock { reconnectingDaemonIds.remove(daemonId) }
+                refreshAll()
+            }
         }
     }
 
@@ -5206,6 +5301,37 @@ class KiraAppController(
         }
     }
 
+    /** Manually renames a specific chat (usable from both inside Chat and the Chats directory). */
+    fun renameChat(chatId: String, title: String) {
+        val rt = runtime ?: return
+        val sid = conversationSelection.value.spaceId ?: return
+        val clean = title.trim()
+        if (chatId.isBlank() || clean.isEmpty()) return
+        scope.launch(Dispatchers.Default) {
+            val result = chatMutation.withLock {
+                rt.conversationManagement.renameChat(sid, ChatId(chatId), clean)
+            }
+            val ok = result is Outcome.Success && result.value
+            if (ok) {
+                KiraLog.i(LogCategory.UI, "Chat", "rename_manual ok chat=$chatId len=${clean.length}")
+            } else {
+                KiraLog.w(LogCategory.UI, "Chat", "rename_manual failed chat=$chatId result=$result")
+            }
+            _ui.update { prev ->
+                val updatedOrganize = if (conversationSelection.value.chatId?.value == chatId) {
+                    prev.chatOrganize.copy(
+                        title = if (ok) clean else prev.chatOrganize.title,
+                        failed = !ok,
+                    )
+                } else {
+                    prev.chatOrganize
+                }
+                prev.copy(chatOrganize = updatedOrganize)
+            }
+            refreshAll()
+        }
+    }
+
     /** Toggles pinned state across one or many non-home chats (unpins only if all selected are already pinned). */
     fun togglePinChats(chatIds: List<String>) {
         val rt = runtime ?: return
@@ -5272,14 +5398,43 @@ class KiraAppController(
         val sid = conversationSelection.value.spaceId ?: return
         val ids = chatIds.distinct().filter { it.isNotBlank() }
         if (ids.isEmpty()) return
+        val idSet = ids.toSet()
         scope.launch(Dispatchers.Default) {
-            _ui.update { it.copy(chat = it.chat.copy(aiRenamingChatIds = it.chat.aiRenamingChatIds + ids)) }
+            _ui.update { prev ->
+                val activeAffected = conversationSelection.value.chatId?.value in idSet
+                prev.copy(
+                    chat = prev.chat.copy(aiRenamingChatIds = prev.chat.aiRenamingChatIds + idSet),
+                    chatOrganize = if (activeAffected) {
+                        prev.chatOrganize.copy(aiRenaming = true, failed = false)
+                    } else {
+                        prev.chatOrganize
+                    },
+                )
+            }
+            var activeFailed = false
             try {
                 for (id in ids) {
-                    runCatching { aiRenameChatInternal(rt, sid, ChatId(id), source = "user") }
+                    val ok = runCatching { aiRenameChatInternal(rt, sid, ChatId(id), source = "user") }.getOrDefault(false)
+                    if (!ok && conversationSelection.value.chatId?.value == id) {
+                        activeFailed = true
+                    }
                 }
             } finally {
-                _ui.update { it.copy(chat = it.chat.copy(aiRenamingChatIds = it.chat.aiRenamingChatIds - ids.toSet())) }
+                _ui.update { prev ->
+                    val remaining = prev.chat.aiRenamingChatIds - idSet
+                    val activeId = conversationSelection.value.chatId?.value
+                    prev.copy(
+                        chat = prev.chat.copy(aiRenamingChatIds = remaining),
+                        chatOrganize = if (activeId in idSet) {
+                            prev.chatOrganize.copy(
+                                aiRenaming = activeId != null && activeId in remaining,
+                                failed = activeFailed,
+                            )
+                        } else {
+                            prev.chatOrganize
+                        },
+                    )
+                }
                 refreshAll()
             }
         }
@@ -5303,9 +5458,9 @@ class KiraAppController(
         sid: SpaceId,
         cid: ChatId,
         source: String,
-    ) {
-        val chat = rt.store.chats.get(cid.value)?.takeIf { it.is_home == 0L } ?: return
-        if (source == "auto" && chat.title_source == "user") return
+    ): Boolean {
+        val chat = rt.store.chats.get(cid.value) ?: return false
+        if (source == "auto" && (chat.is_home != 0L || chat.title_source == "user")) return false
         val partsByMsg = rt.store.messages.partsForChat(cid.value).groupBy { it.message_id }
         val msgs = rt.store.messages.list(cid.value)
             .map { it.toModel(partsByMsg[it.id].orEmpty()) }
@@ -5322,14 +5477,13 @@ class KiraAppController(
                 }
             }
         }.trim()
-        if (excerpt.isEmpty()) return
+        if (excerpt.isEmpty()) return false
 
         val resolved = resolveChatNamingRoute(rt) ?: run {
             val fallbackTitle = TitleService.heuristicTitle(msgs.first().text)
-            if (fallbackTitle.isNotBlank()) rt.store.chats.rename(cid.value, fallbackTitle, source)
-            return
+            return if (fallbackTitle.isNotBlank()) rt.store.chats.rename(cid.value, fallbackTitle, source) else false
         }
-        val port = (rt.dialects.requirePort(resolved.account.dialect) as? Outcome.Success)?.value ?: return
+        val port = (rt.dialects.requirePort(resolved.account.dialect) as? Outcome.Success)?.value ?: return false
         val customRules = rt.store.settings.get(KiraRuntime.CHAT_NAMING_RULES_SETTING)?.trim().orEmpty()
         val systemPrompt = buildString {
             appendLine("Generate a concise, clear title for this conversation.")
@@ -5342,6 +5496,9 @@ class KiraAppController(
                 appendLine("Match the user's primary language (e.g. Arabic or English), 2 to 6 words.")
             }
         }
+        // Disable hidden reasoning/thinking on thinking models (e.g. hy4-flash, Gemini) so output tokens
+        // never get burned on invisible reasoning_content instead of the visible title.
+        val namingOptions = port.decisionProfile.reasoningOptionsFor(resolved.route.modelId)
         val req = dev.kira.domain.providers.InferenceRequest(
             route = resolved.route,
             account = resolved.account,
@@ -5354,22 +5511,29 @@ class KiraAppController(
             ),
             tools = emptyList(),
             toolChoice = dev.kira.domain.providers.ToolChoice.None,
-            maxOutputTokens = 48,
+            maxOutputTokens = 160,
             temperature = 0.2,
+            options = namingOptions,
         )
         val started = kotlin.time.TimeSource.Monotonic.markNow()
         val buf = StringBuilder()
         var usage: dev.kira.domain.providers.TokenUsage? = null
+        var failureDetail: String? = null
         runCatching {
-            kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+            kotlinx.coroutines.withTimeoutOrNull(15_000L) {
                 port.stream(req).collect { ev ->
                     when (ev) {
                         is dev.kira.domain.providers.InferenceEvent.TextDelta -> buf.append(ev.text)
                         is dev.kira.domain.providers.InferenceEvent.Usage -> usage = ev.usage
+                        is dev.kira.domain.providers.InferenceEvent.Failed -> {
+                            failureDetail = ev.error.detail ?: ev.error.messageKey
+                        }
                         else -> Unit
                     }
                 }
-            }
+            } ?: run { failureDetail = "timeout" }
+        }.onFailure { err ->
+            failureDetail = err.message ?: err::class.simpleName
         }
         val latencyMs = started.elapsedNow().inWholeMilliseconds
         usage?.let { u ->
@@ -5397,8 +5561,20 @@ class KiraAppController(
             ?.take(80)
             .orEmpty()
         if (cleaned.isNotBlank()) {
-            rt.store.chats.rename(cid.value, cleaned, source)
+            val saved = rt.store.chats.rename(cid.value, cleaned, source)
+            KiraLog.i(LogCategory.UI, "Chat", "ai_rename ok chat=${cid.value} model=${resolved.route.modelId} ms=$latencyMs saved=$saved")
+            return saved
         }
+        KiraLog.w(
+            LogCategory.UI,
+            "Chat",
+            "ai_rename empty chat=${cid.value} model=${resolved.route.modelId} ms=$latencyMs err=${failureDetail ?: "empty_output"}",
+        )
+        val fallbackTitle = TitleService.heuristicTitle(msgs.first().text)
+        if (fallbackTitle.isNotBlank() && chat.title.isNullOrBlank()) {
+            return rt.store.chats.rename(cid.value, fallbackTitle, source)
+        }
+        return false
     }
 
     private fun resolveChatNamingRoute(rt: KiraRuntime): dev.kira.domain.providers.ResolvedRoute? {
@@ -6586,8 +6762,8 @@ class KiraAppController(
         val spaceSkills = rt.skills.listForSpace(sid).map { it.toSkillItemUi() }
         val skillSlashCommands = spaceSkills.map { it.slug to it.description.ifBlank { it.name } }
         val latestVer = latestDaemonRelease?.version
-        val (updatingSnapshot, updateMsgSnapshot) = draftLock.withLock {
-            updatingDaemonIds.toSet() to daemonUpdateMessages.toMap()
+        val (updatingSnapshot, reconnectingSnapshot, updateMsgSnapshot) = draftLock.withLock {
+            Triple(updatingDaemonIds.toSet(), reconnectingDaemonIds.toSet(), daemonUpdateMessages.toMap())
         }
         val daemonUis = rt.store.daemons.list().map { d ->
             val avail = latestVer?.takeIf {
@@ -6604,6 +6780,9 @@ class KiraAppController(
                 transportMode = rt.daemonClient.transportModeFor(d.id, d.status),
                 availableUpdateVersion = avail,
                 updating = d.id in updatingSnapshot,
+                reconnecting = d.id in reconnectingSnapshot,
+                lastError = rt.daemonClient.lastErrorFor(d.id),
+                relayUrl = rt.daemonClient.relayUrlFor(d.id).orEmpty(),
                 updateStatus = updateMsgSnapshot[d.id],
             )
         }
@@ -6630,6 +6809,39 @@ class KiraAppController(
         val browserSecretItems = rt.browserSecrets.list().map {
             BrowserSecretItemUi(key = it.key, domain = it.domain, label = it.label)
         }
+        val pendingOptimistic = cid?.value?.let { id -> draftLock.withLock { pendingOptimisticSends[id] } }
+        val projectedMsgs = run {
+            val liveSynced = withLiveText(msgUis, rt.conversationEngine.liveReplies.value)
+            if (pendingOptimistic == null) {
+                liveSynced
+            } else {
+                val last = liveSynced.lastOrNull()
+                val alreadyHasStreamingReply = liveSynced.any { !it.isUser && it.stateLabel == "streaming" }
+                val userPersisted = last != null && last.isUser && last.text.trim() == pendingOptimistic.text
+                when {
+                    alreadyHasStreamingReply -> liveSynced
+                    userPersisted -> liveSynced + ChatMessageUi(
+                        id = "optimistic-assistant-${pendingOptimistic.seq}",
+                        isUser = false,
+                        text = "",
+                        stateLabel = "streaming",
+                    )
+                    else -> liveSynced + ChatMessageUi(
+                        id = "optimistic-user-${pendingOptimistic.seq}",
+                        isUser = true,
+                        text = pendingOptimistic.text,
+                        stateLabel = "sending",
+                        attachments = pendingOptimistic.attachments,
+                        mediaAttachments = pendingOptimistic.mediaAttachments,
+                    ) + ChatMessageUi(
+                        id = "optimistic-assistant-${pendingOptimistic.seq}",
+                        isUser = false,
+                        text = "",
+                        stateLabel = "streaming",
+                    )
+                }
+            }
+        }
         // The store reads above take a while and the live text collector can publish meanwhile. Nothing here may
         // read the store (the update can run again), and text that arrived during the reads must not be hidden
         // until the next piece: take the newest live text as this state is published.
@@ -6648,8 +6860,10 @@ class KiraAppController(
                     },
                     activeRouteLabel = activeRouteLabel.orEmpty(),
                     modelConfigured = anyRoute,
-                    messages = withLiveText(msgUis, rt.conversationEngine.liveReplies.value),
-                    streaming = cid in rt.conversationEngine.streamingChats.value || msgUis.any { it.stateLabel == "streaming" },
+                    messages = projectedMsgs,
+                    streaming = pendingOptimistic != null ||
+                        cid in rt.conversationEngine.streamingChats.value ||
+                        projectedMsgs.any { it.stateLabel == "streaming" },
                     pendingApprovals = chatApprovals,
                     pendingMemoryConfirmations = chatMemConfirms,
                     queuedFollowUp = queuedFollowUp,
@@ -6667,6 +6881,7 @@ class KiraAppController(
                     title = activeChat?.title.orEmpty(),
                     pinned = activeChat?.pinned == 1L,
                     isHome = activeChat?.is_home != 0L,
+                    aiRenaming = cid?.value != null && cid.value in prev.chat.aiRenamingChatIds,
                     activeSubChatCount = activeSubChatCount,
                     archived = archivedChats,
                     trashed = trashedChats,

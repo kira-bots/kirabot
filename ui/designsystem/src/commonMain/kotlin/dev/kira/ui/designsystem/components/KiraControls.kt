@@ -2,6 +2,9 @@
 
 package dev.kira.ui.designsystem.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -159,13 +162,44 @@ fun KiraButton(
     busy: Boolean = false,
 ) {
     val colors = Kira.colors
+    if (style == KiraButtonStyle.Secondary) {
+        // Soft tonal borderless capsule/pill backed by NativeCmpKit adaptiveClickable (zero wireframe outline on iOS).
+        val shape = RoundedCornerShape(999.dp)
+        val interactive = enabled && !busy
+        val bg = if (interactive) colors.surfaceElevated else colors.surfaceElevated.copy(alpha = 0.55f)
+        val fg = if (interactive) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.55f)
+        Row(
+            modifier = modifier
+                .heightIn(min = 38.dp)
+                .clip(shape)
+                .background(bg, shape)
+                .kiraClickable(
+                    shape = shape,
+                    role = Role.Button,
+                    contentDescriptionText = text,
+                    enabled = interactive,
+                    onClick = onClick,
+                )
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        ) {
+            if (busy) {
+                KiraProgress(modifier = Modifier.size(14.dp), color = fg)
+            } else if (icon != null) {
+                KiraVectorIcon(kind = icon, tint = fg, size = 15.dp)
+            }
+            Text(text, style = Kira.typography.label, color = fg)
+        }
+        return
+    }
     val buttonColors = when (style) {
         KiraButtonStyle.Primary -> ButtonDefaults.buttonColors(
             containerColor = colors.navPill,
             contentColor = colors.onNavPill,
         )
         KiraButtonStyle.Secondary -> ButtonDefaults.buttonColors(
-            containerColor = colors.surfaceVariant,
+            containerColor = colors.surfaceElevated,
             contentColor = colors.onSurface,
         )
         KiraButtonStyle.Destructive -> ButtonDefaults.buttonColors(

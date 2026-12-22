@@ -40,10 +40,10 @@ import dev.kira.ui.designsystem.theme.LocalKiraReducedMotion
 import kotlin.math.PI
 import kotlin.math.sin
 
-/** Ultra-subtle 1.dp hairline divider replacing repeated boxed card outlines. */
+/** Ultra-subtle 0.5.dp hairline divider for clean Apple-style grouped rows. */
 @Composable
 fun KiraDivider(modifier: Modifier = Modifier) {
-    Box(modifier = modifier.fillMaxWidth().height(1.dp).background(Kira.colors.borderSubtle))
+    Box(modifier = modifier.fillMaxWidth().height(0.5.dp).background(Kira.colors.borderSubtle))
 }
 
 /**

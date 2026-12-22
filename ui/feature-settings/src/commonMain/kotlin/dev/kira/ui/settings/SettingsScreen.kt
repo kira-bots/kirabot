@@ -79,6 +79,25 @@ import dev.kira.ui.designsystem.resources.browser_secrets_saved_count
 import dev.kira.ui.designsystem.resources.browser_secrets_subtitle
 import dev.kira.ui.designsystem.resources.browser_secrets_title
 import dev.kira.ui.designsystem.resources.browser_secrets_value_label
+import androidx.compose.ui.graphics.Color
+import dev.kira.ui.designsystem.resources.settings_chat_naming_sheet_title
+import dev.kira.ui.designsystem.resources.settings_chat_naming_summary_auto
+import dev.kira.ui.designsystem.resources.settings_chat_naming_summary_manual
+import dev.kira.ui.designsystem.resources.settings_debug_sink_summary_off
+import dev.kira.ui.designsystem.resources.settings_debug_sink_summary_on
+import dev.kira.ui.designsystem.resources.settings_push_needs_apns
+import dev.kira.ui.designsystem.resources.settings_push_needs_relay
+import dev.kira.ui.designsystem.resources.settings_push_ready_summary
+import dev.kira.ui.designsystem.resources.settings_section_ai
+import dev.kira.ui.designsystem.resources.settings_section_app
+import dev.kira.ui.designsystem.resources.settings_section_behavior
+import dev.kira.ui.designsystem.resources.settings_section_connections
+import dev.kira.ui.designsystem.resources.settings_section_debugging
+import dev.kira.ui.designsystem.resources.settings_section_display
+import dev.kira.ui.designsystem.resources.settings_section_notifications
+import dev.kira.ui.designsystem.resources.settings_section_provider
+import dev.kira.ui.designsystem.resources.settings_section_roles
+import dev.kira.ui.designsystem.resources.settings_section_support
 import dev.kira.ui.designsystem.resources.setup_guide
 import dev.kira.ui.designsystem.resources.app_lock
 import dev.kira.ui.designsystem.resources.app_lock_needs_screen_lock
@@ -505,48 +524,53 @@ fun SettingsScreen(
                             append(" · ")
                             append(contextLabel)
                         }
-                        val voiceWebSummary = buildString {
-                            append(state.liveVoiceModel ?: stringResource(Res.string.settings_group_voice_web_subtitle))
-                        }
-                        KiraCard(containerColor = colors.surfaceVariant) {
-                            KiraListRow(
-                                title = stringResource(Res.string.settings_group_models_title),
-                                subtitle = modelsSummary,
-                                leadingIcon = KiraIconKind.SPARKLES,
-                                showChevron = true,
-                                onClick = { onSelectSection(SettingsSection.MODELS) },
-                                modifier = Modifier.testTag("settings.group.models"),
-                            )
-                            KiraDivider()
-                            KiraListRow(
-                                title = stringResource(Res.string.settings_group_voice_web_title),
-                                subtitle = voiceWebSummary,
-                                leadingIcon = KiraIconKind.VOICE,
-                                showChevron = true,
-                                onClick = { onSelectSection(SettingsSection.VOICE_WEB) },
-                                modifier = Modifier.testTag("settings.group.voice-web"),
-                            )
+                        val voiceWebSummary = state.liveVoiceModel
+                            ?: stringResource(Res.string.settings_group_voice_web_subtitle)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsSectionLabel(stringResource(Res.string.settings_section_ai))
+                            KiraCard(containerColor = colors.surfaceVariant) {
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_group_models_title),
+                                    subtitle = modelsSummary,
+                                    icon = KiraIconKind.SPARKLES,
+                                    badgeTint = colors.primary,
+                                    onClick = { onSelectSection(SettingsSection.MODELS) },
+                                    modifier = Modifier.testTag("settings.group.models"),
+                                )
+                                KiraDivider()
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_group_voice_web_title),
+                                    subtitle = voiceWebSummary,
+                                    icon = KiraIconKind.VOICE,
+                                    badgeTint = colors.accent,
+                                    onClick = { onSelectSection(SettingsSection.VOICE_WEB) },
+                                    modifier = Modifier.testTag("settings.group.voice-web"),
+                                )
+                            }
                         }
                     }
                     item(key = "group-connectivity") {
-                        KiraCard(containerColor = colors.surfaceVariant) {
-                            KiraListRow(
-                                title = stringResource(Res.string.settings_group_servers_title),
-                                subtitle = stringResource(Res.string.settings_group_servers_subtitle),
-                                leadingIcon = KiraIconKind.MCP,
-                                showChevron = true,
-                                onClick = { onSelectSection(SettingsSection.SERVERS) },
-                                modifier = Modifier.testTag("settings.group.servers"),
-                            )
-                            KiraDivider()
-                            KiraListRow(
-                                title = stringResource(Res.string.settings_group_privacy_title),
-                                subtitle = stringResource(Res.string.settings_group_privacy_subtitle),
-                                leadingIcon = KiraIconKind.LOCK,
-                                showChevron = true,
-                                onClick = { onSelectSection(SettingsSection.PRIVACY) },
-                                modifier = Modifier.testTag("settings.group.privacy"),
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsSectionLabel(stringResource(Res.string.settings_section_connections))
+                            KiraCard(containerColor = colors.surfaceVariant) {
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_group_servers_title),
+                                    subtitle = stringResource(Res.string.settings_group_servers_subtitle),
+                                    icon = KiraIconKind.MCP,
+                                    badgeTint = colors.success,
+                                    onClick = { onSelectSection(SettingsSection.SERVERS) },
+                                    modifier = Modifier.testTag("settings.group.servers"),
+                                )
+                                KiraDivider()
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_group_privacy_title),
+                                    subtitle = stringResource(Res.string.settings_group_privacy_subtitle),
+                                    icon = KiraIconKind.LOCK,
+                                    badgeTint = colors.warning,
+                                    onClick = { onSelectSection(SettingsSection.PRIVACY) },
+                                    modifier = Modifier.testTag("settings.group.privacy"),
+                                )
+                            }
                         }
                     }
                     item(key = "group-app") {
@@ -560,257 +584,219 @@ fun SettingsScreen(
                         } else {
                             stringResource(Res.string.settings_group_diagnostics_subtitle)
                         }
-                        KiraCard(containerColor = colors.surfaceVariant) {
-                            KiraListRow(
-                                title = stringResource(Res.string.settings_group_appearance_title),
-                                subtitle = appearanceSummary,
-                                leadingIcon = KiraIconKind.SETTINGS,
-                                showChevron = true,
-                                onClick = { onSelectSection(SettingsSection.APPEARANCE) },
-                                modifier = Modifier.testTag("settings.group.appearance"),
-                            )
-                            KiraDivider()
-                            KiraListRow(
-                                title = stringResource(Res.string.settings_group_diagnostics_title),
-                                subtitle = diagSummary,
-                                leadingIcon = KiraIconKind.SHIELD,
-                                showChevron = true,
-                                onClick = { onSelectSection(SettingsSection.DIAGNOSTICS) },
-                                modifier = Modifier.testTag("settings.group.diagnostics"),
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsSectionLabel(stringResource(Res.string.settings_section_app))
+                            KiraCard(containerColor = colors.surfaceVariant) {
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_group_appearance_title),
+                                    subtitle = appearanceSummary,
+                                    icon = KiraIconKind.SETTINGS,
+                                    badgeTint = colors.primary,
+                                    onClick = { onSelectSection(SettingsSection.APPEARANCE) },
+                                    modifier = Modifier.testTag("settings.group.appearance"),
+                                )
+                                KiraDivider()
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_group_diagnostics_title),
+                                    subtitle = diagSummary,
+                                    icon = KiraIconKind.SHIELD,
+                                    badgeTint = colors.onSurfaceVariant,
+                                    onClick = { onSelectSection(SettingsSection.DIAGNOSTICS) },
+                                    modifier = Modifier.testTag("settings.group.diagnostics"),
+                                )
+                            }
                         }
                     }
                     item(key = "version-footer") {
                         Text(
                             text = stringResource(Res.string.settings_version_subtitle, state.appVersion),
                             style = Kira.typography.caption,
-                            color = colors.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp),
+                            color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }
 
                 SettingsSection.MODELS -> {
                     item(key = "models-entry") {
-                        KiraCard(containerColor = colors.surfaceVariant) {
-                            KiraListRow(
-                                title = stringResource(Res.string.model_setup),
-                                subtitle = state.activeModel ?: stringResource(Res.string.settings_connect_a_model_provider),
-                                leadingIcon = if (state.activeModel == null) KiraIconKind.PLUS else KiraIconKind.EDIT,
-                                showChevron = true,
-                                onClick = { showModelSetup = true },
-                                modifier = Modifier.testTag("settings.models"),
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsSectionLabel(stringResource(Res.string.settings_section_provider))
+                            KiraCard(containerColor = colors.surfaceVariant) {
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.model_setup),
+                                    subtitle = state.activeModel ?: stringResource(Res.string.settings_connect_a_model_provider),
+                                    icon = if (state.activeModel == null) KiraIconKind.PLUS else KiraIconKind.EDIT,
+                                    badgeTint = colors.primary,
+                                    onClick = { showModelSetup = true },
+                                    modifier = Modifier.testTag("settings.models"),
+                                )
+                            }
+                        }
+                    }
+                    item(key = "models-roles") {
+                        val namingModeLabel = stringResource(
+                            if (state.chatNamingAutoRename) Res.string.settings_chat_naming_summary_auto else Res.string.settings_chat_naming_summary_manual,
+                        )
+                        val namingSummary = buildString {
+                            append(state.chatNamingModel ?: stringResource(Res.string.settings_chat_naming_model_auto))
+                            append(" · ")
+                            append(namingModeLabel)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsSectionLabel(stringResource(Res.string.settings_section_roles))
+                            KiraCard(containerColor = colors.surfaceVariant) {
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_default_chat_model),
+                                    subtitle = state.defaultChatModel ?: stringResource(Res.string.settings_default_chat_model_auto),
+                                    icon = KiraIconKind.SPARKLES,
+                                    badgeTint = colors.primary,
+                                    onClick = { activeModelSheet = "default_chat" },
+                                    modifier = Modifier.testTag("settings.default-chat-model"),
+                                )
+                                KiraDivider()
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_fast_model),
+                                    subtitle = state.fastModel ?: stringResource(Res.string.settings_fast_model_auto),
+                                    icon = KiraIconKind.CLOCK,
+                                    badgeTint = colors.accent,
+                                    onClick = { activeModelSheet = "fast_model" },
+                                    modifier = Modifier.testTag("settings.fast-model"),
+                                )
+                                KiraDivider()
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_image_gen_model),
+                                    subtitle = state.imageGenModel ?: stringResource(Res.string.settings_image_gen_model_auto),
+                                    icon = KiraIconKind.PHOTO,
+                                    badgeTint = colors.success,
+                                    onClick = { activeModelSheet = "image_gen_model" },
+                                    modifier = Modifier.testTag("settings.image-gen-model"),
+                                )
+                                KiraDivider()
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_chat_naming_sheet_title),
+                                    subtitle = namingSummary,
+                                    icon = KiraIconKind.EDIT,
+                                    badgeTint = colors.warning,
+                                    onClick = { activeModelSheet = "chat_naming_sheet" },
+                                    modifier = Modifier.testTag("settings.chat-naming.open"),
+                                )
+                                KiraDivider()
+                                SettingsToggleRow(
+                                    title = stringResource(Res.string.settings_decision_model_enabled_title),
+                                    subtitle = stringResource(Res.string.settings_decision_model_enabled_subtitle),
+                                    checked = state.decisionModelEnabled,
+                                    onCheckedChange = onToggleDecisionModelEnabled,
+                                    testTag = "settings.decision-model.enabled",
+                                )
+                                KiraDivider()
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_decision_model),
+                                    subtitle = if (state.decisionModelEnabled) {
+                                        state.decisionModel ?: stringResource(Res.string.settings_decision_model_off)
+                                    } else {
+                                        stringResource(Res.string.settings_decision_model_off)
+                                    },
+                                    icon = KiraIconKind.SPARKLES,
+                                    badgeTint = colors.primary,
+                                    onClick = { activeModelSheet = "decision_model" },
+                                    modifier = Modifier.testTag("settings.decision-model"),
+                                )
+                            }
                         }
                     }
                     item(key = "models-config") {
-                        KiraCard(containerColor = colors.surfaceVariant) {
-                            val effortValues = state.supportedThinkingEfforts
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = stringResource(Res.string.settings_thinking_effort),
-                                    style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.onSurface,
-                                )
-                                Text(
-                                    text = if (effortValues.isEmpty()) {
-                                        stringResource(Res.string.settings_thinking_not_supported)
-                                    } else {
-                                        stringResource(Res.string.settings_thinking_effort_subtitle)
-                                    },
-                                    style = Kira.typography.caption,
-                                    color = colors.onSurfaceVariant,
-                                    modifier = if (effortValues.isEmpty()) Modifier.testTag("settings.thinking.unsupported") else Modifier,
-                                )
-                                when {
-                                    effortValues.size == 1 -> {
-                                        KiraStatusPill(
-                                            text = settingsThinkingEffortLabel(effortValues.first()),
-                                            tone = KiraPillTone.ACCENT,
-                                            modifier = Modifier.testTag("settings.thinking.${effortValues.first()}"),
-                                        )
-                                    }
-                                    effortValues.size in 2..4 -> {
-                                        val effortLabels = effortValues.map { settingsThinkingEffortLabel(it) }
-                                        val selectedEffortIdx = effortValues.indexOf(state.thinkingEffort.lowercase()).coerceAtLeast(0)
-                                        KiraSegmentedControl(
-                                            options = effortLabels,
-                                            selectedIndex = selectedEffortIdx,
-                                            onSelect = { idx -> onSelectThinkingEffort(effortValues[idx]) },
-                                            modifier = Modifier.fillMaxWidth(),
-                                            optionTagPrefix = "settings.thinking",
-                                        )
-                                    }
-                                    effortValues.size >= 5 -> {
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            effortValues.forEach { effort ->
-                                                KiraChip(
-                                                    label = settingsThinkingEffortLabel(effort),
-                                                    selected = state.thinkingEffort.equals(effort, ignoreCase = true),
-                                                    onClick = { onSelectThinkingEffort(effort) },
-                                                    modifier = Modifier.testTag("settings.thinking.$effort"),
-                                                )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsSectionLabel(stringResource(Res.string.settings_section_behavior))
+                            KiraCard(containerColor = colors.surfaceVariant) {
+                                val effortValues = state.supportedThinkingEfforts
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = stringResource(Res.string.settings_thinking_effort),
+                                        style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.onSurface,
+                                    )
+                                    Text(
+                                        text = if (effortValues.isEmpty()) {
+                                            stringResource(Res.string.settings_thinking_not_supported)
+                                        } else {
+                                            stringResource(Res.string.settings_thinking_effort_subtitle)
+                                        },
+                                        style = Kira.typography.caption,
+                                        color = colors.onSurfaceVariant,
+                                        modifier = if (effortValues.isEmpty()) Modifier.testTag("settings.thinking.unsupported") else Modifier,
+                                    )
+                                    when {
+                                        effortValues.size == 1 -> {
+                                            KiraStatusPill(
+                                                text = settingsThinkingEffortLabel(effortValues.first()),
+                                                tone = KiraPillTone.ACCENT,
+                                                modifier = Modifier.testTag("settings.thinking.${effortValues.first()}"),
+                                            )
+                                        }
+                                        effortValues.size in 2..4 -> {
+                                            val effortLabels = effortValues.map { settingsThinkingEffortLabel(it) }
+                                            val selectedEffortIdx = effortValues.indexOf(state.thinkingEffort.lowercase()).coerceAtLeast(0)
+                                            KiraSegmentedControl(
+                                                options = effortLabels,
+                                                selectedIndex = selectedEffortIdx,
+                                                onSelect = { idx -> onSelectThinkingEffort(effortValues[idx]) },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                optionTagPrefix = "settings.thinking",
+                                            )
+                                        }
+                                        effortValues.size >= 5 -> {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                effortValues.forEach { effort ->
+                                                    KiraChip(
+                                                        label = settingsThinkingEffortLabel(effort),
+                                                        selected = state.thinkingEffort.equals(effort, ignoreCase = true),
+                                                        onClick = { onSelectThinkingEffort(effort) },
+                                                        modifier = Modifier.testTag("settings.thinking.$effort"),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                            KiraDivider()
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = stringResource(Res.string.settings_context_size_title),
-                                    style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.onSurface,
-                                )
-                                Text(
-                                    text = stringResource(Res.string.settings_context_size_subtitle),
-                                    style = Kira.typography.caption,
-                                    color = colors.onSurfaceVariant,
-                                )
-                                val presetKeys = listOf("compact", "balanced", "extended", "full")
-                                val presetLabels = listOf(
-                                    stringResource(Res.string.settings_context_compact),
-                                    stringResource(Res.string.settings_context_balanced),
-                                    stringResource(Res.string.settings_context_extended),
-                                    stringResource(Res.string.settings_context_full),
-                                )
-                                val selectedPresetIdx = presetKeys.indexOf(state.chatContextSize.lowercase()).let { if (it >= 0) it else 1 }
-                                KiraSegmentedControl(
-                                    options = presetLabels,
-                                    selectedIndex = selectedPresetIdx,
-                                    onSelect = { idx -> onSelectChatContextSize(presetKeys[idx]) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    optionTagPrefix = "settings.context-size",
-                                )
-                            }
-                            KiraDivider()
-                            KiraListRow(
-                                title = stringResource(Res.string.settings_default_chat_model),
-                                subtitle = state.defaultChatModel ?: stringResource(Res.string.settings_default_chat_model_auto),
-                                leadingIcon = KiraIconKind.SPARKLES,
-                                showChevron = true,
-                                onClick = { activeModelSheet = "default_chat" },
-                                modifier = Modifier.testTag("settings.default-chat-model"),
-                            )
-                            KiraDivider()
-                            KiraListRow(
-                                title = stringResource(Res.string.settings_fast_model),
-                                subtitle = state.fastModel ?: stringResource(Res.string.settings_fast_model_auto),
-                                leadingIcon = KiraIconKind.CLOCK,
-                                showChevron = true,
-                                onClick = { activeModelSheet = "fast_model" },
-                                modifier = Modifier.testTag("settings.fast-model"),
-                            )
-                            KiraDivider()
-                            KiraListRow(
-                                title = stringResource(Res.string.settings_image_gen_model),
-                                subtitle = state.imageGenModel ?: stringResource(Res.string.settings_image_gen_model_auto),
-                                leadingIcon = KiraIconKind.PHOTO,
-                                showChevron = true,
-                                onClick = { activeModelSheet = "image_gen_model" },
-                                modifier = Modifier.testTag("settings.image-gen-model"),
-                            )
-                            KiraDivider()
-                            SettingsToggleRow(
-                                title = stringResource(Res.string.settings_decision_model_enabled_title),
-                                subtitle = stringResource(Res.string.settings_decision_model_enabled_subtitle),
-                                checked = state.decisionModelEnabled,
-                                onCheckedChange = onToggleDecisionModelEnabled,
-                                testTag = "settings.decision-model.enabled",
-                            )
-                            KiraDivider()
-                            KiraListRow(
-                                title = stringResource(Res.string.settings_decision_model),
-                                subtitle = if (state.decisionModelEnabled) {
-                                    state.decisionModel ?: stringResource(Res.string.settings_decision_model_off)
-                                } else {
-                                    stringResource(Res.string.settings_decision_model_off)
-                                },
-                                leadingIcon = KiraIconKind.SPARKLES,
-                                showChevron = true,
-                                onClick = { activeModelSheet = "decision_model" },
-                                modifier = Modifier.testTag("settings.decision-model"),
-                            )
-                            KiraDivider()
-                            SettingsToggleRow(
-                                title = stringResource(Res.string.settings_show_message_cost_title),
-                                subtitle = stringResource(Res.string.settings_show_message_cost_subtitle),
-                                checked = state.showMessageCost,
-                                onCheckedChange = onToggleShowMessageCost,
-                                testTag = "settings.show-message-cost",
-                            )
-                        }
-                    }
-                    item(key = "chat-naming") {
-                        var rulesDraft by remember(state.chatNamingRules) { mutableStateOf(state.chatNamingRules) }
-                        var rulesSavedFlash by remember { mutableStateOf(false) }
-                        val rulesDirty = rulesDraft.trim() != state.chatNamingRules.trim()
-                        KiraCard(containerColor = colors.surfaceVariant) {
-                            KiraListRow(
-                                title = stringResource(Res.string.settings_chat_naming_model),
-                                subtitle = state.chatNamingModel ?: stringResource(Res.string.settings_chat_naming_model_auto),
-                                leadingIcon = KiraIconKind.EDIT,
-                                showChevron = true,
-                                onClick = { activeModelSheet = "chat_naming_model" },
-                                modifier = Modifier.testTag("settings.chat-naming-model"),
-                            )
-                            KiraDivider()
-                            SettingsToggleRow(
-                                title = stringResource(Res.string.settings_chat_naming_auto_title),
-                                subtitle = stringResource(Res.string.settings_chat_naming_auto_subtitle),
-                                checked = state.chatNamingAutoRename,
-                                onCheckedChange = onToggleChatNamingAutoRename,
-                                testTag = "settings.chat-naming.auto",
-                            )
-                            KiraDivider()
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = stringResource(Res.string.settings_chat_naming_rules_title),
-                                    style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.onSurface,
-                                )
-                                Text(
-                                    text = stringResource(Res.string.settings_chat_naming_rules_subtitle),
-                                    style = Kira.typography.caption,
-                                    color = colors.onSurfaceVariant,
-                                )
-                                KiraTextField(
-                                    value = rulesDraft,
-                                    onValueChange = {
-                                        rulesDraft = it
-                                        rulesSavedFlash = false
-                                    },
-                                    placeholder = stringResource(Res.string.settings_chat_naming_rules_placeholder),
-                                    singleLine = false,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    inputModifier = Modifier.testTag("settings.chat-naming.rules"),
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    KiraButton(
-                                        text = stringResource(Res.string.settings_chat_naming_rules_save),
-                                        icon = KiraIconKind.CHECK,
-                                        enabled = rulesDirty,
-                                        onClick = {
-                                            onSaveChatNamingRules(rulesDraft.trim())
-                                            rulesSavedFlash = true
-                                        },
-                                        modifier = Modifier.testTag("settings.chat-naming.save"),
+                                KiraDivider()
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = stringResource(Res.string.settings_context_size_title),
+                                        style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.onSurface,
                                     )
-                                    if (rulesSavedFlash && !rulesDirty) {
-                                        Text(
-                                            text = stringResource(Res.string.settings_chat_naming_rules_saved),
-                                            style = Kira.typography.caption,
-                                            color = colors.success,
-                                        )
-                                    }
+                                    Text(
+                                        text = stringResource(Res.string.settings_context_size_subtitle),
+                                        style = Kira.typography.caption,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                    val presetKeys = listOf("compact", "balanced", "extended", "full")
+                                    val presetLabels = listOf(
+                                        stringResource(Res.string.settings_context_compact),
+                                        stringResource(Res.string.settings_context_balanced),
+                                        stringResource(Res.string.settings_context_extended),
+                                        stringResource(Res.string.settings_context_full),
+                                    )
+                                    val selectedPresetIdx = presetKeys.indexOf(state.chatContextSize.lowercase()).let { if (it >= 0) it else 1 }
+                                    KiraSegmentedControl(
+                                        options = presetLabels,
+                                        selectedIndex = selectedPresetIdx,
+                                        onSelect = { idx -> onSelectChatContextSize(presetKeys[idx]) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        optionTagPrefix = "settings.context-size",
+                                    )
                                 }
+                                KiraDivider()
+                                SettingsToggleRow(
+                                    title = stringResource(Res.string.settings_show_message_cost_title),
+                                    subtitle = stringResource(Res.string.settings_show_message_cost_subtitle),
+                                    checked = state.showMessageCost,
+                                    onCheckedChange = onToggleShowMessageCost,
+                                    testTag = "settings.show-message-cost",
+                                )
                             }
                         }
                     }
@@ -1115,327 +1101,213 @@ fun SettingsScreen(
 
                 SettingsSection.APPEARANCE -> {
                     item(key = "appearance-card") {
-                        KiraCard(containerColor = colors.surfaceVariant) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = stringResource(Res.string.language),
-                                    style = Kira.typography.label.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.onSurface,
-                                )
-                                KiraSegmentedControl(
-                                    options = listOf(stringResource(Res.string.language_english), stringResource(Res.string.language_arabic)),
-                                    selectedIndex = if (lang == KiraLanguage.EN) 0 else 1,
-                                    onSelect = { idx -> onSelectLanguage(if (idx == 0) KiraLanguage.EN else KiraLanguage.AR) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    optionTagPrefix = "settings.lang",
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsSectionLabel(stringResource(Res.string.settings_section_display))
+                            KiraCard(containerColor = colors.surfaceVariant) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = stringResource(Res.string.language),
+                                        style = Kira.typography.label.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.onSurface,
+                                    )
+                                    KiraSegmentedControl(
+                                        options = listOf(stringResource(Res.string.language_english), stringResource(Res.string.language_arabic)),
+                                        selectedIndex = if (lang == KiraLanguage.EN) 0 else 1,
+                                        onSelect = { idx -> onSelectLanguage(if (idx == 0) KiraLanguage.EN else KiraLanguage.AR) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        optionTagPrefix = "settings.lang",
+                                    )
+                                }
+                                KiraDivider()
+                                SettingsToggleRow(
+                                    title = stringResource(Res.string.dark_appearance),
+                                    subtitle = stringResource(Res.string.low_glare_charcoal_theme_for_comfortable),
+                                    checked = state.darkTheme,
+                                    onCheckedChange = onToggleDarkTheme,
+                                    testTag = "settings.dark",
                                 )
                             }
-                            KiraDivider()
-                            SettingsToggleRow(
-                                title = stringResource(Res.string.dark_appearance),
-                                subtitle = stringResource(Res.string.low_glare_charcoal_theme_for_comfortable),
-                                checked = state.darkTheme,
-                                onCheckedChange = onToggleDarkTheme,
-                                testTag = "settings.dark",
-                            )
-                            KiraDivider()
-                            SettingsToggleRow(
-                                title = stringResource(Res.string.quiet_hours),
-                                subtitle = stringResource(Res.string.hold_non_urgent_reminder_notifications_overn),
-                                checked = state.quietHoursEnabled,
-                                onCheckedChange = onToggleQuietHours,
-                                testTag = "settings.quiet",
-                            )
                         }
                     }
-                    item(key = "push-notifications-card") {
-                        var relayDraft by remember(state.pushRelayUrl) { mutableStateOf(state.pushRelayUrl) }
-                        val isRegistered = state.pushNativeStatus.startsWith("registered:")
-                        KiraCard(containerColor = colors.surfaceVariant) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            text = stringResource(Res.string.settings_push_title),
-                                            style = Kira.typography.label.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.onSurface,
-                                        )
-                                        Text(
-                                            text = stringResource(Res.string.settings_push_subtitle),
-                                            style = Kira.typography.caption,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    }
-                                    if (state.pushNativeStatus.isNotBlank()) {
-                                        KiraStatusPill(
-                                            text = stringResource(
-                                                if (isRegistered) Res.string.settings_push_status_active else Res.string.settings_push_status_fallback,
-                                            ),
-                                            tone = if (isRegistered) KiraPillTone.SUCCESS else KiraPillTone.NEUTRAL,
-                                            showDot = true,
-                                        )
-                                    }
-                                }
+                    item(key = "notifications-card") {
+                        val isPushRegistered = state.pushNativeStatus.startsWith("registered:")
+                        val pushSummary = when {
+                            isPushRegistered && state.pushRelayUrl.isNotBlank() ->
+                                stringResource(Res.string.settings_push_ready_summary)
+                            !isPushRegistered && state.pushNativeStatus.startsWith("fallback") ->
+                                stringResource(Res.string.settings_push_needs_apns)
+                            state.pushRelayUrl.isBlank() ->
+                                stringResource(Res.string.settings_push_needs_relay)
+                            else -> stringResource(Res.string.settings_push_status_fallback)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsSectionLabel(stringResource(Res.string.settings_section_notifications))
+                            KiraCard(containerColor = colors.surfaceVariant) {
                                 SettingsToggleRow(
-                                    title = stringResource(Res.string.settings_push_redact_title),
-                                    subtitle = stringResource(Res.string.settings_push_redact_subtitle),
-                                    checked = state.redactLockScreen,
-                                    onCheckedChange = onToggleRedactLockScreen,
-                                    testTag = "settings.push.redact",
+                                    title = stringResource(Res.string.quiet_hours),
+                                    subtitle = stringResource(Res.string.hold_non_urgent_reminder_notifications_overn),
+                                    checked = state.quietHoursEnabled,
+                                    onCheckedChange = onToggleQuietHours,
+                                    testTag = "settings.quiet",
                                 )
                                 KiraDivider()
-                                Text(
-                                    text = stringResource(Res.string.settings_push_relay_url),
-                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.onSurfaceVariant,
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_push_title),
+                                    subtitle = pushSummary,
+                                    icon = KiraIconKind.INBOX,
+                                    badgeTint = if (isPushRegistered && state.pushRelayUrl.isNotBlank()) colors.success else colors.warning,
+                                    onClick = { activeModelSheet = "push_notifications_sheet" },
+                                    modifier = Modifier.testTag("settings.push.open"),
                                 )
-                                KiraTextField(
-                                    value = relayDraft,
-                                    onValueChange = { relayDraft = it },
-                                    placeholder = stringResource(Res.string.settings_push_relay_placeholder),
-                                    singleLine = true,
-                                    inputModifier = Modifier.testTag("settings.push.relay-url"),
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    KiraButton(
-                                        text = stringResource(Res.string.settings_push_save),
-                                        onClick = { onSavePushRelayUrl(relayDraft) },
-                                        style = KiraButtonStyle.Primary,
-                                        modifier = Modifier.testTag("settings.push.save"),
-                                    )
-                                    if (state.hasPairedDaemons && state.pushRelayUrl.isNotBlank()) {
-                                        KiraButton(
-                                            text = stringResource(Res.string.settings_push_test),
-                                            onClick = onSendTestDaemonPush,
-                                            style = KiraButtonStyle.Secondary,
-                                            modifier = Modifier.testTag("settings.push.test"),
-                                        )
-                                    }
-                                }
-                                state.pushTestStatus?.takeIf { it.isNotBlank() }?.let { statusText ->
-                                    Text(
-                                        text = statusText,
-                                        style = Kira.typography.caption,
-                                        color = colors.onSurfaceVariant,
-                                        modifier = Modifier.testTag("settings.push.status"),
-                                    )
-                                }
                             }
                         }
                     }
                 }
 
                 SettingsSection.DIAGNOSTICS -> {
-                    item(key = "diag-version") {
-                        Text(
-                            text = stringResource(Res.string.settings_version_subtitle, state.appVersion),
-                            style = Kira.typography.caption,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
                     item(key = "diag-debug-mode") {
-                        KiraCard(containerColor = colors.surfaceVariant) {
-                            SettingsToggleRow(
-                                title = stringResource(Res.string.settings_debug_mode_title),
-                                subtitle = stringResource(Res.string.settings_debug_mode_subtitle),
-                                checked = state.deepDebugMode,
-                                onCheckedChange = onToggleDeepDebugMode,
-                                testTag = "settings.debug.mode",
-                            )
-                            if (state.debugDiskBytes > 0L) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    KiraStatusPill(
-                                        text = "${(state.debugDiskBytes / 1024L).coerceAtLeast(1L)} KB",
-                                        tone = KiraPillTone.ACCENT,
-                                        modifier = Modifier.testTag("settings.debug.ring-size"),
-                                    )
-                                    KiraButton(
-                                        text = stringResource(Res.string.settings_debug_clear_logs),
-                                        onClick = onClearDebugLogs,
-                                        style = KiraButtonStyle.Secondary,
-                                        icon = KiraIconKind.DELETE,
-                                        modifier = Modifier.testTag("settings.debug.clear"),
-                                    )
-                                }
-                            }
-                            KiraDivider()
-                            var sinkUrlDraft by remember(state.debugSinkUrl) { mutableStateOf(state.debugSinkUrl) }
-                            var sinkTokenDraft by remember { mutableStateOf("") }
-                            SettingsToggleRow(
-                                title = stringResource(Res.string.settings_debug_sink_title),
-                                subtitle = stringResource(Res.string.settings_debug_sink_subtitle),
-                                checked = state.debugSinkEnabled,
-                                onCheckedChange = { enabled ->
-                                    onSaveDebugSinkConfig(enabled, sinkUrlDraft.trim(), sinkTokenDraft.takeIf { it.isNotBlank() })
-                                },
-                                testTag = "settings.debug.sink.enabled",
-                            )
-                            if (state.debugSinkEnabled || state.debugSinkUrl.isNotBlank() || state.deepDebugMode) {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = stringResource(Res.string.settings_debug_sink_url_label),
-                                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                    KiraTextField(
-                                        value = sinkUrlDraft,
-                                        onValueChange = { sinkUrlDraft = it },
-                                        placeholder = stringResource(Res.string.settings_debug_sink_url_placeholder),
-                                        singleLine = true,
-                                        inputModifier = Modifier.testTag("settings.debug.sink.url"),
-                                    )
-                                    Text(
-                                        text = stringResource(Res.string.settings_debug_sink_token_label),
-                                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                    KiraTextField(
-                                        value = sinkTokenDraft,
-                                        onValueChange = { sinkTokenDraft = it },
-                                        placeholder = if (state.debugSinkTokenConfigured) "••••••••" else "Bearer token",
-                                        singleLine = true,
-                                        password = true,
-                                        inputModifier = Modifier.testTag("settings.debug.sink.token"),
-                                    )
+                        val sinkSummary = if (state.debugSinkEnabled && state.debugSinkUrl.isNotBlank()) {
+                            stringResource(Res.string.settings_debug_sink_summary_on)
+                        } else {
+                            stringResource(Res.string.settings_debug_sink_summary_off)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsSectionLabel(stringResource(Res.string.settings_section_debugging))
+                            KiraCard(containerColor = colors.surfaceVariant) {
+                                SettingsToggleRow(
+                                    title = stringResource(Res.string.settings_debug_mode_title),
+                                    subtitle = stringResource(Res.string.settings_debug_mode_subtitle),
+                                    checked = state.deepDebugMode,
+                                    onCheckedChange = onToggleDeepDebugMode,
+                                    testTag = "settings.debug.mode",
+                                )
+                                if (state.debugDiskBytes > 0L) {
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        KiraButton(
-                                            text = stringResource(Res.string.settings_debug_sink_save),
-                                            onClick = {
-                                                onSaveDebugSinkConfig(
-                                                    state.debugSinkEnabled,
-                                                    sinkUrlDraft.trim(),
-                                                    sinkTokenDraft.takeIf { it.isNotBlank() },
-                                                )
-                                                sinkTokenDraft = ""
-                                            },
-                                            style = KiraButtonStyle.Secondary,
-                                            modifier = Modifier.testTag("settings.debug.sink.save"),
+                                        KiraStatusPill(
+                                            text = "${(state.debugDiskBytes / 1024L).coerceAtLeast(1L)} KB",
+                                            tone = KiraPillTone.ACCENT,
+                                            modifier = Modifier.testTag("settings.debug.ring-size"),
                                         )
-                                        if (state.debugSinkUrl.isNotBlank()) {
-                                            KiraButton(
-                                                text = stringResource(Res.string.settings_debug_sink_upload_now),
-                                                onClick = onUploadDebugLogsNow,
-                                                enabled = !state.debugSinkUploading,
-                                                style = KiraButtonStyle.Primary,
-                                                icon = KiraIconKind.SHARE,
-                                                modifier = Modifier.testTag("settings.debug.sink.upload"),
-                                            )
-                                        }
-                                    }
-                                    if (state.debugSinkSentLines > 0L || state.debugSinkDroppedLines > 0L || !state.debugSinkLastError.isNullOrBlank()) {
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            KiraStatusPill("Sent ${state.debugSinkSentLines}", tone = KiraPillTone.SUCCESS)
-                                            if (state.debugSinkDroppedLines > 0L) {
-                                                KiraStatusPill("Dropped ${state.debugSinkDroppedLines}", tone = KiraPillTone.WARNING)
-                                            }
-                                            state.debugSinkLastError?.let { err ->
-                                                KiraStatusPill(err, tone = KiraPillTone.DANGER)
-                                            }
-                                        }
+                                        KiraButton(
+                                            text = stringResource(Res.string.settings_debug_clear_logs),
+                                            onClick = onClearDebugLogs,
+                                            style = KiraButtonStyle.Secondary,
+                                            icon = KiraIconKind.DELETE,
+                                            modifier = Modifier.testTag("settings.debug.clear"),
+                                        )
                                     }
                                 }
+                                KiraDivider()
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_debug_sink_title),
+                                    subtitle = sinkSummary,
+                                    icon = KiraIconKind.SHARE,
+                                    badgeTint = if (state.debugSinkEnabled) colors.primary else colors.onSurfaceVariant,
+                                    onClick = { activeModelSheet = "debug_sink_sheet" },
+                                    modifier = Modifier.testTag("settings.debug.sink.open"),
+                                )
                             }
                         }
                     }
                     item(key = "diag-export-card") {
-                        KiraCard(containerColor = colors.surfaceVariant) {
-                            KiraListRow(
-                                title = stringResource(Res.string.settings_debug_export_full),
-                                subtitle = stringResource(Res.string.create_a_redacted_troubleshooting_report_wit),
-                                leadingIcon = KiraIconKind.SHIELD,
-                                showChevron = true,
-                                onClick = {
-                                    onExportDiagnostics()
-                                    revealDiagnosticsResult = true
-                                },
-                                modifier = Modifier.testTag("settings.diagnostics"),
-                            )
-                            diagnosticsStatus?.let { result ->
-                                val clipboard = LocalClipboardManager.current
-                                var diagnosticsCopied by remember(state.diagnosticsBundleText) { mutableStateOf(false) }
-                                Column(
-                                    modifier = Modifier
-                                        .padding(horizontal = 6.dp)
-                                        .bringIntoViewRequester(diagnosticsResultPosition),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    SettingsStatusPill(
-                                        result,
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsSectionLabel(stringResource(Res.string.settings_section_support))
+                            KiraCard(containerColor = colors.surfaceVariant) {
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_debug_export_full),
+                                    subtitle = stringResource(Res.string.create_a_redacted_troubleshooting_report_wit),
+                                    icon = KiraIconKind.SHIELD,
+                                    badgeTint = colors.primary,
+                                    onClick = {
+                                        onExportDiagnostics()
+                                        revealDiagnosticsResult = true
+                                    },
+                                    modifier = Modifier.testTag("settings.diagnostics"),
+                                )
+                                diagnosticsStatus?.let { result ->
+                                    val clipboard = LocalClipboardManager.current
+                                    var diagnosticsCopied by remember(state.diagnosticsBundleText) { mutableStateOf(false) }
+                                    Column(
                                         modifier = Modifier
-                                            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-                                    )
-                                    val bundleText = state.diagnosticsBundleText
-                                    if (result is SettingsStatus.DiagnosticsReady && !bundleText.isNullOrBlank()) {
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            KiraButton(
-                                                text = stringResource(if (diagnosticsCopied) Res.string.diagnostics_copied else Res.string.code_copy),
-                                                onClick = {
-                                                    clipboard.setText(AnnotatedString(bundleText))
-                                                    diagnosticsCopied = true
-                                                },
-                                                style = KiraButtonStyle.Secondary,
-                                                icon = if (diagnosticsCopied) KiraIconKind.CHECK else KiraIconKind.COPY,
-                                                modifier = Modifier.testTag("settings.diagnostics.copy"),
-                                            )
-                                            onSaveDiagnosticsToFile?.let { saveFile ->
+                                            .padding(horizontal = 6.dp)
+                                            .bringIntoViewRequester(diagnosticsResultPosition),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        SettingsStatusPill(
+                                            result,
+                                            modifier = Modifier
+                                                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                                        )
+                                        val bundleText = state.diagnosticsBundleText
+                                        if (result is SettingsStatus.DiagnosticsReady && !bundleText.isNullOrBlank()) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
                                                 KiraButton(
-                                                    text = stringResource(Res.string.diagnostics_save_file),
-                                                    onClick = saveFile,
+                                                    text = stringResource(if (diagnosticsCopied) Res.string.diagnostics_copied else Res.string.code_copy),
+                                                    onClick = {
+                                                        clipboard.setText(AnnotatedString(bundleText))
+                                                        diagnosticsCopied = true
+                                                    },
                                                     style = KiraButtonStyle.Secondary,
-                                                    icon = KiraIconKind.SHARE,
-                                                    modifier = Modifier.testTag("settings.diagnostics.save"),
+                                                    icon = if (diagnosticsCopied) KiraIconKind.CHECK else KiraIconKind.COPY,
+                                                    modifier = Modifier.testTag("settings.diagnostics.copy"),
                                                 )
+                                                onSaveDiagnosticsToFile?.let { saveFile ->
+                                                    KiraButton(
+                                                        text = stringResource(Res.string.diagnostics_save_file),
+                                                        onClick = saveFile,
+                                                        style = KiraButtonStyle.Secondary,
+                                                        icon = KiraIconKind.SHARE,
+                                                        modifier = Modifier.testTag("settings.diagnostics.save"),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                LaunchedEffect(revealDiagnosticsResult, result) {
-                                    if (revealDiagnosticsResult) {
-                                        diagnosticsResultPosition.bringIntoView()
-                                        revealDiagnosticsResult = false
+                                    LaunchedEffect(revealDiagnosticsResult, result) {
+                                        if (revealDiagnosticsResult) {
+                                            diagnosticsResultPosition.bringIntoView()
+                                            revealDiagnosticsResult = false
+                                        }
                                     }
                                 }
-                            }
-                            onOpenOnboarding?.let { open ->
-                                KiraDivider()
-                                KiraListRow(
-                                    title = stringResource(Res.string.setup_guide),
-                                    showChevron = true,
-                                    onClick = open,
-                                    modifier = Modifier.testTag("settings.onboarding"),
-                                )
-                            }
-                            if (showGallery) {
-                                KiraDivider()
-                                KiraListRow(
-                                    title = strings.galleryLabel,
-                                    subtitle = stringResource(Res.string.inspect_design_primitives_dark_mode_and),
-                                    leadingIcon = KiraIconKind.LAYERS,
-                                    showChevron = true,
-                                    onClick = onOpenGallery,
-                                    modifier = Modifier.testTag("settings.gallery"),
-                                )
+                                onOpenOnboarding?.let { open ->
+                                    KiraDivider()
+                                    SettingsGroupRow(
+                                        title = stringResource(Res.string.setup_guide),
+                                        subtitle = null,
+                                        icon = KiraIconKind.SPARKLES,
+                                        badgeTint = colors.accent,
+                                        onClick = open,
+                                        modifier = Modifier.testTag("settings.onboarding"),
+                                    )
+                                }
+                                if (showGallery) {
+                                    KiraDivider()
+                                    SettingsGroupRow(
+                                        title = strings.galleryLabel,
+                                        subtitle = stringResource(Res.string.inspect_design_primitives_dark_mode_and),
+                                        icon = KiraIconKind.LAYERS,
+                                        badgeTint = colors.onSurfaceVariant,
+                                        onClick = onOpenGallery,
+                                        modifier = Modifier.testTag("settings.gallery"),
+                                    )
+                                }
                             }
                         }
+                    }
+                    item(key = "diag-version") {
+                        Text(
+                            text = stringResource(Res.string.settings_version_subtitle, state.appVersion),
+                            style = Kira.typography.caption,
+                            color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                        )
                     }
                 }
             }
@@ -1451,8 +1323,7 @@ fun SettingsScreen(
                         vertical = overlay.calculateBottomPadding() + KiraSpacing.m,
                     )
                     .clip(RoundedCornerShape(14.dp))
-                    .background(colors.surface)
-                    .border(1.dp, colors.borderSubtle, RoundedCornerShape(14.dp))
+                    .background(colors.surfaceElevated)
                     .padding(4.dp),
             ) {
                 SettingsStatusPill(status, modifier = Modifier.testTag("settings.status"))
@@ -1527,6 +1398,38 @@ fun SettingsScreen(
                 onSelectImageGenModel(key)
                 activeModelSheet = null
             },
+            onDismiss = { activeModelSheet = null },
+        )
+        "chat_naming_sheet" -> SettingsChatNamingSheet(
+            modelLabel = state.chatNamingModel ?: stringResource(Res.string.settings_chat_naming_model_auto),
+            autoRename = state.chatNamingAutoRename,
+            rules = state.chatNamingRules,
+            onPickModel = { activeModelSheet = "chat_naming_model" },
+            onToggleAutoRename = onToggleChatNamingAutoRename,
+            onSaveRules = onSaveChatNamingRules,
+            onDismiss = { activeModelSheet = null },
+        )
+        "push_notifications_sheet" -> SettingsPushNotificationsSheet(
+            relayUrl = state.pushRelayUrl,
+            nativeStatus = state.pushNativeStatus,
+            redactLockScreen = state.redactLockScreen,
+            testStatus = state.pushTestStatus,
+            hasPairedDaemons = state.hasPairedDaemons,
+            onToggleRedactLockScreen = onToggleRedactLockScreen,
+            onSaveRelayUrl = onSavePushRelayUrl,
+            onSendTestPush = onSendTestDaemonPush,
+            onDismiss = { activeModelSheet = null },
+        )
+        "debug_sink_sheet" -> SettingsDebugSinkSheet(
+            enabled = state.debugSinkEnabled,
+            url = state.debugSinkUrl,
+            tokenConfigured = state.debugSinkTokenConfigured,
+            sentLines = state.debugSinkSentLines,
+            droppedLines = state.debugSinkDroppedLines,
+            lastError = state.debugSinkLastError,
+            uploading = state.debugSinkUploading,
+            onSaveConfig = onSaveDebugSinkConfig,
+            onUploadNow = onUploadDebugLogsNow,
             onDismiss = { activeModelSheet = null },
         )
         "chat_naming_model" -> SettingsModelPickerSheet(
@@ -1704,7 +1607,7 @@ private fun SettingsModelPickerRow(
             .fillMaxWidth()
             .clip(shape)
             .background(if (selected) colors.accent.copy(alpha = 0.12f) else colors.surfaceVariant)
-            .border(1.dp, if (selected) colors.accent else colors.borderSubtle, shape)
+            .then(if (selected) Modifier.border(1.dp, colors.accent.copy(alpha = 0.72f), shape) else Modifier)
             .kiraClickable(shape = shape, role = Role.RadioButton, selectedState = selected, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1733,6 +1636,415 @@ private fun SettingsModelPickerRow(
                 contentAlignment = Alignment.Center,
             ) {
                 KiraVectorIcon(kind = KiraIconKind.CHECK, tint = colors.onNavPill, size = 13.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionLabel(title: String) {
+    Text(
+        text = title,
+        style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+        color = Kira.colors.onSurfaceVariant.copy(alpha = 0.82f),
+        modifier = Modifier.padding(horizontal = 6.dp),
+    )
+}
+
+@Composable
+private fun SettingsGroupRow(
+    title: String,
+    subtitle: String?,
+    icon: KiraIconKind,
+    badgeTint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Kira.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .kiraClickable(shape = RoundedCornerShape(10.dp), role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(badgeTint.copy(alpha = if (colors.isDark) 0.16f else 0.12f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            KiraVectorIcon(kind = icon, tint = badgeTint, size = 16.dp)
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                color = colors.onSurface,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                    color = colors.onSurfaceVariant,
+                    maxLines = 2,
+                )
+            }
+        }
+        KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = colors.onSurfaceVariant.copy(alpha = 0.65f), size = 15.dp)
+    }
+}
+
+@Composable
+private fun SettingsChatNamingSheet(
+    modelLabel: String,
+    autoRename: Boolean,
+    rules: String,
+    onPickModel: () -> Unit,
+    onToggleAutoRename: (Boolean) -> Unit,
+    onSaveRules: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Kira.colors
+    var rulesDraft by remember(rules) { mutableStateOf(rules) }
+    var rulesSavedFlash by remember { mutableStateOf(false) }
+    val rulesDirty = rulesDraft.trim() != rules.trim()
+    KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("settings.chat-naming.sheet")) { close ->
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(Res.string.settings_chat_naming_sheet_title),
+                    style = Kira.typography.title,
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    onClick = close,
+                    sizeDp = 32,
+                )
+            }
+            KiraCard(containerColor = colors.surfaceVariant) {
+                KiraListRow(
+                    title = stringResource(Res.string.settings_chat_naming_model),
+                    subtitle = modelLabel,
+                    leadingIcon = KiraIconKind.EDIT,
+                    showChevron = true,
+                    onClick = onPickModel,
+                    modifier = Modifier.testTag("settings.chat-naming-model"),
+                )
+                KiraDivider()
+                SettingsToggleRow(
+                    title = stringResource(Res.string.settings_chat_naming_auto_title),
+                    subtitle = stringResource(Res.string.settings_chat_naming_auto_subtitle),
+                    checked = autoRename,
+                    onCheckedChange = onToggleAutoRename,
+                    testTag = "settings.chat-naming.auto",
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(Res.string.settings_chat_naming_rules_title),
+                    style = Kira.typography.label.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurface,
+                )
+                Text(
+                    text = stringResource(Res.string.settings_chat_naming_rules_subtitle),
+                    style = Kira.typography.caption,
+                    color = colors.onSurfaceVariant,
+                )
+                KiraTextField(
+                    value = rulesDraft,
+                    onValueChange = {
+                        rulesDraft = it
+                        rulesSavedFlash = false
+                    },
+                    placeholder = stringResource(Res.string.settings_chat_naming_rules_placeholder),
+                    singleLine = false,
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                    inputModifier = Modifier.testTag("settings.chat-naming.rules"),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    KiraButton(
+                        text = stringResource(Res.string.settings_chat_naming_rules_save),
+                        icon = KiraIconKind.CHECK,
+                        enabled = rulesDirty,
+                        onClick = {
+                            onSaveRules(rulesDraft.trim())
+                            rulesSavedFlash = true
+                        },
+                        modifier = Modifier.testTag("settings.chat-naming.save"),
+                    )
+                    if (rulesSavedFlash && !rulesDirty) {
+                        Text(
+                            text = stringResource(Res.string.settings_chat_naming_rules_saved),
+                            style = Kira.typography.caption,
+                            color = colors.success,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsPushNotificationsSheet(
+    relayUrl: String,
+    nativeStatus: String,
+    redactLockScreen: Boolean,
+    testStatus: String?,
+    hasPairedDaemons: Boolean,
+    onToggleRedactLockScreen: (Boolean) -> Unit,
+    onSaveRelayUrl: (String) -> Unit,
+    onSendTestPush: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Kira.colors
+    var relayDraft by remember(relayUrl) { mutableStateOf(relayUrl) }
+    val isRegistered = nativeStatus.startsWith("registered:")
+    val missingApns = !isRegistered && nativeStatus.startsWith("fallback")
+    KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("settings.push.sheet")) { close ->
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(Res.string.settings_push_title),
+                        style = Kira.typography.title,
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = stringResource(Res.string.settings_push_subtitle),
+                        style = Kira.typography.caption,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    onClick = close,
+                    sizeDp = 32,
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                KiraStatusPill(
+                    text = stringResource(
+                        if (isRegistered && relayUrl.isNotBlank()) Res.string.settings_push_status_active else Res.string.settings_push_status_fallback,
+                    ),
+                    tone = if (isRegistered && relayUrl.isNotBlank()) KiraPillTone.SUCCESS else KiraPillTone.WARNING,
+                    showDot = true,
+                )
+            }
+            if (missingApns) {
+                Text(
+                    text = stringResource(Res.string.settings_push_needs_apns),
+                    style = Kira.typography.caption,
+                    color = colors.warning,
+                )
+            } else if (relayUrl.isBlank()) {
+                Text(
+                    text = stringResource(Res.string.settings_push_needs_relay),
+                    style = Kira.typography.caption,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            KiraCard(containerColor = colors.surfaceVariant) {
+                SettingsToggleRow(
+                    title = stringResource(Res.string.settings_push_redact_title),
+                    subtitle = stringResource(Res.string.settings_push_redact_subtitle),
+                    checked = redactLockScreen,
+                    onCheckedChange = onToggleRedactLockScreen,
+                    testTag = "settings.push.redact",
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(Res.string.settings_push_relay_url),
+                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurfaceVariant,
+                )
+                KiraTextField(
+                    value = relayDraft,
+                    onValueChange = { relayDraft = it },
+                    placeholder = stringResource(Res.string.settings_push_relay_placeholder),
+                    singleLine = true,
+                    inputModifier = Modifier.testTag("settings.push.relay-url"),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    KiraButton(
+                        text = stringResource(Res.string.settings_push_save),
+                        onClick = { onSaveRelayUrl(relayDraft) },
+                        style = KiraButtonStyle.Primary,
+                        modifier = Modifier.testTag("settings.push.save"),
+                    )
+                    if (hasPairedDaemons && relayUrl.isNotBlank()) {
+                        KiraButton(
+                            text = stringResource(Res.string.settings_push_test),
+                            onClick = onSendTestPush,
+                            style = KiraButtonStyle.Secondary,
+                            modifier = Modifier.testTag("settings.push.test"),
+                        )
+                    }
+                }
+                testStatus?.takeIf { it.isNotBlank() }?.let { statusText ->
+                    Text(
+                        text = statusText,
+                        style = Kira.typography.caption,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.testTag("settings.push.status"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsDebugSinkSheet(
+    enabled: Boolean,
+    url: String,
+    tokenConfigured: Boolean,
+    sentLines: Long,
+    droppedLines: Long,
+    lastError: String?,
+    uploading: Boolean,
+    onSaveConfig: (enabled: Boolean, url: String, bearerToken: String?) -> Unit,
+    onUploadNow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Kira.colors
+    var sinkUrlDraft by remember(url) { mutableStateOf(url) }
+    var sinkTokenDraft by remember { mutableStateOf("") }
+    KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("settings.debug.sink.sheet")) { close ->
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(Res.string.settings_debug_sink_title),
+                    style = Kira.typography.title,
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    onClick = close,
+                    sizeDp = 32,
+                )
+            }
+            KiraCard(containerColor = colors.surfaceVariant) {
+                SettingsToggleRow(
+                    title = stringResource(Res.string.settings_debug_sink_title),
+                    subtitle = stringResource(Res.string.settings_debug_sink_subtitle),
+                    checked = enabled,
+                    onCheckedChange = { on ->
+                        onSaveConfig(on, sinkUrlDraft.trim(), sinkTokenDraft.takeIf { it.isNotBlank() })
+                    },
+                    testTag = "settings.debug.sink.enabled",
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(Res.string.settings_debug_sink_url_label),
+                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurfaceVariant,
+                )
+                KiraTextField(
+                    value = sinkUrlDraft,
+                    onValueChange = { sinkUrlDraft = it },
+                    placeholder = stringResource(Res.string.settings_debug_sink_url_placeholder),
+                    singleLine = true,
+                    inputModifier = Modifier.testTag("settings.debug.sink.url"),
+                )
+                Text(
+                    text = stringResource(Res.string.settings_debug_sink_token_label),
+                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurfaceVariant,
+                )
+                KiraTextField(
+                    value = sinkTokenDraft,
+                    onValueChange = { sinkTokenDraft = it },
+                    placeholder = if (tokenConfigured) "••••••••" else "Bearer token",
+                    singleLine = true,
+                    password = true,
+                    inputModifier = Modifier.testTag("settings.debug.sink.token"),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    KiraButton(
+                        text = stringResource(Res.string.settings_debug_sink_save),
+                        onClick = {
+                            onSaveConfig(enabled, sinkUrlDraft.trim(), sinkTokenDraft.takeIf { it.isNotBlank() })
+                            sinkTokenDraft = ""
+                        },
+                        style = KiraButtonStyle.Secondary,
+                        modifier = Modifier.testTag("settings.debug.sink.save"),
+                    )
+                    if (url.isNotBlank()) {
+                        KiraButton(
+                            text = stringResource(Res.string.settings_debug_sink_upload_now),
+                            onClick = onUploadNow,
+                            enabled = !uploading,
+                            style = KiraButtonStyle.Primary,
+                            icon = KiraIconKind.SHARE,
+                            modifier = Modifier.testTag("settings.debug.sink.upload"),
+                        )
+                    }
+                }
+                if (sentLines > 0L || droppedLines > 0L || !lastError.isNullOrBlank()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        KiraStatusPill("Sent $sentLines", tone = KiraPillTone.SUCCESS)
+                        if (droppedLines > 0L) {
+                            KiraStatusPill("Dropped $droppedLines", tone = KiraPillTone.WARNING)
+                        }
+                        lastError?.let { err ->
+                            KiraStatusPill(err, tone = KiraPillTone.DANGER)
+                        }
+                    }
+                }
             }
         }
     }

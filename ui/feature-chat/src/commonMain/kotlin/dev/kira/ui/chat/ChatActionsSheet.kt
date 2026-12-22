@@ -59,7 +59,19 @@ import dev.kira.ui.designsystem.i18n.localizedChatTitle
 import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.chat_actions
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import dev.kira.ui.designsystem.components.KiraProgress
+import dev.kira.ui.designsystem.resources.chat_actions_renamed
+import dev.kira.ui.designsystem.resources.chats_ai_renaming
 import dev.kira.ui.designsystem.resources.chat_actions_archive
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import dev.kira.ui.designsystem.components.KiraProgress
+import dev.kira.ui.designsystem.resources.chat_actions_renamed
+import dev.kira.ui.designsystem.resources.chats_ai_renaming
 import dev.kira.ui.designsystem.resources.chat_actions_archived
 import dev.kira.ui.designsystem.resources.chat_actions_copied_json
 import dev.kira.ui.designsystem.resources.chat_actions_copied_md
@@ -112,6 +124,8 @@ data class ChatOrganizeUi(
     val pinned: Boolean = false,
     /** True when the open chat is the permanent Main Kira home stream (archive/trash/move hidden). */
     val isHome: Boolean = false,
+    /** True while AI Smart Rename is running for the active chat. */
+    val aiRenaming: Boolean = false,
     /** Count of non-trashed nested sub-chats under the active chat (for parent-delete choice confirmation). */
     val activeSubChatCount: Int = 0,
     val archived: List<ChatListItemUi> = emptyList(),
@@ -165,11 +179,14 @@ fun ChatActionsSheet(
     fileSaver: FileSaver? = null,
 ) {
     var title by remember(organize.title) { mutableStateOf(organize.title) }
+    var justRenamed by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<String?>(null) }
     var confirmSubChatTrash by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
     var saved by remember { mutableStateOf<FileSaveOutcome?>(null) }
     var showSpaces by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val saveScope = rememberCoroutineScope()
@@ -243,7 +260,10 @@ fun ChatActionsSheet(
             ) {
                 KiraTextField(
                     value = title,
-                    onValueChange = { title = it },
+                    onValueChange = {
+                        title = it
+                        justRenamed = false
+                    },
                     placeholder = stringResource(Res.string.chat_actions_title),
                     singleLine = true,
                     modifier = Modifier.weight(1f),
@@ -252,9 +272,25 @@ fun ChatActionsSheet(
                 KiraButton(
                     text = stringResource(Res.string.chat_actions_rename),
                     icon = KiraIconKind.CHECK,
-                    onClick = { actions.rename(title) },
+                    onClick = {
+                        val trimmed = title.trim()
+                        if (trimmed.isNotEmpty()) {
+                            focusManager.clearFocus()
+                            keyboard?.hide()
+                            justRenamed = true
+                            actions.rename(trimmed)
+                        }
+                    },
                     enabled = renameDirty,
                     modifier = Modifier.testTag("chat.actions.rename"),
+                )
+            }
+            if (justRenamed && !renameDirty && !organize.failed) {
+                Text(
+                    text = stringResource(Res.string.chat_actions_renamed),
+                    style = Kira.typography.caption,
+                    color = Kira.colors.success,
+                    modifier = Modifier.testTag("chat.actions.renamed"),
                 )
             }
 
@@ -267,15 +303,27 @@ fun ChatActionsSheet(
                     onClick = actions::togglePin,
                     modifier = Modifier.testTag("chat.actions.pin"),
                 )
-                if (!organize.isHome) {
-                    KiraDivider()
-                    SheetActionRow(
-                        label = stringResource(Res.string.chats_ai_rename),
-                        icon = KiraIconKind.SPARKLES,
-                        enabled = !streaming,
-                        onClick = { actions.aiRename() },
-                        modifier = Modifier.testTag("chat.actions.ai_rename"),
-                    )
+                KiraDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        SheetActionRow(
+                            label = stringResource(if (organize.aiRenaming) Res.string.chats_ai_renaming else Res.string.chats_ai_rename),
+                            icon = KiraIconKind.SPARKLES,
+                            enabled = !streaming && !organize.aiRenaming,
+                            onClick = {
+                                justRenamed = false
+                                actions.aiRename()
+                            },
+                            modifier = Modifier.testTag("chat.actions.ai_rename"),
+                        )
+                    }
+                    if (organize.aiRenaming) {
+                        KiraProgress(modifier = Modifier.size(16.dp).padding(end = 6.dp))
+                    }
                 }
                 if (!organize.isHome && organize.otherSpaces.isNotEmpty()) {
                     KiraDivider()

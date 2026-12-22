@@ -217,6 +217,25 @@ class DaemonOptionABAndSshTunnelTest {
             val healthRes = assertIs<Outcome.Success<*>>(client.health("node_tun01"))
             assertNotNull(healthRes)
             assertEquals(2, tunnelStartCount, "Dropped tunnel must automatically reconnect on next call/resume")
+
+            // Simulate forced reconnect recycling an existing live tunnel and credential rotation recovery.
+            val forced = assertIs<Outcome.Success<*>>(client.forceReconnect("node_tun01"))
+            assertNotNull(forced)
+            assertEquals(3, tunnelStartCount, "forceReconnect must tear down and re-dial a fresh SSH tunnel")
+
+            val rotated = assertIs<Outcome.Success<*>>(
+                client.updateConnectionCredentials(
+                    daemonId = "node_tun01",
+                    sshUsername = "rotated_user",
+                    sshPassword = "fresh-oblien-password",
+                ),
+            )
+            assertNotNull(rotated)
+            assertEquals(4, tunnelStartCount, "updateConnectionCredentials must save fresh creds and reconnect immediately")
+            val updatedJson = assertNotNull(secrets.get(KiraDaemonClient.tunnelSecretRef("node_tun01"))).decodeToString()
+            assertTrue(updatedJson.contains("rotated_user"))
+            assertTrue(updatedJson.contains("fresh-oblien-password"))
+            assertEquals(null, client.lastErrorFor("node_tun01"))
         } finally {
             store.close()
             dir.deleteRecursively()

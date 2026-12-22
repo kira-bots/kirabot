@@ -67,6 +67,20 @@ import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.resources.daemon_reconnecting
+import dev.kira.ui.designsystem.resources.daemon_update_connection
+import dev.kira.ui.designsystem.resources.daemon_update_connection_subtitle
+import dev.kira.ui.designsystem.resources.daemon_update_connection_title
+import dev.kira.ui.designsystem.resources.daemon_update_relay_label
+import dev.kira.ui.designsystem.resources.daemon_update_relay_placeholder
+import dev.kira.ui.designsystem.resources.daemon_update_save_reconnect
+import dev.kira.ui.designsystem.resources.daemon_ssh_password
+import dev.kira.ui.designsystem.resources.daemon_ssh_username
 import dev.kira.ui.designsystem.resources.daemon_badge_direct
 import dev.kira.ui.designsystem.resources.daemon_badge_relay
 import dev.kira.ui.designsystem.resources.daemon_badge_ssh_tunnel
@@ -147,6 +161,11 @@ data class DaemonServerUi(
     /** Latest official GitHub release version when newer than [version] (e.g. `"0.2.2"`). */
     val availableUpdateVersion: String? = null,
     val updating: Boolean = false,
+    val reconnecting: Boolean = false,
+    /** Concise last transport/auth failure reason when offline or failing. */
+    val lastError: String? = null,
+    /** Saved Kira Link Relay URL for this daemon, if configured. */
+    val relayUrl: String = "",
     /** Status token (`"up_to_date"`, `"updated:<ver>"`, `"manual_upgrade"`, or error detail). */
     val updateStatus: String? = null,
 )
@@ -202,11 +221,13 @@ fun MachinesScreen(
     onRemoveDaemon: ((String) -> Unit)? = null,
     onCheckDaemonUpdate: ((String) -> Unit)? = null,
     onUpdateDaemon: ((String) -> Unit)? = null,
+    onUpdateDaemonConnection: ((daemonId: String, sshUsername: String?, sshPassword: String?, relayUrl: String?) -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var reading by remember { mutableStateOf<RawSelection?>(null) }
     var machineToRemove by remember { mutableStateOf<String?>(null) }
     var daemonToRemove by remember { mutableStateOf<String?>(null) }
+    var daemonToEditConnection by remember { mutableStateOf<DaemonServerUi?>(null) }
     var showConnectChooser by remember { mutableStateOf(false) }
     var pendingConnectAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val chooserScope = rememberCoroutineScope()
@@ -281,7 +302,6 @@ fun MachinesScreen(
                     }
                     KiraCard(
                         containerColor = Kira.colors.surfaceVariant,
-                        borderColor = if (isOnline) Kira.colors.success.copy(alpha = 0.22f) else Kira.colors.warning.copy(alpha = 0.28f),
                         modifier = Modifier.fillMaxWidth().testTag("machines.daemon.${d.id}"),
                     ) {
                         Row(
@@ -329,6 +349,14 @@ fun MachinesScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (!isOnline && !d.lastError.isNullOrBlank()) {
+                            Text(
+                                text = d.lastError,
+                                style = Kira.typography.caption,
+                                color = Kira.colors.warning,
+                                modifier = Modifier.testTag("machines.daemon.error.${d.id}"),
                             )
                         }
                         if (d.updating) {
@@ -393,12 +421,29 @@ fun MachinesScreen(
                             }
                             if (onRefreshDaemon != null) {
                                 KiraButton(
-                                    text = stringResource(if (isOnline) Res.string.refresh else Res.string.daemon_reconnect),
+                                    text = stringResource(
+                                        when {
+                                            d.reconnecting -> Res.string.daemon_reconnecting
+                                            isOnline -> Res.string.refresh
+                                            else -> Res.string.daemon_reconnect
+                                        },
+                                    ),
                                     onClick = { onRefreshDaemon(d.id) },
                                     icon = KiraIconKind.REFRESH,
-                                    enabled = !d.updating,
+                                    busy = d.reconnecting,
+                                    enabled = !d.updating && !d.reconnecting,
                                     style = if (isOnline) KiraButtonStyle.Secondary else KiraButtonStyle.Primary,
                                     modifier = Modifier.testTag("machines.daemon.refresh.${d.id}"),
+                                )
+                            }
+                            if (!isOnline && onUpdateDaemonConnection != null) {
+                                KiraButton(
+                                    text = stringResource(Res.string.daemon_update_connection),
+                                    onClick = { daemonToEditConnection = d },
+                                    icon = KiraIconKind.LOCK,
+                                    enabled = !d.updating && !d.reconnecting,
+                                    style = KiraButtonStyle.Secondary,
+                                    modifier = Modifier.testTag("machines.daemon.credentials.${d.id}"),
                                 )
                             }
                             if (onRemoveDaemon != null) {
@@ -659,6 +704,18 @@ fun MachinesScreen(
             RawThreadSheet(selected, thread.title.ifBlank { thread.threadId }, readThreadItems, onDismiss = { reading = null })
         }
     }
+    daemonToEditConnection?.let { target ->
+        if (onUpdateDaemonConnection != null) {
+            UpdateDaemonConnectionSheet(
+                daemon = target,
+                onSaveAndReconnect = { user, pass, relay ->
+                    daemonToEditConnection = null
+                    onUpdateDaemonConnection(target.id, user, pass, relay)
+                },
+                onDismiss = { daemonToEditConnection = null },
+            )
+        }
+    }
     daemonToRemove?.let { daemonId ->
         KiraDialog(
             title = stringResource(Res.string.daemon_remove_title),
@@ -686,6 +743,116 @@ fun MachinesScreen(
                 onRemoveMachine(machineId)
             },
         )
+    }
+}
+
+@Composable
+private fun UpdateDaemonConnectionSheet(
+    daemon: DaemonServerUi,
+    onSaveAndReconnect: (sshUsername: String?, sshPassword: String?, relayUrl: String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var sshUsername by remember(daemon.id) { mutableStateOf("") }
+    var sshPassword by remember(daemon.id) { mutableStateOf("") }
+    var relayUrl by remember(daemon.id) { mutableStateOf(daemon.relayUrl) }
+    val canSubmit = sshUsername.isNotBlank() || sshPassword.isNotBlank() || relayUrl.isNotBlank()
+    KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("machines.daemon.credentials.sheet")) { close ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(Res.string.daemon_update_connection_title),
+                        style = Kira.typography.title,
+                        color = Kira.colors.onSurface,
+                    )
+                    Text(
+                        text = daemon.label.ifBlank { daemon.id },
+                        style = Kira.typography.caption,
+                        color = Kira.colors.primary,
+                    )
+                }
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.dismiss),
+                    onClick = close,
+                    sizeDp = 32,
+                )
+            }
+            Text(
+                text = stringResource(Res.string.daemon_update_connection_subtitle),
+                style = Kira.typography.caption,
+                color = Kira.colors.onSurfaceVariant,
+            )
+            if (!daemon.lastError.isNullOrBlank()) {
+                Text(
+                    text = daemon.lastError,
+                    style = Kira.typography.caption,
+                    color = Kira.colors.warning,
+                )
+            }
+            KiraTextField(
+                value = sshUsername,
+                onValueChange = { sshUsername = it },
+                placeholder = stringResource(Res.string.daemon_ssh_username),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Next,
+                ),
+                inputModifier = Modifier.testTag("machines.daemon.credentials.username"),
+            )
+            KiraTextField(
+                value = sshPassword,
+                onValueChange = { sshPassword = it },
+                placeholder = stringResource(Res.string.daemon_ssh_password),
+                singleLine = true,
+                password = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Next,
+                ),
+                inputModifier = Modifier.testTag("machines.daemon.credentials.password"),
+            )
+            Text(
+                text = stringResource(Res.string.daemon_update_relay_label),
+                style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                color = Kira.colors.onSurfaceVariant,
+            )
+            KiraTextField(
+                value = relayUrl,
+                onValueChange = { relayUrl = it },
+                placeholder = stringResource(Res.string.daemon_update_relay_placeholder),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Done,
+                ),
+                inputModifier = Modifier.testTag("machines.daemon.credentials.relay"),
+            )
+            KiraButton(
+                text = stringResource(Res.string.daemon_update_save_reconnect),
+                icon = KiraIconKind.REFRESH,
+                enabled = canSubmit,
+                onClick = {
+                    onSaveAndReconnect(
+                        sshUsername.trim().takeIf { it.isNotEmpty() },
+                        sshPassword.takeIf { it.isNotEmpty() },
+                        relayUrl.trim().takeIf { it.isNotEmpty() },
+                    )
+                },
+                modifier = Modifier.fillMaxWidth().testTag("machines.daemon.credentials.save"),
+            )
+        }
     }
 }
 

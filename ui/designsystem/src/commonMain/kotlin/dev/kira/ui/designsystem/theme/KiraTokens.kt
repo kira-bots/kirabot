@@ -60,8 +60,8 @@ data class KiraColors(
             onCtaSurface = Color(0xFFFFFFFF),
         )
         val Dark = KiraColors(
-            surface = Color(0xFF0B0C0F),
-            surfaceVariant = Color(0xFF15171C),
+            surface = Color(0xFF0B0C0E),
+            surfaceVariant = Color(0xFF16171B),
             onSurface = Color(0xFFF3F5F8),
             onSurfaceVariant = Color(0xFF989EAC),
             primary = Color(0xFF6AA3FF),
@@ -73,8 +73,8 @@ data class KiraColors(
             outline = Color(0xFF6F7585),
             scrim = Color(0xB3000000),
             isDark = true,
-            surfaceElevated = Color(0xFF1E2129),
-            borderSubtle = Color(0xFFFFFFFF).copy(alpha = 0.08f),
+            surfaceElevated = Color(0xFF1E2026),
+            borderSubtle = Color(0xFFFFFFFF).copy(alpha = 0.055f),
             ctaSurface = Color(0xFF165DFC),
             onCtaSurface = Color(0xFFFFFFFF),
         )

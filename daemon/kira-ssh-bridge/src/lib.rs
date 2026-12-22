@@ -301,7 +301,7 @@ pub async fn ssh_exec(cfg: &SshConfig, command: &str) -> Result<SshExecResult, S
         while let Some(msg) = channel.wait().await {
             match msg {
                 ChannelMsg::Data { data } => stdout_buf.extend_from_slice(&data),
-                ChannelMsg::ExtendedData { data, ext } if ext == 1 => {
+                ChannelMsg::ExtendedData { data, ext: 1 } => {
                     stderr_buf.extend_from_slice(&data);
                 }
                 ChannelMsg::ExitStatus { exit_status } => {
@@ -366,7 +366,7 @@ pub async fn ssh_upload(
     let mut exit_code: u32 = 0;
     while let Some(msg) = channel.wait().await {
         match msg {
-            ChannelMsg::ExtendedData { data, ext } if ext == 1 => {
+            ChannelMsg::ExtendedData { data, ext: 1 } => {
                 stderr_buf.extend_from_slice(&data);
             }
             ChannelMsg::ExitStatus { exit_status } => exit_code = exit_status,
@@ -512,7 +512,7 @@ async fn connect_and_authenticate_with_keepalive(
             Some(Duration::from_secs(cfg.timeout_secs.max(15)))
         },
         keepalive_interval: if keepalive {
-            Some(Duration::from_secs(20))
+            Some(Duration::from_secs(15))
         } else {
             None
         },
@@ -606,10 +606,18 @@ pub async fn ssh_tunnel_start(
     let target_host_owned = target_host.to_string();
 
     tokio::spawn(async move {
+        let mut liveness_tick = tokio::time::interval(Duration::from_secs(5));
+        liveness_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        liveness_tick.tick().await;
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = liveness_tick.tick() => {
+                    if session.is_closed() {
                         break;
                     }
                 }
@@ -728,6 +736,8 @@ unsafe fn write_c_out(slot: *mut *mut c_char, value: &str) {
     }
 }
 
+/// # Safety
+/// All non-null pointer arguments must be valid NUL-terminated C strings or writable out-pointers.
 #[no_mangle]
 pub unsafe extern "C" fn kira_ssh_probe_hostkey(
     host: *const c_char,
@@ -766,6 +776,8 @@ pub unsafe extern "C" fn kira_ssh_probe_hostkey(
     }
 }
 
+/// # Safety
+/// All non-null pointer arguments must be valid NUL-terminated C strings or writable out-pointers.
 #[no_mangle]
 pub unsafe extern "C" fn kira_ssh_exec(
     config_json: *const c_char,
@@ -818,6 +830,8 @@ pub unsafe extern "C" fn kira_ssh_exec(
     }
 }
 
+/// # Safety
+/// All non-null pointer arguments must be valid C strings, valid `[data; data_len]` slice, or writable out-pointers.
 #[no_mangle]
 pub unsafe extern "C" fn kira_ssh_upload(
     config_json: *const c_char,
@@ -869,6 +883,8 @@ pub unsafe extern "C" fn kira_ssh_upload(
     }
 }
 
+/// # Safety
+/// All non-null pointer arguments must be valid NUL-terminated C strings or writable out-pointers.
 #[no_mangle]
 pub unsafe extern "C" fn kira_ssh_bootstrap_daemon(
     config_json: *const c_char,
@@ -933,6 +949,8 @@ pub unsafe extern "C" fn kira_ssh_bootstrap_daemon(
     }
 }
 
+/// # Safety
+/// All non-null pointer arguments must be valid NUL-terminated C strings or writable out-pointers.
 #[no_mangle]
 pub unsafe extern "C" fn kira_ssh_generate_ed25519_keypair(
     comment: *const c_char,
@@ -974,6 +992,8 @@ pub unsafe extern "C" fn kira_ssh_generate_ed25519_keypair(
     }
 }
 
+/// # Safety
+/// All non-null pointer arguments must be valid NUL-terminated C strings or writable out-pointers.
 #[no_mangle]
 pub unsafe extern "C" fn kira_ssh_tunnel_start(
     config_json: *const c_char,
@@ -1027,6 +1047,8 @@ pub unsafe extern "C" fn kira_ssh_tunnel_start(
     }
 }
 
+/// # Safety
+/// `tunnel_id` must be null or a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn kira_ssh_tunnel_status(tunnel_id: *const c_char) -> i32 {
     let Ok(id) = read_c_str(tunnel_id, "tunnel_id") else {
@@ -1035,6 +1057,8 @@ pub unsafe extern "C" fn kira_ssh_tunnel_status(tunnel_id: *const c_char) -> i32
     if ssh_tunnel_status(&id) { 1 } else { 0 }
 }
 
+/// # Safety
+/// `tunnel_id` must be null or a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn kira_ssh_tunnel_stop(tunnel_id: *const c_char) -> i32 {
     let Ok(id) = read_c_str(tunnel_id, "tunnel_id") else {
@@ -1043,6 +1067,8 @@ pub unsafe extern "C" fn kira_ssh_tunnel_stop(tunnel_id: *const c_char) -> i32 {
     if ssh_tunnel_stop(&id) { 0 } else { -1 }
 }
 
+/// # Safety
+/// `ptr` must be null or a C string previously returned by this library's FFI functions.
 #[no_mangle]
 pub unsafe extern "C" fn kira_ssh_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {

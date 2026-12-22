@@ -74,6 +74,9 @@ import dev.kira.ui.designsystem.resources.skills_subtitle
 import dev.kira.ui.designsystem.resources.skills_trust_confirm
 import dev.kira.ui.designsystem.resources.skills_trust_imported
 import dev.kira.ui.designsystem.resources.skills_trust_verified
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.graphics.Color
+import dev.kira.ui.designsystem.theme.KiraSpacing
 import dev.kira.ui.designsystem.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
@@ -118,7 +121,10 @@ internal fun LazyListScope.skillsTabItems(
     onRequestDelete: (SkillItemUi) -> Unit,
 ) {
     item(key = "skills.header") {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier.padding(horizontal = KiraSpacing.l),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text(
                 text = stringResource(Res.string.skills_subtitle),
                 style = Kira.typography.caption,
@@ -158,7 +164,7 @@ internal fun LazyListScope.skillsTabItems(
                 icon = KiraIconKind.SPARKLES,
                 title = stringResource(Res.string.skills_empty_title),
                 subtitle = stringResource(Res.string.skills_empty_subtitle),
-                modifier = Modifier.testTag("skills.empty"),
+                modifier = Modifier.padding(horizontal = KiraSpacing.l).testTag("skills.empty"),
             )
         }
     } else {
@@ -186,9 +192,9 @@ private fun SkillCard(
 ) {
     val colors = Kira.colors
     KiraCard(
-        containerColor = colors.surfaceElevated,
-        borderColor = if (skill.isImported) colors.warning.copy(alpha = 0.45f) else colors.borderSubtle,
-        modifier = Modifier.testTag("skills.item.${skill.slug}"),
+        containerColor = colors.surfaceVariant,
+        borderColor = if (skill.isImported) colors.warning.copy(alpha = 0.35f) else Color.Transparent,
+        modifier = Modifier.padding(horizontal = KiraSpacing.l).testTag("skills.item.${skill.slug}"),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),

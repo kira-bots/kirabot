@@ -143,7 +143,17 @@ is_valid_ipv4() {
 }
 
 PUBLIC_HOST="$(printf '%s' "${KIRA_PUBLIC_HOST:-}" | tr -d '[:space:]')"
-RELAY_URL="$(printf '%s' "${KIRA_RELAY_URL:-}" | tr -d '[:space:]')"
+DEFAULT_RELAY_URL="https://kira-daemon-relay.abdofahmymr14.workers.dev"
+if [ "${KIRA_NO_RELAY:-0}" = "1" ]; then
+  RELAY_URL=""
+elif [ "${KIRA_RELAY_URL+set}" = "set" ]; then
+  RELAY_URL="$(printf '%s' "$KIRA_RELAY_URL" | tr -d '[:space:]')"
+  case "$(printf '%s' "$RELAY_URL" | tr '[:upper:]' '[:lower:]')" in
+    ""|none|off|disabled|0) RELAY_URL="" ;;
+  esac
+else
+  RELAY_URL="$DEFAULT_RELAY_URL"
+fi
 BEHIND_PROXY="${KIRA_BEHIND_PROXY:-0}"
 case "$PUBLIC_HOST" in
   https://*) BEHIND_PROXY="1" ;;
@@ -178,6 +188,11 @@ if [ -n "$RELAY_URL" ]; then
   SERVE_SAN_ARGS="$SERVE_SAN_ARGS --relay-url $RELAY_URL"
   PLIST_SAN_XML="${PLIST_SAN_XML}
     <string>--relay-url</string><string>$RELAY_URL</string>"
+else
+  INIT_HOST_ARGS="$INIT_HOST_ARGS --no-relay"
+  SERVE_SAN_ARGS="$SERVE_SAN_ARGS --no-relay"
+  PLIST_SAN_XML="${PLIST_SAN_XML}
+    <string>--no-relay</string>"
 fi
 
 # shellcheck disable=SC2086

@@ -37,8 +37,10 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -117,11 +119,22 @@ class KiraDaemonClient(
         syncDestinations()
     }
 
-    fun defaultRelayUrl(): String? =
-        store.settings.get(DEFAULT_RELAY_URL_SETTING_KEY)
-            ?.trim()
-            ?.trimEnd('/')
-            ?.takeIf { it.isNotEmpty() }
+    /** Custom self-hosted global relay override saved by the user, or null when using the built-in default. */
+    fun customDefaultRelayUrl(): String? {
+        val raw = store.settings.get(DEFAULT_RELAY_URL_SETTING_KEY)?.trim()?.trimEnd('/')
+        return raw?.takeIf {
+            it.isNotEmpty() && !it.equals("off", ignoreCase = true) && !it.equals("none", ignoreCase = true)
+        }
+    }
+
+    /** Effective global default Kira Link relay URL (falls back to [BUILTIN_DEFAULT_RELAY_URL] unless explicitly disabled). */
+    fun defaultRelayUrl(): String? {
+        val raw = store.settings.get(DEFAULT_RELAY_URL_SETTING_KEY)?.trim()
+        if (raw != null && (raw.equals("off", ignoreCase = true) || raw.equals("none", ignoreCase = true))) {
+            return null
+        }
+        return raw?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: BUILTIN_DEFAULT_RELAY_URL
+    }
 
     /** Effective Kira Link relay URL for [daemonId], falling back to the global default relay if set. */
     fun effectiveRelayUrlFor(daemonId: String): String? =
@@ -292,7 +305,7 @@ class KiraDaemonClient(
     suspend fun reconnectTunnels() {
         val enabledDaemons = store.daemons.list().filter { it.enabled != 0L }
         for (daemon in enabledDaemons) {
-            if (sshTransport.supported && loadTunnelConfig(daemon.id) != null) {
+            if (sshTransport.supported && daemon.id !in relayPreferredDaemons && loadTunnelConfig(daemon.id) != null) {
                 // Recycle any tunnel whose underlying SSH session died while app was backgrounded/idle.
                 val stale = tunnelMutex.withLock {
                     val cur = activeTunnels[daemon.id]
@@ -1067,9 +1080,10 @@ class KiraDaemonClient(
                             }
                             DaemonHttpResponse(httpResp.status.value, httpResp.bodyAsText())
                         }
-                        if (relayUrl != null) {
-                            withTimeoutOrNull(DIRECT_PROBE_TIMEOUT_MS) { directCall() }
-                                ?.let { Outcome.Success(it) }
+                        if (relayUrl != null && method.equals("GET", ignoreCase = true) && pathAndQuery.startsWith("/v1/host")) {
+                            withContext(Dispatchers.Default) {
+                                withTimeoutOrNull(DIRECT_PROBE_TIMEOUT_MS) { directCall() }
+                            }?.let { Outcome.Success(it) }
                                 ?: Outcome.Failure(KiraError.Network("direct daemon probe timed out"))
                         } else {
                             Outcome.Success(directCall())
@@ -1100,8 +1114,9 @@ class KiraDaemonClient(
             )
             if (relayed is Outcome.Success) {
                 relayPreferredDaemons.add(daemon.id)
+                return relayed
             }
-            return relayed
+            if (relayUrlFor(daemon.id) != null) return relayed
         }
         return directOutcome
     }
@@ -1372,7 +1387,8 @@ class KiraDaemonClient(
     companion object {
         val DEVICE_IDENTITY_SECRET_REF: SecretRef = SecretRef("daemon/device_ed25519")
         const val DEFAULT_RELAY_URL_SETTING_KEY: String = "daemon.default_relay_url"
-        private const val DIRECT_PROBE_TIMEOUT_MS: Long = 2_000L
+        const val BUILTIN_DEFAULT_RELAY_URL: String = "https://kira-daemon-relay.abdofahmymr14.workers.dev"
+        private const val DIRECT_PROBE_TIMEOUT_MS: Long = 3_500L
         private const val TRANSIENT_RETRY_BACKOFF_MS: Long = 250L
         fun relayUrlSettingKey(daemonId: String): String = "daemon.relay_url.$daemonId"
         fun tunnelSecretRef(daemonId: String): SecretRef = SecretRef("daemon/ssh_tunnel/$daemonId")

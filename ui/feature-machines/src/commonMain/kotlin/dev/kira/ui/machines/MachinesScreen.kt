@@ -72,7 +72,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.resources.daemon_reconnecting
+import dev.kira.ui.designsystem.resources.daemon_relay_advanced_toggle
+import dev.kira.ui.designsystem.resources.daemon_relay_builtin_active
 import dev.kira.ui.designsystem.resources.daemon_update_connection
 import dev.kira.ui.designsystem.resources.daemon_update_connection_subtitle
 import dev.kira.ui.designsystem.resources.daemon_update_connection_title
@@ -755,6 +758,7 @@ private fun UpdateDaemonConnectionSheet(
     var sshUsername by remember(daemon.id) { mutableStateOf("") }
     var sshPassword by remember(daemon.id) { mutableStateOf("") }
     var relayUrl by remember(daemon.id) { mutableStateOf(daemon.relayUrl) }
+    var showAdvancedRelay by remember(daemon.id) { mutableStateOf(daemon.relayUrl.isNotBlank()) }
     val canSubmit = sshUsername.isNotBlank() || sshPassword.isNotBlank() || relayUrl.isNotBlank()
     KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("machines.daemon.credentials.sheet")) { close ->
         Column(
@@ -822,23 +826,50 @@ private fun UpdateDaemonConnectionSheet(
                 inputModifier = Modifier.testTag("machines.daemon.credentials.password"),
             )
             Text(
-                text = stringResource(Res.string.daemon_update_relay_label),
-                style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                text = stringResource(Res.string.daemon_relay_builtin_active),
+                style = Kira.typography.caption,
                 color = Kira.colors.onSurfaceVariant,
             )
-            KiraTextField(
-                value = relayUrl,
-                onValueChange = { relayUrl = it },
-                placeholder = stringResource(Res.string.daemon_update_relay_placeholder),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false,
-                    keyboardType = KeyboardType.Uri,
-                    imeAction = ImeAction.Done,
-                ),
-                inputModifier = Modifier.testTag("machines.daemon.credentials.relay"),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .kiraClickable(onClick = { showAdvancedRelay = !showAdvancedRelay })
+                    .padding(vertical = 4.dp)
+                    .testTag("machines.daemon.credentials.advanced.toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(Res.string.daemon_relay_advanced_toggle),
+                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                    color = Kira.colors.onSurfaceVariant,
+                )
+                KiraVectorIcon(
+                    kind = if (showAdvancedRelay) KiraIconKind.CHEVRON_DOWN else KiraIconKind.CHEVRON_RIGHT,
+                    tint = Kira.colors.onSurfaceVariant,
+                    size = 16.dp,
+                )
+            }
+            if (showAdvancedRelay) {
+                Text(
+                    text = stringResource(Res.string.daemon_update_relay_label),
+                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                    color = Kira.colors.onSurfaceVariant,
+                )
+                KiraTextField(
+                    value = relayUrl,
+                    onValueChange = { relayUrl = it },
+                    placeholder = stringResource(Res.string.daemon_update_relay_placeholder),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done,
+                    ),
+                    inputModifier = Modifier.testTag("machines.daemon.credentials.relay"),
+                )
+            }
             KiraButton(
                 text = stringResource(Res.string.daemon_update_save_reconnect),
                 icon = KiraIconKind.REFRESH,

@@ -241,4 +241,34 @@ class DaemonOptionABAndSshTunnelTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun defaultRelayUrlUsesBuiltinZeroConfigDefaultAndHonorsCustomOrOffOverrides() = runTest {
+        val dir = Files.createTempDirectory("kira-default-relay-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        val policy = DestinationPolicy()
+        val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { MockEngine { respond("{}", HttpStatusCode.OK) } })
+        try {
+            val client = KiraDaemonClient(store, secrets, broker, policy)
+            assertEquals(KiraDaemonClient.BUILTIN_DEFAULT_RELAY_URL, client.defaultRelayUrl())
+            assertEquals(null, client.customDefaultRelayUrl())
+            assertEquals(KiraDaemonClient.BUILTIN_DEFAULT_RELAY_URL, client.effectiveRelayUrlFor("node_any"))
+
+            client.setDefaultRelayUrl("https://self-hosted.example.workers.dev/")
+            assertEquals("https://self-hosted.example.workers.dev", client.defaultRelayUrl())
+            assertEquals("https://self-hosted.example.workers.dev", client.customDefaultRelayUrl())
+
+            client.setDefaultRelayUrl("off")
+            assertEquals(null, client.defaultRelayUrl())
+            assertEquals(null, client.customDefaultRelayUrl())
+
+            client.setDefaultRelayUrl(null)
+            assertEquals(KiraDaemonClient.BUILTIN_DEFAULT_RELAY_URL, client.defaultRelayUrl())
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

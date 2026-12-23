@@ -164,6 +164,8 @@ import dev.kira.ui.designsystem.resources.settings_live_voice_model
 import dev.kira.ui.designsystem.resources.settings_live_voice_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_models_voice_section
 import dev.kira.ui.designsystem.resources.settings_no_models_available
+import dev.kira.ui.designsystem.resources.settings_push_advanced_toggle
+import dev.kira.ui.designsystem.resources.settings_push_builtin_active
 import dev.kira.ui.designsystem.resources.settings_push_redact_subtitle
 import dev.kira.ui.designsystem.resources.settings_push_redact_title
 import dev.kira.ui.designsystem.resources.settings_push_relay_placeholder
@@ -174,6 +176,7 @@ import dev.kira.ui.designsystem.resources.settings_push_status_fallback
 import dev.kira.ui.designsystem.resources.settings_push_subtitle
 import dev.kira.ui.designsystem.resources.settings_push_test
 import dev.kira.ui.designsystem.resources.settings_push_title
+import dev.kira.ui.designsystem.resources.settings_push_use_default
 import dev.kira.ui.designsystem.resources.settings_show_message_cost_subtitle
 import dev.kira.ui.designsystem.resources.settings_show_message_cost_title
 import dev.kira.ui.designsystem.resources.settings_thinking_effort
@@ -415,6 +418,7 @@ data class SettingsScreenState(
     val debugSinkUploading: Boolean = false,
     /** Closed-app E2EE push relay configuration & registration state. */
     val pushRelayUrl: String = "",
+    val pushRelayCustomUrl: String = "",
     val pushNativeStatus: String = "",
     val redactLockScreen: Boolean = true,
     val pushTestStatus: String? = null,
@@ -1411,6 +1415,7 @@ fun SettingsScreen(
         )
         "push_notifications_sheet" -> SettingsPushNotificationsSheet(
             relayUrl = state.pushRelayUrl,
+            customRelayUrl = state.pushRelayCustomUrl,
             nativeStatus = state.pushNativeStatus,
             redactLockScreen = state.redactLockScreen,
             testStatus = state.pushTestStatus,
@@ -1810,6 +1815,7 @@ private fun SettingsChatNamingSheet(
 @Composable
 private fun SettingsPushNotificationsSheet(
     relayUrl: String,
+    customRelayUrl: String,
     nativeStatus: String,
     redactLockScreen: Boolean,
     testStatus: String?,
@@ -1820,7 +1826,8 @@ private fun SettingsPushNotificationsSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = Kira.colors
-    var relayDraft by remember(relayUrl) { mutableStateOf(relayUrl) }
+    var relayDraft by remember(customRelayUrl) { mutableStateOf(customRelayUrl) }
+    var showAdvanced by remember(customRelayUrl) { mutableStateOf(customRelayUrl.isNotBlank()) }
     val isRegistered = nativeStatus.startsWith("registered:")
     val missingApns = !isRegistered && nativeStatus.startsWith("fallback")
     KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("settings.push.sheet")) { close ->
@@ -1870,6 +1877,12 @@ private fun SettingsPushNotificationsSheet(
                     style = Kira.typography.caption,
                     color = colors.warning,
                 )
+            } else if (customRelayUrl.isBlank() && relayUrl.isNotBlank()) {
+                Text(
+                    text = stringResource(Res.string.settings_push_builtin_active),
+                    style = Kira.typography.caption,
+                    color = colors.onSurfaceVariant,
+                )
             } else if (relayUrl.isBlank()) {
                 Text(
                     text = stringResource(Res.string.settings_push_needs_relay),
@@ -1886,45 +1899,80 @@ private fun SettingsPushNotificationsSheet(
                     testTag = "settings.push.redact",
                 )
             }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (hasPairedDaemons && relayUrl.isNotBlank()) {
+                KiraButton(
+                    text = stringResource(Res.string.settings_push_test),
+                    onClick = onSendTestPush,
+                    style = KiraButtonStyle.Primary,
+                    modifier = Modifier.fillMaxWidth().testTag("settings.push.test"),
+                )
+            }
+            testStatus?.takeIf { it.isNotBlank() }?.let { statusText ->
                 Text(
-                    text = stringResource(Res.string.settings_push_relay_url),
-                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                    text = statusText,
+                    style = Kira.typography.caption,
                     color = colors.onSurfaceVariant,
+                    modifier = Modifier.testTag("settings.push.status"),
                 )
-                KiraTextField(
-                    value = relayDraft,
-                    onValueChange = { relayDraft = it },
-                    placeholder = stringResource(Res.string.settings_push_relay_placeholder),
-                    singleLine = true,
-                    inputModifier = Modifier.testTag("settings.push.relay-url"),
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            }
+            KiraCard(containerColor = colors.surfaceVariant) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .kiraClickable(onClick = { showAdvanced = !showAdvanced })
+                        .padding(vertical = 4.dp)
+                        .testTag("settings.push.advanced.toggle"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    KiraButton(
-                        text = stringResource(Res.string.settings_push_save),
-                        onClick = { onSaveRelayUrl(relayDraft) },
-                        style = KiraButtonStyle.Primary,
-                        modifier = Modifier.testTag("settings.push.save"),
-                    )
-                    if (hasPairedDaemons && relayUrl.isNotBlank()) {
-                        KiraButton(
-                            text = stringResource(Res.string.settings_push_test),
-                            onClick = onSendTestPush,
-                            style = KiraButtonStyle.Secondary,
-                            modifier = Modifier.testTag("settings.push.test"),
-                        )
-                    }
-                }
-                testStatus?.takeIf { it.isNotBlank() }?.let { statusText ->
                     Text(
-                        text = statusText,
-                        style = Kira.typography.caption,
+                        text = stringResource(Res.string.settings_push_advanced_toggle),
+                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
                         color = colors.onSurfaceVariant,
-                        modifier = Modifier.testTag("settings.push.status"),
                     )
+                    KiraVectorIcon(
+                        kind = if (showAdvanced) KiraIconKind.CHEVRON_DOWN else KiraIconKind.CHEVRON_RIGHT,
+                        tint = colors.onSurfaceVariant,
+                        size = 16.dp,
+                    )
+                }
+                if (showAdvanced) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(Res.string.settings_push_relay_url),
+                            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                            color = colors.onSurfaceVariant,
+                        )
+                        KiraTextField(
+                            value = relayDraft,
+                            onValueChange = { relayDraft = it },
+                            placeholder = stringResource(Res.string.settings_push_relay_placeholder),
+                            singleLine = true,
+                            inputModifier = Modifier.testTag("settings.push.relay-url"),
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            KiraButton(
+                                text = stringResource(Res.string.settings_push_save),
+                                onClick = { onSaveRelayUrl(relayDraft) },
+                                style = KiraButtonStyle.Primary,
+                                modifier = Modifier.testTag("settings.push.save"),
+                            )
+                            if (customRelayUrl.isNotBlank()) {
+                                KiraButton(
+                                    text = stringResource(Res.string.settings_push_use_default),
+                                    onClick = {
+                                        relayDraft = ""
+                                        onSaveRelayUrl("")
+                                    },
+                                    style = KiraButtonStyle.Secondary,
+                                    modifier = Modifier.testTag("settings.push.reset-default"),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -53,8 +53,13 @@ import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraSwitch
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.KiraVectorIcon
+import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.daemon_relay_advanced_toggle
+import dev.kira.ui.designsystem.resources.daemon_relay_builtin_active
+import dev.kira.ui.designsystem.resources.daemon_update_relay_placeholder
 import dev.kira.ui.designsystem.resources.daemon_lan_empty
 import dev.kira.ui.designsystem.resources.daemon_lan_scan
 import dev.kira.ui.designsystem.resources.daemon_lan_select
@@ -673,19 +678,6 @@ fun DaemonSetupSheet(
                 }
 
                 DaemonSetupTab.QR_URL -> {
-                    if (onRelayUrlChange != null) {
-                        KiraTextField(
-                            value = state.relayUrl,
-                            onValueChange = onRelayUrlChange,
-                            placeholder = "Kira Link Relay URL (optional, e.g. https://relay.example.com)",
-                            singleLine = true,
-                            enabled = !state.busy,
-                            textDirection = TextDirection.Ltr,
-                            keyboardOptions = ltrUriKeyboard,
-                            modifier = Modifier.fillMaxWidth(),
-                            inputModifier = Modifier.testTag("daemon.relay.url"),
-                        )
-                    }
                     if (onScanQr != null) {
                         KiraButton(
                             text = stringResource(Res.string.daemon_qr_scan_button),
@@ -708,6 +700,47 @@ fun DaemonSetupSheet(
                         modifier = Modifier.fillMaxWidth(),
                         inputModifier = Modifier.testTag("daemon.qr.url"),
                     )
+                    if (onRelayUrlChange != null) {
+                        var showAdvancedQrRelay by remember { mutableStateOf(state.relayUrl.isNotBlank()) }
+                        Text(
+                            text = stringResource(Res.string.daemon_relay_builtin_active),
+                            style = Kira.typography.caption,
+                            color = Kira.colors.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kiraClickable(onClick = { showAdvancedQrRelay = !showAdvancedQrRelay })
+                                .padding(vertical = 4.dp)
+                                .testTag("daemon.relay.advanced.toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(Res.string.daemon_relay_advanced_toggle),
+                                style = Kira.typography.caption,
+                                color = Kira.colors.onSurfaceVariant,
+                            )
+                            KiraVectorIcon(
+                                kind = if (showAdvancedQrRelay) KiraIconKind.CHEVRON_DOWN else KiraIconKind.CHEVRON_RIGHT,
+                                tint = Kira.colors.onSurfaceVariant,
+                                size = 16.dp,
+                            )
+                        }
+                        if (showAdvancedQrRelay) {
+                            KiraTextField(
+                                value = state.relayUrl,
+                                onValueChange = onRelayUrlChange,
+                                placeholder = stringResource(Res.string.daemon_update_relay_placeholder),
+                                singleLine = true,
+                                enabled = !state.busy,
+                                textDirection = TextDirection.Ltr,
+                                keyboardOptions = ltrUriKeyboard,
+                                modifier = Modifier.fillMaxWidth(),
+                                inputModifier = Modifier.testTag("daemon.relay.url"),
+                            )
+                        }
+                    }
                     val preview = remember(pairingUrl) { parsePairingUrlPreview(pairingUrl) }
                     if (pairingUrl.isNotBlank()) {
                         if (preview != null) {
@@ -744,18 +777,46 @@ fun DaemonSetupSheet(
                         style = Kira.typography.body,
                         color = Kira.colors.onSurfaceVariant,
                     )
+                    Text(
+                        text = stringResource(Res.string.daemon_relay_builtin_active),
+                        style = Kira.typography.caption,
+                        color = Kira.colors.onSurfaceVariant,
+                    )
                     if (onRelayUrlChange != null) {
-                        KiraTextField(
-                            value = state.relayUrl,
-                            onValueChange = onRelayUrlChange,
-                            placeholder = "Kira Link Relay URL (optional, for NAT / Oblien / Docker)",
-                            singleLine = true,
-                            enabled = !state.busy,
-                            textDirection = TextDirection.Ltr,
-                            keyboardOptions = ltrUriKeyboard,
-                            modifier = Modifier.fillMaxWidth(),
-                            inputModifier = Modifier.testTag("daemon.manual.relay.url"),
-                        )
+                        var showAdvancedManualRelay by remember { mutableStateOf(state.relayUrl.isNotBlank()) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kiraClickable(onClick = { showAdvancedManualRelay = !showAdvancedManualRelay })
+                                .padding(vertical = 4.dp)
+                                .testTag("daemon.manual.relay.advanced.toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(Res.string.daemon_relay_advanced_toggle),
+                                style = Kira.typography.caption,
+                                color = Kira.colors.onSurfaceVariant,
+                            )
+                            KiraVectorIcon(
+                                kind = if (showAdvancedManualRelay) KiraIconKind.CHEVRON_DOWN else KiraIconKind.CHEVRON_RIGHT,
+                                tint = Kira.colors.onSurfaceVariant,
+                                size = 16.dp,
+                            )
+                        }
+                        if (showAdvancedManualRelay) {
+                            KiraTextField(
+                                value = state.relayUrl,
+                                onValueChange = onRelayUrlChange,
+                                placeholder = stringResource(Res.string.daemon_update_relay_placeholder),
+                                singleLine = true,
+                                enabled = !state.busy,
+                                textDirection = TextDirection.Ltr,
+                                keyboardOptions = ltrUriKeyboard,
+                                modifier = Modifier.fillMaxWidth(),
+                                inputModifier = Modifier.testTag("daemon.manual.relay.url"),
+                            )
+                        }
                     }
                     CommandCopyCard(
                         heading = stringResource(Res.string.daemon_manual_curl_heading),

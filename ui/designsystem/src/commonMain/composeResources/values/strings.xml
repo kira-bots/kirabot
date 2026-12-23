@@ -986,6 +986,11 @@
     <string name="settings_push_needs_apns">iOS signing profile lacks push entitlement (aps-environment); background catch-up is active.</string>
     <string name="settings_push_needs_relay">Push Relay URL is not configured yet.</string>
     <string name="settings_push_ready_summary">Active · closed-app alerts enabled</string>
+    <string name="settings_push_builtin_active">Using the built-in zero-knowledge Kira Push Relay.</string>
+    <string name="settings_push_advanced_toggle">Advanced · Self-hosted relay</string>
+    <string name="settings_push_use_default">Use default</string>
+    <string name="daemon_relay_builtin_active">Built-in Kira Link E2EE Relay is active by default.</string>
+    <string name="daemon_relay_advanced_toggle">Advanced · Self-hosted relay</string>
     <string name="settings_debug_sink_summary_on">Streaming live logs</string>
     <string name="settings_debug_sink_summary_off">Not configured</string>
 </resources>

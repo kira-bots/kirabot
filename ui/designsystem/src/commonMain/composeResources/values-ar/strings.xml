@@ -986,6 +986,11 @@
     <string name="settings_push_needs_apns">ملف توقيع iOS لا يحتوي على إذن الإشعارات (aps-environment)؛ التحديث بالخلفية نشط.</string>
     <string name="settings_push_needs_relay">رابط خادم الإشعارات (Push Relay) غير مضبوط بعد.</string>
     <string name="settings_push_ready_summary">نشط · إشعارات الخلفية مفعّلة</string>
+    <string name="settings_push_builtin_active">يتم استخدام خادم إشعارات كيرا المدمج والمشفّر تلقائياً.</string>
+    <string name="settings_push_advanced_toggle">متقدم · خادم خاص (Self-hosted)</string>
+    <string name="settings_push_use_default">استخدام الافتراضي</string>
+    <string name="daemon_relay_builtin_active">خادم Kira Link المشفّر المدمج مفعّل تلقائياً.</string>
+    <string name="daemon_relay_advanced_toggle">متقدم · خادم خاص (Self-hosted)</string>
     <string name="settings_debug_sink_summary_on">إرسال السجلات المباشرة مفعّل</string>
     <string name="settings_debug_sink_summary_off">غير مضبوط</string>
 </resources>

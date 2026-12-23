@@ -8,6 +8,7 @@ pub const DAEMON_LONG_VERSION: &str =
     concat!(env!("CARGO_PKG_VERSION"), " (", env!("KIRA_DAEMON_BUILD_ID"), ")");
 pub const DEFAULT_BIND_ADDR: &str = "0.0.0.0:8443";
 pub const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
+pub const DEFAULT_RELAY_URL: &str = "https://kira-daemon-relay.abdofahmymr14.workers.dev";
 pub const MDNS_SERVICE_TYPE: &str = "_kirad._tcp.local.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

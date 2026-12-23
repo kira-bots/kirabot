@@ -284,6 +284,8 @@ private const val SHOW_MESSAGE_COST_SETTING = "ui.show_message_cost"
 private const val DECISION_MODEL_SETTING = ConsultDecisionModelTool.DECISION_MODEL_SETTING
 /** Explicit on/off switch for Decision Model routing (`"1"` / `"0"`). */
 private const val DECISION_MODEL_ENABLED_SETTING = DecisionModelConfigResolver.DECISION_MODEL_ENABLED_SETTING
+/** Built-in zero-knowledge APNs/FCM push relay URL active out of the box unless overridden. */
+internal const val BUILTIN_DEFAULT_PUSH_RELAY_URL = "https://kira-push-relay.abdofahmymr14.workers.dev"
 
 /**
  * Live application state controller connecting all Kira R1 screens to the real encrypted [KiraStore]
@@ -855,6 +857,18 @@ class KiraAppController(
         return rt
     }
 
+    private fun customPushRelayUrl(rt: KiraRuntime): String {
+        val raw = rt.store.settings.get("push.relay_url")?.trim().orEmpty()
+        if (raw.equals("off", ignoreCase = true) || raw.equals("none", ignoreCase = true)) return ""
+        return raw.trimEnd('/')
+    }
+
+    private fun effectivePushRelayUrl(rt: KiraRuntime): String {
+        val raw = rt.store.settings.get("push.relay_url")?.trim().orEmpty()
+        if (raw.equals("off", ignoreCase = true) || raw.equals("none", ignoreCase = true)) return ""
+        return raw.trimEnd('/').ifEmpty { BUILTIN_DEFAULT_PUSH_RELAY_URL }
+    }
+
     /** Called by iOS APNs / Android FCM delegate when a native remote push device token is minted. */
     fun onRemotePushToken(platform: String, token: String, sandbox: Boolean, appId: String) {
         val cleanToken = token.trim()
@@ -866,7 +880,7 @@ class KiraAppController(
             val rt = runtime ?: return@launch
             val (relayUrl, redactLockScreen) = withContext(storeDispatcher) {
                 rt.store.settings.putQuiet("push.native_status", "registered:$platform:${if (sandbox) "sandbox" else "prod"}")
-                val url = rt.store.settings.get("push.relay_url")?.trim().orEmpty()
+                val url = effectivePushRelayUrl(rt)
                 val redact = rt.store.settings.get("notif.redact_lock_screen") != "0"
                 url to redact
             }
@@ -944,24 +958,28 @@ class KiraAppController(
         syncDaemonPushRegistrations(rt, relayUrl, reg.endpointOrHandle, kid, keyB64)
     }
 
-    /** Saves the optional Push Relay URL and immediately registers/syncs with all paired daemons. */
+    /** Saves an optional self-hosted Push Relay override (empty resets to built-in default) and immediately syncs paired daemons. */
     fun setPushRelayUrl(rawUrl: String) {
         val clean = rawUrl.trim().trimEnd('/')
         scope.launch {
             val rt = runtime ?: return@launch
-            val redact = withContext(storeDispatcher) {
-                if (clean.isEmpty()) {
+            val (effectiveUrl, redact) = withContext(storeDispatcher) {
+                if (clean.isEmpty() || clean.equals(BUILTIN_DEFAULT_PUSH_RELAY_URL, ignoreCase = true)) {
                     rt.store.settings.delete("push.relay_url")
                 } else {
                     rt.store.settings.put("push.relay_url", clean)
                 }
-                rt.store.settings.get("notif.redact_lock_screen") != "0"
+                effectivePushRelayUrl(rt) to (rt.store.settings.get("notif.redact_lock_screen") != "0")
             }
-            lastPushTestStatus = if (clean.isEmpty()) "Push relay cleared." else "Push relay saved."
-            if (clean.isNotEmpty()) {
+            lastPushTestStatus = if (clean.isEmpty() || clean.equals(BUILTIN_DEFAULT_PUSH_RELAY_URL, ignoreCase = true)) {
+                "Using built-in Kira Push Relay."
+            } else {
+                "Custom push relay saved."
+            }
+            if (effectiveUrl.isNotEmpty()) {
                 val tok = draftLock.withLock { pendingNativePushToken }
                 if (tok != null) {
-                    registerNativeTokenWithRelayAndDaemons(rt, tok.platform, tok.token, tok.sandbox, tok.appId, clean, redact)
+                    registerNativeTokenWithRelayAndDaemons(rt, tok.platform, tok.token, tok.sandbox, tok.appId, effectiveUrl, redact)
                 } else {
                     syncDaemonPushRegistrationsFromSaved(rt)
                 }
@@ -1109,12 +1127,17 @@ class KiraAppController(
     private suspend fun syncDaemonPushRegistrationsFromSaved(rt: KiraRuntime) {
         val (relayUrl, pushHandle, redact) = withContext(storeDispatcher) {
             Triple(
-                rt.store.settings.get("push.relay_url")?.trim().orEmpty(),
+                effectivePushRelayUrl(rt),
                 rt.store.settings.get("push_handle")?.trim().orEmpty(),
                 rt.store.settings.get("notif.redact_lock_screen") != "0",
             )
         }
-        if (relayUrl.isEmpty() || pushHandle.isEmpty()) return
+        if (relayUrl.isEmpty()) return
+        if (pushHandle.isEmpty()) {
+            val tok = draftLock.withLock { pendingNativePushToken } ?: return
+            registerNativeTokenWithRelayAndDaemons(rt, tok.platform, tok.token, tok.sandbox, tok.appId, relayUrl, redact)
+            return
+        }
         val kid = "k1"
         val keyBytes = runCatching { rt.secrets.get(SecretRef("push.e2ee.$kid")) }.getOrNull()
             ?.takeIf { it.size == 32 } ?: return
@@ -4098,14 +4121,14 @@ class KiraAppController(
 
     fun openDaemonSetup() {
         val rt = runtime ?: return
-        val savedRelay = rt.daemonClient.defaultRelayUrl().orEmpty()
+        val customRelay = rt.daemonClient.customDefaultRelayUrl().orEmpty()
         _ui.update {
             it.copy(
                 daemonSetup = DaemonSetupUiState(
                     sshSupported = rt.daemonSshBootstrap.nativeSshSupported,
-                    relayUrl = savedRelay,
+                    relayUrl = customRelay,
                     curlCommand = dev.kira.integrations.daemon.DaemonInstallSnippets.oneLineCurlCommand(
-                        relayUrl = savedRelay.takeIf { r -> r.isNotBlank() },
+                        relayUrl = customRelay.takeIf { r -> r.isNotBlank() },
                     ),
                 ),
             )
@@ -4115,13 +4138,16 @@ class KiraAppController(
     fun setDaemonDefaultRelayUrl(rawUrl: String) {
         val rt = runtime ?: return
         val trimmed = rawUrl.trim()
-        rt.daemonClient.setDefaultRelayUrl(trimmed.takeIf { it.isNotEmpty() })
+        val effectiveOverride = trimmed.takeIf {
+            it.isNotEmpty() && !it.equals(dev.kira.integrations.daemon.KiraDaemonClient.BUILTIN_DEFAULT_RELAY_URL, ignoreCase = true)
+        }
+        rt.daemonClient.setDefaultRelayUrl(effectiveOverride)
         _ui.update { s ->
             s.copy(
                 daemonSetup = s.daemonSetup?.copy(
-                    relayUrl = trimmed,
+                    relayUrl = effectiveOverride.orEmpty(),
                     curlCommand = dev.kira.integrations.daemon.DaemonInstallSnippets.oneLineCurlCommand(
-                        relayUrl = trimmed.takeIf { it.isNotEmpty() },
+                        relayUrl = effectiveOverride,
                     ),
                 ),
             )
@@ -6738,7 +6764,8 @@ class KiraAppController(
         }.getOrDefault(false).also { cachedDebugSinkTokenConfigured = it }
         val debugSinkStatus = rt.debugLogSinkUploader.status.value
         val debugDiskBytes = KiraLog.diskLogBytes()
-        val pushRelayUrl = rt.store.settings.get("push.relay_url")?.trim().orEmpty()
+        val pushRelayUrl = effectivePushRelayUrl(rt)
+        val pushRelayCustomUrl = customPushRelayUrl(rt)
         val pushNativeStatus = rt.store.settings.get("push.native_status")?.trim().orEmpty()
         val redactLockScreen = rt.store.settings.get("notif.redact_lock_screen") != "0"
         val browserFullAutonomy = rt.store.settings.get(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING) == "true"
@@ -6998,6 +7025,7 @@ class KiraAppController(
                     debugSinkLastError = debugSinkStatus.lastError,
                     debugSinkUploading = debugSinkStatus.uploading,
                     pushRelayUrl = pushRelayUrl,
+                    pushRelayCustomUrl = pushRelayCustomUrl,
                     pushNativeStatus = pushNativeStatus,
                     redactLockScreen = redactLockScreen,
                     pushTestStatus = lastPushTestStatus,

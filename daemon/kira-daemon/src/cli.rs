@@ -1,6 +1,7 @@
 use crate::config::{
     detect_local_services, detect_primary_lan_ip, detect_tailscale_addresses, DaemonConfig,
     DAEMON_BUILD_ID, DAEMON_LONG_VERSION, DAEMON_VERSION, DEFAULT_BIND_ADDR, DEFAULT_OLLAMA_URL,
+    DEFAULT_RELAY_URL,
 };
 use crate::crypto::{
     now_unix_secs, DaemonVault, HostIdentity, TlsMaterial, VaultMetadata, PAIRING_NONCE_TTL_SECS,
@@ -50,9 +51,12 @@ pub enum Commands {
         /// Listen on plain HTTP behind a TLS-terminating reverse proxy (e.g. Oblien Preview URL, Cloudflare Tunnel, nginx). Ed25519 auth & E2EE remain enforced.
         #[arg(long, env = "KIRA_BEHIND_PROXY")]
         behind_proxy: bool,
-        /// Optional Kira Link E2EE relay base URL (e.g. https://relay.kira.dev or self-hosted `kira-daemon relay`) for zero-inbound-port NAT traversal.
+        /// Optional Kira Link E2EE relay base URL (defaults to Kira's zero-knowledge relay; pass `none` or `--no-relay` to disable).
         #[arg(long, env = "KIRA_RELAY_URL")]
         relay_url: Option<String>,
+        /// Disable outbound Kira Link E2EE relay connectivity (use direct LAN / Tailscale / reverse proxy only).
+        #[arg(long, env = "KIRA_NO_RELAY")]
+        no_relay: bool,
         #[arg(long, env = "KIRA_DAEMON_DEBUG_LOGS_TOKEN")]
         debug_logs_token: Option<String>,
         #[arg(long, default_value = DEFAULT_OLLAMA_URL, env = "KIRA_OLLAMA_URL")]
@@ -81,9 +85,12 @@ pub enum Commands {
         /// Emit a CA-verified reverse-proxy pairing bundle (`tlsMode=ca`, `&tls=ca`) for Oblien/Cloudflare/nginx frontends.
         #[arg(long, env = "KIRA_BEHIND_PROXY")]
         behind_proxy: bool,
-        /// Optional Kira Link E2EE relay base URL embedded in the pairing URI (`&relay=`) for zero-inbound-port NAT traversal.
+        /// Optional Kira Link E2EE relay base URL embedded in the pairing URI (`&relay=`); defaults to Kira's zero-knowledge relay unless `--no-relay` or `KIRA_RELAY_URL=none` is set.
         #[arg(long, env = "KIRA_RELAY_URL")]
         relay_url: Option<String>,
+        /// Disable embedding the default Kira Link E2EE relay URL in the pairing URI.
+        #[arg(long, env = "KIRA_NO_RELAY")]
+        no_relay: bool,
         #[arg(long, default_value = DEFAULT_OLLAMA_URL, env = "KIRA_OLLAMA_URL")]
         ollama_url: String,
         /// Optional passphrase env var name to initialize an Argon2id-wrapped vault (`vault.json`).
@@ -155,12 +162,12 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
             public_host,
             behind_proxy,
             relay_url,
+            no_relay,
             ollama_url,
             passphrase_env,
         }) => {
             let norm_public = normalize_optional_string(public_host);
-            let norm_relay = normalize_optional_string(relay_url)
-                .map(|r| r.trim_end_matches('/').to_string());
+            let norm_relay = resolve_relay_url(relay_url, no_relay);
             let effective_proxy = behind_proxy
                 || norm_public
                     .as_deref()
@@ -232,6 +239,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
             public_host,
             behind_proxy,
             relay_url,
+            no_relay,
             debug_logs_token,
             ollama_url,
             release_pubkey,
@@ -245,8 +253,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
                 extra_sans: sans,
                 public_host: normalize_optional_string(public_host),
                 behind_proxy,
-                relay_url: normalize_optional_string(relay_url)
-                    .map(|r| r.trim_end_matches('/').to_string()),
+                relay_url: resolve_relay_url(relay_url, no_relay),
                 debug_logs_token: normalize_optional_string(debug_logs_token),
                 ollama_base_url: ollama_url,
                 release_pubkey_hex: release_pubkey,
@@ -508,9 +515,44 @@ fn read_passphrase(
     Err("specify --passphrase-env <VAR> or --passphrase-stdin".into())
 }
 
+fn resolve_relay_url(relay_url: Option<String>, no_relay: bool) -> Option<String> {
+    if no_relay {
+        return None;
+    }
+    match relay_url {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("none")
+                || trimmed.eq_ignore_ascii_case("off")
+                || trimmed.eq_ignore_ascii_case("disabled")
+                || trimmed == "0"
+            {
+                None
+            } else {
+                Some(trimmed.trim_end_matches('/').to_string())
+            }
+        }
+        None => Some(DEFAULT_RELAY_URL.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_relay_url_uses_builtin_default_and_honors_overrides() {
+        assert_eq!(resolve_relay_url(None, false).as_deref(), Some(DEFAULT_RELAY_URL));
+        assert_eq!(
+            resolve_relay_url(Some("https://custom-relay.example/".into()), false).as_deref(),
+            Some("https://custom-relay.example")
+        );
+        assert_eq!(resolve_relay_url(None, true), None);
+        assert_eq!(resolve_relay_url(Some("none".into()), false), None);
+        assert_eq!(resolve_relay_url(Some("off".into()), false), None);
+        assert_eq!(resolve_relay_url(Some("".into()), false), None);
+    }
 
     #[tokio::test]
     async fn init_daemon_emits_valid_bootstrap_bundle_with_pairing_uri() {

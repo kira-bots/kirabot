@@ -340,8 +340,30 @@ export async function handleRequest(
     }
     const pushHandle = typeof body.push_handle === "string" ? body.push_handle.trim() : "";
     const envelopeB64 = typeof body.envelope_b64 === "string" ? body.envelope_b64.trim() : "";
-    const ttlSeconds = typeof body.ttl_seconds === "number" ? Math.min(Math.max(Math.floor(body.ttl_seconds), 0), 86_400) : 300;
+    const ttlSeconds = typeof body.ttl_seconds === "number" ? Math.min(Math.max(Math.floor(body.ttl_seconds), 0), 86_400) : 3600;
     const collapseId = typeof body.collapse_id === "string" ? body.collapse_id.trim().slice(0, 64) : undefined;
+    const rawSound = typeof body.sound === "string" ? body.sound.trim() : "";
+    const sound = /^[A-Za-z0-9._-]{1,64}$/.test(rawSound) ? rawSound : "kira_chime.caf";
+    const rawLevel = typeof body.interruption_level === "string" ? body.interruption_level.trim() : "";
+    const interruptionLevel =
+      rawLevel === "passive" || rawLevel === "active" || rawLevel === "time-sensitive" ? rawLevel : "time-sensitive";
+    const rawCategory = typeof body.category === "string" ? body.category.trim() : "";
+    const category = /^[A-Za-z0-9_.-]{1,64}$/.test(rawCategory) ? rawCategory : undefined;
+    const threadId = typeof body.thread_id === "string" ? body.thread_id.trim().slice(0, 128) || undefined : undefined;
+    const deepLink =
+      typeof body.deep_link === "string" && body.deep_link.trim().startsWith("kira://")
+        ? body.deep_link.trim().slice(0, 256)
+        : undefined;
+    const eventId = typeof body.event_id === "string" ? body.event_id.trim().slice(0, 128) || undefined : undefined;
+    const rawAlert = body.alert && typeof body.alert === "object" ? (body.alert as Record<string, unknown>) : null;
+    const alertTitle =
+      rawAlert && typeof rawAlert.title === "string" && rawAlert.title.trim()
+        ? rawAlert.title.trim().slice(0, 120)
+        : "Kira";
+    const alertBody =
+      rawAlert && typeof rawAlert.body === "string" && rawAlert.body.trim()
+        ? rawAlert.body.trim().slice(0, 320)
+        : "New encrypted update";
 
     if (!pushHandle || !envelopeB64) {
       return jsonResponse({ error: "missing_push_handle_or_envelope" }, 400);
@@ -383,21 +405,43 @@ export async function handleRequest(
       };
       if (collapseId) headers["apns-collapse-id"] = collapseId;
 
+      const apsPayload: Record<string, unknown> = {
+        "mutable-content": 1,
+        "content-available": 1,
+        "interruption-level": interruptionLevel,
+        sound,
+        alert: { title: alertTitle, body: alertBody },
+      };
+      if (category) apsPayload.category = category;
+      if (threadId) apsPayload["thread-id"] = threadId;
+
+      const apnsBody: Record<string, unknown> = {
+        aps: apsPayload,
+        kira_e2ee: envelopeB64,
+      };
+      if (deepLink) apnsBody.kira_deep_link = deepLink;
+      if (eventId) apnsBody.kira_event_id = eventId;
+
       const apnsResp = await fetchFn(`${apnsHost}/3/device/${encodeURIComponent(unsealed.token)}`, {
         method: "POST",
         headers,
-        body: JSON.stringify({
-          aps: {
-            "mutable-content": 1,
-            alert: { title: "Kira", body: "New encrypted update" },
-          },
-          kira_e2ee: envelopeB64,
-        }),
+        body: JSON.stringify(apnsBody),
       });
       if (!apnsResp.ok) {
-        return jsonResponse({ error: "apns_rejected", upstream_status: apnsResp.status }, 502);
+        let apnsReason: string | undefined;
+        try {
+          const errJson = (await apnsResp.json()) as { reason?: unknown };
+          if (typeof errJson.reason === "string") apnsReason = errJson.reason;
+        } catch {
+          // ignore non-JSON upstream error body
+        }
+        return jsonResponse(
+          { error: "apns_rejected", upstream_status: apnsResp.status, ...(apnsReason ? { apns_reason: apnsReason } : {}) },
+          502,
+        );
       }
-      return jsonResponse({ ok: true, platform: "apns" }, 200);
+      const apnsId = apnsResp.headers.get("apns-id") ?? undefined;
+      return jsonResponse({ ok: true, platform: "apns", ...(apnsId ? { apns_id: apnsId } : {}) }, 200);
     }
 
     if (!env.FCM_SERVICE_ACCOUNT_JSON) {

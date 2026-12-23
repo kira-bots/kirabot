@@ -32,8 +32,13 @@ final class NotificationService: UNNotificationServiceExtension {
         let appGroupId = (Bundle.main.object(forInfoDictionaryKey: "KiraAppGroupIdentifier") as? String)
             .flatMap { $0.isEmpty ? nil : $0 } ?? Self.defaultAppGroupId
         let defaults = UserDefaults(suiteName: appGroupId)
-        // Fail closed: default to redacted lock-screen copy if preference has not been written yet.
-        let redactOnLockScreen = (defaults?.object(forKey: Self.redactLockScreenDefaultsKey) as? Bool) ?? true
+        // Show full alert details by default unless the user explicitly opted into strict lock-screen redaction.
+        let redactOnLockScreen = (defaults?.object(forKey: Self.redactLockScreenDefaultsKey) as? Bool) ?? false
+
+        mutable.interruptionLevel = .timeSensitive
+        if mutable.sound == nil {
+            mutable.sound = UNNotificationSound(named: UNNotificationSoundName("kira_chime.caf"))
+        }
 
         guard
             let envelopeB64 = request.content.userInfo["kira_e2ee"] as? String,
@@ -41,7 +46,9 @@ final class NotificationService: UNNotificationServiceExtension {
             !pushHandle.isEmpty,
             let payload = decryptEnvelope(envelopeBase64: envelopeB64, pushHandle: pushHandle)
         else {
-            applyRedactedFallback(to: mutable)
+            if redactOnLockScreen {
+                applyRedactedFallback(to: mutable)
+            }
             contentHandler(mutable)
             return
         }

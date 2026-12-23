@@ -21,9 +21,11 @@ Keys, headers and message text beyond that prefix are never logged.
 import http.client
 import json
 import os
+import re
 import ssl
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 PORT = int(os.environ.get("KIRA_RELAY_PORT", "8767"))
 LOG = os.environ.get("KIRA_RELAY_LOG")
@@ -31,7 +33,12 @@ OPENCODE_BASE_PATH = os.environ.get("KIRA_RELAY_OPENCODE_PATH", "/inference/go/o
 UPSTREAMS = {
     "opencode": ("opencode.ai", OPENCODE_BASE_PATH, "KIRA_RELAY_OPENCODE_KEY"),
     "gemini": ("generativelanguage.googleapis.com", "/v1beta/openai", "KIRA_RELAY_GEMINI_KEY"),
+    "gemini-native": ("generativelanguage.googleapis.com", "/v1beta", "KIRA_RELAY_GEMINI_KEY"),
 }
+GEMINI_NATIVE_POST_RE = re.compile(
+    r"^/(?:models/[A-Za-z0-9._-]+:(?:streamGenerateContent|generateContent|predict|batchEmbedContents|embedContent)|decisions)$"
+)
+GEMINI_NATIVE_GET_RE = re.compile(r"^/models(?:/[A-Za-z0-9._-]+)?$")
 MAX_BODY = 32 * 1024 * 1024
 CONTEXT = ssl.create_default_context()
 
@@ -116,12 +123,24 @@ class RelayHandler(BaseHTTPRequestHandler):
                 log.write(json.dumps({"t": round(time.time(), 3), **row}, ensure_ascii=False) + "\n")
 
     def route(self, method):
-        """(provider, upstream path) for an allowed call, or None."""
-        parts = self.path.split("?", 1)[0].split("/", 3)  # "", provider, "v1", rest
-        if len(parts) != 4 or parts[1] not in UPSTREAMS or parts[2] != "v1":
+        """(provider, upstream path + safe query) for an allowed call, or None."""
+        split = urlsplit(self.path)
+        raw_path = split.path
+        if raw_path.startswith("/gemini-native/v1beta/"):
+            sub = raw_path[len("/gemini-native/v1beta"):]
+            allowed = (method == "GET" and GEMINI_NATIVE_GET_RE.match(sub)) or (
+                method == "POST" and GEMINI_NATIVE_POST_RE.match(sub)
+            )
+            if not allowed:
+                return None
+            safe_q = [(k, v) for (k, v) in parse_qsl(split.query, keep_blank_values=True) if k.lower() != "key"]
+            q_str = ("?" + urlencode(safe_q)) if safe_q else ""
+            return "gemini-native", "/v1beta" + sub + q_str
+        parts = raw_path.split("/", 3)  # "", provider, "v1", rest
+        if len(parts) != 4 or parts[1] not in ("opencode", "gemini") or parts[2] != "v1":
             return None
         rest = parts[3]
-        if (method, rest) not in {("GET", "models"), ("POST", "chat/completions")}:
+        if (method, rest) not in {("GET", "models"), ("POST", "chat/completions"), ("POST", "embeddings")}:
             return None
         return parts[1], UPSTREAMS[parts[1]][1] + "/" + rest
 
@@ -148,15 +167,28 @@ class RelayHandler(BaseHTTPRequestHandler):
                 self.send_error(400)
                 return
         started = time.monotonic()
-        row = {"provider": provider, "path": upstream_path, "requested": payload.get("model"), "stream": bool(payload.get("stream")),
-               "schema": schema_name(payload), "prompt": last_user_text(payload)}
+        is_native_gemini = provider == "gemini-native"
+        requested_model = payload.get("model")
+        if is_native_gemini and not requested_model and "/models/" in upstream_path:
+            requested_model = upstream_path.split("/models/", 1)[1].split(":", 1)[0].split("?", 1)[0]
+        row = {
+            "provider": provider,
+            "path": upstream_path,
+            "requested": requested_model,
+            "stream": bool(payload.get("stream")) or ("streamGenerateContent" in upstream_path),
+            "schema": schema_name(payload),
+            "prompt": last_user_text(payload),
+        }
         conn = http.client.HTTPSConnection(host, timeout=120, context=CONTEXT)
         try:
             req_headers = {
-                "Authorization": f"Bearer {key}",
                 "Content-Type": "application/json",
                 "Accept": self.headers.get("Accept", "*/*"),
             }
+            if is_native_gemini:
+                req_headers["x-goog-api-key"] = key
+            else:
+                req_headers["Authorization"] = f"Bearer {key}"
             if provider == "opencode":
                 incoming_ua = self.headers.get("User-Agent", "")
                 req_headers["User-Agent"] = incoming_ua if incoming_ua.startswith("Kira/") else "Kira/1.0"

@@ -957,6 +957,8 @@ class KiraDaemonClient(
         kid: String,
         keyBase64: String,
         epoch: Int = 1,
+        redactLockScreen: Boolean = false,
+        sound: String = "kira_chime.caf",
     ): Outcome<JsonObject> {
         val identity = ensureDeviceIdentity()
         return callRpc(
@@ -969,6 +971,8 @@ class KiraDaemonClient(
                 put("kid", kid)
                 put("key_b64", keyBase64)
                 put("epoch", epoch)
+                put("redact_lock_screen", redactLockScreen)
+                put("sound", sound)
             },
         )
     }
@@ -1156,7 +1160,7 @@ class KiraDaemonClient(
             )
 
         if (preferRelayFirst) {
-            val relayed = sendViaRelay(
+            var relayed = sendViaRelay(
                 nodeId = daemon.id,
                 hostPubkeyHex = daemon.host_pubkey_hex,
                 relayUrl = relayUrl,
@@ -1165,11 +1169,30 @@ class KiraDaemonClient(
                 headers = headersProvider(),
                 body = body,
             )
+            // If a single transient network drop hits a previously-working relay connection (e.g. stale
+            // iOS wake TLS socket), recycle the relay pool and retry relay BEFORE dialing legacy SSH creds.
+            if (relayed is Outcome.Failure && relayed.error is KiraError.Network) {
+                Origin.parse(relayUrl)?.let { broker.resetOriginConnections(it) }
+                relayed = sendViaRelay(
+                    nodeId = daemon.id,
+                    hostPubkeyHex = daemon.host_pubkey_hex,
+                    relayUrl = relayUrl,
+                    method = method,
+                    pathAndQuery = pathAndQuery,
+                    headers = headersProvider(),
+                    body = body,
+                )
+            }
             if (relayed is Outcome.Success) {
                 setRelayPreferred(daemon.id, true)
                 return relayed
             }
             if (!hasSeparateDirect) return relayed
+            // If relay failed solely due to a transient local network drop (not daemon-offline 503/404)
+            // on a daemon already proven on relay, return the relay error instead of dialing expired SSH creds.
+            if (relayed is Outcome.Failure && relayed.error is KiraError.Network && isRelayPreferred(daemon.id)) {
+                return relayed
+            }
         }
 
         val directOutcome: Outcome<DaemonHttpResponse> = when (val ep = resolveActiveEndpoint(daemon)) {

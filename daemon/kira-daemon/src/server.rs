@@ -1292,6 +1292,18 @@ async fn dispatch_rpc(
             let kid = required_str(&params, "kid", "kid")?.trim().to_string();
             let key_b64 = required_str(&params, "key_b64", "keyB64")?.trim().to_string();
             let epoch = params.get("epoch").and_then(Value::as_u64).unwrap_or(1) as u32;
+            let redact_lock_screen = params
+                .get("redact_lock_screen")
+                .or_else(|| params.get("redactLockScreen"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let sound = params
+                .get("sound")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 64)
+                .map(ToString::to_string)
+                .or_else(|| Some("kira_chime.caf".to_string()));
             let parsed_url = url::Url::parse(&relay_url).map_err(|_| {
                 (StatusCode::BAD_REQUEST, "invalid_params", "relay_url must be a valid URL".into())
             })?;
@@ -1333,6 +1345,8 @@ async fn dispatch_rpc(
                     epoch,
                     counter: prev_counter,
                     updated_at: now_unix_millis(),
+                    redact_lock_screen,
+                    sound,
                 },
             );
             crate::scheduler::save_push_subscriptions(&state.db, &subs)

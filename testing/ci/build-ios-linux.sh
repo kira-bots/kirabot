@@ -392,6 +392,7 @@ frameworks:
     composeResourcesPath: "app/shared/build/kotlin-multiplatform-resources/aggregated-resources/{gradleTarget}"
 resources:
   - app/ios/Kira/PrivacyInfo.xcprivacy
+  - app/ios/Kira/kira_chime.caf
 YAML
 
 echo "=== Building Kira.app via xtool dev build (${XTOOL_TRIPLE}) ==="

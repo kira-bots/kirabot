@@ -1,0 +1,170 @@
+# Interactive Live Hands-On Mobile QA Session (ui-test-actions + Quick Tunnel + Live Gemini/OpenCode Relay).
+# Manual workflow_dispatch only — never runs on PRs/pushes. Real API keys stay inside the runner loopback relay
+# (testing/ci/live-relay.py) and never enter the app, screenshots, logs, or uploaded artifacts.
+name: interactive-ui-qa
+
+on:
+  workflow_dispatch:
+    inputs:
+      token_sha256:
+        description: "64-char lowercase SHA-256 hex digest of a fresh 256-bit client session bearer"
+        required: true
+        type: string
+      duration_minutes:
+        description: "Minutes to hold the live interactive session open (5-60)"
+        required: false
+        default: "45"
+        type: string
+      device_size:
+        description: "Emulator viewport size"
+        type: choice
+        options: [standard, compact, tablet]
+        default: standard
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: interactive-ui-qa
+  cancel-in-progress: false
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.daemon=false
+  UI_HARNESS_REF: d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # ui-test-actions v5.5.0
+
+jobs:
+  android-live:
+    name: Interactive Android QA (Live Gemini + OpenCode + Local Daemon)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    steps:
+      - name: Validate inputs and required secrets
+        env:
+          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          TOKEN_HASH: ${{ inputs.token_sha256 }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TOKEN_HASH" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::token_sha256 must be a 64-character lowercase SHA-256 hex digest."
+            exit 1
+          fi
+          if [ -z "$GEMINI_KEY" ] || [ -z "$OPENCODE_KEY" ]; then
+            echo "::error::GEMINI_API_KEY and OPENCODE_API_KEY repository secrets are required."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+
+      - name: Build uiTest APK
+        run: |
+          set -euo pipefail
+          ./gradlew :app:android:assembleUiTest --no-daemon
+          apk=$(find app/android/build/outputs/apk/uiTest -name '*.apk' | head -1)
+          test -n "$apk"
+          echo "KIRA_APK=$apk" >> "$GITHUB_ENV"
+
+      - name: Boot Android API 36 emulator
+        timeout-minutes: 12
+        run: testing/ci/android-emulator.sh 36 5554
+
+      - name: Configure display, keep awake, and unlock
+        env:
+          DEVICE_SIZE: ${{ inputs.device_size }}
+        run: |
+          set -euo pipefail
+          case "$DEVICE_SIZE" in
+            compact) adb -s emulator-5554 shell wm size 864x1920 ;;
+            standard) adb -s emulator-5554 shell wm size 1080x2400 ;;
+            tablet)
+              adb -s emulator-5554 shell wm size 1600x2560
+              adb -s emulator-5554 shell wm density 280
+              ;;
+          esac
+          adb -s emulator-5554 shell svc power stayon true
+          adb -s emulator-5554 shell settings put system screen_off_timeout 2147483647
+          adb -s emulator-5554 shell settings put secure show_ime_with_hard_keyboard 1
+          adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
+          adb -s emulator-5554 shell wm dismiss-keyguard || true
+
+      - name: Start loopback Gemini + OpenCode live key-injecting relay
+        env:
+          KIRA_RELAY_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KIRA_RELAY_OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          set -euo pipefail
+          KIRA_RELAY_LOG="$RUNNER_TEMP/kira-relay.jsonl" \
+            nohup python3 testing/ci/live-relay.py > "$RUNNER_TEMP/kira-relay.log" 2>&1 < /dev/null &
+          curl -fsS --retry 10 --retry-connrefused -o /dev/null http://127.0.0.1:8767/health
+          adb -s emulator-5554 reverse tcp:8767 tcp:8767
+
+      - name: Start unified kira-sim-backend (MCP + Daemon sim loopback)
+        run: |
+          set -euo pipefail
+          nohup python3 testing/sim/kira-sim-backend.py --host 127.0.0.1 --port 18080 > "$RUNNER_TEMP/kira-sim-backend.log" 2>&1 < /dev/null &
+          curl -fsS --retry 10 --retry-connrefused -o /dev/null http://127.0.0.1:18080/health
+          adb -s emulator-5554 reverse tcp:18080 tcp:18080
+
+      - name: Open live interactive ui-test-actions session
+        uses: ui-test-actions/ui-test-actions@d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # v5.5.0
+        with:
+          target: android
+          device: emulator-5554
+          transport: cloudflare-quick
+          android-a11y-daemon: "1"
+          live-view: "true"
+          token-sha256: ${{ inputs.token_sha256 }}
+          duration-minutes: ${{ inputs.duration_minutes }}
+          deeplink-schemes: kira
+          app-ids: dev.kira.app.uitest
+          app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APK }}"}'
+          app-environment: '{"dev.kira.app.uitest":["notifications"]}'
+          launch: |
+            adb -s emulator-5554 install -r "$KIRA_APK"
+            adb -s emulator-5554 shell pm grant dev.kira.app.uitest android.permission.POST_NOTIFICATIONS
+            adb -s emulator-5554 shell appops set dev.kira.app.uitest SCHEDULE_EXACT_ALARM allow
+            adb -s emulator-5554 shell am start -W -n dev.kira.app.uitest/dev.kira.app.MainActivity
+          ready: adb -s emulator-5554 shell dumpsys activity activities | grep -q 'ResumedActivity.*dev.kira.app.uitest'
+
+      - name: Extract in-app debug logs, crash logcat, and relay telemetry
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qa-logs/app-logs"
+          adb -s emulator-5554 exec-out run-as dev.kira.app.uitest sh -c 'ls -la no_backup/logs 2>/dev/null || true' > "$RUNNER_TEMP/qa-logs/app-logs-index.txt" || true
+          adb -s emulator-5554 exec-out run-as dev.kira.app.uitest sh -c 'cd no_backup && tar cf - logs 2>/dev/null' \
+            | tar xf - -C "$RUNNER_TEMP/qa-logs/app-logs" 2>/dev/null || true
+          adb -s emulator-5554 exec-out run-as dev.kira.app.uitest sh -c 'ls -la cache/diagnostics 2>/dev/null || true' >> "$RUNNER_TEMP/qa-logs/app-logs-index.txt" || true
+          adb -s emulator-5554 exec-out run-as dev.kira.app.uitest sh -c 'cd cache && tar cf - diagnostics 2>/dev/null' \
+            | tar xf - -C "$RUNNER_TEMP/qa-logs/app-logs" 2>/dev/null || true
+          timeout 15 adb -s emulator-5554 logcat -b crash -d -t 200 > "$RUNNER_TEMP/qa-logs/android-crash.log" || true
+          timeout 15 adb -s emulator-5554 logcat -d -t 500 -s Kira:* AndroidRuntime:E > "$RUNNER_TEMP/qa-logs/kira-logcat.txt" || true
+          cp "$RUNNER_TEMP/kira-relay.jsonl" "$RUNNER_TEMP/qa-logs/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/kira-relay.log" "$RUNNER_TEMP/qa-logs/" 2>/dev/null || true
+          cp "$RUNNER_TEMP/kira-sim-backend.log" "$RUNNER_TEMP/qa-logs/" 2>/dev/null || true
+          ls -laR "$RUNNER_TEMP/qa-logs"
+
+      - name: Upload interactive QA logs and relay telemetry
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interactive-ui-qa-logs
+          path: ${{ runner.temp }}/qa-logs/
+          if-no-files-found: warn
+          retention-days: 7

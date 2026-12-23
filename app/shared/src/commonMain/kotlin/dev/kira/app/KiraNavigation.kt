@@ -13,7 +13,11 @@ sealed interface KiraRoute {
     data class Machines(val machineId: String? = null, val threadId: String? = null) : KiraRoute
     data object Voice : KiraRoute
     data object Mcp : KiraRoute
-    data class Inbox(val reminderId: String? = null, val action: String? = null) : KiraRoute
+    data class Inbox(
+        val reminderId: String? = null,
+        val action: String? = null,
+        val snoozeMinutes: Long? = null,
+    ) : KiraRoute
     data object Settings : KiraRoute
     /** Drill-down sub-screen inside grouped Settings. */
     data class SettingsSectionRoute(val section: SettingsSection) : KiraRoute
@@ -55,6 +59,11 @@ object DeepLinkRouter {
             .firstOrNull { it.startsWith("action=") }
             ?.substringAfter("action=")
             ?.takeIf { it.isNotBlank() }
+        val queryMinutes = query.split("&")
+            .firstOrNull { it.startsWith("minutes=") }
+            ?.substringAfter("minutes=")
+            ?.toLongOrNull()
+            ?.coerceIn(1L, 10_080L)
         val querySpace = query.split("&")
             .firstOrNull { it.startsWith("space=") }
             ?.substringAfter("space=")
@@ -87,7 +96,7 @@ object DeepLinkRouter {
             }
             "mcp" -> ResolvedLink(KiraRoute.Mcp)
             "inbox" -> ResolvedLink(KiraRoute.Inbox())
-            "reminders" -> ResolvedLink(KiraRoute.Inbox(segments.getOrNull(1), queryAction))
+            "reminders" -> ResolvedLink(KiraRoute.Inbox(segments.getOrNull(1), queryAction, queryMinutes))
             "settings" -> ResolvedLink(KiraRoute.Settings)
             "onboarding" -> ResolvedLink(KiraRoute.Onboarding)
             "gallery" -> ResolvedLink(KiraRoute.Gallery)

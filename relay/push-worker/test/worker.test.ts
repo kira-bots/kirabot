@@ -120,7 +120,36 @@ test("POST /v1/push forwards opaque E2EE envelope to APNs (ES256 + mutable-conte
   assert.equal(apnsHeaders["apns-topic"], "dev.kira.app.debug");
   const apnsPayload = JSON.parse(String(outbound[0].init.body));
   assert.equal(apnsPayload.aps["mutable-content"], 1);
+  assert.equal(apnsPayload.aps["content-available"], 1);
+  assert.equal(apnsPayload.aps["interruption-level"], "time-sensitive");
+  assert.equal(apnsPayload.aps.sound, "kira_chime.caf");
+  assert.equal(apnsPayload.aps.alert.title, "Kira");
   assert.equal(apnsPayload.kira_e2ee, "ZW52ZWxvcGUtb3BhcXVl");
+
+  // Unredacted alert preview + custom sound + deep link forward cleanly when supplied by daemon
+  const apnsRich = await handleRequest(
+    new Request("https://push.kira.test/v1/push", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        push_handle: apnsHandle,
+        envelope_b64: "ZW52ZWxvcGUtb3BhcXVl",
+        sound: "default",
+        alert: { title: "BTC Price", body: "$47,199.80" },
+        deep_link: "kira://chat/c1",
+        event_id: "daemon:node1:9",
+      }),
+    }),
+    env,
+    { fetchFn: fakeFetch, nowSeconds: () => now, rateLimiter: limiter },
+  );
+  assert.equal(apnsRich.status, 200);
+  const richPayload = JSON.parse(String(outbound[1].init.body));
+  assert.equal(richPayload.aps.sound, "default");
+  assert.equal(richPayload.aps.alert.title, "BTC Price");
+  assert.equal(richPayload.aps.alert.body, "$47,199.80");
+  assert.equal(richPayload.kira_deep_link, "kira://chat/c1");
+  assert.equal(richPayload.kira_event_id, "daemon:node1:9");
 
   const fcmPush = await handleRequest(
     new Request("https://push.kira.test/v1/push", {
@@ -132,9 +161,9 @@ test("POST /v1/push forwards opaque E2EE envelope to APNs (ES256 + mutable-conte
     { fetchFn: fakeFetch, nowSeconds: () => now, rateLimiter: limiter },
   );
   assert.equal(fcmPush.status, 200);
-  assert.equal(outbound[1].url, "https://oauth2.googleapis.com/token");
-  assert.equal(outbound[2].url, "https://fcm.googleapis.com/v1/projects/kira-test-proj/messages:send");
-  const fcmPayload = JSON.parse(String(outbound[2].init.body));
+  assert.equal(outbound[2].url, "https://oauth2.googleapis.com/token");
+  assert.equal(outbound[3].url, "https://fcm.googleapis.com/v1/projects/kira-test-proj/messages:send");
+  const fcmPayload = JSON.parse(String(outbound[3].init.body));
   assert.equal(fcmPayload.message.android.priority, "HIGH");
   assert.equal(fcmPayload.message.data.kira_e2ee, "ZW52ZWxvcGUtZmNt");
   assert.equal(fcmPayload.message.notification, undefined, "FCM push must be data-only with zero plaintext notification block");

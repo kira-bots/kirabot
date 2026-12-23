@@ -383,7 +383,7 @@ fun KiraApp(
                     }
                     target is KiraRoute.Inbox && target.reminderId != null -> {
                         when (target.action) {
-                            "snooze" -> controller?.snoozeReminder(target.reminderId)
+                            "snooze" -> controller?.snoozeReminder(target.reminderId, target.snoozeMinutes ?: 15L)
                             "done" -> controller?.markReminderDone(target.reminderId)
                         }
                         navigation = KiraShellNavigation(target)
@@ -956,6 +956,7 @@ fun KiraApp(
                                             onClearDebugLogs = { controller?.clearDebugLogs() },
                                             onSavePushRelayUrl = { url -> controller?.setPushRelayUrl(url) },
                                             onToggleRedactLockScreen = { enabled -> controller?.setRedactLockScreen(enabled) },
+                                            onSelectReminderSoundStyle = { style -> controller?.setReminderSoundStyle(style) },
                                             onSendTestDaemonPush = { controller?.sendTestDaemonPush() },
                                             section = activeSection,
                                             onSelectSection = { target ->

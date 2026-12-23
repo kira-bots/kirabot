@@ -675,7 +675,16 @@ class KiraRuntime(
             val skillService = SkillService(store)
             val memoryEmbeddings = MemoryEmbeddings(
                 store,
-                EmbeddingService(store, routeSelector, dialects, usageSink = backgroundUsageSink(store, usageService)),
+                EmbeddingService(
+                    store = store,
+                    routeSelector = routeSelector,
+                    dialects = dialects,
+                    usageSink = backgroundUsageSink(store, usageService),
+                    onTransientOriginReset = { baseUrl ->
+                        val origin = Origin.parse(baseUrl)
+                        if (origin != null) broker.resetOriginConnections(origin) else broker.resetAllowlistedConnections()
+                    },
+                ),
                 memoryService,
             )
             val extractionProcessor = MemoryExtractionProcessor(store, memoryService)

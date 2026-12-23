@@ -6,10 +6,13 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Build
 import android.os.UserManager
 import dev.kira.core.common.SimpleLock
@@ -17,6 +20,7 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.domain.notifications.LocalNotifierPort
 import dev.kira.domain.notifications.NotificationPermissionState
+import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.notifications.ScheduledOsNotification
 
 /** BroadcastReceiver invoked by [AlarmManager] when a scheduled Kira reminder fires (T-R1-NOTIF-01, Issue #10). */
@@ -27,11 +31,13 @@ class KiraReminderReceiver : BroadcastReceiver() {
         val deepLink = intent.getStringExtra(EXTRA_DEEP_LINK) ?: "kira://inbox"
         val id = intent.getIntExtra(EXTRA_NOTIF_ID, 1)
         val highPriority = intent.getBooleanExtra(EXTRA_HIGH_PRIORITY, true)
+        val ringtoneSound = intent.getBooleanExtra(EXTRA_RINGTONE_SOUND, true)
+        val publicVisibility = intent.getBooleanExtra(EXTRA_PUBLIC_VISIBILITY, false)
 
         // A fired alarm is no longer pending: a reboot must not arm it again.
         ArmedAlarms(context).remove(id)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        ensureChannel(nm)
+        ensureChannel(context, nm)
 
         // Kira's launcher activity, named explicitly: no activity declares a `kira://` intent filter, so an implicit
         // ACTION_VIEW intent would resolve to nothing and the tap would do nothing. The activity routes the link.
@@ -45,23 +51,45 @@ class KiraReminderReceiver : BroadcastReceiver() {
             launch,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val channelId = if (highPriority) CHANNEL_ID else CHANNEL_QUIET
+        val channelId = when {
+            !highPriority -> CHANNEL_QUIET
+            ringtoneSound -> CHANNEL_RINGTONE
+            else -> CHANNEL_ID
+        }
+        val visibility = if (publicVisibility) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE
         val builder = Notification.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_kira_notification)
             .setContentTitle(title)
             .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setCategory(Notification.CATEGORY_REMINDER)
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setVisibility(visibility)
         if (deepLink.startsWith("kira://reminders/")) {
-            val snoozeIntent = PendingIntent.getActivity(
+            val snooze15Intent = PendingIntent.getActivity(
                 context,
                 id xor ACTION_SNOOZE_MASK,
                 launcherIntent(context).apply {
-                    putExtra(EXTRA_DEEP_LINK, "$deepLink?action=snooze")
+                    putExtra(EXTRA_DEEP_LINK, "$deepLink?action=snooze&minutes=15")
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val customInput = RemoteInput.Builder(KiraReminderActionReceiver.KEY_CUSTOM_SNOOZE)
+                .setLabel("Minutes (e.g. 30, 1h, 2h)")
+                .setChoices(arrayOf("1h", "30m", "2h"))
+                .build()
+            val customReplyIntent = Intent(context, KiraReminderActionReceiver::class.java).apply {
+                putExtra(EXTRA_DEEP_LINK, deepLink)
+                putExtra(EXTRA_NOTIF_ID, id)
+            }
+            val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            val customPending = PendingIntent.getBroadcast(
+                context,
+                id xor ACTION_CUSTOM_SNOOZE_MASK,
+                customReplyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag,
             )
             val doneIntent = PendingIntent.getActivity(
                 context,
@@ -72,17 +100,24 @@ class KiraReminderReceiver : BroadcastReceiver() {
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            builder.addAction(Notification.Action.Builder(null, "Snooze 15m", snoozeIntent).build())
-            builder.addAction(Notification.Action.Builder(null, "Done", doneIntent).build())
+            builder.addAction(Notification.Action.Builder(null, "Snooze 15m", snooze15Intent).build())
+            builder.addAction(
+                Notification.Action.Builder(null, "Custom Snooze…", customPending)
+                    .addRemoteInput(customInput)
+                    .build(),
+            )
+            builder.addAction(Notification.Action.Builder(null, "Mark Done", doneIntent).build())
         }
         nm.notify(id, builder.build())
     }
 
     companion object {
         const val CHANNEL_ID = "kira_reminders"
+        const val CHANNEL_RINGTONE = "kira_reminders_ringtone"
         const val CHANNEL_QUIET = "kira_quiet"
         private const val ACTION_SNOOZE_MASK = 0x5100
         private const val ACTION_DONE_MASK = 0x5200
+        private const val ACTION_CUSTOM_SNOOZE_MASK = 0x5300
 
         /**
          * Kira's launcher activity as an explicit intent. A reminder can fire before the first unlock after a reboot,
@@ -108,14 +143,32 @@ class KiraReminderReceiver : BroadcastReceiver() {
         const val EXTRA_DEEP_LINK = "kira.notif.deep_link"
         const val EXTRA_NOTIF_ID = "kira.notif.id"
         const val EXTRA_HIGH_PRIORITY = "kira.notif.high_priority"
+        const val EXTRA_RINGTONE_SOUND = "kira.notif.ringtone_sound"
+        const val EXTRA_PUBLIC_VISIBILITY = "kira.notif.public_visibility"
 
-        fun ensureChannel(nm: NotificationManager) {
+        fun ensureChannel(context: Context, nm: NotificationManager) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (nm.getNotificationChannel(CHANNEL_RINGTONE) == null) {
+                    val soundUri = Uri.parse("android.resource://${context.packageName}/${R.raw.kira_chime}")
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    nm.createNotificationChannel(
+                        NotificationChannel(CHANNEL_RINGTONE, "Kira Ringtone Reminders", NotificationManager.IMPORTANCE_HIGH).apply {
+                            description = "Audible multi-chime reminders and scheduled alerts"
+                            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                            setSound(soundUri, attrs)
+                            enableVibration(true)
+                            vibrationPattern = longArrayOf(0L, 350L, 180L, 350L, 180L, 500L)
+                        },
+                    )
+                }
                 if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                     nm.createNotificationChannel(
                         NotificationChannel(CHANNEL_ID, "Kira Reminders", NotificationManager.IMPORTANCE_HIGH).apply {
-                            description = "Local reminders and agent notifications"
-                            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                            description = "Standard local reminders and agent notifications"
+                            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                         },
                     )
                 }
@@ -131,6 +184,28 @@ class KiraReminderReceiver : BroadcastReceiver() {
                 }
             }
         }
+    }
+}
+
+/** Handles inline `RemoteInput` Custom Snooze responses directly from the Android notification shade. */
+class KiraReminderActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val deepLink = intent.getStringExtra(KiraReminderReceiver.EXTRA_DEEP_LINK) ?: return
+        val notifId = intent.getIntExtra(KiraReminderReceiver.EXTRA_NOTIF_ID, -1)
+        val rawInput = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(KEY_CUSTOM_SNOOZE)?.toString().orEmpty()
+        val minutes = QuietHoursPolicy.parseSnoozeMinutes(rawInput) ?: 15L
+        if (notifId != -1) {
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(notifId)
+        }
+        val launch = KiraReminderReceiver.launcherIntent(context).apply {
+            putExtra(KiraReminderReceiver.EXTRA_DEEP_LINK, "$deepLink?action=snooze&minutes=$minutes")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        runCatching { context.startActivity(launch) }
+    }
+
+    companion object {
+        const val KEY_CUSTOM_SNOOZE = "kira_custom_snooze_input"
     }
 }
 
@@ -237,7 +312,7 @@ class AndroidLocalNotifier(private val context: Context) : LocalNotifierPort {
         val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
             ?: return Outcome.Failure(KiraError.Storage("AlarmManager unavailable"))
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        nm?.let(KiraReminderReceiver::ensureChannel)
+        nm?.let { KiraReminderReceiver.ensureChannel(appContext, it) }
 
         cancelAll()
         val capped = items.take(maxPendingSlots)
@@ -288,7 +363,7 @@ class AndroidLocalNotifier(private val context: Context) : LocalNotifierPort {
         }
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return Outcome.Failure(KiraError.Storage("NotificationManager unavailable"))
-        KiraReminderReceiver.ensureChannel(nm)
+        KiraReminderReceiver.ensureChannel(appContext, nm)
         val id = notification.id.hashCode()
         val launch = KiraReminderReceiver.launcherIntent(appContext).apply {
             putExtra(KiraReminderReceiver.EXTRA_DEEP_LINK, notification.deepLink)
@@ -300,14 +375,20 @@ class AndroidLocalNotifier(private val context: Context) : LocalNotifierPort {
             launch,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val channelId = if (notification.highPriority) KiraReminderReceiver.CHANNEL_ID else KiraReminderReceiver.CHANNEL_QUIET
+        val channelId = when {
+            !notification.highPriority -> KiraReminderReceiver.CHANNEL_QUIET
+            notification.ringtoneSound -> KiraReminderReceiver.CHANNEL_RINGTONE
+            else -> KiraReminderReceiver.CHANNEL_ID
+        }
+        val visibility = if (notification.publicVisibility) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE
         val built = Notification.Builder(appContext, channelId)
             .setSmallIcon(R.drawable.ic_kira_notification)
             .setContentTitle(notification.title)
             .setContentText(notification.body)
+            .setStyle(Notification.BigTextStyle().bigText(notification.body))
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setVisibility(visibility)
             .build()
         nm.notify(id, built)
         return Outcome.Success(Unit)
@@ -320,6 +401,8 @@ class AndroidLocalNotifier(private val context: Context) : LocalNotifierPort {
             putExtra(KiraReminderReceiver.EXTRA_DEEP_LINK, item.deepLink)
             putExtra(KiraReminderReceiver.EXTRA_NOTIF_ID, code)
             putExtra(KiraReminderReceiver.EXTRA_HIGH_PRIORITY, item.highPriority)
+            putExtra(KiraReminderReceiver.EXTRA_RINGTONE_SOUND, item.ringtoneSound)
+            putExtra(KiraReminderReceiver.EXTRA_PUBLIC_VISIBILITY, item.publicVisibility)
         }
         return PendingIntent.getBroadcast(
             appContext,

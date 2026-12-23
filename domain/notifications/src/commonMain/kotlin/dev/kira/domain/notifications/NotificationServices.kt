@@ -51,6 +51,17 @@ interface CalendarPort {
     suspend fun readEvents(fromEpochMillis: Long, toEpochMillis: Long): Outcome<List<CalendarEventDto>>
 }
 
+enum class ReminderSoundStyle(val wire: String) {
+    RINGTONE("ringtone"),
+    STANDARD("standard"),
+    ;
+
+    companion object {
+        fun fromWire(raw: String?): ReminderSoundStyle =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) } ?: RINGTONE
+    }
+}
+
 data class ScheduledOsNotification(
     val id: String,
     val category: String,
@@ -59,6 +70,8 @@ data class ScheduledOsNotification(
     val body: String,
     val deepLink: String,
     val highPriority: Boolean = false,
+    val ringtoneSound: Boolean = true,
+    val publicVisibility: Boolean = true,
 )
 
 enum class NotificationPermissionState { GRANTED, DENIED, EXACT_ALARM_DENIED, UNAVAILABLE }
@@ -90,12 +103,13 @@ interface BackgroundSchedulerPort {
     suspend fun cancel(kind: BackgroundJobKind)
 }
 
-/** Quiet hours and lock-screen redaction policy (T-R1-NOTIF-01, AT-NOTIFY-02). */
+/** Quiet hours, reminder sound style, and lock-screen redaction policy (T-R1-NOTIF-01, AT-NOTIFY-02). */
 data class QuietHoursPolicy(
     val enabled: Boolean = false,
     val startHour: Int = 22,
     val endHour: Int = 7,
-    val redactOnLockScreen: Boolean = true,
+    val redactOnLockScreen: Boolean = false,
+    val reminderSoundStyle: ReminderSoundStyle = ReminderSoundStyle.RINGTONE,
 ) {
     @OptIn(ExperimentalTime::class)
     fun isQuietAt(epochMillis: Long, tz: TimeZone): Boolean {
@@ -108,7 +122,7 @@ data class QuietHoursPolicy(
     fun publicTitle(category: String, fullTitle: String): String =
         if (redactOnLockScreen) {
             when (category) {
-                "reminder" -> "Kira reminder"
+                "reminder", REMINDER_CATEGORY -> "Kira reminder"
                 "t3_milestone" -> "Kira agent update"
                 else -> "Kira notification"
             }
@@ -121,7 +135,8 @@ data class QuietHoursPolicy(
             store.settings.put(KEY_QUIET_ENABLED, enabled.toString())
             store.settings.put(KEY_QUIET_START, startHour.toString())
             store.settings.put(KEY_QUIET_END, endHour.toString())
-            store.settings.put(KEY_REDACT_LOCK, redactOnLockScreen.toString())
+            store.settings.put(KEY_REDACT_LOCK, if (redactOnLockScreen) "1" else "0")
+            store.settings.put(KEY_REMINDER_SOUND, reminderSoundStyle.wire)
         }
     }
 
@@ -130,12 +145,62 @@ data class QuietHoursPolicy(
         const val KEY_QUIET_START = "notif.quiet.start_hour"
         const val KEY_QUIET_END = "notif.quiet.end_hour"
         const val KEY_REDACT_LOCK = "notif.redact_lock_screen"
+        const val KEY_REMINDER_SOUND = "notif.reminder_sound"
+        const val REMINDER_CATEGORY = "KIRA_REMINDER"
+        const val RINGTONE_IOS_SOUND = "kira_chime.caf"
+
+        fun parseBoolFlag(raw: String?, default: Boolean): Boolean = when (raw?.trim()?.lowercase()) {
+            "1", "true" -> true
+            "0", "false" -> false
+            else -> default
+        }
+
+        /**
+         * Parses human snooze durations typed from lock-screen Custom Snooze (EN + AR),
+         * e.g. `"30"`, `"45m"`, `"2h"`, `"1h 30m"`, `"٣٠"`, `"ساعة"`, returning minutes clamped to `1..10080`.
+         */
+        fun parseSnoozeMinutes(raw: String): Long? {
+            val ascii = buildString(raw.length) {
+                for (ch in raw.trim()) {
+                    when (ch) {
+                        in '٠'..'٩' -> append(('0'.code + (ch.code - '٠'.code)).toChar())
+                        in '۰'..'۹' -> append(('0'.code + (ch.code - '۰'.code)).toChar())
+                        else -> append(ch)
+                    }
+                }
+            }.lowercase()
+            if (ascii.isEmpty()) return null
+            if (ascii == "ساعة" || ascii == "ساعه" || ascii == "1h" || ascii == "hour") return 60L
+            if (ascii == "ساعتين" || ascii == "ساعتان") return 120L
+            if (ascii == "نصف ساعة" || ascii == "نص ساعة" || ascii == "نص ساعه") return 30L
+            var total = 0.0
+            var matched = false
+            val unitRegex = Regex("""(\d+(?:\.\d+)?)\s*(d|day|days|يوم|أيام|ايام|h|hr|hrs|hour|hours|س|ساعة|ساعه|ساعات|m|min|mins|minute|minutes|د|دقيقة|دقيقه|دقائق|دقايق)""")
+            for (m in unitRegex.findAll(ascii)) {
+                val n = m.groupValues[1].toDoubleOrNull() ?: continue
+                val unit = m.groupValues[2]
+                total += when {
+                    unit.startsWith("d") || unit.startsWith("يوم") || unit.startsWith("أيام") || unit.startsWith("ايام") -> n * 1440.0
+                    unit.startsWith("h") || unit.startsWith("س") -> n * 60.0
+                    else -> n
+                }
+                matched = true
+            }
+            if (!matched) {
+                val bare = Regex("""\d+(?:\.\d+)?""").find(ascii)?.value?.toDoubleOrNull() ?: return null
+                total = bare
+            }
+            val rounded = kotlin.math.round(total).toLong()
+            if (rounded <= 0L) return null
+            return rounded.coerceIn(1L, 10_080L)
+        }
 
         fun loadFrom(store: KiraStore): QuietHoursPolicy = QuietHoursPolicy(
-            enabled = store.settings.get(KEY_QUIET_ENABLED)?.toBooleanStrictOrNull() ?: false,
+            enabled = parseBoolFlag(store.settings.get(KEY_QUIET_ENABLED), default = false),
             startHour = (store.settings.get(KEY_QUIET_START)?.toIntOrNull() ?: 22).coerceIn(0, 23),
             endHour = (store.settings.get(KEY_QUIET_END)?.toIntOrNull() ?: 7).coerceIn(0, 23),
-            redactOnLockScreen = store.settings.get(KEY_REDACT_LOCK)?.toBooleanStrictOrNull() ?: true,
+            redactOnLockScreen = parseBoolFlag(store.settings.get(KEY_REDACT_LOCK), default = false),
+            reminderSoundStyle = ReminderSoundStyle.fromWire(store.settings.get(KEY_REMINDER_SOUND)),
         )
     }
 }
@@ -204,14 +269,17 @@ class NotificationReconciler(
             .take(notifier.maxPendingSlots)
         val osItems = upcoming.map { (rem, tz, dueAt) ->
             val quiet = effectivePolicy.isQuietAt(dueAt, tz)
+            val fullBody = rem.notes.trim().ifBlank { "Scheduled reminder" }
             ScheduledOsNotification(
                 id = "reminder:${rem.id}",
-                category = "reminder",
+                category = QuietHoursPolicy.REMINDER_CATEGORY,
                 triggerAtMillis = dueAt,
                 title = effectivePolicy.publicTitle("reminder", rem.title),
-                body = if (effectivePolicy.redactOnLockScreen) "Open Kira to view details" else rem.notes,
+                body = if (effectivePolicy.redactOnLockScreen) "Open Kira to view details" else fullBody,
                 deepLink = "kira://reminders/${rem.id}",
                 highPriority = !quiet,
+                ringtoneSound = effectivePolicy.reminderSoundStyle == ReminderSoundStyle.RINGTONE,
+                publicVisibility = !effectivePolicy.redactOnLockScreen,
             )
         }
         val result = notifier.replaceScheduled(osItems)

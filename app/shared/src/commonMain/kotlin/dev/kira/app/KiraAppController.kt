@@ -885,7 +885,7 @@ class KiraAppController(
             val (relayUrl, redactLockScreen) = withContext(storeDispatcher) {
                 rt.store.settings.putQuiet("push.native_status", "registered:$platform:${if (sandbox) "sandbox" else "prod"}")
                 val url = effectivePushRelayUrl(rt)
-                val redact = rt.store.settings.get("notif.redact_lock_screen") != "0"
+                val redact = QuietHoursPolicy.parseBoolFlag(rt.store.settings.get("notif.redact_lock_screen"), default = false)
                 url to redact
             }
             if (relayUrl.isBlank()) {
@@ -991,7 +991,7 @@ class KiraAppController(
                 } else {
                     rt.store.settings.put("push.relay_url", clean)
                 }
-                effectivePushRelayUrl(rt) to (rt.store.settings.get("notif.redact_lock_screen") != "0")
+                effectivePushRelayUrl(rt) to QuietHoursPolicy.parseBoolFlag(rt.store.settings.get("notif.redact_lock_screen"), default = false)
             }
             lastPushTestStatus = if (clean.isEmpty() || clean.equals(BUILTIN_DEFAULT_PUSH_RELAY_URL, ignoreCase = true)) {
                 "Using built-in Kira Push Relay."
@@ -1010,7 +1010,7 @@ class KiraAppController(
         }
     }
 
-    /** Controls whether lock-screen APNs/NSE alerts hide message previews until unlocked. */
+    /** Controls whether lock-screen APNs/NSE & local reminder alerts hide details until unlocked. */
     fun setRedactLockScreen(enabled: Boolean) {
         scope.launch {
             val rt = runtime ?: return@launch
@@ -1020,6 +1020,22 @@ class KiraAppController(
             }
             val keyBytes = runCatching { rt.secrets.get(SecretRef("push.e2ee.k1")) }.getOrNull()
             rt.syncPushExtensionState(handle, "k1", keyBytes, enabled)
+            runCatching { rt.notificationReconciler.reconcile() }
+            runCatching { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
+            refreshAll()
+        }
+    }
+
+    /** Switches reminder & scheduled alert sound between 6s ringtone chime (`"ringtone"`) and `"standard"`. */
+    fun setReminderSoundStyle(style: String) {
+        val normalized = dev.kira.domain.notifications.ReminderSoundStyle.fromWire(style).wire
+        scope.launch {
+            val rt = runtime ?: return@launch
+            withContext(storeDispatcher) {
+                rt.store.settings.put(QuietHoursPolicy.KEY_REMINDER_SOUND, normalized)
+            }
+            runCatching { rt.notificationReconciler.reconcile() }
+            runCatching { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
             refreshAll()
         }
     }
@@ -1151,7 +1167,7 @@ class KiraAppController(
             Triple(
                 effectivePushRelayUrl(rt),
                 rt.store.settings.get("push_handle")?.trim().orEmpty(),
-                rt.store.settings.get("notif.redact_lock_screen") != "0",
+                QuietHoursPolicy.parseBoolFlag(rt.store.settings.get("notif.redact_lock_screen"), default = false),
             )
         }
         if (relayUrl.isEmpty()) return
@@ -1177,10 +1193,16 @@ class KiraAppController(
         keyB64: String,
         force: Boolean = false,
     ) = pushSyncMutex.withLock {
-        val daemons = withContext(storeDispatcher) {
-            rt.store.daemons.list().filter { it.enabled != 0L }
+        val (daemons, redactLockScreen, soundName) = withContext(storeDispatcher) {
+            val policy = QuietHoursPolicy.loadFrom(rt.store)
+            val sound = if (policy.reminderSoundStyle == dev.kira.domain.notifications.ReminderSoundStyle.RINGTONE) {
+                QuietHoursPolicy.RINGTONE_IOS_SOUND
+            } else {
+                "default"
+            }
+            Triple(rt.store.daemons.list().filter { it.enabled != 0L }, policy.redactOnLockScreen, sound)
         }
-        val fingerprint = "$relayUrl|$pushHandle|$kid|${dev.kira.core.crypto.Sha256.hex(keyB64)}"
+        val fingerprint = "$relayUrl|$pushHandle|$kid|$redactLockScreen|$soundName|${dev.kira.core.crypto.Sha256.hex(keyB64)}"
         val nowMs = rt.clock.nowMillis()
         for (daemon in daemons) {
             if (!force) {
@@ -1196,6 +1218,8 @@ class KiraAppController(
                     pushHandle = pushHandle,
                     kid = kid,
                     keyBase64 = keyB64,
+                    redactLockScreen = redactLockScreen,
+                    sound = soundName,
                 )
             }
             result.onSuccess { outcome ->
@@ -5152,12 +5176,20 @@ class KiraAppController(
         }
     }
 
-    fun snoozeReminder(reminderId: String) {
+    fun snoozeReminder(reminderId: String, minutes: Long = 15L) {
         val rt = runtime ?: return
         scope.launch {
-            rt.reminderService.snooze(reminderId, 15L)
+            rt.reminderService.snooze(reminderId, minutes.coerceIn(1L, 10_080L))
             refreshAll()
         }
+    }
+
+    /** Suspends until reminder snooze & OS schedule reconciliation finish (for iOS lock-screen actions). */
+    suspend fun snoozeReminderSync(reminderId: String, minutes: Long = 15L): Boolean {
+        val rt = runtime ?: startLocked(seedPopulated = false) ?: return false
+        val ok = rt.reminderService.snooze(reminderId, minutes.coerceIn(1L, 10_080L)) is Outcome.Success
+        if (ok) refreshAll()
+        return ok
     }
 
     suspend fun createReminder(title: String, localIso: String, zoneId: String): Boolean {
@@ -5191,6 +5223,14 @@ class KiraAppController(
             rt.reminderService.markDone(reminderId)
             refreshAll()
         }
+    }
+
+    /** Suspends until reminder completion & OS schedule reconciliation finish (for iOS lock-screen actions). */
+    suspend fun markReminderDoneSync(reminderId: String): Boolean {
+        val rt = runtime ?: startLocked(seedPopulated = false) ?: return false
+        val ok = rt.reminderService.markDone(reminderId) is Outcome.Success
+        if (ok) refreshAll()
+        return ok
     }
 
     fun dismissInboxItem(itemId: String) {
@@ -5968,14 +6008,18 @@ class KiraAppController(
 
     suspend fun configureModel(input: ModelSetupInput): Boolean {
         val rt = runtime ?: return false
-        val (dialect, endpoint) = when (input.provider) {
-            ModelProvider.OPENAI -> Dialect.OPENAI_RESPONSES to "https://api.openai.com/v1"
-            ModelProvider.GEMINI -> Dialect.GEMINI to "https://generativelanguage.googleapis.com"
-            ModelProvider.OPENCODE_GO -> Dialect.OPENAI_CHAT_COMPAT to OPENCODE_GO_BASE_URL
-            ModelProvider.ANTHROPIC -> Dialect.ANTHROPIC_MESSAGES to "https://api.anthropic.com/v1"
-            ModelProvider.DEEPSEEK -> Dialect.OPENAI_CHAT_COMPAT to "https://api.deepseek.com/v1"
-            ModelProvider.OPENROUTER -> Dialect.OPENAI_CHAT_COMPAT to "https://openrouter.ai/api/v1"
-            ModelProvider.COMPATIBLE -> Dialect.OPENAI_CHAT_COMPAT to input.endpoint
+        val isLocalGeminiNativeRelay = input.provider == ModelProvider.COMPATIBLE &&
+            input.endpoint.trim().startsWith("http://127.0.0.1:", ignoreCase = true) &&
+            input.endpoint.trim().trimEnd('/').endsWith("/gemini-native", ignoreCase = true)
+        val (dialect, endpoint) = when {
+            isLocalGeminiNativeRelay -> Dialect.GEMINI to input.endpoint.trim().trimEnd('/')
+            input.provider == ModelProvider.OPENAI -> Dialect.OPENAI_RESPONSES to "https://api.openai.com/v1"
+            input.provider == ModelProvider.GEMINI -> Dialect.GEMINI to "https://generativelanguage.googleapis.com"
+            input.provider == ModelProvider.OPENCODE_GO -> Dialect.OPENAI_CHAT_COMPAT to OPENCODE_GO_BASE_URL
+            input.provider == ModelProvider.ANTHROPIC -> Dialect.ANTHROPIC_MESSAGES to "https://api.anthropic.com/v1"
+            input.provider == ModelProvider.DEEPSEEK -> Dialect.OPENAI_CHAT_COMPAT to "https://api.deepseek.com/v1"
+            input.provider == ModelProvider.OPENROUTER -> Dialect.OPENAI_CHAT_COMPAT to "https://openrouter.ai/api/v1"
+            else -> Dialect.OPENAI_CHAT_COMPAT to input.endpoint
         }
         val compatible = input.provider == ModelProvider.COMPATIBLE
         val effectiveModelId = input.modelId.ifBlank {
@@ -5983,9 +6027,9 @@ class KiraAppController(
         }
         if (effectiveModelId.isBlank() || (input.liveModelId.isNotBlank() && !input.provider.supportsLiveVoice)) return false
         val account = (rt.accounts.addAccount(
-            label = input.provider.label,
+            label = if (isLocalGeminiNativeRelay) ModelProvider.GEMINI.label else input.provider.label,
             dialect = dialect,
-            authKind = if (compatible && input.apiKey.isBlank()) AuthKind.LOCAL_NONE else AuthKind.API_KEY,
+            authKind = if (compatible && !isLocalGeminiNativeRelay && input.apiKey.isBlank()) AuthKind.LOCAL_NONE else AuthKind.API_KEY,
             baseUrl = endpoint,
             apiKey = input.apiKey.takeUnless(String::isBlank),
             allowCleartext = compatible && endpoint.startsWith("http://", ignoreCase = true),
@@ -6000,7 +6044,7 @@ class KiraAppController(
             if (rt.routes.addRoute(account.id, effectiveModelId, role = ModelRole.MAIN, priority = nextPriority(ModelRole.MAIN)) !is Outcome.Success) {
                 return false
             }
-            if (input.provider == ModelProvider.GEMINI) {
+            if (input.provider == ModelProvider.GEMINI || isLocalGeminiNativeRelay) {
                 val hasFast = rt.routes.listCached().any { it.accountId == account.id && it.role == ModelRole.FAST && it.enabled }
                 if (!hasFast) {
                     rt.routes.addRoute(account.id, DEFAULT_GEMINI_FAST_MODEL, role = ModelRole.FAST, priority = nextPriority(ModelRole.FAST))
@@ -6803,7 +6847,8 @@ class KiraAppController(
         val pushRelayUrl = effectivePushRelayUrl(rt)
         val pushRelayCustomUrl = customPushRelayUrl(rt)
         val pushNativeStatus = rt.store.settings.get("push.native_status")?.trim().orEmpty()
-        val redactLockScreen = rt.store.settings.get("notif.redact_lock_screen") != "0"
+        val redactLockScreen = quietPolicy.redactOnLockScreen
+        val reminderSoundStyle = quietPolicy.reminderSoundStyle.wire
         val browserFullAutonomy = rt.store.settings.get(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING) == "true"
         val liveVoiceModelOptions = buildLiveVoiceModelOptions(enabledAccounts, allRoutes)
         val activeLiveRoute = rt.routeSelector.resolveAll()
@@ -7064,6 +7109,7 @@ class KiraAppController(
                     pushRelayCustomUrl = pushRelayCustomUrl,
                     pushNativeStatus = pushNativeStatus,
                     redactLockScreen = redactLockScreen,
+                    reminderSoundStyle = reminderSoundStyle,
                     pushTestStatus = lastPushTestStatus,
                     hasPairedDaemons = daemonUis.isNotEmpty(),
                 ),

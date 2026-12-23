@@ -164,6 +164,10 @@ import dev.kira.ui.designsystem.resources.settings_live_voice_model
 import dev.kira.ui.designsystem.resources.settings_live_voice_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_models_voice_section
 import dev.kira.ui.designsystem.resources.settings_no_models_available
+import dev.kira.ui.designsystem.resources.settings_notif_sound_ringtone
+import dev.kira.ui.designsystem.resources.settings_notif_sound_standard
+import dev.kira.ui.designsystem.resources.settings_notif_sound_subtitle
+import dev.kira.ui.designsystem.resources.settings_notif_sound_title
 import dev.kira.ui.designsystem.resources.settings_push_advanced_toggle
 import dev.kira.ui.designsystem.resources.settings_push_builtin_active
 import dev.kira.ui.designsystem.resources.settings_push_redact_subtitle
@@ -420,7 +424,8 @@ data class SettingsScreenState(
     val pushRelayUrl: String = "",
     val pushRelayCustomUrl: String = "",
     val pushNativeStatus: String = "",
-    val redactLockScreen: Boolean = true,
+    val redactLockScreen: Boolean = false,
+    val reminderSoundStyle: String = "ringtone",
     val pushTestStatus: String? = null,
     val hasPairedDaemons: Boolean = false,
 )
@@ -480,6 +485,7 @@ fun SettingsScreen(
     onClearDebugLogs: () -> Unit = {},
     onSavePushRelayUrl: (String) -> Unit = {},
     onToggleRedactLockScreen: (Boolean) -> Unit = {},
+    onSelectReminderSoundStyle: (String) -> Unit = {},
     onSendTestDaemonPush: () -> Unit = {},
     section: SettingsSection = SettingsSection.ROOT,
     onSelectSection: (SettingsSection) -> Unit = {},
@@ -1418,9 +1424,11 @@ fun SettingsScreen(
             customRelayUrl = state.pushRelayCustomUrl,
             nativeStatus = state.pushNativeStatus,
             redactLockScreen = state.redactLockScreen,
+            reminderSoundStyle = state.reminderSoundStyle,
             testStatus = state.pushTestStatus,
             hasPairedDaemons = state.hasPairedDaemons,
             onToggleRedactLockScreen = onToggleRedactLockScreen,
+            onSelectReminderSoundStyle = onSelectReminderSoundStyle,
             onSaveRelayUrl = onSavePushRelayUrl,
             onSendTestPush = onSendTestDaemonPush,
             onDismiss = { activeModelSheet = null },
@@ -1818,9 +1826,11 @@ private fun SettingsPushNotificationsSheet(
     customRelayUrl: String,
     nativeStatus: String,
     redactLockScreen: Boolean,
+    reminderSoundStyle: String,
     testStatus: String?,
     hasPairedDaemons: Boolean,
     onToggleRedactLockScreen: (Boolean) -> Unit,
+    onSelectReminderSoundStyle: (String) -> Unit,
     onSaveRelayUrl: (String) -> Unit,
     onSendTestPush: () -> Unit,
     onDismiss: () -> Unit,
@@ -1889,6 +1899,31 @@ private fun SettingsPushNotificationsSheet(
                     style = Kira.typography.caption,
                     color = colors.onSurfaceVariant,
                 )
+            }
+            KiraCard(containerColor = colors.surfaceVariant) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(Res.string.settings_notif_sound_title),
+                        style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = stringResource(Res.string.settings_notif_sound_subtitle),
+                        style = Kira.typography.caption,
+                        color = colors.onSurfaceVariant,
+                    )
+                    KiraSegmentedControl(
+                        options = listOf(
+                            stringResource(Res.string.settings_notif_sound_ringtone),
+                            stringResource(Res.string.settings_notif_sound_standard),
+                        ),
+                        selectedIndex = if (reminderSoundStyle.equals("standard", ignoreCase = true)) 1 else 0,
+                        onSelect = { idx ->
+                            onSelectReminderSoundStyle(if (idx == 1) "standard" else "ringtone")
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("settings.push.sound"),
+                    )
+                }
             }
             KiraCard(containerColor = colors.surfaceVariant) {
                 SettingsToggleRow(

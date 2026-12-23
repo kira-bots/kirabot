@@ -462,6 +462,10 @@ pub struct PushSubscriptionRecord {
     pub epoch: u32,
     pub counter: u64,
     pub updated_at: i64,
+    #[serde(default)]
+    pub redact_lock_screen: bool,
+    #[serde(default)]
+    pub sound: Option<String>,
 }
 
 pub async fn load_push_subscriptions(
@@ -1220,6 +1224,16 @@ impl RoutineScheduler {
                 let _ = save_push_subscriptions(&self.db, &subs).await;
             }
         }
+        tracing::info!(
+            seq = ev.seq,
+            kind = %ev.kind,
+            subscriptions = summary.subscriptions,
+            delivered = summary.delivered,
+            failed = summary.failed,
+            skipped_foreground = summary.skipped_foreground,
+            deferred_grace = summary.deferred_grace,
+            "push dispatch completed"
+        );
 
         // For devices that polled very recently (<15s), wait a short grace window to see if the foreground
         // client polls and acks `ev.seq`; if not (e.g. user just closed/locked the phone), push immediately.
@@ -1250,7 +1264,10 @@ impl RoutineScheduler {
                     }
                     if let Some(sub) = subs.get_mut(&device_id) {
                         match send_single_push(&client, &node_id, sub, &deferred_ev, send_ms).await {
-                            Ok(true) => dirty = true,
+                            Ok(true) => {
+                                dirty = true;
+                                tracing::info!(device_id = %sub.device_id, seq = deferred_ev.seq, "deferred E2EE push relay delivered");
+                            }
                             Ok(false) => {}
                             Err(err) => {
                                 dirty = true;
@@ -1679,20 +1696,59 @@ async fn send_single_push(
     let short_node: String = node_id.chars().take(12).collect();
     let collapse_id = format!("kira-{short_node}-{}", ev.seq);
     let endpoint = format!("{}/v1/push", sub.relay_url.trim_end_matches('/'));
-    let req_body = json!({
-        "push_handle": sub.push_handle,
-        "envelope_b64": envelope_b64,
-        "collapse_id": collapse_id,
-    });
+    let sound_name = sub
+        .sound
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("kira_chime.caf");
+    let mut req_obj = serde_json::Map::new();
+    req_obj.insert("push_handle".to_string(), json!(sub.push_handle));
+    req_obj.insert("envelope_b64".to_string(), json!(envelope_b64));
+    req_obj.insert("collapse_id".to_string(), json!(collapse_id));
+    req_obj.insert("ttl_seconds".to_string(), json!(3600));
+    req_obj.insert("sound".to_string(), json!(sound_name));
+    req_obj.insert("interruption_level".to_string(), json!("time-sensitive"));
+    req_obj.insert("category".to_string(), json!(ev.category));
+    req_obj.insert("event_id".to_string(), json!(event_id));
+    if let Some(ref tid) = ev.thread_id {
+        req_obj.insert("thread_id".to_string(), json!(tid));
+    }
+    if !sub.redact_lock_screen {
+        let preview_body: String = ev.body.trim().chars().take(280).collect();
+        req_obj.insert(
+            "alert".to_string(),
+            json!({
+                "title": truncated_title,
+                "body": preview_body,
+            }),
+        );
+        req_obj.insert("deep_link".to_string(), json!(ev.deep_link));
+    }
+    let req_body = Value::Object(req_obj);
     let resp = client
         .post(&endpoint)
         .json(&req_body)
         .send()
         .await
         .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("push relay HTTP {}", resp.status().as_u16()));
+    let status_code = resp.status();
+    let resp_text = resp.text().await.unwrap_or_default();
+    if !status_code.is_success() {
+        return Err(format!(
+            "push relay HTTP {} ({})",
+            status_code.as_u16(),
+            resp_text.chars().take(180).collect::<String>()
+        ));
     }
+    tracing::info!(
+        device_id = %sub.device_id,
+        seq = ev.seq,
+        counter = sub.counter,
+        redacted = sub.redact_lock_screen,
+        sound = %sound_name,
+        "push relay accepted notification"
+    );
     Ok(true)
 }
 
@@ -2149,6 +2205,8 @@ mod tests {
                 epoch: 1,
                 counter: 0,
                 updated_at: 1,
+                redact_lock_screen: false,
+                sound: Some("kira_chime.caf".to_string()),
             },
         );
         save_push_subscriptions(&db, &subs).await.unwrap();

@@ -149,6 +149,8 @@ class EmbeddingService(
     private val targetDimensions: Int = DEFAULT_DIMENSIONS,
     /** Records each embedding call's tokens, so embedding is counted against usage and budgets like any call. */
     private val usageSink: BackgroundUsageSink? = null,
+    /** Optional hook to recycle stale keep-alive connections for [baseUrl] before a single transient retry. */
+    private val onTransientOriginReset: ((baseUrl: String) -> Unit)? = null,
 ) {
     /**
      * Embeds and persists a batch of `(ownerId, text)` items; skips items whose content hash matches existing row.
@@ -233,8 +235,14 @@ class EmbeddingService(
             ?: return null
         val port = (dialects.requirePort(resolved.account.dialect) as? Outcome.Success)?.value ?: return null
         val started = kotlin.time.TimeSource.Monotonic.markNow()
-        val res = (port.embed(EmbedRequest(resolved.route, resolved.account, distinct, targetDimensions)) as? Outcome.Success)?.value
-            ?: return null
+        val first = port.embed(EmbedRequest(resolved.route, resolved.account, distinct, targetDimensions))
+        val outcome = if (first is Outcome.Failure && first.error is dev.kira.core.model.KiraError.Network) {
+            onTransientOriginReset?.invoke(resolved.account.baseUrl)
+            port.embed(EmbedRequest(resolved.route, resolved.account, distinct, targetDimensions))
+        } else {
+            first
+        }
+        val res = (outcome as? Outcome.Success)?.value ?: return null
         val latencyMs = started.elapsedNow().inWholeMilliseconds
         usageSink?.record(
             BackgroundCall(

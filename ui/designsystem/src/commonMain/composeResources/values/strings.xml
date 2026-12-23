@@ -988,6 +988,10 @@
     <string name="settings_push_ready_summary">Active · closed-app alerts enabled</string>
     <string name="settings_push_builtin_active">Using the built-in zero-knowledge Kira Push Relay.</string>
     <string name="settings_push_advanced_toggle">Advanced · Self-hosted relay</string>
+    <string name="settings_notif_sound_title">Reminder &amp; alert sound</string>
+    <string name="settings_notif_sound_subtitle">Use a clear 6-second ringtone chime for reminders and scheduled alerts so you never miss them.</string>
+    <string name="settings_notif_sound_ringtone">Ringtone (6s)</string>
+    <string name="settings_notif_sound_standard">Standard</string>
     <string name="settings_push_use_default">Use default</string>
     <string name="daemon_relay_builtin_active">Built-in Kira Link E2EE Relay is active by default.</string>
     <string name="daemon_relay_advanced_toggle">Advanced · Self-hosted relay</string>

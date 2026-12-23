@@ -137,7 +137,8 @@ bounds=$(python3 - "$out/android-shade.xml" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 root = ET.parse(sys.argv[1]).getroot()
 for node in root.iter("node"):
-    if node.get("text") == "Kira reminder":
+    txt = (node.get("text") or "").strip()
+    if txt == "Kira reminder" or "After reboot" in txt or "Open Kira to view details" in txt:
         x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
         print((x1 + x2) // 2, (y1 + y2) // 2)
         break

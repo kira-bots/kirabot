@@ -81,7 +81,7 @@ class NotificationServicesTest {
             val reminders = ReminderService(store, reconciler, clock)
             val spaceId = SpaceId(store.spaces.list().first().id)
 
-            // Create 70 reminders -> OS schedule must cap at 64 (iOS refill limit) & redact titles
+            // Create 70 reminders -> OS schedule must cap at 64 (iOS refill limit) & show real details by default
             repeat(70) { idx ->
                 val day = (idx % 25) + 2
                 val hour = (idx / 25) + 9
@@ -89,7 +89,19 @@ class NotificationServicesTest {
                 assertIs<Outcome.Success<*>>(reminders.create(spaceId, "Private task #$idx", iso, "Africa/Cairo"))
             }
             assertEquals(64, scheduled.size)
-            assertTrue(scheduled.all { it.title == "Kira reminder" }, "Lock-screen redaction must hide private title")
+            assertTrue(scheduled.all { it.title.startsWith("Private task #") }, "Default reminders show full title unless redaction is enabled")
+            assertTrue(scheduled.all { it.ringtoneSound }, "Default reminders use audible ringtone sound")
+
+            // Explicit lock-screen redaction opt-in hides titles/bodies even when stored as "1"/"0"
+            QuietHoursPolicy(redactOnLockScreen = true, reminderSoundStyle = ReminderSoundStyle.STANDARD).saveTo(store)
+            assertIs<Outcome.Success<Int>>(reconciler.reconcile())
+            assertTrue(scheduled.all { it.title == "Kira reminder" && it.body == "Open Kira to view details" && !it.ringtoneSound })
+            assertEquals(30L, QuietHoursPolicy.parseSnoozeMinutes("30"))
+            assertEquals(45L, QuietHoursPolicy.parseSnoozeMinutes("45m"))
+            assertEquals(120L, QuietHoursPolicy.parseSnoozeMinutes("2h"))
+            assertEquals(90L, QuietHoursPolicy.parseSnoozeMinutes("1h 30m"))
+            assertEquals(60L, QuietHoursPolicy.parseSnoozeMinutes("ساعة"))
+            assertEquals(30L, QuietHoursPolicy.parseSnoozeMinutes("٣٠ د"))
 
             // Quiet hours check (22:00 - 07:00 UTC)
             val quiet = QuietHoursPolicy(enabled = true, startHour = 22, endHour = 7)
@@ -115,7 +127,7 @@ class NotificationServicesTest {
             ).value
             val quietScheduled = scheduled.firstOrNull { it.id == "reminder:${quietRem.id}" }
             assertTrue(quietScheduled != null && !quietScheduled.highPriority, "Persisted quiet hours must lower priority")
-            assertEquals("Late night ping", quietScheduled?.title, "Persisted redactOnLockScreen=false must be honored")
+            assertEquals("Late night ping", quietScheduled.title, "Persisted redactOnLockScreen=false must be honored")
 
             // Issue #30: delivered reminders and reminders inside the grace window are NEVER marked missed
             val freshRem = assertIs<Outcome.Success<dev.kira.core.database.db.Reminder>>(

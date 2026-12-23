@@ -466,6 +466,26 @@ pub struct PushSubscriptionRecord {
     pub redact_lock_screen: bool,
     #[serde(default)]
     pub sound: Option<String>,
+    /// Bounded history of daemon event sequence numbers already accepted by APNs/FCM for this device,
+    /// exposed back on `GET /v1/events` (`pushDelivered: true`) so reopening the app after dismissing
+    /// a closed-app push never fires a duplicate local notification.
+    #[serde(default)]
+    pub delivered_seqs: Vec<i64>,
+}
+
+impl PushSubscriptionRecord {
+    pub fn record_delivered_seq(&mut self, seq: i64) {
+        if seq <= 0 {
+            return;
+        }
+        if !self.delivered_seqs.contains(&seq) {
+            self.delivered_seqs.push(seq);
+            if self.delivered_seqs.len() > 128 {
+                let excess = self.delivered_seqs.len() - 128;
+                self.delivered_seqs.drain(0..excess);
+            }
+        }
+    }
 }
 
 pub async fn load_push_subscriptions(
@@ -1209,6 +1229,7 @@ impl RoutineScheduler {
                 }
                 match send_single_push(&self.http_fetch_client, &self.node_id, sub, &ev, now_ms).await {
                     Ok(true) => {
+                        sub.record_delivered_seq(ev.seq as i64);
                         dirty = true;
                         summary.delivered += 1;
                     }
@@ -1265,6 +1286,7 @@ impl RoutineScheduler {
                     if let Some(sub) = subs.get_mut(&device_id) {
                         match send_single_push(&client, &node_id, sub, &deferred_ev, send_ms).await {
                             Ok(true) => {
+                                sub.record_delivered_seq(deferred_ev.seq as i64);
                                 dirty = true;
                                 tracing::info!(device_id = %sub.device_id, seq = deferred_ev.seq, "deferred E2EE push relay delivered");
                             }
@@ -2207,6 +2229,7 @@ mod tests {
                 updated_at: 1,
                 redact_lock_screen: true,
                 sound: Some("kira_chime.caf".to_string()),
+                delivered_seqs: Vec::new(),
             },
         );
         save_push_subscriptions(&db, &subs).await.unwrap();

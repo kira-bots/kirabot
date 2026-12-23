@@ -147,6 +147,55 @@ pub struct HostedMcpServerRow {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSyncEventRow {
+    #[serde(default)]
+    pub cursor: i64,
+    pub space_id: String,
+    pub chat_id: String,
+    pub message_id: String,
+    #[serde(default)]
+    pub client_msg_id: Option<String>,
+    pub role: String,
+    pub text: String,
+    pub state: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub provider_label: Option<String>,
+    #[serde(default)]
+    pub turn_id: Option<String>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonTurnRow {
+    pub turn_id: String,
+    pub space_id: String,
+    pub chat_id: String,
+    pub trigger_msg_id: Option<String>,
+    pub assistant_msg_id: String,
+    pub status: String, // "running" | "completed" | "failed" | "cancelled"
+    pub model_id: String,
+    pub dialect: String,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub reply_text: String,
+    pub thinking_text: String,
+    pub tool_events_json: String,
+    pub error_text: Option<String>,
+    pub ephemeral: bool,
+    pub notify_policy: String,
+    pub notify_threshold_secs: i64,
+}
+
 enum DbCommand {
     UpsertMeta {
         key: String,
@@ -337,6 +386,30 @@ enum DbCommand {
         device_dir: String,
         file_name: String,
         reply: oneshot::Sender<Result<Option<String>, DbError>>,
+    },
+    UpsertChatSyncEvent {
+        event: ChatSyncEventRow,
+        reply: oneshot::Sender<Result<i64, DbError>>,
+    },
+    PullChatSyncEvents {
+        after_cursor: i64,
+        chat_id: Option<String>,
+        limit: i64,
+        reply: oneshot::Sender<Result<Vec<ChatSyncEventRow>, DbError>>,
+    },
+    PurgeChatSyncData {
+        turn_id: Option<String>,
+        chat_id: Option<String>,
+        message_id: Option<String>,
+        reply: oneshot::Sender<Result<usize, DbError>>,
+    },
+    UpsertDaemonTurn {
+        turn: DaemonTurnRow,
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    GetDaemonTurn {
+        turn_id: String,
+        reply: oneshot::Sender<Result<Option<DaemonTurnRow>, DbError>>,
     },
 }
 
@@ -752,6 +825,51 @@ impl DaemonDb {
         })
         .await
     }
+
+    pub async fn upsert_chat_sync_event(&self, event: ChatSyncEventRow) -> Result<i64, DbError> {
+        self.call(|reply| DbCommand::UpsertChatSyncEvent { event, reply })
+            .await
+    }
+
+    pub async fn pull_chat_sync_events(
+        &self,
+        after_cursor: i64,
+        chat_id: Option<String>,
+        limit: i64,
+    ) -> Result<Vec<ChatSyncEventRow>, DbError> {
+        self.call(|reply| DbCommand::PullChatSyncEvents {
+            after_cursor,
+            chat_id,
+            limit,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn purge_chat_sync_data(
+        &self,
+        turn_id: Option<String>,
+        chat_id: Option<String>,
+        message_id: Option<String>,
+    ) -> Result<usize, DbError> {
+        self.call(|reply| DbCommand::PurgeChatSyncData {
+            turn_id,
+            chat_id,
+            message_id,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn upsert_daemon_turn(&self, turn: DaemonTurnRow) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::UpsertDaemonTurn { turn, reply })
+            .await
+    }
+
+    pub async fn get_daemon_turn(&self, turn_id: String) -> Result<Option<DaemonTurnRow>, DbError> {
+        self.call(|reply| DbCommand::GetDaemonTurn { turn_id, reply })
+            .await
+    }
 }
 
 fn configure_and_migrate(
@@ -901,7 +1019,48 @@ fn configure_and_migrate(
             created_at INTEGER NOT NULL,
             PRIMARY KEY (hub_id, device_dir, file_name)
         );
-        CREATE INDEX IF NOT EXISTS idx_sync_batches_hub_dev ON sync_batches(hub_id, device_dir, file_name);",
+        CREATE INDEX IF NOT EXISTS idx_sync_batches_hub_dev ON sync_batches(hub_id, device_dir, file_name);
+
+        CREATE TABLE IF NOT EXISTS chat_sync_events (
+            cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+            space_id TEXT NOT NULL,
+            chat_id TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            client_msg_id TEXT,
+            role TEXT NOT NULL,
+            text TEXT NOT NULL,
+            state TEXT NOT NULL,
+            parent_id TEXT,
+            model_id TEXT,
+            provider_label TEXT,
+            turn_id TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            UNIQUE(chat_id, message_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_chat_sync_chat_cursor ON chat_sync_events(chat_id, cursor);
+        CREATE INDEX IF NOT EXISTS idx_chat_sync_turn ON chat_sync_events(turn_id);
+
+        CREATE TABLE IF NOT EXISTS daemon_turns (
+            turn_id TEXT PRIMARY KEY NOT NULL,
+            space_id TEXT NOT NULL,
+            chat_id TEXT NOT NULL,
+            trigger_msg_id TEXT,
+            assistant_msg_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            dialect TEXT NOT NULL,
+            started_at INTEGER NOT NULL,
+            finished_at INTEGER,
+            reply_text TEXT NOT NULL DEFAULT '',
+            thinking_text TEXT NOT NULL DEFAULT '',
+            tool_events_json TEXT NOT NULL DEFAULT '[]',
+            error_text TEXT,
+            ephemeral INTEGER NOT NULL DEFAULT 0,
+            notify_policy TEXT NOT NULL DEFAULT 'every_turn',
+            notify_threshold_secs INTEGER NOT NULL DEFAULT 15
+        );
+        CREATE INDEX IF NOT EXISTS idx_daemon_turns_chat ON daemon_turns(chat_id, started_at DESC);",
     )?;
     // Additive migration for pre-0.2.0 / pre-0.2.1 daemon databases that lack routine status or origin_chat_id columns.
     for alter in [
@@ -1750,6 +1909,197 @@ fn handle_command(
                     "SELECT envelope_b64 FROM sync_batches WHERE hub_id = ?1 AND device_dir = ?2 AND file_name = ?3",
                     params![hub_id, device_dir, file_name],
                     |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::UpsertChatSyncEvent { event, reply } => {
+            let res = (|| -> Result<i64, DbError> {
+                let now = now_unix_millis();
+                let created_at = if event.created_at > 0 { event.created_at } else { now };
+                let updated_at = if event.updated_at > 0 { event.updated_at } else { now };
+                // Delete & re-insert on conflict so updated message revisions advance the monotonic cursor cleanly.
+                conn.execute(
+                    "DELETE FROM chat_sync_events WHERE chat_id = ?1 AND message_id = ?2",
+                    params![event.chat_id, event.message_id],
+                )?;
+                conn.execute(
+                    "INSERT INTO chat_sync_events(
+                        space_id, chat_id, message_id, client_msg_id, role, text, state,
+                        parent_id, model_id, provider_label, turn_id, created_at, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        event.space_id,
+                        event.chat_id,
+                        event.message_id,
+                        event.client_msg_id,
+                        event.role,
+                        event.text,
+                        event.state,
+                        event.parent_id,
+                        event.model_id,
+                        event.provider_label,
+                        event.turn_id,
+                        created_at,
+                        updated_at,
+                    ],
+                )?;
+                Ok(conn.last_insert_rowid())
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::PullChatSyncEvents {
+            after_cursor,
+            chat_id,
+            limit,
+            reply,
+        } => {
+            let res = (|| -> Result<Vec<ChatSyncEventRow>, DbError> {
+                let clamped = limit.clamp(1, 500);
+                let map_row = |r: &rusqlite::Row| -> rusqlite::Result<ChatSyncEventRow> {
+                    Ok(ChatSyncEventRow {
+                        cursor: r.get(0)?,
+                        space_id: r.get(1)?,
+                        chat_id: r.get(2)?,
+                        message_id: r.get(3)?,
+                        client_msg_id: r.get(4)?,
+                        role: r.get(5)?,
+                        text: r.get(6)?,
+                        state: r.get(7)?,
+                        parent_id: r.get(8)?,
+                        model_id: r.get(9)?,
+                        provider_label: r.get(10)?,
+                        turn_id: r.get(11)?,
+                        created_at: r.get(12)?,
+                        updated_at: r.get(13)?,
+                    })
+                };
+                let mut out = Vec::new();
+                if let Some(cid) = chat_id.filter(|s| !s.trim().is_empty()) {
+                    let mut stmt = conn.prepare(
+                        "SELECT cursor, space_id, chat_id, message_id, client_msg_id, role, text, state,
+                                parent_id, model_id, provider_label, turn_id, created_at, updated_at
+                         FROM chat_sync_events
+                         WHERE cursor > ?1 AND chat_id = ?2
+                         ORDER BY cursor ASC LIMIT ?3",
+                    )?;
+                    let rows = stmt.query_map(params![after_cursor, cid, clamped], map_row)?;
+                    for r in rows {
+                        out.push(r?);
+                    }
+                } else {
+                    let mut stmt = conn.prepare(
+                        "SELECT cursor, space_id, chat_id, message_id, client_msg_id, role, text, state,
+                                parent_id, model_id, provider_label, turn_id, created_at, updated_at
+                         FROM chat_sync_events
+                         WHERE cursor > ?1
+                         ORDER BY cursor ASC LIMIT ?2",
+                    )?;
+                    let rows = stmt.query_map(params![after_cursor, clamped], map_row)?;
+                    for r in rows {
+                        out.push(r?);
+                    }
+                }
+                Ok(out)
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::PurgeChatSyncData {
+            turn_id,
+            chat_id,
+            message_id,
+            reply,
+        } => {
+            let res = (|| -> Result<usize, DbError> {
+                let mut removed = 0usize;
+                if let Some(ref tid) = turn_id {
+                    removed += conn.execute("DELETE FROM chat_sync_events WHERE turn_id = ?1", params![tid])?;
+                    removed += conn.execute("DELETE FROM daemon_turns WHERE turn_id = ?1", params![tid])?;
+                }
+                if let (Some(ref cid), Some(ref mid)) = (&chat_id, &message_id) {
+                    removed += conn.execute(
+                        "DELETE FROM chat_sync_events WHERE chat_id = ?1 AND message_id = ?2",
+                        params![cid, mid],
+                    )?;
+                } else if let Some(ref cid) = chat_id {
+                    if turn_id.is_none() {
+                        removed += conn.execute("DELETE FROM chat_sync_events WHERE chat_id = ?1", params![cid])?;
+                        removed += conn.execute("DELETE FROM daemon_turns WHERE chat_id = ?1", params![cid])?;
+                    }
+                }
+                Ok(removed)
+            })();
+            let _ = reply.send(res);
+        }
+        DbCommand::UpsertDaemonTurn { turn, reply } => {
+            let res = conn
+                .execute(
+                    "INSERT INTO daemon_turns(
+                        turn_id, space_id, chat_id, trigger_msg_id, assistant_msg_id, status,
+                        model_id, dialect, started_at, finished_at, reply_text, thinking_text,
+                        tool_events_json, error_text, ephemeral, notify_policy, notify_threshold_secs
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                    ON CONFLICT(turn_id) DO UPDATE SET
+                        status = excluded.status,
+                        finished_at = excluded.finished_at,
+                        reply_text = excluded.reply_text,
+                        thinking_text = excluded.thinking_text,
+                        tool_events_json = excluded.tool_events_json,
+                        error_text = excluded.error_text",
+                    params![
+                        turn.turn_id,
+                        turn.space_id,
+                        turn.chat_id,
+                        turn.trigger_msg_id,
+                        turn.assistant_msg_id,
+                        turn.status,
+                        turn.model_id,
+                        turn.dialect,
+                        turn.started_at,
+                        turn.finished_at,
+                        turn.reply_text,
+                        turn.thinking_text,
+                        turn.tool_events_json,
+                        turn.error_text,
+                        if turn.ephemeral { 1i64 } else { 0i64 },
+                        turn.notify_policy,
+                        turn.notify_threshold_secs,
+                    ],
+                )
+                .map(|_| ())
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::GetDaemonTurn { turn_id, reply } => {
+            let res = conn
+                .query_row(
+                    "SELECT turn_id, space_id, chat_id, trigger_msg_id, assistant_msg_id, status,
+                            model_id, dialect, started_at, finished_at, reply_text, thinking_text,
+                            tool_events_json, error_text, ephemeral, notify_policy, notify_threshold_secs
+                     FROM daemon_turns WHERE turn_id = ?1",
+                    params![turn_id],
+                    |r| {
+                        Ok(DaemonTurnRow {
+                            turn_id: r.get(0)?,
+                            space_id: r.get(1)?,
+                            chat_id: r.get(2)?,
+                            trigger_msg_id: r.get(3)?,
+                            assistant_msg_id: r.get(4)?,
+                            status: r.get(5)?,
+                            model_id: r.get(6)?,
+                            dialect: r.get(7)?,
+                            started_at: r.get(8)?,
+                            finished_at: r.get(9)?,
+                            reply_text: r.get(10)?,
+                            thinking_text: r.get(11)?,
+                            tool_events_json: r.get(12)?,
+                            error_text: r.get(13)?,
+                            ephemeral: r.get::<_, i64>(14)? != 0,
+                            notify_policy: r.get(15)?,
+                            notify_threshold_secs: r.get(16)?,
+                        })
+                    },
                 )
                 .optional()
                 .map_err(DbError::from);

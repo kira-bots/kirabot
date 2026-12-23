@@ -371,12 +371,18 @@ pub fn spawn_outbound_relay_connector(
         let mut backoff_secs = 1u64;
         loop {
             let ws_url = daemon_relay_ws_url(&relay_base_url, &state.identity.node_id);
+            let started_at = std::time::Instant::now();
             match run_outbound_relay_session(state.clone(), &ws_url).await {
                 Ok(()) => {
                     backoff_secs = 1;
                     tracing::info!(relay = %relay_base_url, "kira-link relay session closed cleanly; reconnecting");
                 }
                 Err(err) => {
+                    // Reset backoff after a healthy established session so routine periodic edge resets
+                    // reconnect in 1s instead of escalating to 30s outage windows.
+                    if started_at.elapsed() >= Duration::from_secs(15) {
+                        backoff_secs = 1;
+                    }
                     tracing::warn!(
                         relay = %relay_base_url,
                         backoff_secs,

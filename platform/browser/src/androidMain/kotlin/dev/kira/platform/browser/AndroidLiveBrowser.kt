@@ -181,6 +181,7 @@ class AndroidLiveBrowser(
         val raw = evaluateJs(BrowserJsScripts.snapshotScript(snapId, options))
             ?: return Outcome.Failure(KiraError.Storage("WebView snapshot evaluation failed"))
         val snap = BrowserJsScripts.parseSnapshotJson(raw)
+            ?.copy(target = BrowserTarget.PHONE.wire, sessionHealth = "healthy")
             ?: return Outcome.Failure(KiraError.Storage("Malformed browser snapshot JSON"))
         val prev = _session.value
         _session.value = BrowserSessionState(

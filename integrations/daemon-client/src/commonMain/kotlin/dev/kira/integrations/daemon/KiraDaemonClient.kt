@@ -27,6 +27,10 @@ import dev.kira.domain.tools.daemon.DaemonBridgePort
 import dev.kira.domain.tools.daemon.DaemonEventRecord
 import dev.kira.domain.tools.daemon.DaemonHostInfo
 import dev.kira.domain.tools.daemon.DaemonOtaRequest
+import dev.kira.domain.tools.daemon.DaemonTurnDeltaDto
+import dev.kira.domain.tools.daemon.DaemonTurnPollDto
+import dev.kira.domain.tools.daemon.ProvisionedDaemonProviderDto
+import dev.kira.domain.tools.daemon.SyncedChatMessageDto
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -49,6 +53,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -840,6 +845,7 @@ class KiraDaemonClient(
                     chatId = obj["chatId"]?.jsonPrimitive?.contentOrNull,
                     payloadJson = obj["payloadJson"]?.jsonPrimitive?.contentOrNull ?: "{}",
                     createdAt = obj["createdAt"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    pushDelivered = obj["pushDelivered"]?.jsonPrimitive?.booleanOrNull ?: false,
                 )
             }
             events.maxOfOrNull { it.seq }?.let { maxSeq ->
@@ -1010,6 +1016,196 @@ class KiraDaemonClient(
                 put("restart", true)
             },
         )
+
+    /** Provisions or updates an encrypted LLM provider credential in `kira-daemon`'s vault (1-tap revocable). */
+    suspend fun provisionTurnProviderAuth(
+        daemonId: String,
+        providerKey: String,
+        label: String,
+        secretValue: String,
+    ): Outcome<String> = when (
+        val res = callRpc(
+            daemonId = daemonId,
+            method = "turn.provision_auth",
+            params = buildJsonObject {
+                put("providerKey", providerKey)
+                put("label", label)
+                put("secretValue", secretValue)
+            },
+        )
+    ) {
+        is Outcome.Failure -> res
+        is Outcome.Success -> Outcome.Success(res.value["grantId"]?.jsonPrimitive?.contentOrNull.orEmpty())
+    }
+
+    /** Revokes one (or all when [providerKey] is null) provisioned LLM provider credentials on [daemonId]. */
+    suspend fun revokeTurnProviderAuth(daemonId: String, providerKey: String? = null): Outcome<Int> = when (
+        val res = callRpc(
+            daemonId = daemonId,
+            method = "turn.revoke_auth",
+            params = buildJsonObject {
+                if (!providerKey.isNullOrBlank()) put("providerKey", providerKey)
+            },
+        )
+    ) {
+        is Outcome.Failure -> res
+        is Outcome.Success -> Outcome.Success(res.value["revokedCount"]?.jsonPrimitive?.intOrNull ?: 0)
+    }
+
+    /** Lists currently provisioned LLM provider keys on [daemonId] (metadata only — never secrets). */
+    suspend fun listTurnProviderAuth(daemonId: String): Outcome<List<ProvisionedDaemonProviderDto>> = when (
+        val res = callRpc(daemonId = daemonId, method = "turn.auth_status", params = JsonObject(emptyMap()))
+    ) {
+        is Outcome.Failure -> res
+        is Outcome.Success -> {
+            val arr = res.value["providers"] as? JsonArray ?: JsonArray(emptyList())
+            val list = arr.mapNotNull { el ->
+                runCatching { json.decodeFromJsonElement(ProvisionedDaemonProviderDto.serializer(), el) }.getOrNull()
+            }
+            Outcome.Success(list)
+        }
+    }
+
+    /** Starts an offloaded hybrid turn on [daemonId] that streams live while open and completes in background if closed. */
+    suspend fun startDaemonTurn(daemonId: String, params: JsonObject): Outcome<JsonObject> =
+        callRpc(daemonId = daemonId, method = "turn.start", params = params)
+
+    /** Polls incremental streaming deltas (tokens, thinking, tool progress, phone-tool bridge requests) for [turnId]. */
+    suspend fun pollDaemonTurn(daemonId: String, turnId: String, afterDeltaSeq: Long): Outcome<DaemonTurnPollDto> = when (
+        val res = callRpc(
+            daemonId = daemonId,
+            method = "turn.poll",
+            params = buildJsonObject {
+                put("turnId", turnId)
+                put("afterDeltaSeq", afterDeltaSeq)
+            },
+        )
+    ) {
+        is Outcome.Failure -> res
+        is Outcome.Success -> {
+            val obj = res.value
+            val deltasArr = obj["deltas"] as? JsonArray ?: JsonArray(emptyList())
+            val deltas = deltasArr.mapNotNull { el ->
+                runCatching { json.decodeFromJsonElement(DaemonTurnDeltaDto.serializer(), el) }.getOrNull()
+            }
+            Outcome.Success(
+                DaemonTurnPollDto(
+                    turnId = obj["turnId"]?.jsonPrimitive?.contentOrNull ?: turnId,
+                    status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "running",
+                    finished = obj["finished"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    lastDeltaSeq = obj["lastDeltaSeq"]?.jsonPrimitive?.longOrNull ?: afterDeltaSeq,
+                    deltas = deltas,
+                    replyText = obj["replyText"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    thinkingText = obj["thinkingText"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    error = obj["error"]?.jsonPrimitive?.contentOrNull,
+                    elapsedMs = obj["elapsedMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                ),
+            )
+        }
+    }
+
+    /** Cancels an active offloaded turn on [daemonId]. */
+    suspend fun cancelDaemonTurn(daemonId: String, turnId: String): Outcome<Boolean> = when (
+        val res = callRpc(
+            daemonId = daemonId,
+            method = "turn.cancel",
+            params = buildJsonObject { put("turnId", turnId) },
+        )
+    ) {
+        is Outcome.Failure -> res
+        is Outcome.Success -> Outcome.Success(res.value["cancelled"]?.jsonPrimitive?.booleanOrNull ?: false)
+    }
+
+    /** Delivers the result of a phone-local bridged tool call back to a running daemon turn. */
+    suspend fun submitDaemonTurnBridgeResult(
+        daemonId: String,
+        turnId: String,
+        callId: String,
+        resultJson: String,
+        isError: Boolean,
+    ): Outcome<Boolean> = when (
+        val res = callRpc(
+            daemonId = daemonId,
+            method = "turn.bridge_result",
+            params = buildJsonObject {
+                put("turnId", turnId)
+                put("callId", callId)
+                put("resultJson", resultJson)
+                put("isError", isError)
+            },
+        )
+    ) {
+        is Outcome.Failure -> res
+        is Outcome.Success -> Outcome.Success(res.value["delivered"]?.jsonPrimitive?.booleanOrNull ?: false)
+    }
+
+    /** Uploads incremental local chat message deltas to [daemonId] for bi-directional sync. */
+    suspend fun pushChatSyncDelta(daemonId: String, events: List<SyncedChatMessageDto>): Outcome<Long> {
+        if (events.isEmpty()) return Outcome.Success(0L)
+        return when (
+            val res = callRpc(
+                daemonId = daemonId,
+                method = "sync.chat_push",
+                params = buildJsonObject {
+                    put("events", JsonArray(events.map { json.encodeToJsonElement(SyncedChatMessageDto.serializer(), it) }))
+                },
+            )
+        ) {
+            is Outcome.Failure -> res
+            is Outcome.Success -> Outcome.Success(res.value["lastCursor"]?.jsonPrimitive?.longOrNull ?: 0L)
+        }
+    }
+
+    /** Pulls cursor-based incremental chat message deltas from [daemonId]. */
+    suspend fun pullChatSyncDelta(
+        daemonId: String,
+        afterCursor: Long,
+        chatId: String? = null,
+        limit: Int = 200,
+    ): Outcome<Pair<List<SyncedChatMessageDto>, Long>> = when (
+        val res = callRpc(
+            daemonId = daemonId,
+            method = "sync.chat_pull",
+            params = buildJsonObject {
+                put("afterCursor", afterCursor)
+                if (!chatId.isNullOrBlank()) put("chatId", chatId)
+                put("limit", limit.coerceIn(1, 500))
+            },
+        )
+    ) {
+        is Outcome.Failure -> res
+        is Outcome.Success -> {
+            val arr = res.value["events"] as? JsonArray ?: JsonArray(emptyList())
+            val items = arr.mapNotNull { el ->
+                runCatching { json.decodeFromJsonElement(SyncedChatMessageDto.serializer(), el) }.getOrNull()
+            }
+            val nextCursor = res.value["nextCursor"]?.jsonPrimitive?.longOrNull
+                ?: items.maxOfOrNull { it.cursor }
+                ?: afterCursor
+            Outcome.Success(items to nextCursor)
+        }
+    }
+
+    /** Purges daemon-side turn and chat sync data after phone ack in Ephemeral Offload mode. */
+    suspend fun ackPurgeEphemeralTurn(
+        daemonId: String,
+        turnId: String? = null,
+        chatId: String? = null,
+        messageId: String? = null,
+    ): Outcome<Int> = when (
+        val res = callRpc(
+            daemonId = daemonId,
+            method = "sync.chat_ack_purge",
+            params = buildJsonObject {
+                if (!turnId.isNullOrBlank()) put("turnId", turnId)
+                if (!chatId.isNullOrBlank()) put("chatId", chatId)
+                if (!messageId.isNullOrBlank()) put("messageId", messageId)
+            },
+        )
+    ) {
+        is Outcome.Failure -> res
+        is Outcome.Success -> Outcome.Success(res.value["purged"]?.jsonPrimitive?.intOrNull ?: 0)
+    }
 
     /** Queries the latest official `kira-daemon` release from GitHub Releases via the egress broker. */
     suspend fun fetchLatestRelease(): Outcome<DaemonReleaseInfo> {
@@ -1188,9 +1384,12 @@ class KiraDaemonClient(
                 return relayed
             }
             if (!hasSeparateDirect) return relayed
-            // If relay failed solely due to a transient local network drop (not daemon-offline 503/404)
-            // on a daemon already proven on relay, return the relay error instead of dialing expired SSH creds.
-            if (relayed is Outcome.Failure && relayed.error is KiraError.Network && isRelayPreferred(daemon.id)) {
+            // Never dial legacy/rotated SSH tunnel credentials on transient relay 503/504 or network drops
+            // when this daemon is already using Kira Link Relay.
+            if (relayed is Outcome.Failure &&
+                (relayed.error is KiraError.Network || relayed.error is KiraError.ProviderUnavailable) &&
+                (isRelayPreferred(daemon.id) || hasSavedTunnel(daemon.id))
+            ) {
                 return relayed
             }
         }

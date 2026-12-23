@@ -45,6 +45,7 @@ pub struct AppState {
     pub mcp: Arc<McpSupervisor>,
     pub scheduler: Arc<RoutineScheduler>,
     pub browser_handler: Arc<dyn DaemonBrowserHandler>,
+    pub turn_runner: Arc<crate::turn_runner::TurnRunner>,
     pub debug_logs_lock: Arc<std::sync::Mutex<()>>,
     pub started_at_secs: i64,
 }
@@ -68,6 +69,15 @@ impl AppState {
             )
             .with_node_id(identity.node_id.clone()),
         );
+        let browser_arc: Arc<dyn DaemonBrowserHandler> =
+            browser_handler.unwrap_or_else(|| Arc::new(NoopBrowserHandler));
+        let turn_runner = crate::turn_runner::TurnRunner::new(
+            db.clone(),
+            vault.clone(),
+            mcp.clone(),
+            scheduler.clone(),
+            browser_arc.clone(),
+        );
         Arc::new(Self {
             config,
             identity: Arc::new(identity),
@@ -78,7 +88,8 @@ impl AppState {
             replay_guard: Arc::new(RequestReplayGuard::new()),
             mcp,
             scheduler,
-            browser_handler: browser_handler.unwrap_or_else(|| Arc::new(NoopBrowserHandler)),
+            browser_handler: browser_arc,
+            turn_runner,
             debug_logs_lock: Arc::new(std::sync::Mutex::new(())),
             started_at_secs: now_unix_secs(),
         })
@@ -96,6 +107,8 @@ impl AppState {
             "ota.ed25519".to_string(),
             "daemon.self_update".to_string(),
             "sync.hub".to_string(),
+            "sync.chat_delta".to_string(),
+            "turn.offload".to_string(),
             "ws.multiplex".to_string(),
             "workspace.fs".to_string(),
             "workspace.exec".to_string(),
@@ -152,6 +165,8 @@ pub struct EventWireDto {
     pub chat_id: Option<String>,
     pub payload_json: String,
     pub created_at: i64,
+    #[serde(default)]
+    pub push_delivered: bool,
 }
 
 impl From<DaemonEventRecord> for EventWireDto {
@@ -163,6 +178,7 @@ impl From<DaemonEventRecord> for EventWireDto {
             chat_id: r.chat_id,
             payload_json: r.payload_json,
             created_at: r.created_at,
+            push_delivered: false,
         }
     }
 }
@@ -563,7 +579,23 @@ async fn handle_poll_events(
     );
     match state.db.poll_events(query.after, query.limit).await {
         Ok(events) => {
-            let wire: Vec<EventWireDto> = events.into_iter().map(EventWireDto::from).collect();
+            let delivered_seqs: std::collections::HashSet<i64> = if events.is_empty() {
+                std::collections::HashSet::new()
+            } else {
+                crate::scheduler::load_push_subscriptions(&state.db)
+                    .await
+                    .ok()
+                    .and_then(|subs| subs.get(&device.device_id).map(|s| s.delivered_seqs.iter().copied().collect()))
+                    .unwrap_or_default()
+            };
+            let wire: Vec<EventWireDto> = events
+                .into_iter()
+                .map(|ev| {
+                    let mut dto = EventWireDto::from(ev);
+                    dto.push_delivered = delivered_seqs.contains(&dto.seq);
+                    dto
+                })
+                .collect();
             Json(json!({ "events": wire })).into_response()
         }
         Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -1334,6 +1366,10 @@ async fn dispatch_rpc(
                 .filter(|existing| existing.kid == kid && existing.epoch == epoch)
                 .map(|existing| existing.counter)
                 .unwrap_or(0);
+            let prev_delivered_seqs = subs
+                .get(&device_id)
+                .map(|s| s.delivered_seqs.clone())
+                .unwrap_or_default();
             subs.insert(
                 device_id.clone(),
                 crate::scheduler::PushSubscriptionRecord {
@@ -1347,6 +1383,7 @@ async fn dispatch_rpc(
                     updated_at: now_unix_millis(),
                     redact_lock_screen,
                     sound,
+                    delivered_seqs: prev_delivered_seqs,
                 },
             );
             crate::scheduler::save_push_subscriptions(&state.db, &subs)
@@ -1382,6 +1419,218 @@ async fn dispatch_rpc(
                 })
                 .collect();
             Ok(json!({ "enabled": !subs.is_empty(), "count": subs.len(), "devices": devices }))
+        }
+        "turn.start" => {
+            let req: crate::turn_runner::TurnStartRequest =
+                serde_json::from_value(params).map_err(|e| {
+                    (StatusCode::BAD_REQUEST, "invalid_request", format!("invalid turn.start params: {e}"))
+                })?;
+            state.turn_runner.start_turn(req).await
+        }
+        "turn.poll" => {
+            let turn_id = required_str(&params, "turn_id", "turnId")?;
+            let after_seq = params
+                .get("afterDeltaSeq")
+                .or_else(|| params.get("after_delta_seq"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            state.turn_runner.poll_turn(turn_id, after_seq).await
+        }
+        "turn.cancel" => {
+            let turn_id = required_str(&params, "turn_id", "turnId")?;
+            state.turn_runner.cancel_turn(turn_id).await
+        }
+        "turn.bridge_result" => {
+            let turn_id = required_str(&params, "turn_id", "turnId")?;
+            let call_id = required_str(&params, "call_id", "callId")?;
+            let result_json = params
+                .get("resultJson")
+                .or_else(|| params.get("result_json"))
+                .and_then(Value::as_str)
+                .unwrap_or("{}")
+                .to_string();
+            let is_error = params
+                .get("isError")
+                .or_else(|| params.get("is_error"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            state
+                .turn_runner
+                .submit_bridge_result(turn_id, call_id, result_json, is_error)
+                .await
+        }
+        "turn.provision_auth" => {
+            let provider_key = required_str(&params, "provider_key", "providerKey")?.trim().to_string();
+            let label = params
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or(&provider_key)
+                .to_string();
+            let secret_value = required_str(&params, "secret_value", "secretValue")?;
+            let expires_at = params
+                .get("expiresAt")
+                .or_else(|| params.get("expires_at"))
+                .and_then(Value::as_i64);
+            let grant_id = format!("llm_{}", random_hex(8));
+            let sealed = state
+                .vault
+                .seal_grant(
+                    &grant_id,
+                    crate::turn_runner::LLM_PROVIDER_GRANT_SCOPE,
+                    secret_value.as_bytes(),
+                )
+                .map_err(|e| (StatusCode::LOCKED, "vault_error", e.to_string()))?;
+            // Revoke any older grant for this exact provider_key so only the newest rotated key stays active.
+            if let Ok(existing) = state.db.list_vault_grant_summaries().await {
+                for g in existing {
+                    if !g.revoked
+                        && g.scope == crate::turn_runner::LLM_PROVIDER_GRANT_SCOPE
+                        && g.provider_or_server == provider_key
+                    {
+                        let _ = state.db.revoke_vault_grant(g.grant_id).await;
+                    }
+                }
+            }
+            state
+                .db
+                .upsert_vault_grant(VaultGrantRow {
+                    grant_id: grant_id.clone(),
+                    scope: crate::turn_runner::LLM_PROVIDER_GRANT_SCOPE.to_string(),
+                    label,
+                    provider_or_server: provider_key.clone(),
+                    nonce_hex: sealed.nonce_hex,
+                    ciphertext_b64: sealed.ciphertext_b64,
+                    expires_at,
+                    created_at: now_unix_millis(),
+                    revoked: false,
+                })
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "ok": true, "grantId": grant_id, "providerKey": provider_key }))
+        }
+        "turn.revoke_auth" => {
+            let target_key = params
+                .get("providerKey")
+                .or_else(|| params.get("provider_key"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let grants = state
+                .db
+                .list_vault_grant_summaries()
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            let mut revoked_count = 0usize;
+            for g in grants {
+                if !g.revoked
+                    && g.scope == crate::turn_runner::LLM_PROVIDER_GRANT_SCOPE
+                    && target_key.map(|k| g.provider_or_server == k).unwrap_or(true)
+                {
+                    if state.db.revoke_vault_grant(g.grant_id).await.unwrap_or(false) {
+                        revoked_count += 1;
+                    }
+                }
+            }
+            Ok(json!({ "ok": true, "revokedCount": revoked_count }))
+        }
+        "turn.auth_status" => {
+            let grants = state
+                .db
+                .list_vault_grant_summaries()
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            let active: Vec<Value> = grants
+                .into_iter()
+                .filter(|g| !g.revoked && g.scope == crate::turn_runner::LLM_PROVIDER_GRANT_SCOPE)
+                .map(|g| {
+                    json!({
+                        "grantId": g.grant_id,
+                        "label": g.label,
+                        "providerKey": g.provider_or_server,
+                        "createdAt": g.created_at,
+                        "expiresAt": g.expires_at,
+                    })
+                })
+                .collect();
+            Ok(json!({ "count": active.len(), "providers": active }))
+        }
+        "sync.chat_push" => {
+            let events_arr = params
+                .get("events")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_else(|| vec![params.clone()]);
+            let mut last_cursor = 0i64;
+            let mut count = 0usize;
+            for item in events_arr {
+                let row: crate::db::ChatSyncEventRow = serde_json::from_value(item).map_err(|e| {
+                    (StatusCode::BAD_REQUEST, "invalid_request", format!("invalid chat sync item: {e}"))
+                })?;
+                let c = state
+                    .db
+                    .upsert_chat_sync_event(row)
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+                if c > last_cursor {
+                    last_cursor = c;
+                }
+                count += 1;
+            }
+            Ok(json!({ "ok": true, "synced": count, "lastCursor": last_cursor }))
+        }
+        "sync.chat_pull" => {
+            let after_cursor = params
+                .get("afterCursor")
+                .or_else(|| params.get("after_cursor"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let chat_id = params
+                .get("chatId")
+                .or_else(|| params.get("chat_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let limit = params.get("limit").and_then(Value::as_i64).unwrap_or(200);
+            let events = state
+                .db
+                .pull_chat_sync_events(after_cursor, chat_id, limit)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            let next_cursor = events.last().map(|e| e.cursor).unwrap_or(after_cursor);
+            Ok(json!({
+                "events": events,
+                "nextCursor": next_cursor,
+            }))
+        }
+        "sync.chat_ack_purge" => {
+            let turn_id = params
+                .get("turnId")
+                .or_else(|| params.get("turn_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let chat_id = params
+                .get("chatId")
+                .or_else(|| params.get("chat_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let message_id = params
+                .get("messageId")
+                .or_else(|| params.get("message_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let purged = state
+                .db
+                .purge_chat_sync_data(turn_id, chat_id, message_id)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "ok": true, "purged": purged }))
         }
         "push.notify" => {
             let kind = params

@@ -91,6 +91,12 @@ interface LocalNotifierPort {
 
     /** Posts an immediate local OS notification (e.g., urgent T3 milestone or routine update). */
     suspend fun postImmediate(notification: ScheduledOsNotification): Outcome<Unit> = Outcome.Success(Unit)
+
+    /**
+     * Returns canonical event IDs (e.g. `daemon:<nodeId>:<seq>`) currently present in the OS notification
+     * center / active notification shade so foreground catch-up can suppress duplicate local alerts.
+     */
+    suspend fun deliveredEventIds(): Set<String> = emptySet()
 }
 
 enum class BackgroundJobKind { NOTIFICATION_REFILL, T3_POLL, TRASH_PURGE, ATTACHMENT_GC }

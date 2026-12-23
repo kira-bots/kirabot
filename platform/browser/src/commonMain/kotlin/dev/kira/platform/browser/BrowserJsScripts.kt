@@ -748,10 +748,37 @@ object BrowserJsScripts {
                   });
                 }
 
-                // 4. Visible text extraction across scoped matches, active modal, main document, and accessible same-origin iframes.
+                // 4. Visible text extraction across scoped matches, active modal, main document,
+                // open Shadow DOM trees (e.g. X Chat `dm-message-scroller`), and accessible same-origin iframes.
+                function collectShadowTexts(rootNode, budget, outParts, seenSet) {
+                  if (!rootNode || budget <= 0) return;
+                  try {
+                    var els = rootNode.querySelectorAll ? rootNode.querySelectorAll("*") : [];
+                    for (var i = 0; i < els.length; i++) {
+                      var sr = els[i].shadowRoot;
+                      if (!sr || seenSet.indexOf(sr) !== -1) continue;
+                      seenSet.push(sr);
+                      var st = clean(sr.innerText || sr.textContent || "", budget);
+                      if (st && outParts.indexOf(st) === -1) {
+                        outParts.push(st);
+                        budget -= st.length;
+                      }
+                      if (budget > 0) collectShadowTexts(sr, budget, outParts, seenSet);
+                      if (budget <= 0) break;
+                    }
+                  } catch (_shErr) {}
+                }
+
                 function extractNodeText(node, limit) {
                   if (!node) return "";
-                  return clean(node.innerText || node.textContent || "", limit);
+                  var parts = [];
+                  var primary = clean(node.innerText || node.textContent || "", limit);
+                  if (primary) parts.push(primary);
+                  var remaining = limit - primary.length;
+                  if (remaining > 80) {
+                    collectShadowTexts(node, remaining, parts, []);
+                  }
+                  return clean(parts.join(" | "), limit);
                 }
 
                 var visibleText = "";
@@ -776,11 +803,17 @@ object BrowserJsScripts {
                       textParts.push(bodyTxt);
                     }
                   }
-                  // Append text from accessible same-origin iframes when main page text has room.
+                  // Append text from open shadow roots and accessible same-origin iframes when room remains.
                   for (var frIdx = 1; frIdx < roots.length && textParts.join(" | ").length < MAX_TEXT; frIdx++) {
                     var frEntry = roots[frIdx];
-                    if (frEntry.depth > 0 && !frEntry.inShadow && frEntry.doc && frEntry.doc.body) {
-                      var fTxt = extractNodeText(frEntry.doc.body, Math.max(300, MAX_TEXT - textParts.join(" | ").length));
+                    var room = Math.max(300, MAX_TEXT - textParts.join(" | ").length);
+                    if (frEntry.inShadow && frEntry.root) {
+                      var shTxt = clean(frEntry.root.innerText || frEntry.root.textContent || "", room);
+                      if (shTxt && textParts.indexOf(shTxt) === -1 && textParts.join(" ").indexOf(shTxt) === -1) {
+                        textParts.push(shTxt);
+                      }
+                    } else if (frEntry.depth > 0 && !frEntry.inShadow && frEntry.doc && frEntry.doc.body) {
+                      var fTxt = extractNodeText(frEntry.doc.body, room);
                       if (fTxt && textParts.indexOf(fTxt) === -1) textParts.push(fTxt);
                     }
                   }
@@ -888,28 +921,76 @@ object BrowserJsScripts {
                     var IEv = win.InputEvent || InputEvent;
                     var KEv = win.KeyboardEvent || KeyboardEvent;
                     if (ce === "true" || ce === "" || el.isContentEditable) {
-                      try {
-                        var sel = win.getSelection ? win.getSelection() : window.getSelection();
-                        var range = doc.createRange();
-                        range.selectNodeContents(el);
-                        sel.removeAllRanges();
-                        sel.addRange(range);
-                      } catch (_selErr) {}
-                      try {
-                        el.dispatchEvent(new IEv("beforeinput", { inputType: "insertText", data: val, bubbles: true, cancelable: true }));
-                      } catch (_biErr) {}
+                      function normCe(s) {
+                        return String(s || "").replace(/\r\n/g, "\n").replace(/\u200B/g, "").trim();
+                      }
+                      var expectedNorm = normCe(val);
+                      var sel = win.getSelection ? win.getSelection() : window.getSelection();
+                      function selectAllEl() {
+                        try {
+                          var range = doc.createRange();
+                          range.selectNodeContents(el);
+                          sel.removeAllRanges();
+                          sel.addRange(range);
+                        } catch (_selErr) {}
+                      }
+                      function collapseEndEl() {
+                        try {
+                          var range = doc.createRange();
+                          range.selectNodeContents(el);
+                          range.collapse(false);
+                          sel.removeAllRanges();
+                          sel.addRange(range);
+                        } catch (_colErr) {}
+                      }
+                      // Replace any existing editor content cleanly first without firing duplicate beforeinput events
+                      // (double-firing synthetic beforeinput + execCommand causes Draft.js/Lexical to miscompute
+                      // RTL UTF-16 selection offsets and truncate the final Arabic character).
+                      if (normCe(el.innerText || el.textContent || "").length > 0) {
+                        selectAllEl();
+                        try { doc.execCommand("delete", false, null); } catch (_delErr) {}
+                      }
+                      selectAllEl();
                       var inserted = false;
                       try {
                         inserted = doc.execCommand("insertText", false, val);
                       } catch (_ecErr) {}
-                      if (!inserted || (el.innerText || el.textContent || "").indexOf(val) === -1) {
-                        el.textContent = val;
+                      var observedNorm = normCe(el.innerText || el.textContent || "");
+                      // Reconcile dropped trailing characters (e.g. final Arabic glyph clipped by Draft.js/Lexical).
+                      if (observedNorm.length > 0 && observedNorm.length < expectedNorm.length && expectedNorm.indexOf(observedNorm) === 0) {
+                        var missingSuffix = expectedNorm.slice(observedNorm.length);
+                        collapseEndEl();
                         try {
-                          el.dispatchEvent(new IEv("input", { inputType: "insertText", data: val, bubbles: true }));
-                        } catch (_ieErr) {
-                          el.dispatchEvent(new Ev("input", { bubbles: true }));
+                          doc.execCommand("insertText", false, missingSuffix);
+                        } catch (_sufErr) {}
+                        observedNorm = normCe(el.innerText || el.textContent || "");
+                      }
+                      if (!inserted || observedNorm !== expectedNorm) {
+                        // Try a single clean DataTransfer paste event for React/Lexical editors before direct textContent fallback.
+                        var pasted = false;
+                        try {
+                          var CE = win.ClipboardEvent || ClipboardEvent;
+                          var DT = win.DataTransfer || DataTransfer;
+                          if (CE && DT) {
+                            selectAllEl();
+                            var dt = new DT();
+                            dt.setData("text/plain", val);
+                            el.dispatchEvent(new CE("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+                            observedNorm = normCe(el.innerText || el.textContent || "");
+                            pasted = observedNorm === expectedNorm;
+                          }
+                        } catch (_pasteErr) {}
+                        if (!pasted && observedNorm !== expectedNorm) {
+                          el.textContent = val;
+                          collapseEndEl();
+                          try {
+                            el.dispatchEvent(new IEv("input", { inputType: "insertText", data: val, bubbles: true }));
+                          } catch (_ieErr) {
+                            el.dispatchEvent(new Ev("input", { bubbles: true }));
+                          }
                         }
                       }
+                      collapseEndEl();
                     } else {
                       var proto = el.tagName === "TEXTAREA" ? (win.HTMLTextAreaElement || HTMLTextAreaElement).prototype : (win.HTMLInputElement || HTMLInputElement).prototype;
                       var setter = Object.getOwnPropertyDescriptor(proto, "value");

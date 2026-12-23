@@ -172,7 +172,9 @@ import dev.kira.ui.designsystem.resources.chat_issue_attachment_type
 import dev.kira.ui.designsystem.resources.chat_issue_attachment_unreadable
 import dev.kira.ui.designsystem.resources.chat_issue_camera_permission
 import dev.kira.ui.designsystem.resources.chat_issue_camera_unavailable
+import dev.kira.ui.designsystem.resources.chat_issue_daemon_offline_wait
 import dev.kira.ui.designsystem.resources.chat_issue_microphone
+import dev.kira.ui.designsystem.resources.chat_issue_run_on_phone
 import dev.kira.ui.designsystem.resources.chat_issue_microphone_failed
 import dev.kira.ui.designsystem.resources.chat_connect_model
 import dev.kira.ui.designsystem.resources.chat_issue_model_unavailable
@@ -413,6 +415,7 @@ enum class ChatIssue(val message: StringResource) {
     CAMERA_PERMISSION_DENIED(Res.string.chat_issue_camera_permission),
     CAMERA_UNAVAILABLE(Res.string.chat_issue_camera_unavailable),
     SPACE_CREATE_FAILED(Res.string.space_create_failed),
+    DAEMON_OFFLINE_WAIT(Res.string.chat_issue_daemon_offline_wait),
 }
 
 private data class PromptShortcut(
@@ -759,6 +762,8 @@ fun ChatScreen(
                                 stringResource(Res.string.chat_choose_model) to modelActions::open
                             ChatIssue.CAMERA_PERMISSION_DENIED ->
                                 onOpenAppSettings?.let { stringResource(Res.string.chat_open_settings) to it }
+                            ChatIssue.DAEMON_OFFLINE_WAIT ->
+                                stringResource(Res.string.chat_issue_run_on_phone) to onRetry
                             ChatIssue.ATTACHMENT_TOO_LARGE, ChatIssue.ATTACHMENT_TYPE, ChatIssue.ATTACHMENT_UNREADABLE,
                             ChatIssue.CAMERA_UNAVAILABLE,
                             ChatIssue.SPACE_CREATE_FAILED, ChatIssue.MICROPHONE, ChatIssue.MICROPHONE_FAILED, ChatIssue.VOICE_UNAVAILABLE -> null

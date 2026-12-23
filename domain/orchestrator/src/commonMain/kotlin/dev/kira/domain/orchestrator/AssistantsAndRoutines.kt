@@ -251,6 +251,15 @@ object ToolGuardrail {
             // User-provided URLs (or exact allowlisted URLs from this run) are never blocked as URL-taint
             // leaks unless they carry actual secret tokens in other arguments.
             JsonObject(args.filterKeys { it != "url" })
+        } else if (urlArg != null && isSafePublicRouteUrl(urlArg)) {
+            // Strip safe numeric route paths on public https:// URLs (e.g. https://x.com/i/chat/<id>,
+            // /status/<id>) while STILL inspecting query/fragment & every other argument for real secrets.
+            val queryAndFrag = urlArg.substringAfter('?', "").takeIf { it.isNotEmpty() }
+                ?: urlArg.substringAfter('#', "")
+            if (queryAndFrag.isNotEmpty() && CredentialFilter.containsCredential(queryAndFrag)) {
+                return "Blocked $toolName: credential-like value detected in outbound arguments during a tainted run."
+            }
+            JsonObject(args.filterKeys { it != "url" })
         } else {
             args
         }
@@ -259,6 +268,14 @@ object ToolGuardrail {
             return "Blocked $toolName: credential-like value detected in outbound arguments during a tainted run."
         }
         return null
+    }
+
+    private fun isSafePublicRouteUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        if (!lower.startsWith("https://") && !lower.startsWith("http://")) return false
+        val pathOnly = url.substringBefore('?').substringBefore('#')
+        // Reject only if the path itself explicitly matches a real secret token prefix (AIza, sk-, ghp_, eyJ, etc.).
+        return !CredentialFilter.containsCredential(pathOnly)
     }
 
     private fun isAllowedSessionUrl(url: String, normalizedAllowed: Set<String>): Boolean {

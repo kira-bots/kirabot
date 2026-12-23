@@ -220,6 +220,38 @@ import dev.kira.ui.designsystem.resources.settings_group_appearance_subtitle
 import dev.kira.ui.designsystem.resources.settings_group_appearance_title
 import dev.kira.ui.designsystem.resources.settings_group_diagnostics_subtitle
 import dev.kira.ui.designsystem.resources.settings_group_diagnostics_title
+import dev.kira.ui.designsystem.resources.settings_group_execution_sync_subtitle
+import dev.kira.ui.designsystem.resources.settings_group_execution_sync_title
+import dev.kira.ui.designsystem.resources.settings_execution_fallback_phone
+import dev.kira.ui.designsystem.resources.settings_execution_fallback_subtitle
+import dev.kira.ui.designsystem.resources.settings_execution_fallback_title
+import dev.kira.ui.designsystem.resources.settings_execution_fallback_wait
+import dev.kira.ui.designsystem.resources.settings_execution_mode_auto
+import dev.kira.ui.designsystem.resources.settings_execution_mode_auto_desc
+import dev.kira.ui.designsystem.resources.settings_execution_mode_device
+import dev.kira.ui.designsystem.resources.settings_execution_mode_device_desc
+import dev.kira.ui.designsystem.resources.settings_execution_mode_smart
+import dev.kira.ui.designsystem.resources.settings_execution_mode_smart_desc
+import dev.kira.ui.designsystem.resources.settings_execution_mode_subtitle
+import dev.kira.ui.designsystem.resources.settings_execution_mode_title
+import dev.kira.ui.designsystem.resources.settings_execution_no_daemons
+import dev.kira.ui.designsystem.resources.settings_execution_notify_approvals
+import dev.kira.ui.designsystem.resources.settings_execution_notify_every
+import dev.kira.ui.designsystem.resources.settings_execution_notify_longer
+import dev.kira.ui.designsystem.resources.settings_execution_notify_subtitle
+import dev.kira.ui.designsystem.resources.settings_execution_notify_title
+import dev.kira.ui.designsystem.resources.settings_execution_primary_auto
+import dev.kira.ui.designsystem.resources.settings_execution_primary_daemon_subtitle
+import dev.kira.ui.designsystem.resources.settings_execution_primary_daemon_title
+import dev.kira.ui.designsystem.resources.settings_execution_revoke_keys
+import dev.kira.ui.designsystem.resources.settings_execution_revoke_subtitle
+import dev.kira.ui.designsystem.resources.settings_execution_security_section
+import dev.kira.ui.designsystem.resources.settings_execution_sync_ephemeral
+import dev.kira.ui.designsystem.resources.settings_execution_sync_keep
+import dev.kira.ui.designsystem.resources.settings_execution_sync_now
+import dev.kira.ui.designsystem.resources.settings_execution_sync_policy_subtitle
+import dev.kira.ui.designsystem.resources.settings_execution_sync_policy_title
+import dev.kira.ui.designsystem.resources.settings_execution_threshold_label_fmt
 import dev.kira.ui.designsystem.resources.settings_group_models_subtitle
 import dev.kira.ui.designsystem.resources.settings_group_models_title
 import dev.kira.ui.designsystem.resources.settings_group_privacy_subtitle
@@ -259,6 +291,7 @@ enum class SettingsSection {
     ROOT,
     MODELS,
     VOICE_WEB,
+    EXECUTION_SYNC,
     SERVERS,
     PRIVACY,
     APPEARANCE,
@@ -342,6 +375,13 @@ data class BrowserSecretItemUi(
     val key: String,
     val domain: String = "",
     val label: String = "",
+)
+
+@Immutable
+data class ExecutionDaemonOptionUi(
+    val id: String,
+    val label: String,
+    val online: Boolean = false,
 )
 
 @Immutable
@@ -430,6 +470,15 @@ data class SettingsScreenState(
     val reminderSoundStyle: String = "ringtone",
     val pushTestStatus: String? = null,
     val hasPairedDaemons: Boolean = false,
+    /** Hybrid VPS daemon execution & incremental chat sync settings. */
+    val turnExecutionMode: String = "auto_daemon",
+    val primaryExecutionDaemonId: String? = null,
+    val executionDaemons: List<ExecutionDaemonOptionUi> = emptyList(),
+    val offlineFallbackPolicy: String = "auto_phone",
+    val chatSyncPolicy: String = "keep_synced",
+    val backgroundTurnNotifyPolicy: String = "every_turn",
+    val backgroundTurnNotifyThresholdSecs: Int = 15,
+    val executionSyncStatus: String? = null,
 )
 
 /**
@@ -489,6 +538,14 @@ fun SettingsScreen(
     onToggleRedactLockScreen: (Boolean) -> Unit = {},
     onSelectReminderSoundStyle: (String) -> Unit = {},
     onSendTestDaemonPush: () -> Unit = {},
+    onSelectTurnExecutionMode: (String) -> Unit = {},
+    onSelectPrimaryExecutionDaemon: (String?) -> Unit = {},
+    onSelectOfflineFallbackPolicy: (String) -> Unit = {},
+    onSelectChatSyncPolicy: (String) -> Unit = {},
+    onSelectBackgroundTurnNotifyPolicy: (String) -> Unit = {},
+    onSelectBackgroundTurnNotifyThresholdSecs: (Int) -> Unit = {},
+    onSyncDaemonChatsNow: () -> Unit = {},
+    onRevokeDaemonExecutionKeys: () -> Unit = {},
     section: SettingsSection = SettingsSection.ROOT,
     onSelectSection: (SettingsSection) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -562,9 +619,32 @@ fun SettingsScreen(
                         }
                     }
                     item(key = "group-connectivity") {
+                        val execSummary = when (state.turnExecutionMode.lowercase()) {
+                            "on_device_only" -> stringResource(Res.string.settings_execution_mode_device)
+                            "smart_offload" -> stringResource(Res.string.settings_execution_mode_smart)
+                            else -> {
+                                val primaryName = state.executionDaemons
+                                    .firstOrNull { it.id == state.primaryExecutionDaemonId }?.label
+                                    ?: state.executionDaemons.firstOrNull { it.online }?.label
+                                if (primaryName != null) {
+                                    "${stringResource(Res.string.settings_execution_mode_auto)} · $primaryName"
+                                } else {
+                                    stringResource(Res.string.settings_group_execution_sync_subtitle)
+                                }
+                            }
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             SettingsSectionLabel(stringResource(Res.string.settings_section_connections))
                             KiraCard(containerColor = colors.surfaceVariant) {
+                                SettingsGroupRow(
+                                    title = stringResource(Res.string.settings_group_execution_sync_title),
+                                    subtitle = execSummary,
+                                    icon = KiraIconKind.REFRESH,
+                                    badgeTint = colors.primary,
+                                    onClick = { onSelectSection(SettingsSection.EXECUTION_SYNC) },
+                                    modifier = Modifier.testTag("settings.group.execution-sync"),
+                                )
+                                KiraDivider()
                                 SettingsGroupRow(
                                     title = stringResource(Res.string.settings_group_servers_title),
                                     subtitle = stringResource(Res.string.settings_group_servers_subtitle),
@@ -957,6 +1037,256 @@ fun SettingsScreen(
                                 onToggleEnabled = onToggleOfflinePack,
                                 onRemove = onRemoveOfflinePack,
                             )
+                        }
+                    }
+                }
+
+                SettingsSection.EXECUTION_SYNC -> {
+                    item(key = "execution-mode-card") {
+                        val modeOptions = listOf(
+                            "auto_daemon" to stringResource(Res.string.settings_execution_mode_auto),
+                            "smart_offload" to stringResource(Res.string.settings_execution_mode_smart),
+                            "on_device_only" to stringResource(Res.string.settings_execution_mode_device),
+                        )
+                        val modeIdx = modeOptions.indexOfFirst {
+                            it.first.equals(state.turnExecutionMode, ignoreCase = true)
+                        }.coerceAtLeast(0)
+                        val modeDesc = when (modeOptions[modeIdx].first) {
+                            "smart_offload" -> stringResource(Res.string.settings_execution_mode_smart_desc)
+                            "on_device_only" -> stringResource(Res.string.settings_execution_mode_device_desc)
+                            else -> stringResource(Res.string.settings_execution_mode_auto_desc)
+                        }
+                        KiraCard(containerColor = colors.surfaceVariant) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(Res.string.settings_execution_mode_title),
+                                    style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(Res.string.settings_execution_mode_subtitle),
+                                    style = Kira.typography.caption,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                KiraSegmentedControl(
+                                    options = modeOptions.map { it.second },
+                                    selectedIndex = modeIdx,
+                                    onSelect = { idx -> onSelectTurnExecutionMode(modeOptions[idx].first) },
+                                    modifier = Modifier.fillMaxWidth().testTag("settings.execution.mode"),
+                                )
+                                Text(
+                                    text = modeDesc,
+                                    style = Kira.typography.caption,
+                                    color = colors.primary,
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "execution-workspace-card") {
+                        KiraCard(containerColor = colors.surfaceVariant) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(Res.string.settings_execution_primary_daemon_title),
+                                    style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(Res.string.settings_execution_primary_daemon_subtitle),
+                                    style = Kira.typography.caption,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                if (state.executionDaemons.isEmpty()) {
+                                    Text(
+                                        text = stringResource(Res.string.settings_execution_no_daemons),
+                                        style = Kira.typography.caption,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                } else {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth().testTag("settings.execution.primary"),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        KiraChip(
+                                            label = stringResource(Res.string.settings_execution_primary_auto),
+                                            selected = state.primaryExecutionDaemonId.isNullOrBlank(),
+                                            onClick = { onSelectPrimaryExecutionDaemon(null) },
+                                            modifier = Modifier.testTag("settings.execution.primary.auto"),
+                                        )
+                                        state.executionDaemons.forEach { d ->
+                                            val label = if (d.online) "${d.label} · ●" else d.label
+                                            KiraChip(
+                                                label = label,
+                                                selected = state.primaryExecutionDaemonId == d.id,
+                                                onClick = { onSelectPrimaryExecutionDaemon(d.id) },
+                                                modifier = Modifier.testTag("settings.execution.primary.${d.id}"),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                KiraDivider()
+
+                                Text(
+                                    text = stringResource(Res.string.settings_execution_fallback_title),
+                                    style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(Res.string.settings_execution_fallback_subtitle),
+                                    style = Kira.typography.caption,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                val fallbackOptions = listOf(
+                                    "auto_phone" to stringResource(Res.string.settings_execution_fallback_phone),
+                                    "wait_or_ask" to stringResource(Res.string.settings_execution_fallback_wait),
+                                )
+                                val fallbackIdx = fallbackOptions.indexOfFirst {
+                                    it.first.equals(state.offlineFallbackPolicy, ignoreCase = true)
+                                }.coerceAtLeast(0)
+                                KiraSegmentedControl(
+                                    options = fallbackOptions.map { it.second },
+                                    selectedIndex = fallbackIdx,
+                                    onSelect = { idx -> onSelectOfflineFallbackPolicy(fallbackOptions[idx].first) },
+                                    modifier = Modifier.fillMaxWidth().testTag("settings.execution.fallback"),
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "execution-sync-notify-card") {
+                        KiraCard(containerColor = colors.surfaceVariant) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(Res.string.settings_execution_sync_policy_title),
+                                    style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(Res.string.settings_execution_sync_policy_subtitle),
+                                    style = Kira.typography.caption,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                val syncOptions = listOf(
+                                    "keep_synced" to stringResource(Res.string.settings_execution_sync_keep),
+                                    "ephemeral_offload" to stringResource(Res.string.settings_execution_sync_ephemeral),
+                                )
+                                val syncIdx = syncOptions.indexOfFirst {
+                                    it.first.equals(state.chatSyncPolicy, ignoreCase = true)
+                                }.coerceAtLeast(0)
+                                KiraSegmentedControl(
+                                    options = syncOptions.map { it.second },
+                                    selectedIndex = syncIdx,
+                                    onSelect = { idx -> onSelectChatSyncPolicy(syncOptions[idx].first) },
+                                    modifier = Modifier.fillMaxWidth().testTag("settings.execution.sync-policy"),
+                                )
+
+                                KiraDivider()
+
+                                Text(
+                                    text = stringResource(Res.string.settings_execution_notify_title),
+                                    style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(Res.string.settings_execution_notify_subtitle),
+                                    style = Kira.typography.caption,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                val notifyOptions = listOf(
+                                    "every_turn" to stringResource(Res.string.settings_execution_notify_every),
+                                    "longer_than_n" to stringResource(Res.string.settings_execution_notify_longer),
+                                    "approvals_errors_only" to stringResource(Res.string.settings_execution_notify_approvals),
+                                )
+                                val notifyIdx = notifyOptions.indexOfFirst {
+                                    it.first.equals(state.backgroundTurnNotifyPolicy, ignoreCase = true)
+                                }.coerceAtLeast(0)
+                                KiraSegmentedControl(
+                                    options = notifyOptions.map { it.second },
+                                    selectedIndex = notifyIdx,
+                                    onSelect = { idx -> onSelectBackgroundTurnNotifyPolicy(notifyOptions[idx].first) },
+                                    modifier = Modifier.fillMaxWidth().testTag("settings.execution.notify-policy"),
+                                )
+                                if (notifyOptions[notifyIdx].first == "longer_than_n") {
+                                    Text(
+                                        text = stringResource(
+                                            Res.string.settings_execution_threshold_label_fmt,
+                                            state.backgroundTurnNotifyThresholdSecs,
+                                        ),
+                                        style = Kira.typography.caption,
+                                        color = colors.primary,
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        listOf(5, 15, 30, 60).forEach { secs ->
+                                            KiraChip(
+                                                label = "${secs}s",
+                                                selected = state.backgroundTurnNotifyThresholdSecs == secs,
+                                                onClick = { onSelectBackgroundTurnNotifyThresholdSecs(secs) },
+                                                modifier = Modifier.testTag("settings.execution.threshold.$secs"),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "execution-actions-card") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsSectionLabel(stringResource(Res.string.settings_execution_security_section))
+                            KiraCard(containerColor = colors.surfaceVariant) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(Res.string.settings_execution_revoke_subtitle),
+                                        style = Kira.typography.caption,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        KiraButton(
+                                            text = stringResource(Res.string.settings_execution_sync_now),
+                                            icon = KiraIconKind.REFRESH,
+                                            style = KiraButtonStyle.Secondary,
+                                            enabled = state.executionDaemons.isNotEmpty(),
+                                            onClick = onSyncDaemonChatsNow,
+                                            modifier = Modifier.testTag("settings.execution.sync-now"),
+                                        )
+                                        KiraButton(
+                                            text = stringResource(Res.string.settings_execution_revoke_keys),
+                                            icon = KiraIconKind.SHIELD,
+                                            style = KiraButtonStyle.Destructive,
+                                            enabled = state.executionDaemons.isNotEmpty(),
+                                            onClick = onRevokeDaemonExecutionKeys,
+                                            modifier = Modifier.testTag("settings.execution.revoke-keys"),
+                                        )
+                                    }
+                                    state.executionSyncStatus?.takeIf { it.isNotBlank() }?.let { statusText ->
+                                        KiraStatusPill(
+                                            text = statusText,
+                                            tone = KiraPillTone.ACCENT,
+                                            modifier = Modifier.testTag("settings.execution.status"),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2504,6 +2834,7 @@ fun settingsSectionTitle(section: SettingsSection): String = when (section) {
     SettingsSection.ROOT -> LocalKiraStrings.current.settingsTitle
     SettingsSection.MODELS -> stringResource(Res.string.settings_group_models_title)
     SettingsSection.VOICE_WEB -> stringResource(Res.string.settings_group_voice_web_title)
+    SettingsSection.EXECUTION_SYNC -> stringResource(Res.string.settings_group_execution_sync_title)
     SettingsSection.SERVERS -> stringResource(Res.string.settings_group_servers_title)
     SettingsSection.PRIVACY -> stringResource(Res.string.settings_group_privacy_title)
     SettingsSection.APPEARANCE -> stringResource(Res.string.settings_group_appearance_title)

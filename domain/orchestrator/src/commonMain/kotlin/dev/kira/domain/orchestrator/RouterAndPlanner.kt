@@ -284,11 +284,22 @@ object DeterministicRouter {
         "السبت", "الاحد", "الاثنين", "الاتنين", "الثلاثاء", "التلات", "الاربعاء", "الاربع", "الخميس", "الجمعه",
     )
     private val BROWSER_WEB_SIGNALS = listOf(
-        "https://", "http://", "browse", "browser", "open the browser", "open browser",
+        "https://", "http://", "www.",
+        "browse", "browser", "open the browser", "open browser",
         "open website", "open the website", "open the site",
         "go to website", "live browser", "fill out the form", "fill the form",
-        "تصفح", "افتح موقع", "افتح الموقع", "المتصفح",
+        "tweet", "tweets", "retweet", "twitter", "x.com", "post a tweet", "delete tweet",
+        "direct message", "dm ", "dms", "instagram", "facebook", "linkedin", "reddit", "youtube",
+        "take control", "webpage", "website",
+        "تصفح", "افتح موقع", "افتح الموقع", "المتصفح", "متصفح", "براوزر", "البراوزر",
+        "تويت", "تويتات", "تويتين", "تغريد", "تغريدة", "تغريدات",
+        "اكس", "تويتر", "اكونت", "الاكونت", "حساب", "حسابي", "الحساب",
+        "بوست", "بوستات", "منشور", "منشورات", "رسايل", "رسائل", "الرسايل", "الرسائل",
+        "خش على", "خش علي", "ادخل على", "ادخل علي", "افتح", "نزل تويت", "نزل اربع",
+        "امسح التويت", "امسح البوست", "صفحه", "موقع", "لينك", "رابط", "اكسيس على براوزر", "اكسيس علي براوزر",
     )
+    private val SOCIAL_HANDLE_REGEX = Regex("""(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_]{2,30}\b""")
+    private val DOMAIN_MENTION_REGEX = Regex("""\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|org|net|io|dev|ai|app|co|me|eg|uk)\b""", RegexOption.IGNORE_CASE)
     private val DAEMON_SIGNALS = listOf(
         "daemon", "vps", "server", "workspace", "schedule", "cron", "routine", "background",
         "notify me", "notification", "terminal", "shell", "command", "ssh", "every day", "every hour",
@@ -329,7 +340,9 @@ object DeterministicRouter {
         val wantsT3 = chatBoundToT3 || t3NameHit || T3_SIGNALS.any { it in norm }
         val wantsMcp = MCP_SIGNALS.any { it in norm }
         val wantsCalendar = CALENDAR_SIGNALS.any { it in norm }
-        val wantsBrowserWeb = BROWSER_WEB_SIGNALS.any { it in norm }
+        val wantsBrowserWeb = BROWSER_WEB_SIGNALS.any { it in norm } ||
+            SOCIAL_HANDLE_REGEX.containsMatchIn(trimmed) ||
+            DOMAIN_MENTION_REGEX.containsMatchIn(trimmed)
         val wantsDaemon = DAEMON_SIGNALS.any { it in norm }
         // Memory words, without the ones this turn uses for something else (routing eval, AT-ORCH-02: a search
         // that finds nothing the turn needs still costs prompt tokens and can mislead the model).

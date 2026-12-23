@@ -99,6 +99,9 @@ data class BrowserPageSnapshot(
     val selectorMatched: Boolean? = null,
     val matchedRoots: Int? = null,
     val diagnostics: BrowserSnapshotDiagnostics? = null,
+    val target: String? = null,
+    val sessionHealth: String? = null,
+    val fallbackNote: String? = null,
 )
 
 sealed interface BrowserAction {

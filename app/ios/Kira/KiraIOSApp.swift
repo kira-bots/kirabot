@@ -72,7 +72,8 @@ private final class KiraPushAppDelegate: NSObject, UIApplicationDelegate {
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         let envelopeB64 = userInfo["kira_e2ee"] as? String
-        MainViewControllerKt.onRemotePushWake(envelopeB64: envelopeB64) { hasNewData in
+        let eventId = userInfo["kira_event_id"] as? String
+        MainViewControllerKt.onRemotePushWake(envelopeB64: envelopeB64, eventId: eventId) { hasNewData in
             completionHandler(hasNewData.boolValue ? .newData : .noData)
         }
     }

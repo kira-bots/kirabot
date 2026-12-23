@@ -313,10 +313,14 @@ fun onApnsTokenFailed(reason: String) {
 
 /** Called by Swift AppDelegate on background/silent remote push wake to immediately sync & notify daemon events. */
 @Suppress("unused")
-fun onRemotePushWake(envelopeB64: String? = null, onComplete: (Boolean) -> Unit) {
+fun onRemotePushWake(envelopeB64: String? = null, eventId: String? = null, onComplete: (Boolean) -> Unit) {
+    eventId?.trim()?.takeIf { it.isNotEmpty() }?.let { persistIosSeenPushEventId(it) }
     CoroutineScope(Dispatchers.Default).launch {
         val hasNewData = withTimeoutOrNull(20_000L) {
             val ctrl = processKiraControllerOrNull() ?: return@withTimeoutOrNull false
+            eventId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                ctrl.recordSeenPushEventIdsNow(setOf(it))
+            }
             if (!envelopeB64.isNullOrBlank()) {
                 ctrl.decryptRemotePushEnvelope(envelopeB64)
             }

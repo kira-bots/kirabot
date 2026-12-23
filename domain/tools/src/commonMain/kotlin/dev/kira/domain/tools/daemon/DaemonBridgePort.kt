@@ -26,6 +26,7 @@ data class DaemonEventRecord(
     val chatId: String? = null,
     val payloadJson: String = "{}",
     val createdAt: Long = 0L,
+    val pushDelivered: Boolean = false,
 )
 
 @Serializable

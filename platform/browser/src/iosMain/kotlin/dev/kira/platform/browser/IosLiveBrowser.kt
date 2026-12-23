@@ -256,14 +256,15 @@ class IosLiveBrowser : BrowserSessionPort {
 
     override fun setUserControl(active: Boolean) {
         val current = _session.value ?: return
+        val effective = active && current.sheetOpen
         _session.value = current.copy(
-            userHasControl = active,
-            status = if (active) BrowserAgentStatus.USER_CONTROL else BrowserAgentStatus.BROWSING,
+            userHasControl = effective,
+            status = if (effective) BrowserAgentStatus.USER_CONTROL else BrowserAgentStatus.BROWSING,
         )
         fireAndForget(
             buildJsonObject {
                 put("op", "set_user_control")
-                put("active", active)
+                put("active", effective)
             }.toString(),
         )
     }
@@ -278,6 +279,7 @@ class IosLiveBrowser : BrowserSessionPort {
 
     private fun parseSnapshotOutcome(rawJson: String, incognito: Boolean): Outcome<BrowserPageSnapshot> {
         val snap = BrowserJsScripts.parseSnapshotJson(rawJson)
+            ?.copy(target = BrowserTarget.PHONE.wire, sessionHealth = "healthy")
             ?: return Outcome.Failure(KiraError.Storage("Failed to parse browser snapshot"))
         val prev = _session.value
         _session.value = BrowserSessionState(

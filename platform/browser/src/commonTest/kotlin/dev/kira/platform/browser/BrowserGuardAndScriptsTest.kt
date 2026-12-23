@@ -156,6 +156,7 @@ class BrowserGuardAndScriptsTest {
         assertTrue(snapJs.contains("hasHardHiddenAncestor"))
         assertTrue(snapJs.contains("hasAriaHiddenAncestor"))
         assertTrue(snapJs.contains("collectRoots"))
+        assertTrue(snapJs.contains("collectShadowTexts"))
         assertTrue(snapJs.contains("shadowRoot"))
         assertTrue(snapJs.contains("contentDocument"))
         assertTrue(snapJs.contains("display === \"contents\""))
@@ -169,8 +170,9 @@ class BrowserGuardAndScriptsTest {
         val typeJs = BrowserJsScripts.actionScript(BrowserAction.Type("snap-9", "@e1", "hello \"world\"", submit = false))
         assertTrue(typeJs.contains("resolveKiraRef"))
         assertTrue(typeJs.contains("sensitive_field_blocked"))
-        assertTrue(typeJs.contains("beforeinput"))
         assertTrue(typeJs.contains("execCommand(\"insertText\""))
+        assertTrue(typeJs.contains("missingSuffix"))
+        assertTrue(typeJs.contains("ClipboardEvent"))
         assertTrue(typeJs.contains("hello \\\"world\\\""))
 
         val keyJs = BrowserJsScripts.actionScript(BrowserAction.PressKey("snap-9", "Control+Enter", "@e1"))

@@ -99,15 +99,34 @@ internal fun normalizeBrowserRef(raw: String): String =
     raw.trim().removePrefix("@").trim()
 
 /** Renders a compact JSON representation of [snapshot] suitable for LLM tool output. */
-fun snapshotToJson(snapshot: BrowserPageSnapshot): JsonObject = buildJsonObject {
+fun snapshotToJson(
+    snapshot: BrowserPageSnapshot,
+    activeTarget: BrowserTarget? = null,
+    sessionHealth: String? = null,
+): JsonObject = buildJsonObject {
+    val resolvedTarget = snapshot.target?.takeIf { it.isNotBlank() }
+        ?: activeTarget?.takeIf { it != BrowserTarget.AUTO }?.wire
+        ?: BrowserTarget.PHONE.wire
+    val resolvedHealth = snapshot.sessionHealth?.takeIf { it.isNotBlank() }
+        ?: sessionHealth?.takeIf { it.isNotBlank() }
+        ?: "healthy"
+    val totalEls = snapshot.totalElements.takeIf { it > 0 } ?: snapshot.elements.size
+    val hasMore = snapshot.truncated || (snapshot.offset + snapshot.elements.size < totalEls)
     put("snapshot_id", snapshot.snapshotId)
+    put("target", resolvedTarget)
+    put("session_health", resolvedHealth)
+    snapshot.fallbackNote?.takeIf { it.isNotBlank() }?.let { put("fallback_note", it) }
     put("url", snapshot.url)
     put("domain", snapshot.domain)
     put("title", snapshot.title)
     put("scroll_percent", snapshot.scrollPercent)
-    put("truncated", snapshot.truncated)
-    put("total_elements", snapshot.totalElements.takeIf { it > 0 } ?: snapshot.elements.size)
-    if (snapshot.offset > 0) put("offset", snapshot.offset)
+    put("truncated", hasMore)
+    put("has_more", hasMore)
+    put("total_elements", totalEls)
+    put("offset", snapshot.offset)
+    if (hasMore) {
+        put("next_offset", snapshot.offset + snapshot.elements.size)
+    }
     put("batch", snapshot.batch.coerceAtLeast(1))
     put("total_batches", snapshot.totalBatches.coerceAtLeast(1))
     if (snapshot.batchIndex.isNotEmpty()) {
@@ -143,12 +162,24 @@ fun snapshotToJson(snapshot: BrowserPageSnapshot): JsonObject = buildJsonObject 
 }
 
 /** Renders a compact, token-efficient `@e1..@e80` text summary of [snapshot] for model consumption. */
-fun formatSnapshotForModel(snapshot: BrowserPageSnapshot): String = buildString {
+fun formatSnapshotForModel(
+    snapshot: BrowserPageSnapshot,
+    activeTarget: BrowserTarget? = null,
+): String = buildString {
+    val resolvedTarget = snapshot.target?.takeIf { it.isNotBlank() }
+        ?: activeTarget?.takeIf { it != BrowserTarget.AUTO }?.wire
+        ?: BrowserTarget.PHONE.wire
+    val totalEls = snapshot.totalElements.takeIf { it > 0 } ?: snapshot.elements.size
+    val hasMore = snapshot.truncated || (snapshot.offset + snapshot.elements.size < totalEls)
     appendLine("Page: ${snapshot.title.ifBlank { snapshot.domain }} (${snapshot.url})")
-    val totalStr = if (snapshot.totalElements > snapshot.elements.size) " of ${snapshot.totalElements}" else ""
+    val totalStr = if (totalEls > snapshot.elements.size) " of $totalEls" else ""
     val offsetStr = if (snapshot.offset > 0) " (offset ${snapshot.offset})" else ""
+    val nextOffsetStr = if (hasMore) " | next_offset=${snapshot.offset + snapshot.elements.size}" else ""
     val batchStr = if (snapshot.totalBatches > 1) " | Batch: ${snapshot.batch} of ${snapshot.totalBatches}" else ""
-    appendLine("Snapshot: ${snapshot.snapshotId}$batchStr | Scroll: ${snapshot.scrollPercent}% | Elements: ${snapshot.elements.size}$totalStr$offsetStr${if (snapshot.truncated) " (truncated)" else ""}")
+    appendLine("Snapshot: ${snapshot.snapshotId} | Target: $resolvedTarget$batchStr | Scroll: ${snapshot.scrollPercent}% | Elements: ${snapshot.elements.size}$totalStr$offsetStr$nextOffsetStr${if (hasMore) " (has_more=true)" else ""}")
+    snapshot.fallbackNote?.takeIf { it.isNotBlank() }?.let { note ->
+        appendLine("Note: $note")
+    }
     if (snapshot.totalBatches > 1 && snapshot.batchIndex.isNotEmpty()) {
         appendLine("Batches (call browser_snapshot(batch=N) to jump directly to any batch):")
         snapshot.batchIndex.forEach { line -> appendLine("- $line") }
@@ -267,6 +298,36 @@ private fun parseBrowserActionFromArgs(
     }
 }
 
+private fun browserStateDigest(snapshot: BrowserPageSnapshot?, targetElement: BrowserRefElement?): String {
+    if (snapshot == null) return ""
+    val raw = buildString {
+        append(snapshot.url)
+        append('|')
+        append(snapshot.activeModalTitle.orEmpty())
+        append('|')
+        append(targetElement?.label.orEmpty())
+        append('|')
+        append(targetElement?.valuePreview.orEmpty())
+        append('|')
+        append(snapshot.visibleTextExcerpt.take(180))
+    }
+    return dev.kira.core.crypto.Sha256.hex(raw).take(16)
+}
+
+private fun isTransientBrowserTransportError(detail: String?): Boolean {
+    val lower = detail?.lowercase().orEmpty()
+    return "cdp transport closed" in lower ||
+        "transport closed" in lower ||
+        "cdp" in lower ||
+        "timed out" in lower ||
+        "timeout" in lower ||
+        "connection" in lower ||
+        "offline" in lower ||
+        "disconnected" in lower ||
+        "503" in lower ||
+        "502" in lower
+}
+
 private fun targetRefOf(action: BrowserAction): String? = when (action) {
     is BrowserAction.Click -> action.ref
     is BrowserAction.Type -> action.ref
@@ -342,13 +403,21 @@ class BrowserOpenTool internal constructor(
         }
 
         return when (val res = browserPort.open(check.normalizedUrl, incognito = incognito, target = target)) {
-            is Outcome.Failure -> ToolOutcome.Error("browser_open_failed", res.error.detail ?: res.error.messageKey)
+            is Outcome.Failure -> {
+                val detail = res.error.detail ?: res.error.messageKey
+                ToolOutcome.Error(
+                    code = "browser_open_failed",
+                    message = detail,
+                    retryable = isTransientBrowserTransportError(detail),
+                )
+            }
             is Outcome.Success -> {
                 browserPort.setOwnerChatId(ctx.chatId.value)
                 val snap = cache.set(res.value, ctx.chatId.value)
+                val activeTarget = browserPort.session.value?.target
                 ToolOutcome.Result(
-                    data = snapshotToJson(snap),
-                    displayText = formatSnapshotForModel(snap),
+                    data = snapshotToJson(snap, activeTarget = activeTarget),
+                    displayText = formatSnapshotForModel(snap, activeTarget = activeTarget),
                     tainted = true,
                     taintSource = TaintSource.LIVE_BROWSER,
                     provenanceRefs = listOf("url:${snap.url}"),
@@ -364,7 +433,7 @@ class BrowserSnapshotTool internal constructor(
     private val cache: SnapshotHolder,
 ) : KiraTool {
     override val name = "browser_snapshot"
-    override val description = "Read a fresh token-compact @e1..@e80 snapshot of the currently open live browser page."
+    override val description = "Read a fresh token-compact @e1..@e80 snapshot of the currently open live browser page. Returns target ('phone'|'daemon'), session_health, elements, visible_text_excerpt (including open Shadow DOM text), selector_matched, and pagination fields (offset, total_elements, has_more, next_offset). When has_more=true, call again with offset=next_offset (or batch=N) to paginate."
     override val effectClass = EffectClass.EXTERNAL_READ
     override val scope = ToolScope.BROWSER
     override val untrustedByDefault = true
@@ -406,13 +475,22 @@ class BrowserSnapshotTool internal constructor(
             selector = args["selector"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
         )
         return when (val res = browserPort.snapshot(options)) {
-            is Outcome.Failure -> ToolOutcome.Error("browser_snapshot_failed", res.error.detail ?: res.error.messageKey)
+            is Outcome.Failure -> {
+                val detail = res.error.detail ?: res.error.messageKey
+                ToolOutcome.Error(
+                    code = "browser_snapshot_failed",
+                    message = detail,
+                    retryable = isTransientBrowserTransportError(detail),
+                )
+            }
             is Outcome.Success -> {
                 val snap = cache.set(res.value, ctx.chatId.value)
+                val activeTarget = browserPort.session.value?.target
                 snap.diagnostics?.let { diag ->
                     KiraLog.trace(LogCategory.BROWSER, "BrowserSnapshot", "snapshot_telemetry") {
                         mapOf(
                             "domain" to snap.domain,
+                            "target" to (snap.target ?: activeTarget?.wire ?: "phone"),
                             "returned" to snap.elements.size.toString(),
                             "total" to snap.totalElements.toString(),
                             "raw_candidates" to diag.rawCandidates.toString(),
@@ -428,8 +506,8 @@ class BrowserSnapshotTool internal constructor(
                     }
                 }
                 ToolOutcome.Result(
-                    data = snapshotToJson(snap),
-                    displayText = formatSnapshotForModel(snap),
+                    data = snapshotToJson(snap, activeTarget = activeTarget),
+                    displayText = formatSnapshotForModel(snap, activeTarget = activeTarget),
                     tainted = true,
                     taintSource = TaintSource.LIVE_BROWSER,
                     provenanceRefs = listOf("url:${snap.url}"),
@@ -558,6 +636,8 @@ class BrowserInteractTool internal constructor(
                 args.forEach { (k, v) -> put(k, v) }
                 if ("snapshot_id" !in args && snapshot != null) put("snapshot_id", snapshot.snapshotId)
                 put("domain", domain)
+                val digest = browserStateDigest(snapshot, targetElement)
+                if (digest.isNotEmpty()) put("state_digest", digest)
                 if (targetElement != null) {
                     put("element_label", targetElement.label)
                     put("sensitive", targetElement.sensitive)
@@ -599,12 +679,20 @@ class BrowserInteractTool internal constructor(
             browserPort.act(action)
         }
         return when (res) {
-            is Outcome.Failure -> ToolOutcome.Error("browser_interact_failed", res.error.detail ?: res.error.messageKey)
+            is Outcome.Failure -> {
+                val detail = res.error.detail ?: res.error.messageKey
+                ToolOutcome.Error(
+                    code = "browser_interact_failed",
+                    message = detail,
+                    retryable = isTransientBrowserTransportError(detail),
+                )
+            }
             is Outcome.Success -> {
-                val snap = cache.set(res.value)
+                val snap = cache.set(res.value, ctx.chatId.value)
+                val activeTarget = browserPort.session.value?.target
                 ToolOutcome.Result(
-                    data = snapshotToJson(snap),
-                    displayText = formatSnapshotForModel(snap),
+                    data = snapshotToJson(snap, activeTarget = activeTarget),
+                    displayText = formatSnapshotForModel(snap, activeTarget = activeTarget),
                     tainted = true,
                     taintSource = TaintSource.LIVE_BROWSER,
                     provenanceRefs = listOf("url:${snap.url}"),
@@ -674,6 +762,8 @@ class BrowserCommitTool internal constructor(
             args.forEach { (k, v) -> put(k, v) }
             if ("snapshot_id" !in args && snapshot != null) put("snapshot_id", snapshot.snapshotId)
             put("domain", domain)
+            val digest = browserStateDigest(snapshot, targetElement)
+            if (digest.isNotEmpty()) put("state_digest", digest)
             targetElement?.label?.takeIf { it.isNotBlank() }?.let { put("element_label", it) }
         }
         // Always propose through EffectBroker to uphold the EXTERNAL_WRITE audit invariant; when Full Browser

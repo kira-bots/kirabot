@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -181,6 +181,7 @@ type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, CdpError>
 /// Multiplexed async CDP client usable over Unix `--remote-debugging-pipe` or WebSocket.
 pub struct CdpClient {
     next_id: AtomicU64,
+    closed: Arc<AtomicBool>,
     outbound_tx: mpsc::Sender<String>,
     pending: PendingMap,
     events_tx: broadcast::Sender<CdpEvent>,
@@ -189,6 +190,11 @@ pub struct CdpClient {
 }
 
 impl CdpClient {
+    /// Returns `true` once the underlying pipe/WebSocket reader or writer has terminated.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire) || self.outbound_tx.is_closed()
+    }
+
     /// Connects a CDP client over `\0`-framed Unix pipes (`write_fd` -> Chrome fd 3, `read_fd` <- Chrome fd 4).
     pub fn from_pipe_fds(write_fd: OwnedFd, read_fd: OwnedFd) -> Result<Arc<Self>, CdpError> {
         set_nonblocking(&write_fd)?;
@@ -199,9 +205,12 @@ impl CdpClient {
         let (outbound_tx, mut outbound_rx) = mpsc::channel::<String>(256);
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let (events_tx, _) = broadcast::channel::<CdpEvent>(512);
+        let closed = Arc::new(AtomicBool::new(false));
 
         let pending_reader = Arc::clone(&pending);
         let events_reader = events_tx.clone();
+        let closed_writer = Arc::clone(&closed);
+        let closed_reader = Arc::clone(&closed);
 
         let writer_task = tokio::spawn(async move {
             while let Some(msg) = outbound_rx.recv().await {
@@ -216,6 +225,7 @@ impl CdpClient {
                     break;
                 }
             }
+            closed_writer.store(true, Ordering::Release);
         });
 
         let reader_task = tokio::spawn(async move {
@@ -246,11 +256,13 @@ impl CdpClient {
                     }
                 }
             }
+            closed_reader.store(true, Ordering::Release);
             fail_all_pending(&pending_reader).await;
         });
 
         Ok(Arc::new(Self {
             next_id: AtomicU64::new(1),
+            closed,
             outbound_tx,
             pending,
             events_tx,
@@ -269,9 +281,12 @@ impl CdpClient {
         let (outbound_tx, mut outbound_rx) = mpsc::channel::<String>(256);
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let (events_tx, _) = broadcast::channel::<CdpEvent>(512);
+        let closed = Arc::new(AtomicBool::new(false));
 
         let pending_reader = Arc::clone(&pending);
         let events_reader = events_tx.clone();
+        let closed_writer = Arc::clone(&closed);
+        let closed_reader = Arc::clone(&closed);
 
         let writer_task = tokio::spawn(async move {
             while let Some(msg) = outbound_rx.recv().await {
@@ -279,6 +294,7 @@ impl CdpClient {
                     break;
                 }
             }
+            closed_writer.store(true, Ordering::Release);
         });
 
         let reader_task = tokio::spawn(async move {
@@ -291,11 +307,13 @@ impl CdpClient {
                     _ => {}
                 }
             }
+            closed_reader.store(true, Ordering::Release);
             fail_all_pending(&pending_reader).await;
         });
 
         Ok(Arc::new(Self {
             next_id: AtomicU64::new(1),
+            closed,
             outbound_tx,
             pending,
             events_tx,

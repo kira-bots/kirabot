@@ -12,6 +12,7 @@ import platform.UserNotifications.UNAuthorizationStatusAuthorized
 import platform.UserNotifications.UNAuthorizationStatusDenied
 import platform.UserNotifications.UNAuthorizationStatusProvisional
 import platform.UserNotifications.UNMutableNotificationContent
+import platform.UserNotifications.UNNotification
 import platform.UserNotifications.UNNotificationInterruptionLevel
 import platform.UserNotifications.UNNotificationRequest
 import platform.UserNotifications.UNNotificationSound
@@ -44,6 +45,9 @@ class IosLocalNotifier(
                 put("deep_link", item.deepLink)
                 if (item.id.startsWith("reminder:")) {
                     put("reminder_id", item.id.removePrefix("reminder:"))
+                }
+                if (item.id.startsWith("daemon:") || item.id.startsWith("daemon-event:")) {
+                    put("kira_event_id", item.id)
                 }
             }
             setUserInfo(info)
@@ -97,6 +101,29 @@ class IosLocalNotifier(
             Outcome.Failure(KiraError.Storage("UNUserNotificationCenter error: $err"))
         } else {
             Outcome.Success(Unit)
+        }
+    }
+
+    override suspend fun deliveredEventIds(): Set<String> = suspendCancellableCoroutine { cont ->
+        center.getDeliveredNotificationsWithCompletionHandler { list ->
+            val ids = buildSet<String> {
+                list.orEmpty().forEach { entry ->
+                    val notif = entry as? UNNotification ?: return@forEach
+                    val req = notif.request
+                    val reqId = req.identifier.trim()
+                    if (reqId.startsWith("daemon:") || reqId.startsWith("daemon-event:")) {
+                        add(reqId)
+                    }
+                    val info = req.content.userInfo
+                    (info["kira_event_id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { evId ->
+                        add(evId)
+                        if (evId.startsWith("daemon:")) {
+                            add("daemon-event:" + evId.removePrefix("daemon:"))
+                        }
+                    }
+                }
+            }
+            if (cont.isActive) cont.resume(ids)
         }
     }
 }

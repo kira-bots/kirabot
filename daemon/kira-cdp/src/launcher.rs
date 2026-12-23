@@ -48,13 +48,18 @@ pub struct LauncherConfig {
     pub renderer_process_limit: u32,
     pub js_max_old_space_mb: u32,
     pub idle_hibernate_after: Duration,
-    /// Only enable when running inside an unprivileged container without user namespaces.
+    /// Use `--headless=new` without requiring an X11/Xvfb server (default `true` on Linux VPS/containers).
+    pub headless: bool,
+    /// Only enable when running as root or inside a container without user namespaces.
     pub disable_sandbox_for_container: bool,
     pub ssrf_policy: SsrfPolicy,
 }
 
 impl Default for LauncherConfig {
     fn default() -> Self {
+        let headed = std::env::var("KIRA_CHROME_HEADED")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
         Self {
             chrome_binary: None,
             xvfb_display: DEFAULT_XVFB_DISPLAY.to_string(),
@@ -62,8 +67,38 @@ impl Default for LauncherConfig {
             renderer_process_limit: DEFAULT_RENDERER_PROCESS_LIMIT,
             js_max_old_space_mb: DEFAULT_JS_MAX_OLD_SPACE_MB,
             idle_hibernate_after: Duration::from_secs(DEFAULT_IDLE_HIBERNATE_SECS),
-            disable_sandbox_for_container: false,
+            headless: !headed,
+            disable_sandbox_for_container: should_auto_disable_sandbox(),
             ssrf_policy: SsrfPolicy::default(),
+        }
+    }
+}
+
+/// Detects root/container Linux environments where Chromium's user-namespace sandbox aborts on startup.
+pub fn should_auto_disable_sandbox() -> bool {
+    if std::env::var("KIRA_CHROME_NO_SANDBOX")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if nix::unistd::geteuid().is_root() {
+        return true;
+    }
+    Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists()
+}
+
+/// Removes stale Chromium singleton lock files left behind by an earlier killed/crashed Chrome PID.
+pub fn cleanup_stale_profile_locks(user_data_dir: &Path) {
+    for lock_name in [
+        "SingletonLock",
+        "SingletonSocket",
+        "SingletonCookie",
+        "DevToolsActivePort",
+    ] {
+        let p = user_data_dir.join(lock_name);
+        if p.exists() || p.symlink_metadata().is_ok() {
+            let _ = std::fs::remove_file(&p);
         }
     }
 }
@@ -135,6 +170,7 @@ pub fn build_chrome_args(
         "--disable-quic".to_string(),
         "--disable-dev-shm-usage".to_string(),
         "--disable-gpu".to_string(),
+        "--disable-software-rasterizer".to_string(),
         format!("--renderer-process-limit={}", config.renderer_process_limit.max(1)),
         format!("--js-flags=--max-old-space-size={}", config.js_max_old_space_mb.max(128)),
         "--no-first-run".to_string(),
@@ -142,11 +178,15 @@ pub fn build_chrome_args(
         "--disable-background-networking".to_string(),
         "--disable-sync".to_string(),
         "--window-size=1280,960".to_string(),
-        "about:blank".to_string(),
     ];
-    if config.disable_sandbox_for_container {
-        args.push("--no-sandbox".to_string());
+    if config.headless {
+        args.push("--headless=new".to_string());
     }
+    if config.disable_sandbox_for_container || should_auto_disable_sandbox() {
+        args.push("--no-sandbox".to_string());
+        args.push("--disable-setuid-sandbox".to_string());
+    }
+    args.push("about:blank".to_string());
     args
 }
 
@@ -224,12 +264,12 @@ impl XvfbGuard {
     }
 }
 
-/// Live Chrome + SSRF Proxy + Xvfb + encrypted profile instance.
+/// Live Chrome + SSRF Proxy + optional Xvfb + encrypted profile instance.
 pub struct RunningBrowser {
     pub cdp: Arc<CdpClient>,
     pub mounted: MountedProfile,
     pub proxy: SsrfProxyServer,
-    pub xvfb: XvfbGuard,
+    pub xvfb: Option<XvfbGuard>,
     chrome_child: Child,
     last_activity: Mutex<Instant>,
 }
@@ -247,6 +287,7 @@ impl RunningBrowser {
             .ok_or(LauncherError::ChromeNotFound)?;
 
         let mounted = vault.open_profile(profile_key)?;
+        cleanup_stale_profile_locks(&mounted.user_data_dir);
         let resolver = resolver.unwrap_or_else(|| Arc::new(TokioHostResolver));
         let proxy = match SsrfProxyServer::start(resolver, config.ssrf_policy.clone()).await {
             Ok(p) => p,
@@ -256,12 +297,16 @@ impl RunningBrowser {
             }
         };
 
-        let xvfb = match XvfbGuard::ensure_running(&config.xvfb_display, &config.screen_spec).await {
-            Ok(x) => x,
-            Err(err) => {
-                proxy.shutdown().await;
-                let _ = vault.seal_profile(&mounted);
-                return Err(err);
+        let xvfb = if config.headless {
+            None
+        } else {
+            match XvfbGuard::ensure_running(&config.xvfb_display, &config.screen_spec).await {
+                Ok(x) => Some(x),
+                Err(err) => {
+                    proxy.shutdown().await;
+                    let _ = vault.seal_profile(&mounted);
+                    return Err(err);
+                }
             }
         };
 
@@ -282,11 +327,13 @@ impl RunningBrowser {
 
         let mut cmd = Command::new(&chrome_bin);
         cmd.args(&args)
-            .env("DISPLAY", xvfb.display())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if let Some(ref x) = xvfb {
+            cmd.env("DISPLAY", x.display());
+        }
 
         // SAFETY: Only async-signal-safe syscalls (`dup`, `dup2`, `fcntl`, `close`) are called
         // inside `pre_exec` to bind the child pipe ends strictly to FD 3 and FD 4.
@@ -328,7 +375,7 @@ impl RunningBrowser {
             });
         }
 
-        let chrome_child = match cmd.spawn() {
+        let mut chrome_child = match cmd.spawn() {
             Ok(child) => child,
             Err(err) => {
                 proxy.shutdown().await;
@@ -336,6 +383,21 @@ impl RunningBrowser {
                 return Err(LauncherError::Io(err));
             }
         };
+
+        // Drain Chrome stderr asynchronously so the pipe never stalls and startup crashes log clearly.
+        if let Some(stderr) = chrome_child.stderr.take() {
+            tokio::spawn(async move {
+                use tokio::io::{AsyncBufReadExt, BufReader};
+                let mut lines = BufReader::new(stderr).lines();
+                let mut logged = 0usize;
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if logged < 12 && (line.contains("FATAL") || line.contains("sandbox") || line.contains("crash") || line.contains("ERROR:content")) {
+                        warn!(target: "kira_cdp::chrome", "{line}");
+                        logged += 1;
+                    }
+                }
+            });
+        }
 
         // Close child pipe ends in parent immediately so EOF works when Chrome exits.
         drop(chrome_read);
@@ -353,6 +415,14 @@ impl RunningBrowser {
         })
     }
 
+    /// Returns `true` while both the Chrome child process and its CDP transport are still live.
+    pub fn is_alive(&mut self) -> bool {
+        if self.cdp.is_closed() {
+            return false;
+        }
+        matches!(self.chrome_child.try_wait(), Ok(None))
+    }
+
     pub async fn touch_activity(&self) {
         *self.last_activity.lock().await = Instant::now();
     }
@@ -362,7 +432,7 @@ impl RunningBrowser {
     }
 
     /// Gracefully closes Chrome, seals the encrypted profile back to disk, shuts down the
-    /// loopback SSRF proxy and Xvfb, returning runtime RAM usage to 0 MB.
+    /// loopback SSRF proxy and optional Xvfb, returning runtime RAM usage to 0 MB.
     pub async fn hibernate(mut self, vault: &ProfileVault) -> Result<(), LauncherError> {
         let _ = tokio::time::timeout(
             Duration::from_secs(3),
@@ -381,7 +451,9 @@ impl RunningBrowser {
         }
 
         self.proxy.shutdown().await;
-        self.xvfb.shutdown().await;
+        if let Some(mut xvfb) = self.xvfb.take() {
+            xvfb.shutdown().await;
+        }
         vault.seal_profile(&self.mounted)?;
         Ok(())
     }

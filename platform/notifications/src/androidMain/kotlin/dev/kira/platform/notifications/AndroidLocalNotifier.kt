@@ -381,6 +381,11 @@ class AndroidLocalNotifier(private val context: Context) : LocalNotifierPort {
             else -> KiraReminderReceiver.CHANNEL_ID
         }
         val visibility = if (notification.publicVisibility) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE
+        val extras = android.os.Bundle().apply {
+            if (notification.id.startsWith("daemon:") || notification.id.startsWith("daemon-event:")) {
+                putString("kira_event_id", notification.id)
+            }
+        }
         val built = Notification.Builder(appContext, channelId)
             .setSmallIcon(R.drawable.ic_kira_notification)
             .setContentTitle(notification.title)
@@ -389,9 +394,33 @@ class AndroidLocalNotifier(private val context: Context) : LocalNotifierPort {
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
             .setVisibility(visibility)
+            .addExtras(extras)
             .build()
-        nm.notify(id, built)
+        nm.notify(notification.id, id, built)
         return Outcome.Success(Unit)
+    }
+
+    override suspend fun deliveredEventIds(): Set<String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return emptySet()
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return emptySet()
+        return runCatching {
+            buildSet<String> {
+                nm.activeNotifications.orEmpty().forEach { sbn ->
+                    val tag = sbn.tag?.trim().orEmpty()
+                    if (tag.startsWith("daemon:") || tag.startsWith("daemon-event:")) {
+                        add(tag)
+                    }
+                    val evId = sbn.notification?.extras?.getString("kira_event_id")?.trim().orEmpty()
+                    if (evId.isNotEmpty()) {
+                        add(evId)
+                        if (evId.startsWith("daemon:")) {
+                            add("daemon-event:" + evId.removePrefix("daemon:"))
+                        }
+                    }
+                }
+            }
+        }.getOrDefault(emptySet())
     }
 
     private fun pendingIntentFor(item: ScheduledOsNotification, code: Int): PendingIntent {

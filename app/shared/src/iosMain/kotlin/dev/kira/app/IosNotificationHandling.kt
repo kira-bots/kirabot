@@ -82,19 +82,61 @@ internal fun syncIosPushExtensionState(
 }
 
 /**
- * Reads and clears any `eventId` entries written by `KiraNotificationService` while the app was closed
- * so reopen catch-up updates chat history without re-firing duplicate local notifications.
+ * Persists a delivered/tapped remote push `eventId` synchronously into BOTH the shared App Group defaults
+ * and `standardUserDefaults` so cold-start launches (before Koin finishes booting) or builds without an App
+ * Group entitlement never lose the deduplication watermark.
+ */
+internal fun persistIosSeenPushEventId(eventId: String) {
+    val clean = eventId.trim()
+    if (clean.isEmpty()) return
+    val canonicalIds = buildList {
+        add(clean)
+        if (clean.startsWith("daemon:")) {
+            add("daemon-event:" + clean.removePrefix("daemon:"))
+        }
+    }
+    listOf(sharedPushDefaults(), NSUserDefaults.standardUserDefaults).distinct().forEach { defaults ->
+        runCatching {
+            val existing = defaults.stringForKey(SEEN_EVENT_IDS_DEFAULTS_KEY).orEmpty()
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableList()
+            for (cid in canonicalIds) {
+                existing.removeAll { it == cid }
+                existing.add(cid)
+            }
+            val trimmed = if (existing.size > 256) existing.takeLast(256) else existing
+            defaults.setObject(trimmed.joinToString("\n"), forKey = SEEN_EVENT_IDS_DEFAULTS_KEY)
+            defaults.synchronize()
+        }
+    }
+}
+
+/**
+ * Reads and clears any `eventId` entries written by `KiraNotificationService`, `didReceiveRemoteNotification`,
+ * or `UNUserNotificationCenterDelegate` while the app was closed so reopen catch-up updates chat history
+ * without re-firing duplicate local notifications.
  */
 internal fun drainIosSeenPushEventIds(): Set<String> = runCatching {
-    val defaults = sharedPushDefaults()
-    val raw = defaults.stringForKey(SEEN_EVENT_IDS_DEFAULTS_KEY).orEmpty()
-    if (raw.isBlank()) return@runCatching emptySet()
-    defaults.removeObjectForKey(SEEN_EVENT_IDS_DEFAULTS_KEY)
-    defaults.synchronize()
-    raw.lineSequence()
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .toSet()
+    buildSet {
+        listOf(sharedPushDefaults(), NSUserDefaults.standardUserDefaults).distinct().forEach { defaults ->
+            val raw = defaults.stringForKey(SEEN_EVENT_IDS_DEFAULTS_KEY).orEmpty()
+            if (raw.isNotBlank()) {
+                defaults.removeObjectForKey(SEEN_EVENT_IDS_DEFAULTS_KEY)
+                defaults.synchronize()
+                raw.lineSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .forEach { evId ->
+                        add(evId)
+                        if (evId.startsWith("daemon:")) {
+                            add("daemon-event:" + evId.removePrefix("daemon:"))
+                        }
+                    }
+            }
+        }
+    }
 }.getOrDefault(emptySet())
 
 /**
@@ -111,7 +153,8 @@ private class KiraNotificationDelegate : NSObject(), UNUserNotificationCenterDel
         withCompletionHandler: (UNNotificationPresentationOptions) -> Unit,
     ) {
         val info = willPresentNotification.request.content.userInfo
-        (info["kira_event_id"] as? String)?.takeIf { it.isNotBlank() }?.let { eventId ->
+        (info["kira_event_id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { eventId ->
+            persistIosSeenPushEventId(eventId)
             processKiraControllerOrNull()?.recordSeenPushEventIds(setOf(eventId))
         }
         withCompletionHandler(UNNotificationPresentationOptionBanner or UNNotificationPresentationOptionList or UNNotificationPresentationOptionSound)
@@ -125,6 +168,7 @@ private class KiraNotificationDelegate : NSObject(), UNUserNotificationCenterDel
         val info = didReceiveNotificationResponse.notification.request.content.userInfo
         val seenEventId = (info["kira_event_id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
         if (seenEventId != null) {
+            persistIosSeenPushEventId(seenEventId)
             processKiraControllerOrNull()?.recordSeenPushEventIds(setOf(seenEventId))
         }
 

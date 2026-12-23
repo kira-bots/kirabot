@@ -1401,13 +1401,13 @@ class OrchestratorAndRouterTest {
                 dev.kira.domain.tools.effects.DispatchResult.Succeeded("DM sent!")
             }
 
-            // Run 2 (continuation for the SAME userMessage.id): Even if the model tries to call browser_commit again
-            // with a new snapshot_id ("snap-2") and "e8" (no '@'), Orchestrator MUST deduplicate it and create ZERO new approvals!
+            // Run 2 (continuation for the SAME userMessage.id & SAME snapshot_id): Even with "e8" (no '@'),
+            // Orchestrator MUST deduplicate it and create ZERO new approvals!
             val port2 = StepScriptedPort(
                 listOf(
                     listOf(
                         InferenceEvent.ToolCallStart("c2", "browser_commit"),
-                        InferenceEvent.ToolCallArgsDelta("c2", """{"action":"click","ref":"e8","snapshot_id":"snap-2"}"""),
+                        InferenceEvent.ToolCallArgsDelta("c2", """{"action":"click","ref":"e8","snapshot_id":"snap-1"}"""),
                         InferenceEvent.ToolCallEnd("c2"),
                         InferenceEvent.Completed(StopReason.TOOL_USE),
                     ),
@@ -1428,13 +1428,112 @@ class OrchestratorAndRouterTest {
             )
             val events2 = orch2.execute(spaceId, chatId, userMsg, MessageId("a-hitl-2"), resolved, listOf(userMsg), "Sys").toList()
             assertEquals("Your DM was already sent.", events2.filterIsInstance<InferenceEvent.TextDelta>().joinToString("") { it.text })
-            assertTrue(store.effects.inState("awaiting_approval").isEmpty(), "continuation run must NEVER create duplicate approvals")
+            assertTrue(store.effects.inState("awaiting_approval").isEmpty(), "exact snapshot retry must NEVER create duplicate approvals")
             val toolResultSent = port2.capturedRequests[1].messages.last().parts.filterIsInstance<InferencePart.ToolResult>().single()
             assertTrue("already_executed" in toolResultSent.content, "deduped tool must report already_executed")
+
+            // Run 3 (sequential item on a FRESH snapshot_id + distinct UI state): MUST NOT falsely block as already_executed!
+            val port3 = StepScriptedPort(
+                listOf(
+                    listOf(
+                        InferenceEvent.ToolCallStart("c3", "browser_commit"),
+                        InferenceEvent.ToolCallArgsDelta("c3", """{"action":"click","ref":"@e8","snapshot_id":"snap-2","element_label":"Delete","state_digest":"tweet-2"}"""),
+                        InferenceEvent.ToolCallEnd("c3"),
+                        InferenceEvent.Completed(StopReason.TOOL_USE),
+                    ),
+                    listOf(
+                        InferenceEvent.TextDelta("Ready to delete item #2 — please approve."),
+                        InferenceEvent.Completed(StopReason.END_TURN),
+                    ),
+                ),
+            )
+            val orch3 = Orchestrator(
+                store = store,
+                dialects = DialectRegistry(listOf(port3)),
+                registry = registry,
+                effectBroker = broker,
+                taintTracker = taint,
+                clock = clock,
+                allowedScopesProvider = { _, _, _ -> setOf(ToolScope.BROWSER) },
+            )
+            orch3.execute(spaceId, chatId, userMsg, MessageId("a-hitl-3"), resolved, listOf(userMsg), "Sys").toList()
+            assertEquals(1, store.effects.inState("awaiting_approval").size, "distinct snapshot/state commit must NOT be blocked by prior snapshot dedupe")
         } finally {
             store.close()
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun arabicBrowserTriggersAndPersistedStickyBrowserScope() = runTest {
+        val arabicTweetPrompt = "تمام بقولك اي امسح التويتين من حسابي @l1911l1 على اكس"
+        val plan1 = (DeterministicRouter.route(arabicTweetPrompt) as T0Decision.ProceedToModel).heuristicPlan
+        val scopes1 = ToolSubsetter.scopesFor(
+            plan = plan1,
+            webEnabledInSpace = true,
+            hasMcpServers = false,
+            hasT3Machines = false,
+            browserSupported = true,
+        )
+        assertTrue(ToolScope.BROWSER in scopes1, "Arabic tweet/handle prompt must activate BROWSER tools: $scopes1")
+
+        val arabicBrowserAccess = "انا مديك اكسيس علي براوزر افتح الحساب"
+        val plan2 = (DeterministicRouter.route(arabicBrowserAccess) as T0Decision.ProceedToModel).heuristicPlan
+        val scopes2 = ToolSubsetter.scopesFor(
+            plan = plan2,
+            webEnabledInSpace = true,
+            hasMcpServers = false,
+            hasT3Machines = false,
+            browserSupported = true,
+        )
+        assertTrue(ToolScope.BROWSER in scopes2, "Arabic 'براوزر' prompt must activate BROWSER tools: $scopes2")
+
+        // Persisted sticky scope survives a brand-new TurnRouter (simulating app restart / context switch).
+        val freshRouter = TurnRouter(
+            hasMcpServers = { false },
+            hasT3Machines = { false },
+            browserSupported = { true },
+            hasDaemons = { true },
+            persistedScopesForChat = { setOf(ToolScope.BROWSER) },
+        )
+        val followUpScopes = freshRouter.scopesFor(SpaceId("sp-1"), ChatId("chat-browser-1"), "تمام كمل")
+        assertTrue(ToolScope.BROWSER in followUpScopes, "Persisted BROWSER scope must remain sticky on generic follow-ups")
+    }
+
+    @Test fun toolGuardrailAllowsXRouteNumericIdsWhileBlockingRealSecrets() {
+        val safeDmArgs = buildJsonObject {
+            put("url", "https://x.com/i/chat/4123456789-5123456789")
+            put("target", "phone")
+        }
+        assertEquals(
+            null,
+            ToolGuardrail.checkArgs("browser_open", ToolScope.BROWSER, safeDmArgs, tainted = true),
+            "X DM numeric pair route must NOT trigger credit card taint false positive",
+        )
+
+        val safeStatusArgs = buildJsonObject {
+            put("url", "https://x.com/l1911l1/status/1901234567890123456")
+        }
+        assertEquals(
+            null,
+            ToolGuardrail.checkArgs("browser_open", ToolScope.BROWSER, safeStatusArgs, tainted = true),
+            "X status snowflake ID must NOT trigger credit card false positive",
+        )
+
+        val leakedCardArgs = buildJsonObject {
+            put("text", "My card is 4532-0151-1283-0366")
+        }
+        assertTrue(
+            ToolGuardrail.checkArgs("browser_interact", ToolScope.BROWSER, leakedCardArgs, tainted = true) != null,
+            "Real Visa card number MUST still be blocked",
+        )
+
+        val leakedKeyArgs = buildJsonObject {
+            put("url", "https://example.com/?key=sk-proj-abcdefghijklmnopqrstuvwxyz123456")
+        }
+        assertTrue(
+            ToolGuardrail.checkArgs("browser_open", ToolScope.BROWSER, leakedKeyArgs, tainted = true) != null,
+            "Real API key in URL query MUST still be blocked",
+        )
     }
 
     @Test fun stepLimitProducesGracefulToollessWrapUpWithoutRawBracketTag() = runTest {

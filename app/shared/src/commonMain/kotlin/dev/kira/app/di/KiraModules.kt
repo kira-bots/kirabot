@@ -112,6 +112,7 @@ import dev.kira.domain.orchestrator.SkillLoadTool
 import dev.kira.domain.orchestrator.SkillService
 import dev.kira.domain.orchestrator.SnapshotHolder
 import dev.kira.domain.orchestrator.ToolRegistry
+import dev.kira.domain.orchestrator.ToolScope
 import dev.kira.domain.orchestrator.TurnRouter
 import dev.kira.domain.orchestrator.WebSearchByokConfig
 import dev.kira.domain.orchestrator.WebSearchResultItem
@@ -1538,6 +1539,24 @@ class KiraRuntime(
                 hasSpaceDocs = { space -> knowledgeIndex.hasDocuments(space) },
                 browserSupported = { compositeBrowser.supported },
                 activeBrowserSession = { compositeBrowser.session.value != null },
+                persistedScopesForChat = { chatId ->
+                    buildSet {
+                        if (compositeBrowser.session.value?.ownerChatId == chatId.value) {
+                            add(ToolScope.BROWSER)
+                        }
+                        runCatching { store.runs.toolCallsForChat(chatId.value) }
+                            .getOrDefault(emptyList())
+                            .forEach { tc ->
+                                val toolName = tc.tool
+                                when {
+                                    toolName in BROWSER_TOOL_NAMES || toolName.startsWith("browser_") -> add(ToolScope.BROWSER)
+                                    toolName.startsWith("daemon_") -> add(ToolScope.DAEMON)
+                                    toolName.startsWith("mcp_") || toolName.contains("__") -> add(ToolScope.MCP)
+                                    toolName.startsWith("t3_") -> add(ToolScope.T3)
+                                }
+                            }
+                    }
+                },
             )
             effectDispatcher.registerExecutor(
                 KIND_CHAT_ATTACHMENT_UPLOAD,

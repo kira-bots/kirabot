@@ -947,7 +947,15 @@ class Orchestrator(
     }
 
     private fun canonicalEffectDedupKey(kind: String, target: String, args: JsonObject): String {
-        val ignoredKeys = setOf("snapshot_id", "summary", "domain", "element_label", "sensitive", "chat_id")
+        // For browser actions, scope idempotency strictly to snapshot_id + element_label + state_digest
+        // so genuine retries against the SAME snapshot dedupe safely while sequential clicks on @e9 across
+        // fresh snapshots (e.g. posting Tweet #2, deleting Post #2, sending a 2nd DM) execute normally.
+        val isBrowserAction = kind == KIND_BROWSER_COMMIT || kind == KIND_BROWSER_OPEN || kind.startsWith("browser.")
+        val ignoredKeys = if (isBrowserAction) {
+            setOf("summary", "domain", "sensitive", "chat_id")
+        } else {
+            setOf("snapshot_id", "summary", "domain", "element_label", "sensitive", "chat_id")
+        }
         val normalized = args.entries
             .filter { it.key !in ignoredKeys }
             .sortedBy { it.key }

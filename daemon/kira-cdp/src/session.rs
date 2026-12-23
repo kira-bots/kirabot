@@ -138,12 +138,40 @@ impl BrowserService {
     }
 
     /// Dispatches a `browser.*` JSON-RPC request from `kira-daemon` / `DaemonBrowserAdapter`.
+    /// Automatically detects dead/closed CDP transports and respawns Chrome once before failing.
     pub async fn handle_rpc(
         &self,
         method: &str,
         params: Value,
     ) -> Result<Value, BrowserServiceError> {
         let key = extract_profile_key(&params)?;
+        let first = self.dispatch_method(method, key.clone(), params.clone()).await;
+        match first {
+            Err(err) if is_retryable_cdp_transport_error(&err) && can_respawn_method(method) => {
+                tracing::warn!(
+                    method = %method,
+                    error = %err,
+                    "CDP transport closed/dead; tearing down stale Chrome session and respawning once"
+                );
+                if let Some(dead) = self.sessions.lock().await.remove(&key) {
+                    if let Some(h) = dead.screencast_listener {
+                        h.abort();
+                    }
+                    dead.screencast.end_takeover();
+                    let _ = dead.browser.hibernate(&self.vault).await;
+                }
+                self.dispatch_method(method, key, params).await
+            }
+            other => other,
+        }
+    }
+
+    async fn dispatch_method(
+        &self,
+        method: &str,
+        key: ProfileKey,
+        params: Value,
+    ) -> Result<Value, BrowserServiceError> {
         match method {
             "browser.open" => self.rpc_open(key, params).await,
             "browser.snapshot" => self.rpc_snapshot(key, params).await,
@@ -166,6 +194,20 @@ impl BrowserService {
         sessions: &'a mut HashMap<ProfileKey, ManagedSession>,
         key: &ProfileKey,
     ) -> Result<&'a mut ManagedSession, BrowserServiceError> {
+        // Evict any previously cached session whose Chrome child or CDP pipe died so we respawn cleanly.
+        let needs_evict = sessions
+            .get_mut(key)
+            .map(|s| !s.browser.is_alive())
+            .unwrap_or(false);
+        if needs_evict {
+            if let Some(dead) = sessions.remove(key) {
+                if let Some(h) = dead.screencast_listener {
+                    h.abort();
+                }
+                dead.screencast.end_takeover();
+                let _ = dead.browser.hibernate(&self.vault).await;
+            }
+        }
         if !sessions.contains_key(key) {
             let browser = RunningBrowser::launch(
                 &self.vault,
@@ -175,64 +217,77 @@ impl BrowserService {
             )
             .await?;
 
-            // Discover initial page target and apply browser hardening.
-            let targets = browser.cdp.send("Target.getTargets", json!({})).await?;
-            let page_target_id = targets
-                .get("targetInfos")
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    arr.iter().find(|t| {
-                        t.get("type").and_then(Value::as_str) == Some("page")
+            // Discover initial page target and apply browser hardening; clean up cleanly on failure so
+            // failed launches never leak orphaned runtime profile directories.
+            let init_res: Result<Option<String>, BrowserServiceError> = async {
+                let targets = browser.cdp.send("Target.getTargets", json!({})).await?;
+                let page_target_id = targets
+                    .get("targetInfos")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter().find(|t| {
+                            t.get("type").and_then(Value::as_str) == Some("page")
+                        })
                     })
-                })
-                .and_then(|t| t.get("targetId"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-
-            let page_session_id = if let Some(tid) = page_target_id {
-                let attach = browser
-                    .cdp
-                    .send(
-                        "Target.attachToTarget",
-                        json!({ "targetId": tid, "flatten": true }),
-                    )
-                    .await?;
-                attach
-                    .get("sessionId")
+                    .and_then(|t| t.get("targetId"))
                     .and_then(Value::as_str)
-                    .map(ToString::to_string)
-            } else {
-                None
-            };
+                    .map(ToString::to_string);
 
-            browser
-                .cdp
-                .apply_hardening(page_session_id.clone())
-                .await?;
-            let _ = browser
-                .cdp
-                .send_with_session("Page.enable", json!({}), page_session_id.as_deref())
-                .await;
-            let _ = browser
-                .cdp
-                .send_with_session("DOM.enable", json!({}), page_session_id.as_deref())
-                .await;
-            let _ = browser
-                .cdp
-                .send_with_session("Accessibility.enable", json!({}), page_session_id.as_deref())
-                .await;
-            let _ = browser
-                .cdp
-                .send_with_session(
-                    "Target.setAutoAttach",
-                    json!({
-                        "autoAttach": true,
-                        "waitForDebuggerOnStart": false,
-                        "flatten": true
-                    }),
-                    page_session_id.as_deref(),
-                )
-                .await;
+                let page_session_id = if let Some(tid) = page_target_id {
+                    let attach = browser
+                        .cdp
+                        .send(
+                            "Target.attachToTarget",
+                            json!({ "targetId": tid, "flatten": true }),
+                        )
+                        .await?;
+                    attach
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                } else {
+                    None
+                };
+
+                browser
+                    .cdp
+                    .apply_hardening(page_session_id.clone())
+                    .await?;
+                let _ = browser
+                    .cdp
+                    .send_with_session("Page.enable", json!({}), page_session_id.as_deref())
+                    .await;
+                let _ = browser
+                    .cdp
+                    .send_with_session("DOM.enable", json!({}), page_session_id.as_deref())
+                    .await;
+                let _ = browser
+                    .cdp
+                    .send_with_session("Accessibility.enable", json!({}), page_session_id.as_deref())
+                    .await;
+                let _ = browser
+                    .cdp
+                    .send_with_session(
+                        "Target.setAutoAttach",
+                        json!({
+                            "autoAttach": true,
+                            "waitForDebuggerOnStart": false,
+                            "flatten": true
+                        }),
+                        page_session_id.as_deref(),
+                    )
+                    .await;
+                Ok(page_session_id)
+            }
+            .await;
+
+            let page_session_id = match init_res {
+                Ok(sid) => sid,
+                Err(err) => {
+                    let _ = browser.hibernate(&self.vault).await;
+                    return Err(err);
+                }
+            };
 
             sessions.insert(
                 key.clone(),
@@ -540,6 +595,40 @@ impl BrowserService {
                     .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'text'".into()))?;
                 dispatch_click(&session.browser.cdp, cx, cy, sid).await?;
                 session.browser.cdp.input_insert_text(text, sid).await?;
+                // Allow React/Lexical/Draft.js contenteditable editors to flush composition/selection
+                // and reconcile any dropped trailing characters (e.g. long Arabic UTF-8/UTF-16 text).
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if let Ok(eval_res) = session
+                    .browser
+                    .cdp
+                    .send_with_session(
+                        "Runtime.evaluate",
+                        json!({
+                            "expression": "(function(){var el=document.activeElement;if(!el)return '';return String(el.value!==undefined?el.value:(el.innerText||el.textContent||''));})()",
+                            "returnByValue": true
+                        }),
+                        sid,
+                    )
+                    .await
+                {
+                    let observed = eval_res
+                        .get("result")
+                        .and_then(|r| r.get("value"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let expected = text.trim();
+                    if !observed.is_empty()
+                        && observed.len() < expected.len()
+                        && expected.starts_with(observed)
+                    {
+                        let missing = &expected[observed.len()..];
+                        if !missing.is_empty() {
+                            let _ = session.browser.cdp.input_insert_text(missing, sid).await;
+                            tokio::time::sleep(Duration::from_millis(40)).await;
+                        }
+                    }
+                }
                 if submit {
                     dispatch_special_key(&session.browser.cdp, "Enter", sid).await?;
                 }
@@ -922,6 +1011,27 @@ impl BrowserService {
     }
 }
 
+fn is_retryable_cdp_transport_error(err: &BrowserServiceError) -> bool {
+    matches!(
+        err,
+        BrowserServiceError::Cdp(CdpError::Closed | CdpError::Io(_) | CdpError::WebSocket(_))
+            | BrowserServiceError::Launcher(LauncherError::Cdp(
+                CdpError::Closed | CdpError::Io(_) | CdpError::WebSocket(_)
+            ))
+    )
+}
+
+fn can_respawn_method(method: &str) -> bool {
+    matches!(
+        method,
+        "browser.open"
+            | "browser.snapshot"
+            | "browser.screenshot"
+            | "browser.back"
+            | "browser.takeover.start"
+    )
+}
+
 fn extract_profile_key(params: &Value) -> Result<ProfileKey, BrowserServiceError> {
     let space_id = params
         .get("spaceId")
@@ -1109,14 +1219,44 @@ async fn capture_compiled_snapshot_with_options(
         (None, None, None)
     };
 
-    // Derive visible text excerpt from static text AX nodes without evaluating arbitrary JS.
-    let visible_text: String = ax_nodes
+    // Derive visible text excerpt from static text AX nodes AND open Shadow DOM text
+    // (e.g. X Chat's `dm-message-scroller`) without missing custom-element shadow trees.
+    let mut visible_text: String = ax_nodes
         .iter()
         .filter(|n| !n.ignored && n.role.eq_ignore_ascii_case("statictext") && !n.name.trim().is_empty())
         .map(|n| n.name.trim())
         .take(80)
         .collect::<Vec<_>>()
         .join(" ");
+    if selector_matched != Some(false) {
+        if let Ok(shadow_eval) = session
+            .browser
+            .cdp
+            .send_with_session(
+                "Runtime.evaluate",
+                json!({
+                    "expression": "(function(){try{var out=[];function walk(r){if(!r)return;var all=r.querySelectorAll?r.querySelectorAll('*'):[];for(var i=0;i<all.length&&out.join(' ').length<1400;i++){if(all[i].shadowRoot){var t=String(all[i].shadowRoot.textContent||'').replace(/\\s+/g,' ').trim();if(t)out.push(t);walk(all[i].shadowRoot);}}}walk(document);return out.join(' | ').slice(0,1200);}catch(e){return '';}})()",
+                    "returnByValue": true
+                }),
+                sid,
+            )
+            .await
+        {
+            if let Some(stxt) = shadow_eval
+                .get("result")
+                .and_then(|r| r.get("value"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if visible_text.is_empty() {
+                    visible_text = stxt.to_string();
+                } else if !visible_text.contains(stxt) {
+                    visible_text = format!("{visible_text} | {stxt}");
+                }
+            }
+        }
+    }
 
     let ax_labels: Vec<&str> = ax_nodes.iter().map(|n| n.name.as_str()).collect();
     let passkey_hint = detect_passkey_hint(
@@ -1342,4 +1482,110 @@ async fn dispatch_special_key(
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires local headless Chrome binary and outbound internet access"]
+    async fn live_chrome_cdp_opens_x_and_extracts_snapshot() {
+        let base = std::path::PathBuf::from("/dev/shm/kira-cdp-live-verify");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("create live verify dir");
+        let vault_dir = base.join("vault");
+        let runtime_dir = base.join("runtime");
+        let key = crate::profile_vault::VaultMasterKey::from_bytes([0x42u8; 32]);
+        let vault = Arc::new(
+            ProfileVault::new(
+                vault_dir,
+                runtime_dir,
+                key,
+                crate::profile_vault::VaultBackend::EncryptedTarTmpfs,
+            )
+            .expect("vault"),
+        );
+        let svc = BrowserService::new(vault, LauncherConfig::default(), None);
+
+        // 1. Open https://example.com first to verify clean cold launch & snapshot compilation.
+        let opened_ex = svc
+            .handle_rpc(
+                "browser.open",
+                json!({
+                    "spaceId": "live-test",
+                    "profileId": "smoke",
+                    "url": "https://example.com",
+                    "maxElements": 30
+                }),
+            )
+            .await
+            .expect("browser.open example.com must succeed without CDP transport closed");
+        assert_eq!(opened_ex["status"], "ok");
+        assert!(opened_ex["snapshot"]["url"].as_str().unwrap_or("").contains("example.com"));
+        println!(
+            "[LIVE CDP example.com] title={:?} elements={} text={:?}",
+            opened_ex["snapshot"]["title"],
+            opened_ex["snapshot"]["elements"].as_array().map(|a| a.len()).unwrap_or(0),
+            opened_ex["snapshot"]["visibleTextExcerpt"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(140)
+                .collect::<String>(),
+        );
+
+        // 2. Navigate to https://x.com/l1911l1 on the same persistent session and verify live X snapshot + unmatched selector behavior.
+        let opened_x = svc
+            .handle_rpc(
+                "browser.open",
+                json!({
+                    "spaceId": "live-test",
+                    "profileId": "smoke",
+                    "url": "https://x.com/l1911l1",
+                    "maxElements": 40
+                }),
+            )
+            .await
+            .expect("browser.open x.com/l1911l1 must succeed without CDP transport closed");
+        assert_eq!(opened_x["status"], "ok");
+        println!(
+            "[LIVE CDP x.com/l1911l1] url={:?} title={:?} elements={} text={:?}",
+            opened_x["snapshot"]["url"],
+            opened_x["snapshot"]["title"],
+            opened_x["snapshot"]["elements"].as_array().map(|a| a.len()).unwrap_or(0),
+            opened_x["snapshot"]["visibleTextExcerpt"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(180)
+                .collect::<String>(),
+        );
+
+        // 3. Explicit nonexistent CSS selector MUST report selectorMatched=false and 0 elements.
+        let unmatched = svc
+            .handle_rpc(
+                "browser.snapshot",
+                json!({
+                    "spaceId": "live-test",
+                    "profileId": "smoke",
+                    "selector": "#does-not-exist-kira-check-99999",
+                    "maxElements": 20
+                }),
+            )
+            .await
+            .expect("unmatched selector snapshot");
+        assert_eq!(unmatched["snapshot"]["selectorMatched"], json!(false));
+        assert_eq!(unmatched["snapshot"]["elements"].as_array().map(|a| a.len()), Some(0));
+
+        // 4. Clean close & seal.
+        let _ = svc
+            .handle_rpc(
+                "browser.close",
+                json!({ "spaceId": "live-test", "profileId": "smoke" }),
+            )
+            .await
+            .expect("close session");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

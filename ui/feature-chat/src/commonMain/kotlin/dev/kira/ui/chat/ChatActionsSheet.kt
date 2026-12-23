@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
+import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraIconKind
@@ -90,8 +91,11 @@ import dev.kira.ui.designsystem.resources.chat_actions_save_md
 import dev.kira.ui.designsystem.resources.chat_actions_save_title
 import dev.kira.ui.designsystem.resources.chat_actions_saved
 import dev.kira.ui.designsystem.resources.chat_actions_section_actions
+import dev.kira.ui.designsystem.resources.chat_actions_section_execution
 import dev.kira.ui.designsystem.resources.chat_actions_section_export
 import dev.kira.ui.designsystem.resources.chat_actions_section_space
+import dev.kira.ui.designsystem.resources.chat_execution_inherit
+import dev.kira.ui.designsystem.resources.chat_execution_on_device
 import dev.kira.ui.designsystem.resources.chat_actions_title
 import dev.kira.ui.designsystem.resources.chat_actions_trash
 import dev.kira.ui.designsystem.resources.chat_actions_trash_hint
@@ -134,6 +138,10 @@ data class ChatOrganizeUi(
     /** The last organize action failed; nothing was changed. */
     val failed: Boolean = false,
     val otherSpaces: List<ChatSpaceUi> = emptyList(),
+    /** Per-chat execution override (`""` inherit, `"on_device"`, or `"daemon:<id>"`). */
+    val executionOverride: String = "",
+    /** Paired enabled daemons (`id` to `label`) available for per-chat execution override. */
+    val executionDaemons: List<Pair<String, String>> = emptyList(),
 )
 
 /** Chat organize and export callbacks; the app controller implements them. */
@@ -150,6 +158,7 @@ interface ChatActions {
     fun export(markdown: Boolean, space: Boolean = false, toFile: Boolean = false)
     fun consumeExport(export: ChatExportUi)
     fun move(spaceId: String)
+    fun setExecutionOverride(override: String) = Unit
 
     companion object {
         val None: ChatActions = object : ChatActions {
@@ -292,6 +301,40 @@ fun ChatActionsSheet(
                     color = Kira.colors.success,
                     modifier = Modifier.testTag("chat.actions.renamed"),
                 )
+            }
+
+            // Per-chat execution override when at least one workspace daemon is paired.
+            if (organize.executionDaemons.isNotEmpty()) {
+                SectionTitle(stringResource(Res.string.chat_actions_section_execution))
+                KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().testTag("chat.actions.execution"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        KiraChip(
+                            label = stringResource(Res.string.chat_execution_inherit),
+                            selected = organize.executionOverride.isBlank(),
+                            onClick = { actions.setExecutionOverride("") },
+                            modifier = Modifier.testTag("chat.actions.execution.inherit"),
+                        )
+                        KiraChip(
+                            label = stringResource(Res.string.chat_execution_on_device),
+                            selected = organize.executionOverride.equals("on_device", ignoreCase = true),
+                            onClick = { actions.setExecutionOverride("on_device") },
+                            modifier = Modifier.testTag("chat.actions.execution.on_device"),
+                        )
+                        organize.executionDaemons.forEach { (daemonId, daemonLabel) ->
+                            val wire = "daemon:$daemonId"
+                            KiraChip(
+                                label = daemonLabel,
+                                selected = organize.executionOverride == wire,
+                                onClick = { actions.setExecutionOverride(wire) },
+                                modifier = Modifier.testTag("chat.actions.execution.daemon.$daemonId"),
+                            )
+                        }
+                    }
+                }
             }
 
             // Grouped Chat Actions

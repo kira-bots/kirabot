@@ -59,26 +59,43 @@ object CredentialFilter {
     )
 
     private val URL_REGEX = Regex("""https?://[^\s"'<>\]}]+""", RegexOption.IGNORE_CASE)
+    private val RELATIVE_ROUTE_ID_REGEX = Regex("""/(?:i/chat|messages|status|statuses|conversations|posts|tweets|p|t|thread|threads|items|orders)/[0-9]+(?:-[0-9]+)*""", RegexOption.IGNORE_CASE)
     private val CARD_CANDIDATE_REGEX = Regex("""(?<![A-Za-z0-9_/.-])(?:\d[ -]?){12,18}\d(?![A-Za-z0-9_/.-])""")
 
     fun containsCredential(text: String): Boolean {
         if (SECRET_PATTERNS.any { it.containsMatchIn(text) }) return true
-        // Strip URLs before checking payment-card-shaped digit sequences so numeric/UUID/Snowflake IDs
-        // in URL paths or query strings across any website are never misclassified as credit cards.
-        val withoutUrls = URL_REGEX.replace(text, " ")
+        // Strip public URLs & relative numeric route paths before checking payment-card-shaped digit
+        // sequences so numeric/Snowflake/DM route IDs (e.g. x.com/i/chat/<id>, /status/<id>) are never
+        // misclassified as credit cards.
+        val withoutUrls = RELATIVE_ROUTE_ID_REGEX.replace(URL_REGEX.replace(text, " "), " ")
         return containsValidPaymentCard(withoutUrls)
     }
 
     /**
-     * Strict Luhn + IIN/BIN prefix + length payment-card detector so ordinary numeric identifiers
-     * (order numbers, Snowflake IDs, timestamps, chat IDs) are never falsely blocked.
+     * Strict Luhn + IIN/BIN prefix + length + real card-grouping payment-card detector so ordinary
+     * numeric identifiers (Snowflake IDs, X DM `<uid1>-<uid2>` conversation IDs, timestamps) are
+     * never falsely blocked.
      */
     internal fun containsValidPaymentCard(text: String): Boolean {
         for (match in CARD_CANDIDATE_REGEX.findAll(text)) {
-            val digits = match.value.filter { it.isDigit() }
+            val raw = match.value.trim()
+            if (!hasPlausibleCardGrouping(raw)) continue
+            val digits = raw.filter { it.isDigit() }
             if (isValidPaymentCardDigits(digits)) return true
         }
         return false
+    }
+
+    private fun hasPlausibleCardGrouping(raw: String): Boolean {
+        if ('-' !in raw && ' ' !in raw) return true
+        val groups = raw.split('-', ' ').filter { it.isNotEmpty() }
+        if (groups.size < 3) return false
+        // Accept standard 4-digit card chunks (4-4-4-4, 4-4-4-4-3) or Amex 4-6-5 / Diners 4-6-4;
+        // reject asymmetric 2-part hyphenated IDs such as X DM `123456789-987654321`.
+        if (groups.all { it.length == 4 } || (groups.dropLast(1).all { it.length == 4 } && groups.last().length in 1..4)) {
+            return true
+        }
+        return groups.size == 3 && groups[0].length == 4 && groups[1].length == 6 && groups[2].length in 4..5
     }
 
     internal fun isValidPaymentCardDigits(digits: String): Boolean {

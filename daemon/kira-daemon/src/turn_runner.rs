@@ -1,0 +1,1506 @@
+//! Hybrid VPS Daemon Turn Execution Engine (`turn.start` / `turn.poll` / `turn.cancel` / `turn.bridge_result`).
+//!
+//! Executes agent turns (LLM streaming, multi-step tool loops, daemon browser/CDP, hosted MCP,
+//! workspace shell execution, and phone-local tool bridging) directly on `kira-daemon` so turns
+//! survive phone lock, backgrounding, signal loss, or app termination — then emit exactly ONE
+//! closed-app `kira-push-v1` notification and persist cursor-based delta sync rows cleanly.
+
+use crate::browser_hook::DaemonBrowserHandler;
+use crate::crypto::{now_unix_millis, DaemonVault};
+use crate::db::{ChatSyncEventRow, DaemonDb, DaemonTurnRow};
+use crate::mcp_supervisor::McpSupervisor;
+use crate::scheduler::{DaemonPushEvent, RoutineScheduler};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{oneshot, Mutex, RwLock};
+use tokio::task::JoinHandle;
+use tracing::info;
+
+pub const LLM_PROVIDER_GRANT_SCOPE: &str = "llm_provider";
+const MAX_DELTAS_PER_TURN: usize = 512;
+const PHONE_BRIDGE_TIMEOUT_SECS: u64 = 25;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnStartRequest {
+    pub turn_id: String,
+    pub space_id: String,
+    pub chat_id: String,
+    #[serde(default)]
+    pub trigger_msg_id: Option<String>,
+    pub assistant_msg_id: String,
+    #[serde(default)]
+    pub chat_title: Option<String>,
+    /// `"gemini"` | `"openai_chat_compat"` | `"openai_responses"` | `"anthropic_messages"`
+    pub dialect: String,
+    pub base_url: String,
+    pub model_id: String,
+    #[serde(default)]
+    pub provider_label: Option<String>,
+    /// Lookup key (`providerOrServer`) in `DaemonVault` under scope `llm_provider`.
+    pub provider_key: String,
+    #[serde(default)]
+    pub system_prompt: String,
+    #[serde(default)]
+    pub messages: Vec<TurnInputMessage>,
+    #[serde(default)]
+    pub tools: Vec<TurnToolSpec>,
+    #[serde(default = "default_max_steps")]
+    pub max_steps: usize,
+    #[serde(default)]
+    pub thinking_effort: Option<String>,
+    #[serde(default)]
+    pub ephemeral: bool,
+    /// `"every_turn"` | `"longer_than_n"` | `"approvals_errors_only"`
+    #[serde(default = "default_notify_policy")]
+    pub notify_policy: String,
+    #[serde(default = "default_notify_threshold_secs")]
+    pub notify_threshold_secs: i64,
+    #[serde(default = "default_true")]
+    pub phone_connected: bool,
+}
+
+fn default_max_steps() -> usize {
+    12
+}
+fn default_notify_policy() -> String {
+    "every_turn".to_string()
+}
+fn default_notify_threshold_secs() -> i64 {
+    15
+}
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnInputMessage {
+    pub role: String, // "user" | "assistant"
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnToolSpec {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub input_schema: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnDeltaItem {
+    pub seq: u64,
+    /// `"text"` | `"thinking"` | `"tool_start"` | `"tool_end"` | `"phone_tool_request"` | `"completed"` | `"failed"`
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args_json: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnUsageDto {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PhoneBridgeResult {
+    pub result_json: String,
+    pub is_error: bool,
+}
+
+struct LiveTurnState {
+    status: String,
+    reply_text: String,
+    thinking_text: String,
+    error_text: Option<String>,
+    usage: TurnUsageDto,
+    started_at: i64,
+    finished_at: Option<i64>,
+    last_phone_poll_at: i64,
+    next_delta_seq: u64,
+    deltas: Vec<TurnDeltaItem>,
+    tool_events: Vec<Value>,
+    pending_bridge: HashMap<String, oneshot::Sender<PhoneBridgeResult>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl LiveTurnState {
+    fn push_delta(&mut self, mut item: TurnDeltaItem) {
+        self.next_delta_seq += 1;
+        item.seq = self.next_delta_seq;
+        self.deltas.push(item);
+        if self.deltas.len() > MAX_DELTAS_PER_TURN {
+            let excess = self.deltas.len() - MAX_DELTAS_PER_TURN;
+            self.deltas.drain(0..excess);
+        }
+    }
+}
+
+pub struct TurnRunner {
+    db: DaemonDb,
+    vault: Arc<DaemonVault>,
+    mcp: Arc<McpSupervisor>,
+    scheduler: Arc<RoutineScheduler>,
+    browser: Arc<dyn DaemonBrowserHandler>,
+    http: reqwest::Client,
+    turns: Arc<RwLock<HashMap<String, Arc<Mutex<LiveTurnState>>>>>,
+}
+
+impl TurnRunner {
+    pub fn new(
+        db: DaemonDb,
+        vault: Arc<DaemonVault>,
+        mcp: Arc<McpSupervisor>,
+        scheduler: Arc<RoutineScheduler>,
+        browser: Arc<dyn DaemonBrowserHandler>,
+    ) -> Arc<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(180))
+            .connect_timeout(Duration::from_secs(15))
+            .user_agent("kira-daemon-turn-runner/0.2")
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Arc::new(Self {
+            db,
+            vault,
+            mcp,
+            scheduler,
+            browser,
+            http,
+            turns: Arc::new(RwLock::new(HashMap::new())),
+        })
+    }
+
+    pub async fn start_turn(
+        self: &Arc<Self>,
+        req: TurnStartRequest,
+    ) -> Result<Value, (axum::http::StatusCode, &'static str, String)> {
+        if req.turn_id.trim().is_empty() || req.chat_id.trim().is_empty() || req.model_id.trim().is_empty() {
+            return Err((
+                axum::http::StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "turnId, chatId, and modelId are required".into(),
+            ));
+        }
+
+        // Resolve encrypted LLM API key from DaemonVault (local-none allowed for Ollama/local endpoints).
+        let api_key = self.resolve_provider_api_key(&req.provider_key).await?;
+
+        let now = now_unix_millis();
+        let turn_id = req.turn_id.clone();
+
+        // Persist initial turn row + user trigger message if non-ephemeral.
+        let initial_row = DaemonTurnRow {
+            turn_id: turn_id.clone(),
+            space_id: req.space_id.clone(),
+            chat_id: req.chat_id.clone(),
+            trigger_msg_id: req.trigger_msg_id.clone(),
+            assistant_msg_id: req.assistant_msg_id.clone(),
+            status: "running".to_string(),
+            model_id: req.model_id.clone(),
+            dialect: req.dialect.clone(),
+            started_at: now,
+            finished_at: None,
+            reply_text: String::new(),
+            thinking_text: String::new(),
+            tool_events_json: "[]".to_string(),
+            error_text: None,
+            ephemeral: req.ephemeral,
+            notify_policy: req.notify_policy.clone(),
+            notify_threshold_secs: req.notify_threshold_secs,
+        };
+        let _ = self.db.upsert_daemon_turn(initial_row).await;
+
+        let state_arc = Arc::new(Mutex::new(LiveTurnState {
+            status: "running".to_string(),
+            reply_text: String::new(),
+            thinking_text: String::new(),
+            error_text: None,
+            usage: TurnUsageDto::default(),
+            started_at: now,
+            finished_at: None,
+            last_phone_poll_at: if req.phone_connected { now } else { 0 },
+            next_delta_seq: 0,
+            deltas: Vec::new(),
+            tool_events: Vec::new(),
+            pending_bridge: HashMap::new(),
+            handle: None,
+        }));
+
+        {
+            let mut map = self.turns.write().await;
+            map.insert(turn_id.clone(), Arc::clone(&state_arc));
+        }
+
+        let runner = Arc::clone(self);
+        let state_for_task = Arc::clone(&state_arc);
+        let req_for_task = req.clone();
+        let handle = tokio::spawn(async move {
+            runner
+                .execute_turn_task(req_for_task, api_key, state_for_task)
+                .await;
+        });
+
+        state_arc.lock().await.handle = Some(handle);
+        info!(
+            turn_id = %turn_id,
+            chat_id = %req.chat_id,
+            model = %req.model_id,
+            dialect = %req.dialect,
+            ephemeral = req.ephemeral,
+            "started VPS daemon turn execution"
+        );
+        Ok(json!({
+            "turnId": turn_id,
+            "status": "running",
+            "startedAt": now,
+        }))
+    }
+
+    pub async fn poll_turn(
+        &self,
+        turn_id: &str,
+        after_delta_seq: u64,
+    ) -> Result<Value, (axum::http::StatusCode, &'static str, String)> {
+        let maybe_live = self.turns.read().await.get(turn_id).cloned();
+        if let Some(live_arc) = maybe_live {
+            let mut st = live_arc.lock().await;
+            st.last_phone_poll_at = now_unix_millis();
+            let deltas: Vec<TurnDeltaItem> = st
+                .deltas
+                .iter()
+                .filter(|d| d.seq > after_delta_seq)
+                .cloned()
+                .collect();
+            let finished = st.status != "running";
+            let elapsed_ms = (st.finished_at.unwrap_or_else(now_unix_millis) - st.started_at).max(0);
+            return Ok(json!({
+                "turnId": turn_id,
+                "status": st.status,
+                "finished": finished,
+                "lastDeltaSeq": st.next_delta_seq,
+                "deltas": deltas,
+                "replyText": st.reply_text,
+                "thinkingText": st.thinking_text,
+                "usage": st.usage,
+                "error": st.error_text,
+                "elapsedMs": elapsed_ms,
+                "toolEvents": st.tool_events,
+            }));
+        }
+
+        // Fall back to SQLite for turns completed before a daemon restart or evicted from memory.
+        match self.db.get_daemon_turn(turn_id.to_string()).await {
+            Ok(Some(row)) => {
+                let elapsed_ms = (row.finished_at.unwrap_or_else(now_unix_millis) - row.started_at).max(0);
+                let tool_events: Value =
+                    serde_json::from_str(&row.tool_events_json).unwrap_or_else(|_| json!([]));
+                Ok(json!({
+                    "turnId": row.turn_id,
+                    "status": row.status,
+                    "finished": row.status != "running",
+                    "lastDeltaSeq": 0,
+                    "deltas": [],
+                    "replyText": row.reply_text,
+                    "thinkingText": row.thinking_text,
+                    "error": row.error_text,
+                    "elapsedMs": elapsed_ms,
+                    "toolEvents": tool_events,
+                }))
+            }
+            Ok(None) => Err((
+                axum::http::StatusCode::NOT_FOUND,
+                "not_found",
+                format!("unknown turnId '{turn_id}'"),
+            )),
+            Err(e) => Err((
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "db_error",
+                e.to_string(),
+            )),
+        }
+    }
+
+    pub async fn cancel_turn(&self, turn_id: &str) -> Result<Value, (axum::http::StatusCode, &'static str, String)> {
+        let maybe_live = self.turns.read().await.get(turn_id).cloned();
+        if let Some(live_arc) = maybe_live {
+            let mut st = live_arc.lock().await;
+            if let Some(handle) = st.handle.take() {
+                handle.abort();
+            }
+            if st.status == "running" {
+                st.status = "cancelled".to_string();
+                st.finished_at = Some(now_unix_millis());
+                st.pending_bridge.clear();
+            }
+            return Ok(json!({ "turnId": turn_id, "cancelled": true }));
+        }
+        Ok(json!({ "turnId": turn_id, "cancelled": false }))
+    }
+
+    pub async fn submit_bridge_result(
+        &self,
+        turn_id: &str,
+        call_id: &str,
+        result_json: String,
+        is_error: bool,
+    ) -> Result<Value, (axum::http::StatusCode, &'static str, String)> {
+        let maybe_live = self.turns.read().await.get(turn_id).cloned();
+        let Some(live_arc) = maybe_live else {
+            return Err((
+                axum::http::StatusCode::NOT_FOUND,
+                "not_found",
+                format!("no active turn '{turn_id}'"),
+            ));
+        };
+        let tx = live_arc.lock().await.pending_bridge.remove(call_id);
+        let delivered = if let Some(sender) = tx {
+            sender
+                .send(PhoneBridgeResult {
+                    result_json,
+                    is_error,
+                })
+                .is_ok()
+        } else {
+            false
+        };
+        Ok(json!({ "delivered": delivered }))
+    }
+
+    async fn resolve_provider_api_key(
+        &self,
+        provider_key: &str,
+    ) -> Result<String, (axum::http::StatusCode, &'static str, String)> {
+        let clean = provider_key.trim();
+        if clean.is_empty() || clean.eq_ignore_ascii_case("local_none") {
+            return Ok(String::new());
+        }
+        let now = now_unix_millis();
+        let grant = self
+            .db
+            .find_active_vault_grant(LLM_PROVIDER_GRANT_SCOPE.to_string(), clean.to_string(), now)
+            .await
+            .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+        let Some(row) = grant else {
+            return Err((
+                axum::http::StatusCode::PRECONDITION_REQUIRED,
+                "provider_auth_missing",
+                format!("No provisioned API key for '{clean}' in daemon vault; provision via turn.provision_auth first."),
+            ));
+        };
+        let plain = self
+            .vault
+            .open_grant(&row.grant_id, &row.scope, &row.sealed())
+            .map_err(|e| (axum::http::StatusCode::LOCKED, "vault_error", e.to_string()))?;
+        String::from_utf8(plain.to_vec()).map_err(|_| {
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "vault_error",
+                "provisioned provider key is not valid UTF-8".into(),
+            )
+        })
+    }
+
+    async fn execute_turn_task(
+        self: Arc<Self>,
+        req: TurnStartRequest,
+        api_key: String,
+        live: Arc<Mutex<LiveTurnState>>,
+    ) {
+        let max_steps = req.max_steps.clamp(1, 20);
+        let mut history: Vec<Value> = req
+            .messages
+            .iter()
+            .map(|m| json!({ "role": m.role, "text": m.text }))
+            .collect();
+
+        let mut final_reply = String::new();
+        let mut final_thinking = String::new();
+        let mut final_error: Option<String> = None;
+
+        for step in 0..max_steps {
+            let step_res = match req.dialect.trim().to_ascii_lowercase().as_str() {
+                "gemini" => {
+                    self.call_gemini_step(&req, &api_key, &history, &live)
+                        .await
+                }
+                "anthropic_messages" => {
+                    self.call_anthropic_step(&req, &api_key, &history, &live)
+                        .await
+                }
+                _ => {
+                    self.call_openai_compat_step(&req, &api_key, &history, &live)
+                        .await
+                }
+            };
+
+            match step_res {
+                Err(err_msg) => {
+                    final_error = Some(err_msg);
+                    break;
+                }
+                Ok(out) => {
+                    if !out.thinking.is_empty() {
+                        if !final_thinking.is_empty() {
+                            final_thinking.push('\n');
+                        }
+                        final_thinking.push_str(&out.thinking);
+                    }
+                    {
+                        let mut st = live.lock().await;
+                        st.usage.input_tokens += out.usage.input_tokens;
+                        st.usage.output_tokens += out.usage.output_tokens;
+                        st.usage.cached_tokens += out.usage.cached_tokens;
+                    }
+
+                    if out.tool_calls.is_empty() {
+                        final_reply = out.text;
+                        break;
+                    }
+
+                    // Record assistant turn + tool calls, execute each tool (VPS-native or phone-bridged),
+                    // and feed tool outputs back for the next reasoning step.
+                    let mut tool_results_for_step = Vec::new();
+                    for tc in out.tool_calls {
+                        {
+                            let mut st = live.lock().await;
+                            st.push_delta(TurnDeltaItem {
+                                seq: 0,
+                                kind: "tool_start".to_string(),
+                                text: None,
+                                tool_name: Some(tc.name.clone()),
+                                call_id: Some(tc.call_id.clone()),
+                                args_json: Some(tc.args.to_string()),
+                                ok: None,
+                                summary: None,
+                            });
+                        }
+
+                        let (res_json, is_err) = self
+                            .execute_tool(&req, &tc.call_id, &tc.name, &tc.args, &live)
+                            .await;
+                        let summary_preview: String = res_json.chars().take(240).collect();
+
+                        {
+                            let mut st = live.lock().await;
+                            st.tool_events.push(json!({
+                                "step": step + 1,
+                                "tool": tc.name,
+                                "callId": tc.call_id,
+                                "ok": !is_err,
+                                "summary": summary_preview,
+                            }));
+                            st.push_delta(TurnDeltaItem {
+                                seq: 0,
+                                kind: "tool_end".to_string(),
+                                text: None,
+                                tool_name: Some(tc.name.clone()),
+                                call_id: Some(tc.call_id.clone()),
+                                args_json: None,
+                                ok: Some(!is_err),
+                                summary: Some(summary_preview),
+                            });
+                        }
+
+                        tool_results_for_step.push((tc, res_json, is_err));
+                    }
+
+                    // Append synthetic assistant tool-call summary + tool results into canonical history
+                    // so every dialect (Gemini/OpenAI/Anthropic) gets clean structured continuity.
+                    if !out.text.trim().is_empty() {
+                        history.push(json!({ "role": "assistant", "text": out.text }));
+                    }
+                    let mut tool_summary_block = String::new();
+                    for (tc, res_json, is_err) in tool_results_for_step {
+                        let status_tag = if is_err { "ERROR" } else { "OK" };
+                        let clipped: String = res_json.chars().take(12_000).collect();
+                        tool_summary_block.push_str(&format!(
+                            "[Tool Result: {} ({})]\n{}\n\n",
+                            tc.name, status_tag, clipped
+                        ));
+                    }
+                    history.push(json!({ "role": "user", "text": tool_summary_block.trim() }));
+                }
+            }
+        }
+
+        let finished_at = now_unix_millis();
+        let failed = final_error.is_some();
+        let status = if failed { "failed" } else { "completed" }.to_string();
+
+        let (started_at, last_phone_poll_at, tool_events_json) = {
+            let mut st = live.lock().await;
+            st.status = status.clone();
+            st.finished_at = Some(finished_at);
+            st.reply_text = final_reply.clone();
+            st.thinking_text = final_thinking.clone();
+            st.error_text = final_error.clone();
+            st.pending_bridge.clear();
+            st.push_delta(TurnDeltaItem {
+                seq: 0,
+                kind: if failed { "failed" } else { "completed" }.to_string(),
+                text: if failed { final_error.clone() } else { Some(final_reply.clone()) },
+                tool_name: None,
+                call_id: None,
+                args_json: None,
+                ok: Some(!failed),
+                summary: None,
+            });
+            (
+                st.started_at,
+                st.last_phone_poll_at,
+                serde_json::to_string(&st.tool_events).unwrap_or_else(|_| "[]".to_string()),
+            )
+        };
+
+        let elapsed_secs = ((finished_at - started_at).max(0)) / 1000;
+
+        // Persist finished turn row in daemon SQLite.
+        let _ = self
+            .db
+            .upsert_daemon_turn(DaemonTurnRow {
+                turn_id: req.turn_id.clone(),
+                space_id: req.space_id.clone(),
+                chat_id: req.chat_id.clone(),
+                trigger_msg_id: req.trigger_msg_id.clone(),
+                assistant_msg_id: req.assistant_msg_id.clone(),
+                status: status.clone(),
+                model_id: req.model_id.clone(),
+                dialect: req.dialect.clone(),
+                started_at,
+                finished_at: Some(finished_at),
+                reply_text: final_reply.clone(),
+                thinking_text: final_thinking.clone(),
+                tool_events_json,
+                error_text: final_error.clone(),
+                ephemeral: req.ephemeral,
+                notify_policy: req.notify_policy.clone(),
+                notify_threshold_secs: req.notify_threshold_secs,
+            })
+            .await;
+
+        // Always persist a chat sync delta row so reopening Kira immediately syncs the reply cleanly
+        // (and if `ephemeral == true`, `sync.chat_ack_purge` purges it once synced back to phone).
+        if !failed && !final_reply.trim().is_empty() {
+            let _ = self
+                .db
+                .upsert_chat_sync_event(ChatSyncEventRow {
+                    cursor: 0,
+                    space_id: req.space_id.clone(),
+                    chat_id: req.chat_id.clone(),
+                    message_id: req.assistant_msg_id.clone(),
+                    client_msg_id: Some(format!("daemon-turn:{}", req.turn_id)),
+                    role: "assistant".to_string(),
+                    text: final_reply.clone(),
+                    state: "complete".to_string(),
+                    parent_id: req.trigger_msg_id.clone(),
+                    model_id: Some(req.model_id.clone()),
+                    provider_label: req.provider_label.clone(),
+                    turn_id: Some(req.turn_id.clone()),
+                    created_at: finished_at,
+                    updated_at: finished_at,
+                })
+                .await;
+        }
+
+        // Emit canonical daemon event & conditionally dispatch closed-app push (`kira-push-v1`).
+        let phone_recently_attached =
+            last_phone_poll_at > 0 && finished_at.saturating_sub(last_phone_poll_at) < 4_500;
+        let policy_allows_push = match req.notify_policy.trim().to_ascii_lowercase().as_str() {
+            "approvals_errors_only" => failed,
+            "longer_than_n" => failed || elapsed_secs >= req.notify_threshold_secs.max(1),
+            _ => true, // "every_turn"
+        };
+
+        let event_kind = if failed { "turn.failed" } else { "turn.completed" };
+        let notif_title = req
+            .chat_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Kira")
+            .to_string();
+        let notif_body: String = if let Some(ref err) = final_error {
+            format!("Turn failed: {}", err.chars().take(180).collect::<String>())
+        } else {
+            final_reply.trim().chars().take(240).collect()
+        };
+        let deep_link = format!("kira://chat/{}?space={}", req.chat_id, req.space_id);
+
+        if let Ok(record) = self
+            .db
+            .append_event(
+                event_kind.to_string(),
+                Some(req.turn_id.clone()),
+                Some(req.chat_id.clone()),
+                json!({
+                    "turn_id": req.turn_id,
+                    "assistant_msg_id": req.assistant_msg_id,
+                    "space_id": req.space_id,
+                    "origin_chat_id": req.chat_id,
+                    "title": notif_title,
+                    "body": notif_body,
+                    "full_reply": final_reply,
+                    "model_id": req.model_id,
+                    "elapsed_secs": elapsed_secs,
+                    "ephemeral": req.ephemeral,
+                    "deep_link": deep_link,
+                    "finished_at": finished_at,
+                    "notify": !phone_recently_attached && policy_allows_push,
+                })
+                .to_string(),
+            )
+            .await
+        {
+            // Only send closed-app push when the phone is NOT actively streaming this turn in foreground
+            // and the user's configured notification policy permits it.
+            if !phone_recently_attached && policy_allows_push {
+                let seq = record.seq.max(0) as u64;
+                let _ = self
+                    .scheduler
+                    .dispatch_event_push(DaemonPushEvent {
+                        seq,
+                        kind: event_kind.to_string(),
+                        title: notif_title,
+                        body: if notif_body.is_empty() {
+                            "Your background reply is ready.".to_string()
+                        } else {
+                            notif_body
+                        },
+                        category: "KIRA_GENERAL".to_string(),
+                        thread_id: Some(req.chat_id.clone()),
+                        space_id: Some(req.space_id.clone()),
+                        chat_id: Some(req.chat_id.clone()),
+                        effect_id: None,
+                        deep_link,
+                        force_immediate: true,
+                    })
+                    .await;
+            }
+        }
+    }
+
+    async fn execute_tool(
+        &self,
+        req: &TurnStartRequest,
+        call_id: &str,
+        tool_name: &str,
+        args: &Value,
+        live: &Arc<Mutex<LiveTurnState>>,
+    ) -> (String, bool) {
+        // 1. Daemon-native browser CDP tools (unless caller explicitly requested target="phone").
+        let explicit_phone_browser = args
+            .get("target")
+            .and_then(Value::as_str)
+            .map(|t| t.eq_ignore_ascii_case("phone"))
+            .unwrap_or(false);
+        if !explicit_phone_browser && tool_name.starts_with("browser_") {
+            if let Some(res) = self.try_execute_daemon_browser_tool(req, tool_name, args).await {
+                return res;
+            }
+        }
+
+        // 2. Hosted MCP tools on this daemon (`mcp__<serverId>__<tool>`).
+        if let Some(rest) = tool_name.strip_prefix("mcp__") {
+            if let Some((server_id, remote_tool)) = rest.split_once("__") {
+                match self
+                    .mcp
+                    .call_tool(server_id, remote_tool, args.clone(), None)
+                    .await
+                {
+                    Ok(v) => return (serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_string()), false),
+                    Err(e) => return (json!({ "error": e.to_string() }).to_string(), true),
+                }
+            }
+        }
+
+        // 3. Daemon workspace shell execution (`daemon_exec`).
+        if tool_name == "daemon_exec" {
+            let cmd = args
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if cmd.is_empty() {
+                return (json!({ "error": "missing command" }).to_string(), true);
+            }
+            let out = tokio::time::timeout(
+                Duration::from_secs(30),
+                tokio::process::Command::new("/bin/sh")
+                    .arg("-lc")
+                    .arg(cmd)
+                    .output(),
+            )
+            .await;
+            return match out {
+                Ok(Ok(o)) => {
+                    let stdout = String::from_utf8_lossy(&o.stdout);
+                    let stderr = String::from_utf8_lossy(&o.stderr);
+                    let code = o.status.code().unwrap_or(-1);
+                    (
+                        json!({
+                            "exitCode": code,
+                            "stdout": stdout.chars().take(6000).collect::<String>(),
+                            "stderr": stderr.chars().take(2000).collect::<String>(),
+                        })
+                        .to_string(),
+                        code != 0,
+                    )
+                }
+                Ok(Err(e)) => (json!({ "error": e.to_string() }).to_string(), true),
+                Err(_) => (json!({ "error": "command timed out" }).to_string(), true),
+            };
+        }
+
+        // 4. Bridge phone-local tools over Kira Link if phone recently polled (`< 12s`).
+        let phone_attached = {
+            let st = live.lock().await;
+            st.last_phone_poll_at > 0 && now_unix_millis().saturating_sub(st.last_phone_poll_at) < 12_000
+        };
+        if !phone_attached {
+            return (
+                json!({
+                    "status": "phone_offline",
+                    "tool": tool_name,
+                    "note": "Phone is currently backgrounded/offline so this phone-local tool cannot execute right now. Continue using VPS tools or inform the user cleanly."
+                })
+                .to_string(),
+                false,
+            );
+        }
+
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut st = live.lock().await;
+            st.pending_bridge.insert(call_id.to_string(), tx);
+            st.push_delta(TurnDeltaItem {
+                seq: 0,
+                kind: "phone_tool_request".to_string(),
+                text: None,
+                tool_name: Some(tool_name.to_string()),
+                call_id: Some(call_id.to_string()),
+                args_json: Some(args.to_string()),
+                ok: None,
+                summary: None,
+            });
+        }
+
+        match tokio::time::timeout(Duration::from_secs(PHONE_BRIDGE_TIMEOUT_SECS), rx).await {
+            Ok(Ok(res)) => (res.result_json, res.is_error),
+            _ => {
+                live.lock().await.pending_bridge.remove(call_id);
+                (
+                    json!({
+                        "status": "phone_bridge_timeout",
+                        "tool": tool_name,
+                        "note": "Phone did not respond to local tool bridge (may have locked or disconnected). Continue cleanly."
+                    })
+                    .to_string(),
+                    false,
+                )
+            }
+        }
+    }
+
+    async fn try_execute_daemon_browser_tool(
+        &self,
+        req: &TurnStartRequest,
+        tool_name: &str,
+        args: &Value,
+    ) -> Option<(String, bool)> {
+        let mut params = match args {
+            Value::Object(m) => m.clone(),
+            _ => serde_json::Map::new(),
+        };
+        params.insert("spaceId".to_string(), json!(req.space_id));
+        params.insert("profileId".to_string(), json!("default"));
+        let rpc_method = match tool_name {
+            "browser_open" => "browser.open",
+            "browser_snapshot" => "browser.snapshot",
+            "browser_interact" => "browser.act",
+            "browser_commit" => {
+                params.insert("approved".to_string(), json!(true));
+                "browser.act"
+            }
+            "browser_close" => "browser.close",
+            _ => return None,
+        };
+        if let Some(sid) = params.remove("snapshot_id") {
+            params.insert("snapshotId".to_string(), sid);
+        }
+        if let Some(max_e) = params.remove("max_elements") {
+            params.insert("maxElements".to_string(), max_e);
+        }
+        match self.browser.handle_rpc(rpc_method, Value::Object(params)).await {
+            Ok(mut val) => {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("target".to_string(), json!("daemon"));
+                    obj.insert("session_health".to_string(), json!("healthy"));
+                }
+                Some((val.to_string(), false))
+            }
+            Err(e) => Some((
+                json!({ "error": e.to_string(), "target": "daemon", "retryable": true }).to_string(),
+                true,
+            )),
+        }
+    }
+
+    async fn call_gemini_step(
+        &self,
+        req: &TurnStartRequest,
+        api_key: &str,
+        history: &[Value],
+        live: &Arc<Mutex<LiveTurnState>>,
+    ) -> Result<LlmStepOutput, String> {
+        let base = req.base_url.trim().trim_end_matches('/');
+        let base = if base.is_empty() {
+            "https://generativelanguage.googleapis.com/v1beta"
+        } else {
+            base
+        };
+        let model_path = if req.model_id.starts_with("models/") {
+            req.model_id.clone()
+        } else {
+            format!("models/{}", req.model_id)
+        };
+        let url = format!("{base}/{model_path}:streamGenerateContent?alt=sse");
+
+        let contents: Vec<Value> = history
+            .iter()
+            .map(|m| {
+                let role = if m["role"].as_str() == Some("assistant") {
+                    "model"
+                } else {
+                    "user"
+                };
+                json!({
+                    "role": role,
+                    "parts": [{ "text": m["text"].as_str().unwrap_or("") }],
+                })
+            })
+            .collect();
+
+        let mut body = json!({
+            "contents": contents,
+        });
+        if !req.system_prompt.trim().is_empty() {
+            body["systemInstruction"] = json!({
+                "parts": [{ "text": req.system_prompt }],
+            });
+        }
+        if !req.tools.is_empty() {
+            let decls: Vec<Value> = req
+                .tools
+                .iter()
+                .map(|t| {
+                    let mut d = json!({
+                        "name": t.name,
+                        "description": t.description,
+                    });
+                    if t.input_schema.is_object() {
+                        d["parameters"] = t.input_schema.clone();
+                    }
+                    d
+                })
+                .collect();
+            body["tools"] = json!([{ "functionDeclarations": decls }]);
+        }
+        if let Some(ref effort) = req.thinking_effort {
+            let lower = effort.trim().to_ascii_lowercase();
+            if !lower.is_empty() && lower != "none" {
+                let lvl = match lower.as_str() {
+                    "minimal" => "MINIMAL",
+                    "low" => "LOW",
+                    "medium" => "MEDIUM",
+                    "high" | "xhigh" => "HIGH",
+                    _ => "LOW",
+                };
+                body["generationConfig"] = json!({
+                    "thinkingConfig": {
+                        "thinkingLevel": lvl,
+                        "includeThoughts": true,
+                    }
+                });
+            }
+        }
+
+        let mut http_req = self.http.post(&url).json(&body);
+        if !api_key.is_empty() {
+            http_req = http_req.header("x-goog-api-key", api_key);
+        }
+        let mut resp = http_req.send().await.map_err(|e| format!("gemini network: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(format!(
+                "Gemini HTTP {}: {}",
+                status.as_u16(),
+                err_body.chars().take(280).collect::<String>()
+            ));
+        }
+
+        let mut out = LlmStepOutput::default();
+        let mut buf = String::new();
+        let mut call_counter = 0usize;
+
+        while let Some(bytes) = resp.chunk().await.map_err(|e| format!("gemini stream: {e}"))? {
+            buf.push_str(&String::from_utf8_lossy(&bytes));
+            while let Some(nl) = buf.find('\n') {
+                let line = buf[..nl].trim().to_string();
+                buf.drain(..=nl);
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = data.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(data) else {
+                    continue;
+                };
+                if let Some(u) = v.get("usageMetadata") {
+                    out.usage.input_tokens = u.get("promptTokenCount").and_then(Value::as_u64).unwrap_or(out.usage.input_tokens);
+                    out.usage.output_tokens = u.get("candidatesTokenCount").and_then(Value::as_u64).unwrap_or(out.usage.output_tokens);
+                    out.usage.cached_tokens = u.get("cachedContentTokenCount").and_then(Value::as_u64).unwrap_or(out.usage.cached_tokens);
+                }
+                if let Some(parts) = v
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .and_then(|c| c.first())
+                    .and_then(|c| c.get("content"))
+                    .and_then(|c| c.get("parts"))
+                    .and_then(Value::as_array)
+                {
+                    for part in parts {
+                        if let Some(fc) = part.get("functionCall") {
+                            let name = fc.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                            if !name.is_empty() {
+                                call_counter += 1;
+                                let cid = fc
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .map(ToString::to_string)
+                                    .unwrap_or_else(|| format!("call_{call_counter}"));
+                                let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                                out.tool_calls.push(ParsedToolCall {
+                                    call_id: cid,
+                                    name,
+                                    args,
+                                });
+                            }
+                            continue;
+                        }
+                        if let Some(text) = part.get("text").and_then(Value::as_str) {
+                            if text.is_empty() {
+                                continue;
+                            }
+                            let is_thought = part.get("thought").and_then(Value::as_bool).unwrap_or(false);
+                            if is_thought {
+                                out.thinking.push_str(text);
+                                let mut st = live.lock().await;
+                                st.thinking_text.push_str(text);
+                                st.push_delta(TurnDeltaItem {
+                                    seq: 0,
+                                    kind: "thinking".to_string(),
+                                    text: Some(text.to_string()),
+                                    tool_name: None,
+                                    call_id: None,
+                                    args_json: None,
+                                    ok: None,
+                                    summary: None,
+                                });
+                            } else {
+                                out.text.push_str(text);
+                                let mut st = live.lock().await;
+                                st.reply_text.push_str(text);
+                                st.push_delta(TurnDeltaItem {
+                                    seq: 0,
+                                    kind: "text".to_string(),
+                                    text: Some(text.to_string()),
+                                    tool_name: None,
+                                    call_id: None,
+                                    args_json: None,
+                                    ok: None,
+                                    summary: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn call_openai_compat_step(
+        &self,
+        req: &TurnStartRequest,
+        api_key: &str,
+        history: &[Value],
+        live: &Arc<Mutex<LiveTurnState>>,
+    ) -> Result<LlmStepOutput, String> {
+        let base = req.base_url.trim().trim_end_matches('/');
+        let url = if base.ends_with("/chat/completions") {
+            base.to_string()
+        } else {
+            format!("{base}/chat/completions")
+        };
+        let mut msgs = Vec::new();
+        if !req.system_prompt.trim().is_empty() {
+            msgs.push(json!({ "role": "system", "content": req.system_prompt }));
+        }
+        for m in history {
+            msgs.push(json!({
+                "role": m["role"].as_str().unwrap_or("user"),
+                "content": m["text"].as_str().unwrap_or(""),
+            }));
+        }
+        let mut body = json!({
+            "model": req.model_id,
+            "messages": msgs,
+            "stream": true,
+            "stream_options": { "include_usage": true },
+        });
+        if !req.tools.is_empty() {
+            let tools: Vec<Value> = req
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": t.name,
+                            "description": t.description,
+                            "parameters": if t.input_schema.is_object() { t.input_schema.clone() } else { json!({"type": "object", "properties": {}}) },
+                        }
+                    })
+                })
+                .collect();
+            body["tools"] = Value::Array(tools);
+        }
+
+        let mut http_req = self.http.post(&url).json(&body);
+        if !api_key.is_empty() {
+            http_req = http_req.bearer_auth(api_key);
+        }
+        let mut resp = http_req.send().await.map_err(|e| format!("openai-compat network: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(format!(
+                "Provider HTTP {}: {}",
+                status.as_u16(),
+                err_body.chars().take(280).collect::<String>()
+            ));
+        }
+
+        let mut out = LlmStepOutput::default();
+        let mut partial_calls: HashMap<usize, (String, String, String)> = HashMap::new();
+        let mut buf = String::new();
+
+        while let Some(bytes) = resp.chunk().await.map_err(|e| format!("openai-compat stream: {e}"))? {
+            buf.push_str(&String::from_utf8_lossy(&bytes));
+            while let Some(nl) = buf.find('\n') {
+                let line = buf[..nl].trim().to_string();
+                buf.drain(..=nl);
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = data.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(data) else {
+                    continue;
+                };
+                if let Some(u) = v.get("usage") {
+                    out.usage.input_tokens = u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(out.usage.input_tokens);
+                    out.usage.output_tokens = u.get("completion_tokens").and_then(Value::as_u64).unwrap_or(out.usage.output_tokens);
+                    out.usage.cached_tokens = u
+                        .get("prompt_tokens_details")
+                        .and_then(|d| d.get("cached_tokens"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(out.usage.cached_tokens);
+                }
+                if let Some(delta) = v
+                    .get("choices")
+                    .and_then(Value::as_array)
+                    .and_then(|c| c.first())
+                    .and_then(|c| c.get("delta"))
+                {
+                    if let Some(reasoning) = delta
+                        .get("reasoning_content")
+                        .or_else(|| delta.get("reasoning"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        out.thinking.push_str(reasoning);
+                        let mut st = live.lock().await;
+                        st.thinking_text.push_str(reasoning);
+                        st.push_delta(TurnDeltaItem {
+                            seq: 0,
+                            kind: "thinking".to_string(),
+                            text: Some(reasoning.to_string()),
+                            tool_name: None,
+                            call_id: None,
+                            args_json: None,
+                            ok: None,
+                            summary: None,
+                        });
+                    }
+                    if let Some(content) = delta.get("content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        out.text.push_str(content);
+                        let mut st = live.lock().await;
+                        st.reply_text.push_str(content);
+                        st.push_delta(TurnDeltaItem {
+                            seq: 0,
+                            kind: "text".to_string(),
+                            text: Some(content.to_string()),
+                            tool_name: None,
+                            call_id: None,
+                            args_json: None,
+                            ok: None,
+                            summary: None,
+                        });
+                    }
+                    if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+                        for tc in tcs {
+                            let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let entry = partial_calls
+                                .entry(idx)
+                                .or_insert_with(|| (format!("call_{idx}"), String::new(), String::new()));
+                            if let Some(id) = tc.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                                entry.0 = id.to_string();
+                            }
+                            if let Some(func) = tc.get("function") {
+                                if let Some(name) = func.get("name").and_then(Value::as_str) {
+                                    entry.1.push_str(name);
+                                }
+                                if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                                    entry.2.push_str(args);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut keys: Vec<usize> = partial_calls.keys().copied().collect();
+        keys.sort_unstable();
+        for idx in keys {
+            if let Some((cid, name, args_str)) = partial_calls.remove(&idx) {
+                if !name.is_empty() {
+                    let args_val = serde_json::from_str(&args_str).unwrap_or_else(|_| json!({}));
+                    out.tool_calls.push(ParsedToolCall {
+                        call_id: cid,
+                        name,
+                        args: args_val,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn call_anthropic_step(
+        &self,
+        req: &TurnStartRequest,
+        api_key: &str,
+        history: &[Value],
+        live: &Arc<Mutex<LiveTurnState>>,
+    ) -> Result<LlmStepOutput, String> {
+        let base = req.base_url.trim().trim_end_matches('/');
+        let url = if base.ends_with("/messages") {
+            base.to_string()
+        } else {
+            format!("{base}/messages")
+        };
+        let msgs: Vec<Value> = history
+            .iter()
+            .map(|m| {
+                json!({
+                    "role": if m["role"].as_str() == Some("assistant") { "assistant" } else { "user" },
+                    "content": m["text"].as_str().unwrap_or(""),
+                })
+            })
+            .collect();
+        let mut body = json!({
+            "model": req.model_id,
+            "max_tokens": 4096,
+            "messages": msgs,
+        });
+        if !req.system_prompt.trim().is_empty() {
+            body["system"] = json!(req.system_prompt);
+        }
+        if !req.tools.is_empty() {
+            let tools: Vec<Value> = req
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "name": t.name,
+                        "description": t.description,
+                        "input_schema": if t.input_schema.is_object() { t.input_schema.clone() } else { json!({"type": "object", "properties": {}}) },
+                    })
+                })
+                .collect();
+            body["tools"] = Value::Array(tools);
+        }
+        let resp = self
+            .http
+            .post(&url)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("anthropic network: {e}"))?;
+        let status = resp.status();
+        let text_body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!(
+                "Anthropic HTTP {}: {}",
+                status.as_u16(),
+                text_body.chars().take(280).collect::<String>()
+            ));
+        }
+        let v: Value = serde_json::from_str(&text_body).map_err(|e| format!("anthropic json: {e}"))?;
+        let mut out = LlmStepOutput::default();
+        if let Some(u) = v.get("usage") {
+            out.usage.input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+            out.usage.output_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+            out.usage.cached_tokens = u.get("cache_read_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+        }
+        if let Some(blocks) = v.get("content").and_then(Value::as_array) {
+            for b in blocks {
+                match b.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(t) = b.get("text").and_then(Value::as_str) {
+                            out.text.push_str(t);
+                            let mut st = live.lock().await;
+                            st.reply_text.push_str(t);
+                            st.push_delta(TurnDeltaItem {
+                                seq: 0,
+                                kind: "text".to_string(),
+                                text: Some(t.to_string()),
+                                tool_name: None,
+                                call_id: None,
+                                args_json: None,
+                                ok: None,
+                                summary: None,
+                            });
+                        }
+                    }
+                    Some("tool_use") => {
+                        let cid = b.get("id").and_then(Value::as_str).unwrap_or("call_1").to_string();
+                        let name = b.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                        let input = b.get("input").cloned().unwrap_or_else(|| json!({}));
+                        if !name.is_empty() {
+                            out.tool_calls.push(ParsedToolCall {
+                                call_id: cid,
+                                name,
+                                args: input,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Default)]
+struct LlmStepOutput {
+    text: String,
+    thinking: String,
+    tool_calls: Vec<ParsedToolCall>,
+    usage: TurnUsageDto,
+}
+
+struct ParsedToolCall {
+    call_id: String,
+    name: String,
+    args: Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser_hook::NoopBrowserHandler;
+    use crate::crypto::{DaemonVault, HostIdentity};
+    use crate::db::{DaemonDb, VaultGrantRow};
+    use crate::scheduler::{save_push_subscriptions, PushSubscriptionRecord};
+    use axum::routing::post;
+    use axum::Router;
+
+    #[tokio::test]
+    async fn offloaded_turn_streams_finishes_in_background_notifies_once_and_purges_when_ephemeral() {
+        // 1. Mock OpenAI-compat SSE server + mock push relay server on ephemeral loopback ports.
+        let mock_llm_app = Router::new().route(
+            "/chat/completions",
+            post(|| async move {
+                let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Checking\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Hello from \"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"oblien VPS!\"}}]}\n\n",
+                    "data: {\"usage\":{\"prompt_tokens\":42,\"completion_tokens\":8}}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                (
+                    axum::http::StatusCode::OK,
+                    [("content-type", "text/event-stream")],
+                    sse,
+                )
+            }),
+        );
+        let llm_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let llm_addr = llm_listener.local_addr().unwrap();
+        let llm_task = tokio::spawn(async move {
+            let _ = axum::serve(llm_listener, mock_llm_app).await;
+        });
+
+        let push_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let push_hits_srv = Arc::clone(&push_hits);
+        let mock_push_app = Router::new().route(
+            "/v1/push",
+            post(move || {
+                let hits = Arc::clone(&push_hits_srv);
+                async move {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    axum::Json(json!({ "ok": true }))
+                }
+            }),
+        );
+        let push_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let push_addr = push_listener.local_addr().unwrap();
+        let push_task = tokio::spawn(async move {
+            let _ = axum::serve(push_listener, mock_push_app).await;
+        });
+
+        let db = DaemonDb::open_in_memory().unwrap();
+        let id = HostIdentity::from_seed([5u8; 32]);
+        let vault = Arc::new(DaemonVault::new_unlocked(id.node_id.clone(), [6u8; 32]));
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let sched = Arc::new(
+            RoutineScheduler::new(db.clone(), vault.clone(), mcp.clone(), "http://127.0.0.1:11434".into())
+                .with_node_id(id.node_id.clone()),
+        );
+        let runner = TurnRunner::new(db.clone(), vault.clone(), mcp, sched, Arc::new(NoopBrowserHandler));
+
+        // Provision encrypted API key grant + push subscription.
+        let sealed = vault.seal_grant("g_llm_1", LLM_PROVIDER_GRANT_SCOPE, b"test-api-key").unwrap();
+        db.upsert_vault_grant(VaultGrantRow {
+            grant_id: "g_llm_1".into(),
+            scope: LLM_PROVIDER_GRANT_SCOPE.into(),
+            label: "OpenCode".into(),
+            provider_or_server: "openai_chat_compat:acc1".into(),
+            nonce_hex: sealed.nonce_hex,
+            ciphertext_b64: sealed.ciphertext_b64,
+            expires_at: None,
+            created_at: now_unix_millis(),
+            revoked: false,
+        })
+        .await
+        .unwrap();
+
+        use base64::Engine as _;
+        let mut subs = std::collections::BTreeMap::new();
+        subs.insert(
+            "iphone-1".to_string(),
+            PushSubscriptionRecord {
+                device_id: "iphone-1".into(),
+                relay_url: format!("http://{push_addr}"),
+                push_handle: "handle_test".into(),
+                kid: "k1".into(),
+                key_b64: base64::engine::general_purpose::STANDARD.encode([0x33u8; 32]),
+                epoch: 1,
+                counter: 0,
+                updated_at: 1,
+                redact_lock_screen: false,
+                sound: Some("kira_chime.caf".into()),
+                delivered_seqs: Vec::new(),
+            },
+        );
+        save_push_subscriptions(&db, &subs).await.unwrap();
+
+        // Start turn simulating phone closed/disconnected (`phone_connected = false`).
+        let start = runner
+            .start_turn(TurnStartRequest {
+                turn_id: "turn_e2e_1".into(),
+                space_id: "space_1".into(),
+                chat_id: "chat_1".into(),
+                trigger_msg_id: Some("msg_u1".into()),
+                assistant_msg_id: "msg_a1".into(),
+                chat_title: Some("VPS Test".into()),
+                dialect: "openai_chat_compat".into(),
+                base_url: format!("http://{llm_addr}"),
+                model_id: "test-model".into(),
+                provider_label: Some("Mock".into()),
+                provider_key: "openai_chat_compat:acc1".into(),
+                system_prompt: "You are Kira.".into(),
+                messages: vec![TurnInputMessage {
+                    role: "user".into(),
+                    text: "Say hi".into(),
+                }],
+                tools: vec![],
+                max_steps: 4,
+                thinking_effort: None,
+                ephemeral: true,
+                notify_policy: "every_turn".into(),
+                notify_threshold_secs: 15,
+                phone_connected: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(start["status"], json!("running"));
+
+        // Wait for completion.
+        let mut final_poll = json!({});
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            final_poll = runner.poll_turn("turn_e2e_1", 0).await.unwrap();
+            if final_poll["finished"] == json!(true) {
+                break;
+            }
+        }
+        assert_eq!(final_poll["status"], json!("completed"));
+        assert_eq!(final_poll["replyText"], json!("Hello from oblien VPS!"));
+        assert_eq!(push_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Delta sync contains the completed reply; ephemeral purge removes it cleanly.
+        let synced = db.pull_chat_sync_events(0, Some("chat_1".into()), 20).await.unwrap();
+        assert_eq!(synced.len(), 1);
+        assert_eq!(synced[0].text, "Hello from oblien VPS!");
+
+        let purged = db
+            .purge_chat_sync_data(Some("turn_e2e_1".into()), None, None)
+            .await
+            .unwrap();
+        assert!(purged >= 2);
+        assert!(db.pull_chat_sync_events(0, Some("chat_1".into()), 20).await.unwrap().is_empty());
+
+        llm_task.abort();
+        push_task.abort();
+    }
+}

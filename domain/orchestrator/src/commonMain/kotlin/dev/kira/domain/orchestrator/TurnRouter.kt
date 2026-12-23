@@ -43,6 +43,11 @@ class TurnRouter(
     private val activeBrowserSession: () -> Boolean = { false },
     /** Whether at least one enabled `kira-daemon` workspace server is paired. */
     private val hasDaemons: () -> Boolean = { false },
+    /**
+     * Hydrates persisted Tier-2 scopes (`BROWSER`, `DAEMON`, `MCP`, `T3`) from the chat's stored tool
+     * history so stickiness survives app restarts and process death instead of relying only on memory.
+     */
+    private val persistedScopesForChat: (ChatId) -> Set<ToolScope> = { emptySet() },
 ) : RetrievalGate {
     private class Planned(val text: String, val plan: RetrievalPlan, val route: TurnRoute)
 
@@ -50,6 +55,7 @@ class TurnRouter(
     private val latest = mutableMapOf<ChatId, Planned>()
     /** Monotonically sticky Tier-2 tool scopes per thread so multi-turn tool workflows never oscillate and bust KV cache. */
     private val stickyTier2Scopes = mutableMapOf<ChatId, MutableSet<ToolScope>>()
+    private val hydratedStickyChats = mutableSetOf<ChatId>()
     private val routes = ArrayDeque<TurnRoute>()
 
     /** How the most recent turns were routed, oldest first (diagnostics and the live benchmark). */
@@ -133,6 +139,18 @@ class TurnRouter(
 
     /** The tools offered for this turn, from the plan [decide] made for the same text, or a new one. */
     suspend fun scopesFor(spaceId: SpaceId, chatId: ChatId, userText: String): Set<ToolScope> {
+        val needsHydrate = lock.withLock { chatId !in hydratedStickyChats }
+        if (needsHydrate) {
+            val persisted = runCatching { persistedScopesForChat(chatId) }
+                .getOrDefault(emptySet())
+                .filterTo(mutableSetOf()) { it in ToolSubsetter.TIER_2_SCOPES }
+            lock.withLock {
+                hydratedStickyChats.add(chatId)
+                if (persisted.isNotEmpty()) {
+                    stickyTier2Scopes.getOrPut(chatId) { mutableSetOf() }.addAll(persisted)
+                }
+            }
+        }
         val (cachedPlan, existingSticky) = lock.withLock {
             latest[chatId]?.takeIf { it.text == userText }?.plan to stickyTier2Scopes[chatId]?.toSet().orEmpty()
         }

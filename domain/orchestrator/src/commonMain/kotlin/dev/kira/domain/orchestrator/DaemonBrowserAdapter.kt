@@ -305,18 +305,30 @@ class DaemonBrowserAdapter(
 
     override suspend fun startTakeover(quality: Int, maxWidth: Int): Outcome<RemoteTakeoverFrame> {
         val daemonId = resolveDaemonId() ?: return noDaemonFailure()
-        presentInteractive(userTakeControl = true)
         val params = baseParams {
             put("quality", quality.coerceIn(45, 65))
             put("maxWidth", maxWidth.coerceIn(540, 720))
         }
         return when (val res = daemonBridge.callRpc(daemonId, "browser.takeover.start", params)) {
-            is Outcome.Failure -> res
+            is Outcome.Failure -> {
+                // Never leave userHasControl/sheetOpen stuck true if daemon takeover failed to start.
+                setUserControl(false)
+                dismissInteractive()
+                markError(res.error.detail ?: res.error.messageKey)
+                res
+            }
             is Outcome.Success -> {
                 val obj = res.value
+                val isActive = obj["active"]?.jsonPrimitive?.booleanOrNull ?: true
+                if (isActive) {
+                    presentInteractive(userTakeControl = true)
+                } else {
+                    setUserControl(false)
+                    dismissInteractive()
+                }
                 Outcome.Success(
                     RemoteTakeoverFrame(
-                        active = obj["active"]?.jsonPrimitive?.booleanOrNull ?: true,
+                        active = isActive,
                         jpegBytes = null,
                         frameSessionId = null,
                         width = obj["viewportWidth"]?.jsonPrimitive?.intOrNull ?: 390,
@@ -495,7 +507,10 @@ class DaemonBrowserAdapter(
         }.getOrElse { err ->
             markError("Invalid snapshot payload: ${err.message}")
             return Outcome.Failure(KiraError.Unknown("Failed to decode browser snapshot: ${err.message}"))
-        }
+        }.copy(
+            target = BrowserTarget.DAEMON.wire,
+            sessionHealth = "healthy",
+        )
         updateState(
             url = snapshot.url,
             title = snapshot.title,
@@ -642,21 +657,41 @@ class CompositeBrowserSessionPort(
         activePort = chosen
         val result = chosen.open(url = url, incognito = incognito, target = target)
 
-        // Seamless AUTO fallback to Tier 1 phone browser if daemon is transiently unreachable.
+        // Seamless AUTO fallback to Tier 1 phone browser if daemon is transiently unreachable or CDP closed.
         if (target == BrowserTarget.AUTO &&
             chosen === daemonBrowser &&
             result is Outcome.Failure &&
             shouldFallbackToPhone(result.error) &&
             phoneBrowser.supported
         ) {
+            val daemonErr = result.error.detail?.take(140) ?: result.error.messageKey
+            daemonBrowser.setUserControl(false)
+            daemonBrowser.dismissInteractive()
             activePort = phoneBrowser
             val fallback = phoneBrowser.open(url = url, incognito = incognito, target = BrowserTarget.PHONE)
             mirrorActiveSession()
-            return fallback
+            return when (fallback) {
+                is Outcome.Success -> Outcome.Success(
+                    fallback.value.copy(
+                        target = BrowserTarget.PHONE.wire,
+                        sessionHealth = "fallback_to_phone",
+                        fallbackNote = "Daemon browser was unavailable ($daemonErr); automatically fell back to phone browser.",
+                    ),
+                )
+                is Outcome.Failure -> fallback
+            }
         }
 
         mirrorActiveSession()
-        return result
+        return when (result) {
+            is Outcome.Success -> Outcome.Success(
+                result.value.copy(
+                    target = result.value.target ?: activeTarget.wire,
+                    sessionHealth = result.value.sessionHealth ?: "healthy",
+                ),
+            )
+            is Outcome.Failure -> result
+        }
     }
 
     /**

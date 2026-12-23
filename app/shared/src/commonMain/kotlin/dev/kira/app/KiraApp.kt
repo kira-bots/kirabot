@@ -959,6 +959,14 @@ fun KiraApp(
                                             onToggleRedactLockScreen = { enabled -> controller?.setRedactLockScreen(enabled) },
                                             onSelectReminderSoundStyle = { style -> controller?.setReminderSoundStyle(style) },
                                             onSendTestDaemonPush = { controller?.sendTestDaemonPush() },
+                                            onSelectTurnExecutionMode = { mode -> controller?.setTurnExecutionMode(mode) },
+                                            onSelectPrimaryExecutionDaemon = { id -> controller?.setPrimaryExecutionDaemon(id) },
+                                            onSelectOfflineFallbackPolicy = { policy -> controller?.setOfflineFallbackPolicy(policy) },
+                                            onSelectChatSyncPolicy = { policy -> controller?.setChatSyncPolicy(policy) },
+                                            onSelectBackgroundTurnNotifyPolicy = { policy -> controller?.setBackgroundTurnNotifyPolicy(policy) },
+                                            onSelectBackgroundTurnNotifyThresholdSecs = { secs -> controller?.setBackgroundTurnNotifyThresholdSecs(secs) },
+                                            onSyncDaemonChatsNow = { controller?.syncDaemonChatsNow() },
+                                            onRevokeDaemonExecutionKeys = { controller?.revokeDaemonExecutionKeys() },
                                             section = activeSection,
                                             onSelectSection = { target ->
                                                 if (target == SettingsSection.ROOT) {

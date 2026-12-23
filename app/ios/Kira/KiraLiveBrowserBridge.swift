@@ -10,6 +10,33 @@ private final class SendableBox<T>: @unchecked Sendable {
     init(_ value: T) { self.value = value }
 }
 
+/// Non-focusable offscreen park window so background `WKWebView` automation keeps a real `390x844`
+/// layout & `document.activeElement` for React/Lexical editors while UIKit NEVER promotes it to
+/// key-window first responder or raises the iOS software keyboard over the Chat screen.
+@MainActor
+private final class NonFocusableParkWindow: UIWindow {
+    override var canBecomeFirstResponder: Bool { false }
+    override func makeKey() {}
+    override func makeKeyAndVisible() { isHidden = false }
+}
+
+/// Managed `WKWebView` that suppresses first-responder & software-keyboard elevation whenever the
+/// browser is running in automated background mode (re-enabled only when the interactive sheet is
+/// visibly presented AND the user explicitly tapped "Take control").
+@MainActor
+private final class KiraManagedWKWebView: WKWebView {
+    var allowKeyboardInput: Bool = false
+
+    override var canBecomeFirstResponder: Bool {
+        allowKeyboardInput && super.canBecomeFirstResponder
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard allowKeyboardInput else { return false }
+        return super.becomeFirstResponder()
+    }
+}
+
 /// Native Swift `WKWebView` Tier 1 Live Browser bridge for iOS (Track B).
 ///
 /// - Enforces HTTPS-only and blocks loopback/RFC1918/CGNAT/link-local/ULA/local hostnames inside
@@ -18,14 +45,15 @@ private final class SendableBox<T>: @unchecked Sendable {
 ///   incognito sessions.
 /// - Hosts the live `WKWebView` in a `UINavigationController` + `UISheetPresentationController`
 ///   (`.medium()` / `.large()` detents, Back/Forward/Reload/URL bar + "Return to Kira") when
-///   interactive, and parks it in a hidden 1x1 container on the key window when collapsed so JS
-///   and session state stay warm.
+///   interactive, and parks it in a non-focusable background window when collapsed so JS and
+///   session state stay warm without ever popping up the iOS software keyboard.
 /// - Crosses the Kotlin/Native ObjC boundary strictly with `String` / `String?`.
 @MainActor
 final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePresentationControllerDelegate {
     static let shared = KiraLiveBrowserBridge()
 
-    private var webView: WKWebView?
+    private var webView: KiraManagedWKWebView?
+    private var parkWindow: NonFocusableParkWindow?
     private var parkedContainer: UIView?
     private var presentedNav: UINavigationController?
     private weak var sheetController: LiveBrowserSheetViewController?
@@ -36,6 +64,10 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
     private var lastUrlString: String?
     private var idleHibernateWork: DispatchWorkItem?
     private var observersRegistered: Bool = false
+
+    private var isInteractiveControlActive: Bool {
+        presentedNav != nil && userHasControl
+    }
 
     private var pendingNavigation: PendingNavigation?
 
@@ -123,7 +155,10 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
             onComplete("{\"ok\":true}", nil)
 
         case "set_user_control":
-            self.userHasControl = (obj["active"] as? Bool) ?? false
+            let requested = (obj["active"] as? Bool) ?? false
+            // Never claim user control unless the interactive browser sheet is actually open.
+            self.userHasControl = requested && (self.presentedNav != nil)
+            self.syncKeyboardInputPolicy()
             self.emitStateEvent()
             onComplete("{\"ok\":true}", nil)
 
@@ -147,7 +182,7 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
 
     // MARK: - Core Operations (Main Thread)
 
-    private func ensureWebView(incognito: Bool) -> WKWebView {
+    private func ensureWebView(incognito: Bool) -> KiraManagedWKWebView {
         if let existing = webView, currentIncognito == incognito {
             parkWebViewIfNeeded(existing)
             return existing
@@ -161,21 +196,37 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         config.allowsInlineMediaPlayback = true
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
-        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        let wv = KiraManagedWKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
         wv.navigationDelegate = self
         wv.allowsBackForwardNavigationGestures = true
+        wv.allowKeyboardInput = isInteractiveControlActive
+        wv.isUserInteractionEnabled = isInteractiveControlActive
         self.webView = wv
         parkWebViewIfNeeded(wv)
         return wv
     }
 
+    private func activeWindowScene() -> UIWindowScene? {
+        for scene in UIApplication.shared.connectedScenes {
+            if let ws = scene as? UIWindowScene, ws.activationState == .foregroundActive {
+                return ws
+            }
+        }
+        for scene in UIApplication.shared.connectedScenes {
+            if let ws = scene as? UIWindowScene {
+                return ws
+            }
+        }
+        return nil
+    }
+
     private func keyWindow() -> UIWindow? {
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
-            if let key = windowScene.windows.first(where: { $0.isKeyWindow }) {
+            if let key = windowScene.windows.first(where: { $0.isKeyWindow && !($0 is NonFocusableParkWindow) }) {
                 return key
             }
-            if let first = windowScene.windows.first {
+            if let first = windowScene.windows.first(where: { !($0 is NonFocusableParkWindow) }) {
                 return first
             }
         }
@@ -190,13 +241,64 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         return top
     }
 
-    private func parkWebViewIfNeeded(_ wv: WKWebView) {
+    private func syncKeyboardInputPolicy() {
+        guard let wv = webView else { return }
+        let allow = isInteractiveControlActive
+        wv.allowKeyboardInput = allow
+        wv.isUserInteractionEnabled = allow
+        if !allow {
+            suppressBackgroundWebViewKeyboard()
+        }
+    }
+
+    private func findFirstResponder(in view: UIView) -> UIResponder? {
+        if view.isFirstResponder { return view }
+        for sub in view.subviews {
+            if let found = findFirstResponder(in: sub) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private func suppressBackgroundWebViewKeyboard() {
+        guard !isInteractiveControlActive, let wv = webView else { return }
+        if let responder = findFirstResponder(in: wv) {
+            UIView.performWithoutAnimation {
+                _ = responder.resignFirstResponder()
+                wv.endEditing(true)
+                parkedContainer?.endEditing(true)
+                parkWindow?.endEditing(true)
+            }
+        }
+    }
+
+    private func parkWebViewIfNeeded(_ wv: KiraManagedWKWebView) {
         if presentedNav != nil { return }
-        guard let window = keyWindow() else { return }
+        wv.allowKeyboardInput = false
+        wv.isUserInteractionEnabled = false
+        suppressBackgroundWebViewKeyboard()
+
         let container: UIView
         if let existing = parkedContainer, existing.superview != nil {
             container = existing
-        } else {
+        } else if let scene = activeWindowScene() {
+            let pw = NonFocusableParkWindow(windowScene: scene)
+            pw.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+            pw.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue - 10)
+            pw.backgroundColor = .clear
+            pw.alpha = 0.01
+            pw.isUserInteractionEnabled = false
+            pw.isHidden = false
+            let hostVc = UIViewController()
+            hostVc.view.backgroundColor = .clear
+            hostVc.view.isUserInteractionEnabled = false
+            hostVc.view.clipsToBounds = true
+            pw.rootViewController = hostVc
+            self.parkWindow = pw
+            self.parkedContainer = hostVc.view
+            container = hostVc.view
+        } else if let window = keyWindow() {
             let hidden = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
             hidden.alpha = 0.01
             hidden.isUserInteractionEnabled = false
@@ -204,6 +306,8 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
             window.addSubview(hidden)
             self.parkedContainer = hidden
             container = hidden
+        } else {
+            return
         }
         if wv.superview !== container {
             wv.removeFromSuperview()
@@ -307,7 +411,12 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
             completion(nil, "No live browser page is open")
             return
         }
-        wv.evaluateJavaScript(script) { result, error in
+        wv.evaluateJavaScript(script) { [weak self] result, error in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.suppressBackgroundWebViewKeyboard()
+                }
+            }
             if let error {
                 completion(nil, error.localizedDescription)
                 return
@@ -354,7 +463,6 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
     }
 
     private func presentSheet(userTakeControl: Bool, fallbackUrl: String? = nil) {
-        self.userHasControl = userTakeControl
         var activeWebView = webView
         if activeWebView == nil {
             // Recreate hibernated WKWebView lazily from lastUrlString or fallbackUrl so tapping Take Control
@@ -369,16 +477,20 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         }
         guard let wv = activeWebView else {
             self.userHasControl = false
+            self.syncKeyboardInputPolicy()
             self.emitStateEvent()
             return
         }
         if presentedNav != nil {
+            self.userHasControl = userTakeControl
+            self.syncKeyboardInputPolicy()
             sheetController?.updateChrome()
             emitStateEvent()
             return
         }
-        guard let presenter = topViewController() else {
+        guard let presenter = topViewController(), !presenter.isBeingDismissed else {
             self.userHasControl = false
+            self.syncKeyboardInputPolicy()
             self.emitStateEvent()
             return
         }
@@ -398,9 +510,23 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         }
         self.sheetController = vc
         self.presentedNav = nav
+        self.userHasControl = userTakeControl
+        self.syncKeyboardInputPolicy()
         presenter.present(nav, animated: true) { [weak self] in
             MainActor.assumeIsolated {
-                self?.emitStateEvent()
+                guard let self else { return }
+                // Guard against UIKit rejecting presentation (e.g. concurrent modal transition):
+                // never stay stuck in userHasControl=true if the sheet is not actually presented.
+                if self.presentedNav?.presentingViewController == nil {
+                    self.presentedNav = nil
+                    self.sheetController = nil
+                    self.userHasControl = false
+                    if let currentWv = self.webView {
+                        self.parkWebViewIfNeeded(currentWv)
+                    }
+                }
+                self.syncKeyboardInputPolicy()
+                self.emitStateEvent()
             }
         }
     }
@@ -410,6 +536,9 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         presentedNav = nil
         sheetController = nil
         userHasControl = false
+        webView?.allowKeyboardInput = false
+        webView?.isUserInteractionEnabled = false
+        webView?.endEditing(true)
         let finish: () -> Void = { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -433,6 +562,15 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
     private func ensureLifecycleObservers() {
         guard !observersRegistered else { return }
         observersRegistered = true
+        NotificationCenter.default.addObserver(
+            forName: UIResponder.keyboardWillShowNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.suppressBackgroundWebViewKeyboard()
+            }
+        }
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -495,6 +633,9 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
 
     private func destroyWebView() {
         if let wv = webView {
+            wv.allowKeyboardInput = false
+            wv.isUserInteractionEnabled = false
+            wv.endEditing(true)
             wv.navigationDelegate = nil
             wv.stopLoading()
             wv.removeFromSuperview()
@@ -502,6 +643,9 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         webView = nil
         parkedContainer?.removeFromSuperview()
         parkedContainer = nil
+        parkWindow?.isHidden = true
+        parkWindow?.rootViewController = nil
+        parkWindow = nil
         userHasControl = false
     }
 
@@ -532,6 +676,9 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         presentedNav = nil
         sheetController = nil
         userHasControl = false
+        webView?.allowKeyboardInput = false
+        webView?.isUserInteractionEnabled = false
+        webView?.endEditing(true)
         if let wv = webView {
             parkWebViewIfNeeded(wv)
         }

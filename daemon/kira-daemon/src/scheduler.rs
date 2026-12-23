@@ -2205,13 +2205,13 @@ mod tests {
                 epoch: 1,
                 counter: 0,
                 updated_at: 1,
-                redact_lock_screen: false,
+                redact_lock_screen: true,
                 sound: Some("kira_chime.caf".to_string()),
             },
         );
         save_push_subscriptions(&db, &subs).await.unwrap();
 
-        // 1. App closed/idle (no recent poll): delivers immediately with eventId, spaceId, chatId & collapse_id.
+        // 1. Strict lock-screen privacy (redact_lock_screen=true): zero plaintext on outer wire, audible sound + time-sensitive set.
         let summary = sched
             .dispatch_event_push(DaemonPushEvent {
                 seq: 7,
@@ -2235,9 +2235,12 @@ mod tests {
         let wire = &msgs[0];
         assert_eq!(wire["push_handle"], json!(handle));
         assert_eq!(wire["collapse_id"], json!("kira-node-oblien--7"));
-        // Plaintext title/body must NEVER leak in the outer wire request.
+        assert_eq!(wire["sound"], json!("kira_chime.caf"));
+        assert_eq!(wire["interruption_level"], json!("time-sensitive"));
+        // Strict lock-screen redaction: plaintext title/body must NEVER leak in the outer wire request.
         assert!(!wire.to_string().contains("99,500"));
         assert!(!wire.to_string().contains("chat_btc_123"));
+        assert!(wire.get("alert").is_none());
 
         // Decrypt outer envelope and assert exact eventId + deepLink + spaceId + chatId.
         let env_json = base64::engine::general_purpose::STANDARD
@@ -2263,6 +2266,34 @@ mod tests {
         assert_eq!(opened["deepLink"], json!("kira://chat/chat_btc_123?space=space_personal"));
         drop(msgs);
 
+        // 1b. Default visible lock-screen mode (redact_lock_screen=false): includes alert title/body & ringtone sound.
+        subs.get_mut("iphone-1").unwrap().redact_lock_screen = false;
+        save_push_subscriptions(&db, &subs).await.unwrap();
+        let visible_summary = sched
+            .dispatch_event_push(DaemonPushEvent {
+                seq: 8,
+                kind: "routine".to_string(),
+                title: "سعر البيتكوين".to_string(),
+                body: "السعر الحالي $99,500 من Coinbase".to_string(),
+                category: "KIRA_GENERAL".to_string(),
+                thread_id: Some("sched_btc".to_string()),
+                space_id: Some("space_personal".to_string()),
+                chat_id: Some("chat_btc_123".to_string()),
+                effect_id: None,
+                deep_link: "kira://chat/chat_btc_123?space=space_personal".to_string(),
+                force_immediate: true,
+            })
+            .await;
+        assert_eq!(visible_summary.delivered, 1);
+        {
+            let msgs2 = received.lock().await;
+            assert_eq!(msgs2.len(), 2);
+            let wire2 = &msgs2[1];
+            assert_eq!(wire2["alert"]["title"], json!("سعر البيتكوين"));
+            assert_eq!(wire2["alert"]["body"], json!("السعر الحالي $99,500 من Coinbase"));
+            assert_eq!(wire2["sound"], json!("kira_chime.caf"));
+        }
+
         // 2. Foreground device that already acked seq >= 8 suppresses duplicate APNs push.
         sched.record_foreground_poll("iphone-1", 8, now_unix_millis());
         let suppressed = sched
@@ -2282,6 +2313,6 @@ mod tests {
             .await;
         assert_eq!(suppressed.delivered, 0);
         assert_eq!(suppressed.skipped_foreground, 1);
-        assert_eq!(received.lock().await.len(), 1);
+        assert_eq!(received.lock().await.len(), 2);
     }
 }

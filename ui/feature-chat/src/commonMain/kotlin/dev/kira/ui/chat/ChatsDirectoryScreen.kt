@@ -95,6 +95,7 @@ import dev.kira.ui.designsystem.resources.chats_delete_with_subchats_fmt
 import dev.kira.ui.designsystem.resources.chats_depth_badge_fmt
 import dev.kira.ui.designsystem.resources.chats_deselect_all
 import dev.kira.ui.designsystem.resources.chats_empty
+import dev.kira.ui.designsystem.resources.chats_empty_start_hint
 import dev.kira.ui.designsystem.resources.chats_main_kira_subtitle
 import dev.kira.ui.designsystem.resources.chats_new_chat
 import dev.kira.ui.designsystem.resources.chats_search_placeholder
@@ -494,10 +495,15 @@ fun ChatsDirectoryScreen(
 
             if (treeNodes.isEmpty()) {
                 item(key = "empty") {
+                    val emptyCopy = if (homeChat != null && query.isBlank() && filter == ThreadDirectoryFilter.ALL) {
+                        stringResource(Res.string.chats_empty_start_hint)
+                    } else {
+                        stringResource(Res.string.chats_empty)
+                    }
                     Box(modifier = Modifier.padding(horizontal = KiraSpacing.l)) {
                         KiraCard(containerColor = colors.surfaceVariant) {
                             Text(
-                                text = stringResource(Res.string.chats_empty),
+                                text = emptyCopy,
                                 style = Kira.typography.body,
                                 color = colors.onSurfaceVariant,
                                 modifier = Modifier.testTag("chats.directory.empty"),

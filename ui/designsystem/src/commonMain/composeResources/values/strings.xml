@@ -997,4 +997,8 @@
     <string name="daemon_relay_advanced_toggle">Advanced · Self-hosted relay</string>
     <string name="settings_debug_sink_summary_on">Streaming live logs</string>
     <string name="settings_debug_sink_summary_off">Not configured</string>
+    <string name="settings_image_gen_model_auto_detail">Automatically selects the best available image model</string>
+    <string name="chats_empty_start_hint">Tap + New chat to start a separate thread</string>
+    <string name="reminder_snooze_15m">+15m</string>
+    <string name="reminder_snooze_1h">+1h</string>
 </resources>

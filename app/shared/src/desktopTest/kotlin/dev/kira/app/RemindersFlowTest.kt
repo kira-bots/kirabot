@@ -123,7 +123,8 @@ class RemindersFlowTest {
         assertEquals("Call the dentist", reminder.title)
         val first = notifier.scheduled.first { it.isNotEmpty() }.single()
         assertEquals("kira://reminders/${reminder.id}", first.deepLink)
-        assertEquals("reminder", first.category)
+        assertEquals("KIRA_REMINDER", first.category)
+        assertEquals("Call the dentist", first.title)
         assertEquals(dueLocal.toInstant(ZoneOffset.UTC).toEpochMilli(), first.triggerAtMillis)
 
         controller.snoozeReminder(reminder.id)

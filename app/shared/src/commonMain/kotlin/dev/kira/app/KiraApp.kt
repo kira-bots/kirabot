@@ -783,6 +783,7 @@ fun KiraApp(
                                                 onUpdateLifeItemStatus = { id, status -> controller?.updateLifeItemStatus(id, status) },
                                                 onDeleteLifeItem = { id -> controller?.deleteLifeItem(id) },
                                                 onMarkReminderDone = { id -> controller?.markReminderDone(id) },
+                                                onSnoozeReminder = { id, mins -> controller?.snoozeReminder(id, mins.toLong()) },
                                                 onDeleteReminder = { id -> controller?.deleteReminder(id) },
                                                 onRestoreTrashedItem = { kind, id -> controller?.restoreTrashedItem(kind, id) },
                                                 onDeleteTrashedPermanently = { kind, id -> controller?.deleteTrashedPermanently(kind, id) },

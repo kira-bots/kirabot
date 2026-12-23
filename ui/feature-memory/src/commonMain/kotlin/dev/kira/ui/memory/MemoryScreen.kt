@@ -119,6 +119,8 @@ import dev.kira.ui.designsystem.resources.memory_pin
 import dev.kira.ui.designsystem.resources.memory_pinned
 import dev.kira.ui.designsystem.resources.memory_reminders_empty_subtitle
 import dev.kira.ui.designsystem.resources.memory_reminders_empty_title
+import dev.kira.ui.designsystem.resources.reminder_snooze_15m
+import dev.kira.ui.designsystem.resources.reminder_snooze_1h
 import dev.kira.ui.designsystem.resources.memory_review_action
 import dev.kira.ui.designsystem.resources.memory_review_named
 import dev.kira.ui.designsystem.resources.memory_scope_personal
@@ -327,6 +329,7 @@ fun MemoryScreen(
     onUpdateLifeItemStatus: ((id: String, status: String) -> Unit)? = null,
     onDeleteLifeItem: ((id: String) -> Unit)? = null,
     onMarkReminderDone: ((id: String) -> Unit)? = null,
+    onSnoozeReminder: ((id: String, minutes: Int) -> Unit)? = null,
     onDeleteReminder: ((id: String) -> Unit)? = null,
     onRestoreTrashedItem: ((kind: String, id: String) -> Unit)? = null,
     onDeleteTrashedPermanently: ((kind: String, id: String) -> Unit)? = null,
@@ -996,13 +999,18 @@ fun MemoryScreen(
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            itemVerticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             KiraStatusPill(
-                                                text = rem.state,
+                                                text = rem.state.replaceFirstChar { it.uppercase() },
                                                 tone = if (isDone) KiraPillTone.SUCCESS else KiraPillTone.ACCENT,
                                             )
+                                            val formattedDue = rem.localIso
+                                                .replace('T', ' ')
+                                                .let { if (it.length >= 16) it.substring(0, 16) else it }
+                                                .replace(" ", " · ")
                                             Text(
-                                                text = rem.localIso,
+                                                text = formattedDue,
                                                 style = Kira.typography.caption,
                                                 color = Kira.colors.onSurfaceVariant,
                                             )
@@ -1017,14 +1025,37 @@ fun MemoryScreen(
                                         )
                                     }
                                 }
-                                if (!isDone && onMarkReminderDone != null) {
-                                    KiraButton(
-                                        text = stringResource(Res.string.life_hub_mark_done),
-                                        icon = KiraIconKind.CHECK,
-                                        onClick = { onMarkReminderDone(rem.id) },
-                                        style = KiraButtonStyle.Secondary,
-                                        modifier = Modifier.testTag("memory.reminder.done.${rem.id}"),
-                                    )
+                                if (!isDone && (onMarkReminderDone != null || onSnoozeReminder != null)) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (onMarkReminderDone != null) {
+                                            KiraButton(
+                                                text = stringResource(Res.string.life_hub_mark_done),
+                                                icon = KiraIconKind.CHECK,
+                                                onClick = { onMarkReminderDone(rem.id) },
+                                                style = KiraButtonStyle.Secondary,
+                                                modifier = Modifier.testTag("memory.reminder.done.${rem.id}"),
+                                            )
+                                        }
+                                        if (onSnoozeReminder != null) {
+                                            KiraButton(
+                                                text = stringResource(Res.string.reminder_snooze_15m),
+                                                icon = KiraIconKind.CLOCK,
+                                                onClick = { onSnoozeReminder(rem.id, 15) },
+                                                style = KiraButtonStyle.Secondary,
+                                                modifier = Modifier.testTag("memory.reminder.snooze15.${rem.id}"),
+                                            )
+                                            KiraButton(
+                                                text = stringResource(Res.string.reminder_snooze_1h),
+                                                icon = KiraIconKind.CLOCK,
+                                                onClick = { onSnoozeReminder(rem.id, 60) },
+                                                style = KiraButtonStyle.Secondary,
+                                                modifier = Modifier.testTag("memory.reminder.snooze60.${rem.id}"),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

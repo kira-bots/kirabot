@@ -997,4 +997,8 @@
     <string name="daemon_relay_advanced_toggle">متقدم · خادم خاص (Self-hosted)</string>
     <string name="settings_debug_sink_summary_on">إرسال السجلات المباشرة مفعّل</string>
     <string name="settings_debug_sink_summary_off">غير مضبوط</string>
+    <string name="settings_image_gen_model_auto_detail">يختار أفضل نموذج متاح لتوليد الصور تلقائياً</string>
+    <string name="chats_empty_start_hint">اضغط + محادثة جديدة لبدء محادثة منفصلة</string>
+    <string name="reminder_snooze_15m">+15 د</string>
+    <string name="reminder_snooze_1h">+1 س</string>
 </resources>

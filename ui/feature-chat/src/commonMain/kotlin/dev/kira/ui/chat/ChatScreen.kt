@@ -1172,12 +1172,12 @@ fun ChatScreen(
                         .background(
                             Brush.verticalGradient(
                                 0.0f to colors.surface,
-                                0.88f to colors.surface.copy(alpha = 0.98f),
-                                0.96f to colors.surface.copy(alpha = 0.82f),
+                                0.90f to colors.surface,
+                                0.96f to colors.surface.copy(alpha = 0.85f),
                                 1.0f to Color.Transparent,
                             ),
                         )
-                        .padding(top = topInset, bottom = 14.dp),
+                        .padding(top = topInset, bottom = 10.dp),
                 ) {
                     controls()
                 }

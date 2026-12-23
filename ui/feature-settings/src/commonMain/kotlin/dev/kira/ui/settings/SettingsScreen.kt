@@ -157,8 +157,10 @@ import dev.kira.ui.designsystem.resources.settings_default_chat_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_fast_model
 import dev.kira.ui.designsystem.resources.settings_fast_model_auto
 import dev.kira.ui.designsystem.resources.settings_fast_model_subtitle
+import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.resources.settings_image_gen_model
 import dev.kira.ui.designsystem.resources.settings_image_gen_model_auto
+import dev.kira.ui.designsystem.resources.settings_image_gen_model_auto_detail
 import dev.kira.ui.designsystem.resources.settings_image_gen_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_live_voice_model
 import dev.kira.ui.designsystem.resources.settings_live_voice_model_subtitle
@@ -1090,7 +1092,11 @@ fun SettingsScreen(
                                     KiraStatusPill(row.purpose, tone = KiraPillTone.ACCENT)
                                     KiraStatusPill(
                                         text = row.result,
-                                        tone = if (row.result == "BLOCKED") KiraPillTone.DANGER else KiraPillTone.SUCCESS,
+                                        tone = when (row.result.uppercase()) {
+                                            "BLOCKED", "DENIED", "FAILED", "ERROR" -> KiraPillTone.DANGER
+                                            "COMPLETED", "OK", "ALLOWED" -> KiraPillTone.SUCCESS
+                                            else -> KiraPillTone.WARNING
+                                        },
                                         showDot = true,
                                     )
                                     row.status?.let { KiraStatusPill("HTTP $it") }
@@ -1403,7 +1409,7 @@ fun SettingsScreen(
             options = state.imageGenModelOptions,
             selectedKey = state.imageGenModelKey,
             nullOptionLabel = stringResource(Res.string.settings_image_gen_model_auto),
-            nullOptionDetail = stringResource(Res.string.settings_image_gen_model_subtitle),
+            nullOptionDetail = stringResource(Res.string.settings_image_gen_model_auto_detail),
             onSelect = { key ->
                 onSelectImageGenModel(key)
                 activeModelSheet = null
@@ -1746,7 +1752,7 @@ private fun SettingsChatNamingSheet(
                 )
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
-                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    contentDescriptionText = stringResource(Res.string.dismiss),
                     onClick = close,
                     sizeDp = 32,
                 )
@@ -1864,7 +1870,7 @@ private fun SettingsPushNotificationsSheet(
                 }
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
-                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    contentDescriptionText = stringResource(Res.string.dismiss),
                     onClick = close,
                     sizeDp = 32,
                 )
@@ -2048,7 +2054,7 @@ private fun SettingsDebugSinkSheet(
                 )
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
-                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    contentDescriptionText = stringResource(Res.string.dismiss),
                     onClick = close,
                     sizeDp = 32,
                 )
@@ -2389,7 +2395,7 @@ private fun BrowserSecretsVaultSheet(
                 )
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
-                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    contentDescriptionText = stringResource(Res.string.dismiss),
                     onClick = close,
                     sizeDp = 32,
                 )

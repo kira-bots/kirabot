@@ -1308,11 +1308,16 @@ fun KiraWorkLogAccordion(
             friendlyToolSummary(runningTool.tool, runningTool.argsPreview),
         )
         toolCalls.isNotEmpty() -> {
-            val durLabel = totalMs?.let(::formatCompactDurationMs) ?: "—"
-            val toolsLabel = if (toolCalls.size == 1) {
-                stringResource(Res.string.tools_used_one_fmt, durLabel)
+            val durLabel = totalMs?.let(::formatCompactDurationMs)
+            val rawToolsLabel = if (toolCalls.size == 1) {
+                stringResource(Res.string.tools_used_one_fmt, durLabel ?: "")
             } else {
-                stringResource(Res.string.tools_used_summary_fmt, toolCalls.size, durLabel)
+                stringResource(Res.string.tools_used_summary_fmt, toolCalls.size, durLabel ?: "")
+            }
+            val toolsLabel = if (durLabel == null) {
+                rawToolsLabel.removeSuffix(" · ").trimEnd(' ', '·')
+            } else {
+                rawToolsLabel
             }
             if (!reasoningSummary.isNullOrBlank()) {
                 "${stringResource(Res.string.worklog_thought)} · $toolsLabel"

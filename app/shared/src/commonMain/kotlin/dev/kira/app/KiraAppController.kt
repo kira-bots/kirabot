@@ -286,6 +286,7 @@ private const val DECISION_MODEL_SETTING = ConsultDecisionModelTool.DECISION_MOD
 private const val DECISION_MODEL_ENABLED_SETTING = DecisionModelConfigResolver.DECISION_MODEL_ENABLED_SETTING
 /** Built-in zero-knowledge APNs/FCM push relay URL active out of the box unless overridden. */
 internal const val BUILTIN_DEFAULT_PUSH_RELAY_URL = "https://kira-push-relay.abdofahmymr14.workers.dev"
+private const val PUSH_REGISTER_DEDUPE_TTL_MS = 6L * 60L * 60L * 1_000L
 
 /**
  * Live application state controller connecting all Kira R1 screens to the real encrypted [KiraStore]
@@ -339,6 +340,9 @@ class KiraAppController(
     private val startMutex = Mutex()
     private val chatMutation = Mutex()
     private val refreshMutex = Mutex()
+    private val pushSyncMutex = Mutex()
+    private val lastSyncedDaemonPush = mutableMapOf<String, Pair<String, Long>>()
+    private var lastRegisteredNativePushTuple: Pair<String, Long>? = null
     private val chatPreviewCache = mutableMapOf<String, Triple<Long, String, Boolean>>()
     private val draftLock = dev.kira.core.common.SimpleLock()
     private val chatDrafts = mutableMapOf<String, String>()
@@ -902,47 +906,18 @@ class KiraAppController(
         appId: String,
         relayUrl: String,
         redactLockScreen: Boolean,
+        force: Boolean = false,
     ) {
-        val origin = dev.kira.core.net.Origin.parse(relayUrl) ?: return
-        rt.policy.replaceForPurposes(
-            setOf(dev.kira.core.net.EgressPurpose.PUSH_RELAY),
-            listOf(
-                dev.kira.core.net.AllowedDestination(
-                    origin = origin,
-                    purposes = setOf(dev.kira.core.net.EgressPurpose.PUSH_RELAY),
-                    allowCleartext = origin.host == "127.0.0.1" || origin.host == "localhost",
-                    label = "Kira Push Relay",
-                ),
-            ),
-        )
-        val transport = dev.kira.domain.notifications.RelayPushTransport(
-            egress = rt.broker,
-            relayBaseUrl = relayUrl,
-            clock = rt.clock,
-        )
-        val kind = if (platform.equals("fcm", ignoreCase = true)) {
-            dev.kira.domain.notifications.PushTransportKind.FCM
-        } else {
-            dev.kira.domain.notifications.PushTransportKind.APNS
+        val nativeTuple = "$platform|$cleanToken|$sandbox|$appId|$relayUrl"
+        val nowMs = rt.clock.nowMillis()
+        val existingHandle = withContext(storeDispatcher) {
+            rt.store.settings.get("push_handle")?.trim().orEmpty()
+        }
+        val skipRelayRegister = !force && existingHandle.isNotEmpty() && pushSyncMutex.withLock {
+            val prev = lastRegisteredNativePushTuple
+            prev != null && prev.first == nativeTuple && (nowMs - prev.second) in 0L until PUSH_REGISTER_DEDUPE_TTL_MS
         }
         val kid = "k1"
-        val reg = when (
-            val r = transport.register(
-                kind = kind,
-                platformToken = cleanToken,
-                appId = appId,
-                keyId = kid,
-                sandbox = sandbox,
-            )
-        ) {
-            is Outcome.Success -> r.value
-            is Outcome.Failure -> {
-                val detail = r.error.detail ?: r.error.messageKey
-                rt.logs.log(LogLevel.WARN, "push", "push relay register failed: $detail")
-                KiraLog.w(LogCategory.NET, "Push", "push relay register failed: $detail")
-                return
-            }
-        }
         val keyRef = dev.kira.core.secrets.SecretRef("push.e2ee.$kid")
         val keyBytes = runCatching { rt.secrets.get(keyRef) }.getOrNull()
             ?.takeIf { it.size == 32 }
@@ -951,11 +926,58 @@ class KiraAppController(
             }
         @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
         val keyB64 = kotlin.io.encoding.Base64.encode(keyBytes)
-        withContext(storeDispatcher) {
-            rt.store.settings.putQuiet("push_handle", reg.endpointOrHandle)
+        val pushHandle = if (skipRelayRegister) {
+            existingHandle
+        } else {
+            val origin = dev.kira.core.net.Origin.parse(relayUrl) ?: return
+            rt.policy.replaceForPurposes(
+                setOf(dev.kira.core.net.EgressPurpose.PUSH_RELAY),
+                listOf(
+                    dev.kira.core.net.AllowedDestination(
+                        origin = origin,
+                        purposes = setOf(dev.kira.core.net.EgressPurpose.PUSH_RELAY),
+                        allowCleartext = origin.host == "127.0.0.1" || origin.host == "localhost",
+                        label = "Kira Push Relay",
+                    ),
+                ),
+            )
+            val transport = dev.kira.domain.notifications.RelayPushTransport(
+                egress = rt.broker,
+                relayBaseUrl = relayUrl,
+                clock = rt.clock,
+            )
+            val kind = if (platform.equals("fcm", ignoreCase = true)) {
+                dev.kira.domain.notifications.PushTransportKind.FCM
+            } else {
+                dev.kira.domain.notifications.PushTransportKind.APNS
+            }
+            val reg = when (
+                val r = transport.register(
+                    kind = kind,
+                    platformToken = cleanToken,
+                    appId = appId,
+                    keyId = kid,
+                    sandbox = sandbox,
+                )
+            ) {
+                is Outcome.Success -> r.value
+                is Outcome.Failure -> {
+                    val detail = r.error.detail ?: r.error.messageKey
+                    rt.logs.log(LogLevel.WARN, "push", "push relay register failed: $detail")
+                    KiraLog.w(LogCategory.NET, "Push", "push relay register failed: $detail")
+                    return
+                }
+            }
+            withContext(storeDispatcher) {
+                rt.store.settings.putQuiet("push_handle", reg.endpointOrHandle)
+            }
+            pushSyncMutex.withLock {
+                lastRegisteredNativePushTuple = nativeTuple to rt.clock.nowMillis()
+            }
+            reg.endpointOrHandle
         }
-        rt.syncPushExtensionState(reg.endpointOrHandle, kid, keyBytes, redactLockScreen)
-        syncDaemonPushRegistrations(rt, relayUrl, reg.endpointOrHandle, kid, keyB64)
+        rt.syncPushExtensionState(pushHandle, kid, keyBytes, redactLockScreen)
+        syncDaemonPushRegistrations(rt, relayUrl, pushHandle, kid, keyB64, force = force)
     }
 
     /** Saves an optional self-hosted Push Relay override (empty resets to built-in default) and immediately syncs paired daemons. */
@@ -979,9 +1001,9 @@ class KiraAppController(
             if (effectiveUrl.isNotEmpty()) {
                 val tok = draftLock.withLock { pendingNativePushToken }
                 if (tok != null) {
-                    registerNativeTokenWithRelayAndDaemons(rt, tok.platform, tok.token, tok.sandbox, tok.appId, effectiveUrl, redact)
+                    registerNativeTokenWithRelayAndDaemons(rt, tok.platform, tok.token, tok.sandbox, tok.appId, effectiveUrl, redact, force = true)
                 } else {
-                    syncDaemonPushRegistrationsFromSaved(rt)
+                    syncDaemonPushRegistrationsFromSaved(rt, force = true)
                 }
             }
             refreshAll()
@@ -1124,7 +1146,7 @@ class KiraAppController(
         return delivered > 0
     }
 
-    private suspend fun syncDaemonPushRegistrationsFromSaved(rt: KiraRuntime) {
+    private suspend fun syncDaemonPushRegistrationsFromSaved(rt: KiraRuntime, force: Boolean = false) {
         val (relayUrl, pushHandle, redact) = withContext(storeDispatcher) {
             Triple(
                 effectivePushRelayUrl(rt),
@@ -1135,7 +1157,7 @@ class KiraAppController(
         if (relayUrl.isEmpty()) return
         if (pushHandle.isEmpty()) {
             val tok = draftLock.withLock { pendingNativePushToken } ?: return
-            registerNativeTokenWithRelayAndDaemons(rt, tok.platform, tok.token, tok.sandbox, tok.appId, relayUrl, redact)
+            registerNativeTokenWithRelayAndDaemons(rt, tok.platform, tok.token, tok.sandbox, tok.appId, relayUrl, redact, force = force)
             return
         }
         val kid = "k1"
@@ -1144,7 +1166,7 @@ class KiraAppController(
         rt.syncPushExtensionState(pushHandle, kid, keyBytes, redact)
         @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
         val keyB64 = kotlin.io.encoding.Base64.encode(keyBytes)
-        syncDaemonPushRegistrations(rt, relayUrl, pushHandle, kid, keyB64)
+        syncDaemonPushRegistrations(rt, relayUrl, pushHandle, kid, keyB64, force = force)
     }
 
     private suspend fun syncDaemonPushRegistrations(
@@ -1153,12 +1175,21 @@ class KiraAppController(
         pushHandle: String,
         kid: String,
         keyB64: String,
-    ) {
+        force: Boolean = false,
+    ) = pushSyncMutex.withLock {
         val daemons = withContext(storeDispatcher) {
             rt.store.daemons.list().filter { it.enabled != 0L }
         }
+        val fingerprint = "$relayUrl|$pushHandle|$kid|${dev.kira.core.crypto.Sha256.hex(keyB64)}"
+        val nowMs = rt.clock.nowMillis()
         for (daemon in daemons) {
-            runCatching {
+            if (!force) {
+                val prev = lastSyncedDaemonPush[daemon.id]
+                if (prev != null && prev.first == fingerprint && (nowMs - prev.second) in 0L until PUSH_REGISTER_DEDUPE_TTL_MS) {
+                    continue
+                }
+            }
+            val result = runCatching {
                 rt.daemonClient.registerPushSubscription(
                     daemonId = daemon.id,
                     relayUrl = relayUrl,
@@ -1166,6 +1197,11 @@ class KiraAppController(
                     kid = kid,
                     keyBase64 = keyB64,
                 )
+            }
+            result.onSuccess { outcome ->
+                if (outcome is Outcome.Success) {
+                    lastSyncedDaemonPush[daemon.id] = fingerprint to rt.clock.nowMillis()
+                }
             }.onFailure { err ->
                 KiraLog.w(LogCategory.NET, "Push", "daemon push.register failed for ${daemon.id}: ${err::class.simpleName}")
             }
@@ -4224,7 +4260,7 @@ class KiraAppController(
                     val persisted = withContext(storeDispatcher) { rt.store.daemons.get(res.value.daemon.id) != null }
                     rt.syncAllDestinations()
                     if (persisted) {
-                        syncDaemonPushRegistrationsFromSaved(rt)
+                        syncDaemonPushRegistrationsFromSaved(rt, force = true)
                     }
                     refreshAll()
                     if (persisted) {
@@ -4307,7 +4343,7 @@ class KiraAppController(
                     val persisted = withContext(storeDispatcher) { rt.store.daemons.get(res.value.id) != null }
                     rt.syncAllDestinations()
                     if (persisted) {
-                        syncDaemonPushRegistrationsFromSaved(rt)
+                        syncDaemonPushRegistrationsFromSaved(rt, force = true)
                     }
                     refreshAll()
                     if (persisted) {
@@ -4393,7 +4429,7 @@ class KiraAppController(
             try {
                 val res = rt.daemonClient.forceReconnect(daemonId)
                 if (res is Outcome.Success) {
-                    runCatching { syncDaemonPushRegistrationsFromSaved(rt) }
+                    runCatching { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
                     runCatching { pollDaemonEventsOnce(rt) }
                     if (rt.clock.nowMillis() - lastDaemonReleaseCheckMs > 15L * 60_000L) {
                         runCatching { checkLatestDaemonReleaseInternal(rt, daemonId, reportUpToDate = false) }
@@ -4427,7 +4463,7 @@ class KiraAppController(
                 )
                 if (res is Outcome.Success) {
                     rt.syncAllDestinations()
-                    runCatching { syncDaemonPushRegistrationsFromSaved(rt) }
+                    runCatching { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
                     runCatching { pollDaemonEventsOnce(rt) }
                 }
             } finally {

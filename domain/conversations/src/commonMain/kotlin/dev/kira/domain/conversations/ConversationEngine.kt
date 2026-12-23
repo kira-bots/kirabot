@@ -423,6 +423,8 @@ class ConversationEngine(
     private val queryEmbedder: (suspend (query: String, spaceId: SpaceId) -> Pair<String, FloatArray>?)? = null,
     /** Optional turn-correlated query embedder carrying [ChatId] and [MessageId] for per-turn cost attribution. */
     private val turnQueryEmbedder: (suspend (query: String, spaceId: SpaceId, chatId: ChatId, triggerMessageId: MessageId?) -> Pair<String, FloatArray>?)? = null,
+    /** Optional batched multi-query embedder sending all queries for a retrieval pass in a single HTTP request. */
+    private val turnQueryBatchEmbedder: (suspend (queries: List<String>, spaceId: SpaceId, chatId: ChatId, triggerMessageId: MessageId?) -> Pair<String, List<FloatArray?>>?)? = null,
     /** Hard cases only: rewrites a question whose first memory search found nothing (see [MemoryQueryRewriter]). */
     private val queryRewriter: MemoryQueryRewriter? = null,
     /** The device's timezone: every turn tells the model the local date and time, so "tomorrow at 9" has a date. */
@@ -1649,7 +1651,7 @@ class ConversationEngine(
         }
             .orEmpty().map { it.trim() }.filter { it.isNotEmpty() && it !in tried }.distinct().take(MAX_RESCUE_QUERIES)
         if (extra.isEmpty()) return emptyList()
-        val embeddings = coroutineScope { extra.map { async { embed(it, spaceId, chatId, triggerMessageId) } }.awaitAll() }
+        val embeddings = embedBatch(extra, spaceId, chatId, triggerMessageId)
         return extra.zip(embeddings)
             .flatMap { (query, embedding) -> retriever.retrieve(spaceId, query, embedding, matchAnyTerm = true) }
             .sortedByDescending { it.rrfScore }
@@ -1680,7 +1682,7 @@ class ConversationEngine(
         val canPrefetchEmb = !canPrefetchFallback &&
             memRetriever != null &&
             trimmedUserText.isNotEmpty() &&
-            (turnQueryEmbedder != null || queryEmbedder != null) &&
+            (turnQueryBatchEmbedder != null || turnQueryEmbedder != null || queryEmbedder != null) &&
             gate.shouldPrefetchQueryEmbedding(spaceId, userText)
 
         return when {
@@ -1748,7 +1750,7 @@ class ConversationEngine(
         val extraFound = if (extraQueries.isEmpty()) {
             emptyList()
         } else {
-            val embeddings = coroutineScope { extraQueries.map { async { embed(it, spaceId, chatId, triggerMessageId) } }.awaitAll() }
+            val embeddings = embedBatch(extraQueries, spaceId, chatId, triggerMessageId)
             extraQueries.zip(embeddings)
                 .flatMap { (query, embedding) -> memRetriever.retrieve(spaceId, query, embedding, matchAnyTerm = true) }
         }
@@ -1783,6 +1785,38 @@ class ConversationEngine(
             suggestedThreadTitle = decision.suggestedThreadTitle,
             complexity = decision.complexity,
         )
+    }
+
+    /** Embeds multiple queries in one batched provider request when [turnQueryBatchEmbedder] is configured. */
+    private suspend fun embedBatch(
+        queries: List<String>,
+        spaceId: SpaceId,
+        chatId: ChatId,
+        triggerMessageId: MessageId?,
+    ): List<Pair<String, FloatArray>?> {
+        if (queries.isEmpty()) return emptyList()
+        if (queries.size == 1) return listOf(embed(queries.first(), spaceId, chatId, triggerMessageId))
+        val batchEmb = turnQueryBatchEmbedder
+        if (batchEmb != null) {
+            return try {
+                val res = withTimeoutOrNull(QUERY_EMBEDDING_BUDGET_MS) {
+                    batchEmb(queries, spaceId, chatId, triggerMessageId)
+                }
+                if (res == null) {
+                    KiraLog.w("ConversationEngine", "batch query embedding timed out or returned null count=${queries.size} chat=${chatId.value}")
+                    List(queries.size) { null }
+                } else {
+                    val (modelId, vectors) = res
+                    queries.indices.map { i -> vectors.getOrNull(i)?.let { modelId to it } }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                KiraLog.w("ConversationEngine", "batch query embedding failed count=${queries.size} chat=${chatId.value}: ${e::class.simpleName}: ${e.message}")
+                List(queries.size) { null }
+            }
+        }
+        return coroutineScope { queries.map { async { embed(it, spaceId, chatId, triggerMessageId) } }.awaitAll() }
     }
 
     /** The query's vector within [QUERY_EMBEDDING_BUDGET_MS], or null: a slow or failed call falls back to FTS only. */

@@ -1095,4 +1095,45 @@ class MemoryEngineTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun embedQueriesBatchesMultipleQueriesIntoSingleProviderCall() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-batch-emb").toFile()
+        val secrets = InMemorySecretStore()
+        val store = (KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test").open() as StoreOpenResult.Opened).store
+        try {
+            val embedRequests = mutableListOf<List<String>>()
+            val fakePort = object : InferencePort {
+                override val dialect = Dialect.OPENAI_RESPONSES
+                override suspend fun listModels(account: ProviderAccount) = Outcome.Success(emptyList<dev.kira.domain.providers.RemoteModel>())
+                override fun stream(request: InferenceRequest) = flow<InferenceEvent> { }
+                override suspend fun embed(request: dev.kira.domain.providers.EmbedRequest): Outcome<dev.kira.domain.providers.EmbedResult> {
+                    embedRequests += request.texts
+                    val vecs = request.texts.mapIndexed { idx, _ -> floatArrayOf((idx + 1).toFloat(), 0f) }
+                    return Outcome.Success(dev.kira.domain.providers.EmbedResult(vecs, request.route.modelId, TokenUsage(12, 0, 0, 0)))
+                }
+            }
+            val accounts = dev.kira.domain.providers.AccountRepository(store, secrets)
+            val routes = dev.kira.domain.providers.RouteRepository(store)
+            val acc = (accounts.addAccount("OpenAI", Dialect.OPENAI_RESPONSES, AuthKind.API_KEY, "https://api.openai.com", "sk-test-emb") as Outcome.Success).value
+            routes.addRoute(acc.id, "text-embedding-3-small", role = ModelRole.EMBEDDINGS)
+            val selector = dev.kira.domain.providers.RouteSelector(accounts, routes, dev.kira.domain.providers.CatalogService(pinnedPublicKey = null))
+            val embSvc = EmbeddingService(store, selector, dev.kira.domain.providers.DialectRegistry(listOf(fakePort)))
+            val memEmb = MemoryEmbeddings(store, embSvc, MemoryService(store))
+            val spaceId = SpaceId(store.spaces.list().first().id)
+
+            val res = memEmb.queryBatch(listOf("name", "city", "name", "work"), spaceId)
+            assertEquals("text-embedding-3-small", res?.first)
+            assertEquals(1, embedRequests.size, "Multi-query retrieval must batch into 1 HTTP request")
+            assertEquals(listOf("name", "city", "work"), embedRequests.single())
+            val vectors = res!!.second
+            assertEquals(4, vectors.size)
+            assertEquals(1f, vectors[0]!![0])
+            assertEquals(2f, vectors[1]!![0])
+            assertEquals(1f, vectors[2]!![0])
+            assertEquals(3f, vectors[3]!![0])
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

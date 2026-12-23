@@ -764,4 +764,135 @@ class McpServiceTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun largeMcpCatalogUsesCacheStableLazyMetaToolsWithCompactedSchemasAndFullSecurity() = runTest {
+        val dir = Files.createTempDirectory("kira-mcp-lazy-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val invokedCalls = mutableListOf<Pair<String, JsonObject>>()
+            val specs = (1..24).map { idx ->
+                val isWrite = idx == 20
+                val isDenied = idx == 21
+                val name = when {
+                    isWrite -> "t3_thread_create"
+                    isDenied -> "t3_admin_wipe"
+                    else -> "t3_thread_read_$idx"
+                }
+                McpToolSpec(
+                    name = name,
+                    description = "Tool $idx for T3 Code workspace management and inspection",
+                    inputSchema = buildJsonObject {
+                        put("\$schema", "https://json-schema.org/draft/2020-12/schema")
+                        put("title", "VerboseSchemaTitle_$idx")
+                        put("type", "object")
+                        put("additionalProperties", false)
+                        put(
+                            "properties",
+                            buildJsonObject {
+                                put(
+                                    "thread_id",
+                                    buildJsonObject {
+                                        put("type", "string")
+                                        put("description", "A".repeat(220))
+                                    },
+                                )
+                            },
+                        )
+                    },
+                    annotations = buildJsonObject { put("readOnlyHint", !isWrite && !isDenied) },
+                )
+            }
+            val fakeClient = object : McpClientPort {
+                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(specs)
+                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> {
+                    invokedCalls += toolName to arguments
+                    return Outcome.Success(McpCallResult("ok:$toolName"))
+                }
+                override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
+                    Outcome.Success(JsonObject(emptyMap()))
+            }
+
+            val svc = McpServerService(store, secrets, fakeClient, DestinationPolicy())
+            val spaceId = SpaceId(store.spaces.list().first().id)
+            val chatId = ChatId(store.chats.create(spaceId.value, "Lazy MCP").id)
+            val runId = RunId(store.runs.start(chatId.value, "m1").id)
+            val srv = (svc.addServer("t3code", McpTransportKind.HTTP, "https://t3.example.test/mcp") as Outcome.Success).value
+            assertIs<Outcome.Success<SyncToolsReport>>(svc.syncTools(srv.id))
+            svc.setToolPolicy(spaceId, srv.id, "t3_thread_read_1", McpToolPolicyKind.ALLOW)
+            svc.setToolPolicy(spaceId, srv.id, "t3_thread_create", McpToolPolicyKind.ALLOW)
+            svc.setToolPolicy(spaceId, srv.id, "t3_admin_wipe", McpToolPolicyKind.DENY)
+
+            val registry = ToolRegistry()
+            svc.registerToolsInto(registry)
+
+            // Large catalog (>16 tools) registers ONLY the 2 cache-stable meta-tools instead of 24 verbose schemas.
+            assertEquals(
+                setOf(McpServerService.MCP_TOOLS_SEARCH_TOOL_NAME, McpServerService.MCP_TOOL_CALL_TOOL_NAME),
+                registry.allNames().toSet(),
+            )
+            val searchTool = registry.get(McpServerService.MCP_TOOLS_SEARCH_TOOL_NAME)!!
+            val callTool = registry.get(McpServerService.MCP_TOOL_CALL_TOOL_NAME)!!
+            assertTrue("t3code (24 tools)" in searchTool.description)
+
+            val ctx = ToolContext(spaceId, chatId, runId, isTainted = false)
+
+            // Search returns matching tools with compacted schemas (no $schema/title/additionalProperties, long desc capped).
+            val searchOut = assertIs<ToolOutcome.Result>(
+                searchTool.invoke(ctx, buildJsonObject { put("query", "thread_create") }),
+            )
+            val dataText = searchOut.data.toString()
+            assertTrue("t3_thread_create" in dataText)
+            assertFalse("\$schema" in dataText)
+            assertFalse("VerboseSchemaTitle" in dataText)
+            assertFalse("additionalProperties" in dataText)
+            assertFalse("A".repeat(160) in dataText)
+
+            // Read-only ALLOW tool executes directly via mcp_tool_call and taints untrusted server output.
+            val readOut = assertIs<ToolOutcome.Result>(
+                callTool.invoke(
+                    ctx,
+                    buildJsonObject {
+                        put("tool_name", "t3_thread_read_1")
+                        put("arguments", buildJsonObject { put("thread_id", "th-1") })
+                    },
+                ),
+            )
+            assertTrue(readOut.tainted)
+            assertEquals(TaintSource.MCP_TOOL, readOut.taintSource)
+            assertEquals("ok:t3_thread_read_1", readOut.displayText)
+            assertEquals(1, invokedCalls.size)
+
+            // Write-like tool under ALLOW STILL routes through EffectBroker ProposedEffect (never bypasses!).
+            val writeOut = assertIs<ToolOutcome.ProposedEffect>(
+                callTool.invoke(
+                    ctx,
+                    buildJsonObject {
+                        put("tool_name", "t3_thread_create")
+                        put("arguments", buildJsonObject { put("thread_id", "th-2") })
+                    },
+                ),
+            )
+            assertEquals(McpServerService.kiraToolName(srv.id, "t3_thread_create"), writeOut.request.tool)
+            assertEquals("${srv.id}/t3_thread_create", writeOut.request.target)
+            assertEquals(1, invokedCalls.size, "Write tool must NOT execute directly before EffectBroker dispatch")
+
+            // DENY policy is still strictly enforced via mcp_tool_call.
+            val denyOut = assertIs<ToolOutcome.Error>(
+                callTool.invoke(ctx, buildJsonObject { put("tool_name", "t3_admin_wipe") }),
+            )
+            assertEquals("policy_denied", denyOut.code)
+
+            // Tool declarations in registry remain 100% unchanged after search & calls (KV prompt cache stable).
+            assertEquals(
+                setOf(McpServerService.MCP_TOOLS_SEARCH_TOOL_NAME, McpServerService.MCP_TOOL_CALL_TOOL_NAME),
+                registry.allNames().toSet(),
+            )
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

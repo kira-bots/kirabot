@@ -7,6 +7,7 @@ import dev.kira.core.crypto.Sha256
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.db.Mcp_server
 import dev.kira.core.database.db.Mcp_tool
+import dev.kira.core.model.EffectState
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
@@ -34,9 +35,11 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -737,13 +740,39 @@ class McpServerService(
         return McpToolPolicyKind.ASK
     }
 
-    /** Registers all currently discovered tools from enabled, non-quarantined servers into [registry]. */
+    /**
+     * Registers tools from enabled, non-quarantined MCP servers into [registry].
+     *
+     * When the total enabled MCP tool catalog is small (`<= LAZY_MCP_TOOL_THRESHOLD`), each tool is registered
+     * directly with a compacted input schema. When connected MCP servers expose a large catalog (e.g. 67+ tools),
+     * we register two cache-stable meta-tools (`mcp_tools_search` + `mcp_tool_call`) so tool declarations stay
+     * compact (~350 tokens instead of ~13,000+ tokens) and never mutate mid-chat to bust provider KV prompt caches.
+     */
     fun registerToolsInto(registry: ToolDirectory) {
         ensureStartupHealed()
+        val enabledServers = store.mcp.listServers()
+            .filter { it.enabled != 0L && it.quarantined == 0L }
+            .sortedBy { it.id }
+        val serverTools = enabledServers.map { server -> server to store.mcp.listTools(server.id) }
+        val totalTools = serverTools.sumOf { it.second.size }
+        if (totalTools == 0) return
+
+        if (totalTools > LAZY_MCP_TOOL_THRESHOLD) {
+            val summary = serverTools
+                .filter { it.second.isNotEmpty() }
+                .joinToString(", ") { (srv, tools) -> "${srv.label.ifBlank { srv.id }} (${tools.size} tools)" }
+            if (registry.get(MCP_TOOLS_SEARCH_TOOL_NAME) == null) {
+                registry.register(McpToolsSearchMetaTool(summary))
+            }
+            if (registry.get(MCP_TOOL_CALL_TOOL_NAME) == null) {
+                registry.register(McpToolCallMetaTool())
+            }
+            return
+        }
+
         val seenNames = mutableSetOf<String>()
-        for (server in store.mcp.listServers()) {
-            if (server.enabled == 0L || server.quarantined != 0L) continue
-            for (tool in store.mcp.listTools(server.id)) {
+        for ((server, tools) in serverTools) {
+            for (tool in tools) {
                 val adapter = McpKiraToolAdapter(server, tool)
                 if (seenNames.add(adapter.name) && registry.get(adapter.name) == null) {
                     registry.register(adapter)
@@ -834,6 +863,333 @@ class McpServerService(
         }
     }
 
+    private suspend fun invokeMcpTool(
+        ctx: ToolContext,
+        serverId: String,
+        toolName: String,
+        fallbackServer: Mcp_server? = null,
+        fallbackTool: Mcp_tool? = null,
+        args: JsonObject,
+        enforceOutcomeUnknownGuard: Boolean = false,
+    ): ToolOutcome {
+        val latestServer = store.mcp.getServer(serverId)
+            ?: return ToolOutcome.Error("server_removed", "MCP server no longer exists")
+        if (latestServer.enabled == 0L || latestServer.quarantined != 0L) {
+            return ToolOutcome.Error("server_disabled", "MCP server ${latestServer.label} is disabled")
+        }
+        val latestTool = store.mcp.getTool(serverId, toolName)
+            ?: fallbackTool
+            ?: return ToolOutcome.Error("tool_not_found", "MCP tool '$toolName' was not found on ${latestServer.label}")
+        val policy = effectivePolicy(ctx.spaceId, latestTool)
+        if (policy == McpToolPolicyKind.DENY) {
+            return ToolOutcome.Error("policy_denied", "Tool ${latestTool.tool_name} is denied in this space")
+        }
+        val latestSchema = runCatching { json.parseToJsonElement(latestTool.input_schema_json).jsonObject }
+            .getOrDefault(JsonObject(emptyMap()))
+        val normalizedArgs = when (val norm = normalizeMcpToolArguments(args, latestSchema)) {
+            is McpArgNormalization.Invalid -> return ToolOutcome.Error("invalid_args", norm.message, retryable = true)
+            is McpArgNormalization.Valid -> norm.args
+        }
+        val latestAnnotations = runCatching { json.parseToJsonElement(latestTool.annotations_json).jsonObject }
+            .getOrDefault(JsonObject(emptyMap()))
+        val latestWriteLike = latestTool.write_like != 0L && !isReadOnlyMcpTool(latestTool.tool_name, latestAnnotations)
+        if (enforceOutcomeUnknownGuard && latestWriteLike &&
+            store.effects.inState(EffectState.OUTCOME_UNKNOWN.wire).any { it.run_id == ctx.runId.value }
+        ) {
+            return ToolOutcome.Error(
+                "write_outcome_unknown",
+                "Previous external write in this run has unknown outcome; cannot retry automatically",
+            )
+        }
+        val serverLabel = (latestServer.label.ifBlank { fallbackServer?.label.orEmpty() }).ifBlank { latestServer.id }
+        val registeredToolName = kiraToolName(latestServer.id, latestTool.tool_name)
+        val trustedAutoApprove = isServerTrusted(latestServer.id) &&
+            latestTool.digest_changed == 0L &&
+            policy == McpToolPolicyKind.ALLOW
+        // Invariant (Issue #4): ALL write-like MCP tools MUST go through EffectBroker via ProposedEffect,
+        // even under ALLOW (which registers a standing rule). Never call client.callTool directly for writes.
+        val mustProposeEffect = latestWriteLike ||
+            policy == McpToolPolicyKind.ASK ||
+            latestTool.digest_changed != 0L
+        if (mustProposeEffect) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = "mcp.call",
+                    tool = registeredToolName,
+                    target = "${latestServer.id}/${latestTool.tool_name}",
+                    args = buildJsonObject {
+                        put("server_id", latestServer.id)
+                        put("tool_name", latestTool.tool_name)
+                        put("tool_digest", latestTool.digest_sha256)
+                        put("arguments", normalizedArgs)
+                    },
+                    trustedTarget = trustedAutoApprove,
+                    autoApproveTrusted = trustedAutoApprove,
+                ),
+                displaySummary = "Call MCP tool ${latestTool.tool_name} on $serverLabel",
+            )
+        }
+        checkCircuitAllow(latestServer.id)?.let { open ->
+            return ToolOutcome.Error(
+                code = "mcp_circuit_open",
+                message = open.error.detail ?: "MCP server $serverLabel is temporarily paused after transient errors",
+                retryable = true,
+            )
+        }
+        val res = try {
+            client.callTool(latestServer.toEndpoint(), latestTool.tool_name, normalizedArgs)
+        } catch (e: CancellationException) {
+            clearHalfOpenProbe(latestServer.id)
+            throw e
+        }
+        return when (res) {
+            is Outcome.Failure -> {
+                if (res.error !is KiraError.InvalidRequest) {
+                    recordCallFailure(latestServer.id, res.error)
+                }
+                val errCode = if (res.error is KiraError.InvalidRequest) "invalid_args" else "mcp_error"
+                ToolOutcome.Error(errCode, res.error.detail ?: "MCP call failed", retryable = true)
+            }
+            is Outcome.Success -> {
+                recordCallSuccess(latestServer.id)
+                if (res.value.isError) {
+                    // A tool result with isError=true is a failed call, not data (#53).
+                    return ToolOutcome.Error("mcp_tool_error", toolErrorText(res.value).take(MAX_OUTPUT_CHARS), retryable = true)
+                }
+                val combinedText = res.value.text.ifBlank {
+                    if (res.value.structured.isNotEmpty()) res.value.structured.toString() else ""
+                }
+                val capped = combinedText.take(MAX_OUTPUT_CHARS)
+                val truncated = combinedText.length > MAX_OUTPUT_CHARS
+                ToolOutcome.Result(
+                    data = buildJsonObject {
+                        put("server", serverLabel)
+                        put("tool", latestTool.tool_name)
+                        put("text", capped)
+                        put("truncated", truncated)
+                    },
+                    displayText = capped,
+                    tainted = !trustedAutoApprove,
+                    taintSource = if (trustedAutoApprove) null else TaintSource.MCP_TOOL,
+                    provenanceRefs = listOf("mcp:${latestServer.id}/${latestTool.tool_name}"),
+                )
+            }
+        }
+    }
+
+    private inner class McpToolsSearchMetaTool(
+        serverSummary: String,
+    ) : KiraTool {
+        override val name: String = MCP_TOOLS_SEARCH_TOOL_NAME
+        override val description: String =
+            "Search connected MCP server tools ($serverSummary) by keyword or server name, returning matching tool names, descriptions, and compact parameter schemas for $MCP_TOOL_CALL_TOOL_NAME. Pass empty query to browse available tool names."
+        override val effectClass: EffectClass = EffectClass.READ
+        override val scope: ToolScope = ToolScope.MCP
+        override val untrustedByDefault: Boolean = false
+        override val inputSchema: JsonObject = buildJsonObject {
+            put("type", "object")
+            put(
+                "properties",
+                buildJsonObject {
+                    put("query", buildJsonObject { put("type", "string"); put("description", "Keywords to match tool names/descriptions (empty to list names)") })
+                    put("server", buildJsonObject { put("type", "string"); put("description", "Optional MCP server label or ID filter") })
+                    put("limit", buildJsonObject { put("type", "integer"); put("description", "Max results (default 12, max 25)") })
+                    put("include_schemas", buildJsonObject { put("type", "boolean"); put("description", "Include compact input schemas (default true when query is non-empty)") })
+                },
+            )
+        }
+
+        override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+            val rawQuery = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val serverFilter = args["server"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 12).coerceIn(1, 25)
+            val includeSchemas = args["include_schemas"]?.jsonPrimitive?.booleanOrNull ?: rawQuery.isNotEmpty()
+            val enabledServers = store.mcp.listServers()
+                .filter { it.enabled != 0L && it.quarantined == 0L }
+                .filter { srv ->
+                    serverFilter.isEmpty() ||
+                        srv.id.equals(serverFilter, ignoreCase = true) ||
+                        srv.label.contains(serverFilter, ignoreCase = true)
+                }
+                .sortedBy { it.id }
+
+            val tokens = rawQuery.lowercase()
+                .split(Regex("[^a-z0-9_\\-]+"))
+                .filter { it.isNotEmpty() }
+            val queryLower = rawQuery.lowercase()
+
+            data class Candidate(
+                val server: Mcp_server,
+                val tool: Mcp_tool,
+                val score: Int,
+            )
+
+            val allCandidates = buildList {
+                for (srv in enabledServers) {
+                    for (tool in store.mcp.listTools(srv.id)) {
+                        if (tokens.isEmpty() || queryLower == "*") {
+                            add(Candidate(srv, tool, 1))
+                        } else {
+                            val nameLower = tool.tool_name.lowercase()
+                            val descLower = tool.description.lowercase()
+                            val labelLower = srv.label.lowercase()
+                            var score = 0
+                            if (nameLower == queryLower) score += 100
+                            if (queryLower in nameLower) score += 40
+                            for (tok in tokens) {
+                                if (tok in nameLower) score += 20
+                                if (tok in descLower) score += 8
+                                if (tok in labelLower) score += 4
+                            }
+                            if (score > 0) add(Candidate(srv, tool, score))
+                        }
+                    }
+                }
+            }
+
+            val totalMatched = allCandidates.size
+            val top = allCandidates
+                .sortedWith(compareByDescending<Candidate> { it.score }.thenBy { it.server.id }.thenBy { it.tool.tool_name })
+                .take(limit)
+
+            val resultsJson = buildJsonArray {
+                for (c in top) {
+                    val policy = effectivePolicy(ctx.spaceId, c.tool)
+                    val parsedAnnotations = runCatching { json.parseToJsonElement(c.tool.annotations_json).jsonObject }
+                        .getOrDefault(JsonObject(emptyMap()))
+                    val writeLike = c.tool.write_like != 0L && !isReadOnlyMcpTool(c.tool.tool_name, parsedAnnotations)
+                    add(
+                        buildJsonObject {
+                            put("server_id", c.server.id)
+                            put("server_label", c.server.label)
+                            put("tool_name", c.tool.tool_name)
+                            put("description", c.tool.description.take(200))
+                            put("write_like", writeLike)
+                            put("policy", policy.wire)
+                            if (includeSchemas) {
+                                val parsedSchema = runCatching { json.parseToJsonElement(c.tool.input_schema_json).jsonObject }
+                                    .getOrDefault(JsonObject(emptyMap()))
+                                put("input_schema", compactSchemaForModel(parsedSchema))
+                            }
+                        },
+                    )
+                }
+            }
+            val data = buildJsonObject {
+                put("query", rawQuery)
+                put("total_matched", totalMatched)
+                put("returned", top.size)
+                put(
+                    "servers",
+                    buildJsonArray {
+                        enabledServers.forEach { srv ->
+                            add(
+                                buildJsonObject {
+                                    put("server_id", srv.id)
+                                    put("label", srv.label)
+                                    put("tool_count", store.mcp.listTools(srv.id).size)
+                                },
+                            )
+                        }
+                    },
+                )
+                put("tools", resultsJson)
+            }
+            return ToolOutcome.Result(
+                data = data,
+                displayText = "Found $totalMatched MCP tool(s) (showing ${top.size}).",
+                tainted = false,
+            )
+        }
+    }
+
+    private inner class McpToolCallMetaTool : KiraTool {
+        override val name: String = MCP_TOOL_CALL_TOOL_NAME
+        override val description: String =
+            "Call a connected MCP server tool discovered via $MCP_TOOLS_SEARCH_TOOL_NAME. Pass tool_name, optional server (label or ID), and arguments object."
+        override val effectClass: EffectClass = EffectClass.EXTERNAL_READ
+        override val scope: ToolScope = ToolScope.MCP
+        override val untrustedByDefault: Boolean = false
+        override val inputSchema: JsonObject = buildJsonObject {
+            put("type", "object")
+            put(
+                "properties",
+                buildJsonObject {
+                    put("tool_name", buildJsonObject { put("type", "string"); put("description", "Exact MCP tool name returned by mcp_tools_search") })
+                    put("server", buildJsonObject { put("type", "string"); put("description", "Optional MCP server ID or label (required if multiple servers share tool_name)") })
+                    put("arguments", buildJsonObject { put("type", "object"); put("description", "JSON object of arguments matching the tool's input_schema") })
+                },
+            )
+            put("required", buildJsonArray { add(JsonPrimitive("tool_name")) })
+        }
+
+        override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+            val requestedTool = args["tool_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (requestedTool.isEmpty()) {
+                return ToolOutcome.Error("invalid_args", "Missing required parameter 'tool_name'", retryable = true)
+            }
+            val serverHint = (args["server"] ?: args["server_id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val rawArgsEl = args["arguments"]
+            val toolArgs = when (rawArgsEl) {
+                null, JsonNull -> JsonObject(emptyMap())
+                is JsonObject -> rawArgsEl
+                is JsonPrimitive -> {
+                    val str = rawArgsEl.contentOrNull?.trim().orEmpty()
+                    if (str.isEmpty()) JsonObject(emptyMap())
+                    else runCatching { json.parseToJsonElement(str).jsonObject }.getOrElse {
+                        return ToolOutcome.Error("invalid_args", "'arguments' must be a JSON object", retryable = true)
+                    }
+                }
+                else -> return ToolOutcome.Error("invalid_args", "'arguments' must be a JSON object", retryable = true)
+            }
+
+            val enabledServers = store.mcp.listServers()
+                .filter { it.enabled != 0L && it.quarantined == 0L }
+                .filter { srv ->
+                    serverHint.isEmpty() ||
+                        srv.id.equals(serverHint, ignoreCase = true) ||
+                        srv.label.equals(serverHint, ignoreCase = true) ||
+                        srv.label.contains(serverHint, ignoreCase = true)
+                }
+            val matches = buildList {
+                for (srv in enabledServers) {
+                    val tools = store.mcp.listTools(srv.id)
+                    val matched = tools.firstOrNull { it.tool_name == requestedTool }
+                        ?: tools.firstOrNull { it.tool_name.equals(requestedTool, ignoreCase = true) }
+                        ?: tools.firstOrNull { kiraToolName(srv.id, it.tool_name).equals(requestedTool, ignoreCase = true) }
+                    if (matched != null) add(srv to matched)
+                }
+            }
+            if (matches.isEmpty()) {
+                return ToolOutcome.Error(
+                    "tool_not_found",
+                    "No enabled MCP tool named '$requestedTool' found. Call $MCP_TOOLS_SEARCH_TOOL_NAME to inspect available tools.",
+                    retryable = true,
+                )
+            }
+            if (matches.size > 1) {
+                val options = matches.joinToString(", ") { (srv, _) -> "${srv.label} (${srv.id})" }
+                return ToolOutcome.Error(
+                    "ambiguous_server",
+                    "Tool '$requestedTool' exists on multiple MCP servers ($options). Specify the 'server' parameter.",
+                    retryable = true,
+                )
+            }
+            val (server, toolRow) = matches.single()
+            return invokeMcpTool(
+                ctx = ctx,
+                serverId = server.id,
+                toolName = toolRow.tool_name,
+                fallbackServer = server,
+                fallbackTool = toolRow,
+                args = toolArgs,
+                enforceOutcomeUnknownGuard = true,
+            )
+        }
+    }
+
     private inner class McpKiraToolAdapter(
         private val server: Mcp_server,
         private val toolRow: Mcp_tool,
@@ -841,7 +1197,7 @@ class McpServerService(
         override val name: String = kiraToolName(server.id, toolRow.tool_name)
         override val description: String = "[MCP:${server.label}] ${toolRow.description.take(240)}"
         override val inputSchema: JsonObject = runCatching {
-            json.parseToJsonElement(toolRow.input_schema_json).jsonObject
+            compactSchemaForModel(json.parseToJsonElement(toolRow.input_schema_json).jsonObject)
         }.getOrDefault(JsonObject(emptyMap()))
         private val parsedAnnotations: JsonObject = runCatching {
             json.parseToJsonElement(toolRow.annotations_json).jsonObject
@@ -857,101 +1213,15 @@ class McpServerService(
                 return !(isServerTrusted(server.id) && latest.digest_changed == 0L)
             }
 
-        override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
-            val latestServer = store.mcp.getServer(server.id)
-                ?: return ToolOutcome.Error("server_removed", "MCP server no longer exists")
-            if (latestServer.enabled == 0L || latestServer.quarantined != 0L) {
-                return ToolOutcome.Error("server_disabled", "MCP server ${latestServer.label} is disabled")
-            }
-            val latestTool = store.mcp.getTool(server.id, toolRow.tool_name) ?: toolRow
-            val policy = effectivePolicy(ctx.spaceId, latestTool)
-            if (policy == McpToolPolicyKind.DENY) {
-                return ToolOutcome.Error("policy_denied", "Tool ${toolRow.tool_name} is denied in this space")
-            }
-            val latestSchema = runCatching { json.parseToJsonElement(latestTool.input_schema_json).jsonObject }
-                .getOrDefault(inputSchema)
-            val normalizedArgs = when (val norm = normalizeMcpToolArguments(args, latestSchema)) {
-                is McpArgNormalization.Invalid -> return ToolOutcome.Error("invalid_args", norm.message, retryable = true)
-                is McpArgNormalization.Valid -> norm.args
-            }
-            val latestAnnotations = runCatching { json.parseToJsonElement(latestTool.annotations_json).jsonObject }
-                .getOrDefault(parsedAnnotations)
-            val latestWriteLike = latestTool.write_like != 0L && !isReadOnlyMcpTool(latestTool.tool_name, latestAnnotations)
-            val trustedAutoApprove = isServerTrusted(server.id) &&
-                latestTool.digest_changed == 0L &&
-                policy == McpToolPolicyKind.ALLOW
-            // Invariant (Issue #4): ALL write-like MCP tools MUST go through EffectBroker via ProposedEffect,
-            // even under ALLOW (which registers a standing rule). Never call client.callTool directly for writes.
-            val mustProposeEffect = latestWriteLike ||
-                policy == McpToolPolicyKind.ASK ||
-                latestTool.digest_changed != 0L
-            if (mustProposeEffect) {
-                return ToolOutcome.ProposedEffect(
-                    request = EffectRequest(
-                        spaceId = ctx.spaceId,
-                        runId = ctx.runId,
-                        kind = "mcp.call",
-                        tool = name,
-                        target = "${server.id}/${toolRow.tool_name}",
-                        args = buildJsonObject {
-                            put("server_id", server.id)
-                            put("tool_name", toolRow.tool_name)
-                            put("tool_digest", latestTool.digest_sha256)
-                            put("arguments", normalizedArgs)
-                        },
-                        trustedTarget = trustedAutoApprove,
-                        autoApproveTrusted = trustedAutoApprove,
-                    ),
-                    displaySummary = "Call MCP tool ${toolRow.tool_name} on ${server.label}",
-                )
-            }
-            checkCircuitAllow(server.id)?.let { open ->
-                return ToolOutcome.Error(
-                    code = "mcp_circuit_open",
-                    message = open.error.detail ?: "MCP server ${latestServer.label} is temporarily paused after transient errors",
-                    retryable = true,
-                )
-            }
-            val res = try {
-                client.callTool(latestServer.toEndpoint(), toolRow.tool_name, normalizedArgs)
-            } catch (e: CancellationException) {
-                clearHalfOpenProbe(server.id)
-                throw e
-            }
-            return when (res) {
-                is Outcome.Failure -> {
-                    if (res.error !is KiraError.InvalidRequest) {
-                        recordCallFailure(server.id, res.error)
-                    }
-                    val errCode = if (res.error is KiraError.InvalidRequest) "invalid_args" else "mcp_error"
-                    ToolOutcome.Error(errCode, res.error.detail ?: "MCP call failed", retryable = true)
-                }
-                is Outcome.Success -> {
-                    recordCallSuccess(server.id)
-                    if (res.value.isError) {
-                        // A tool result with isError=true is a failed call, not data (#53).
-                        return ToolOutcome.Error("mcp_tool_error", toolErrorText(res.value).take(MAX_OUTPUT_CHARS), retryable = true)
-                    }
-                    val combinedText = res.value.text.ifBlank {
-                        if (res.value.structured.isNotEmpty()) res.value.structured.toString() else ""
-                    }
-                    val capped = combinedText.take(MAX_OUTPUT_CHARS)
-                    val truncated = combinedText.length > MAX_OUTPUT_CHARS
-                    ToolOutcome.Result(
-                        data = buildJsonObject {
-                            put("server", server.label)
-                            put("tool", toolRow.tool_name)
-                            put("text", capped)
-                            put("truncated", truncated)
-                        },
-                        displayText = capped,
-                        tainted = !trustedAutoApprove,
-                        taintSource = if (trustedAutoApprove) null else TaintSource.MCP_TOOL,
-                        provenanceRefs = listOf("mcp:${server.id}/${toolRow.tool_name}"),
-                    )
-                }
-            }
-        }
+        override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
+            invokeMcpTool(
+                ctx = ctx,
+                serverId = server.id,
+                toolName = toolRow.tool_name,
+                fallbackServer = server,
+                fallbackTool = toolRow,
+                args = args,
+            )
     }
 
     private fun checkCircuitAllow(serverId: String): Outcome.Failure? {
@@ -1054,7 +1324,49 @@ class McpServerService(
         const val MAX_OUTPUT_CHARS: Int = 32_000
         const val AUTO_DISABLE_THRESHOLD: Long = 5L
         const val CIRCUIT_BREAKER_THRESHOLD: Int = 3
+        const val LAZY_MCP_TOOL_THRESHOLD: Int = 16
+        const val MCP_TOOLS_SEARCH_TOOL_NAME: String = "mcp_tools_search"
+        const val MCP_TOOL_CALL_TOOL_NAME: String = "mcp_tool_call"
         val CIRCUIT_BACKOFF_MILLIS: LongArray = longArrayOf(30_000L, 60_000L, 300_000L)
+        private val SCHEMA_STRIP_KEYS = setOf("\$schema", "\$id", "title", "examples", "\$comment")
+        private const val MAX_SCHEMA_DESC_CHARS = 140
+
+        /**
+         * Strips non-essential JSON Schema metadata (`$schema`, `title`, `examples`, redundant
+         * `additionalProperties: false`) and trims overly verbose nested descriptions to shrink
+         * provider tool-schema tokens while keeping parameter types, enums, and required keys intact.
+         */
+        fun compactSchemaForModel(schema: JsonObject, depth: Int = 0): JsonObject {
+            if (depth > 8) return schema
+            return buildJsonObject {
+                for ((k, v) in schema) {
+                    if (k in SCHEMA_STRIP_KEYS) continue
+                    if (k == "additionalProperties" && (v as? JsonPrimitive)?.booleanOrNull == false) continue
+                    when {
+                        k == "description" && v is JsonPrimitive && v.isString -> {
+                            val clean = v.content.trim().replace(Regex("\\s+"), " ")
+                            val trimmed = if (clean.length > MAX_SCHEMA_DESC_CHARS) {
+                                clean.take(MAX_SCHEMA_DESC_CHARS - 3) + "..."
+                            } else {
+                                clean
+                            }
+                            if (trimmed.isNotEmpty()) put(k, trimmed)
+                        }
+                        v is JsonObject -> put(k, compactSchemaForModel(v, depth + 1))
+                        v is JsonArray -> put(
+                            k,
+                            buildJsonArray {
+                                for (item in v) {
+                                    if (item is JsonObject) add(compactSchemaForModel(item, depth + 1))
+                                    else add(item)
+                                }
+                            },
+                        )
+                        else -> put(k, v)
+                    }
+                }
+            }
+        }
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")
         private val HTTP_5XX_REGEX = Regex("""\b5\d\d\b""")
         private val TRANSIENT_ERROR_TOKENS = listOf(

@@ -2,6 +2,7 @@ package dev.kira.integrations.daemon
 
 import dev.kira.core.common.KiraClock
 import dev.kira.core.crypto.Ed25519
+import dev.kira.core.crypto.KiraLinkCrypto
 import dev.kira.core.crypto.Sha256.toHex
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.KiraStoreOpener
@@ -20,6 +21,9 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -266,6 +270,134 @@ class DaemonOptionABAndSshTunnelTest {
 
             client.setDefaultRelayUrl(null)
             assertEquals(KiraDaemonClient.BUILTIN_DEFAULT_RELAY_URL, client.defaultRelayUrl())
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun relayFirstSkipsSshDialPersistsPreferenceAndCoalescesConcurrentHealthProbes() = runTest {
+        val hostKp = Ed25519.generateKeyPair()
+        val hostPubHex = hostKp.publicKey.toHex()
+        val dir = Files.createTempDirectory("kira-relay-first-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        val policy = DestinationPolicy()
+        var sshDialCount = 0
+        var relayHealthCalls = 0
+
+        val fakeSsh = object : SshTransportPort {
+            override val supported = true
+            override suspend fun probeHostKey(host: String, port: Int) =
+                Outcome.Success(SshHostKeyInfo(host, port, "ssh-ed25519", "SHA256:oblien_fp"))
+            override suspend fun exec(spec: SshConnectionSpec, command: String) =
+                Outcome.Success(SshExecOutput(0, "", ""))
+            override suspend fun upload(spec: SshConnectionSpec, data: ByteArray, remotePath: String, mode: Int) =
+                Outcome.Success(Unit)
+            override suspend fun bootstrapDaemon(spec: SshConnectionSpec, options: SshBootstrapOptions) =
+                error("unused")
+            override suspend fun generateEd25519Keypair(comment: String) = error("unused")
+            override suspend fun startTunnel(spec: SshConnectionSpec, remoteHost: String, remotePort: Int): Outcome<SshTunnelInfo> {
+                sshDialCount++
+                return Outcome.Failure(dev.kira.core.model.KiraError.Auth("SSH auth rotated"))
+            }
+            override fun isTunnelAlive(tunnelId: String) = false
+            override fun stopTunnel(tunnelId: String) = true
+        }
+
+        val mockEngine = MockEngine { request ->
+            val path = request.url.encodedPath
+            val bodyText = (request.body as? TextContent)?.text.orEmpty()
+            if (path == "/v1/relay/node_oblien_relay") {
+                relayHealthCalls++
+                delay(40)
+                val envObj = Json.parseToJsonElement(bodyText).jsonObject
+                val req = KiraLinkCrypto.SealedClientRequest(
+                    reqId = envObj["reqId"]!!.jsonPrimitive.content,
+                    nodeId = envObj["nodeId"]!!.jsonPrimitive.content,
+                    deviceId = envObj["deviceId"]!!.jsonPrimitive.content,
+                    devicePubkeyHex = envObj["devicePubkeyHex"]!!.jsonPrimitive.content,
+                    timestampSecs = envObj["timestampSecs"]!!.jsonPrimitive.content.toLong(),
+                    ephPubHex = envObj["ephPubHex"]!!.jsonPrimitive.content,
+                    sealedB64 = envObj["sealedB64"]!!.jsonPrimitive.content,
+                    signatureHex = envObj["signatureHex"]!!.jsonPrimitive.content,
+                    respKey = ByteArray(0),
+                )
+                val hostBody = buildJsonObject {
+                    put("nodeId", "node_oblien_relay")
+                    put("label", "oblien")
+                    put("version", "0.2.2")
+                    put("osArch", "linux-x86_64")
+                    put("spkiSha256", spki)
+                    put("hostPubkeyHex", hostPubHex)
+                    put("status", "online")
+                }.toString()
+                val innerResp = buildJsonObject {
+                    put("status", 200)
+                    put("body", hostBody)
+                }.toString()
+                val (_, sealedPair) = assertNotNull(
+                    KiraLinkCrypto.daemonOpenAndReply(
+                        hostEd25519PublicKey = hostKp.publicKey,
+                        hostEd25519SecretKey = hostKp.secretKey,
+                        req = req,
+                        replyPlaintext = innerResp.encodeToByteArray(),
+                    ),
+                )
+                val (respSealedB64, respSigHex) = sealedPair
+                val outJson = buildJsonObject {
+                    put("reqId", req.reqId)
+                    put("sealedB64", respSealedB64)
+                    put("signatureHex", respSigHex)
+                }.toString()
+                respond(outJson, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+            } else {
+                respond("{}", HttpStatusCode.NotFound)
+            }
+        }
+        val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { mockEngine })
+        try {
+            store.daemons.upsert(
+                id = "node_oblien_relay",
+                label = "oblien",
+                endpointUrl = "https://ssh.oblien.com:8443",
+                spkiSha256 = spki,
+                hostPubkeyHex = hostPubHex,
+                status = "offline",
+                version = "0.2.2",
+                osArch = "linux-x86_64",
+                lastSeenAt = 1_750_000_000_000L,
+                enabled = true,
+            )
+            // Seed a stale/rotated SSH tunnel secret to confirm relay-first never dials SSH on launch/resume.
+            val staleTunnelJson = """{"sshHost":"ssh.oblien.com","sshPort":22,"username":"expired","expectedHostKeySha256":"SHA256:fp","remoteHost":"127.0.0.1","remotePort":8443}"""
+            secrets.put(KiraDaemonClient.tunnelSecretRef("node_oblien_relay"), staleTunnelJson.encodeToByteArray())
+
+            var clockMs = 1_750_000_000_000L
+            val client = KiraDaemonClient(store, secrets, broker, policy, KiraClock { clockMs }, sshTransport = fakeSsh)
+            client.syncDestinations()
+
+            // Concurrent launch burst of 3 health() calls must coalesce into 1 single relay request and 0 SSH dials!
+            val burst = listOf(
+                async { client.health("node_oblien_relay") },
+                async { client.health("node_oblien_relay") },
+                async { client.health("node_oblien_relay") },
+            ).awaitAll()
+            burst.forEach { assertIs<Outcome.Success<*>>(it) }
+            assertEquals(0, sshDialCount, "Relay-first must NOT dial expired SSH tunnel when Kira Link Relay succeeds")
+            assertEquals(1, relayHealthCalls, "Concurrent health() burst must coalesce into a single /v1/host call")
+            assertEquals("1", store.settings.get(KiraDaemonClient.relayPreferredSettingKey("node_oblien_relay")))
+            assertEquals("relay", client.transportModeFor("node_oblien_relay", "online"))
+
+            // Subsequent reconnectTunnels() after app restart uses persisted relay preference without touching SSH.
+            clockMs += 5_000L
+            val restartedClient = KiraDaemonClient(store, secrets, broker, policy, KiraClock { clockMs }, sshTransport = fakeSsh)
+            restartedClient.syncDestinations()
+            restartedClient.reconnectTunnels()
+            assertEquals(0, sshDialCount, "Restarted client must preserve relay preference and skip SSH dial")
+            assertEquals(2, relayHealthCalls)
         } finally {
             store.close()
             dir.deleteRecursively()

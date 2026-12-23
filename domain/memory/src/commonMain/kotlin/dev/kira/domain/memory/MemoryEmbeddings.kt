@@ -47,6 +47,15 @@ class MemoryEmbeddings(
     ): Pair<String, FloatArray>? =
         text.takeIf { it.isNotBlank() }?.let { service.embedQuery(it, spaceId, chatId, triggerMessageId) }
 
+    /** Embeds multiple query strings in a single batched embedding HTTP request. */
+    suspend fun queryBatch(
+        texts: List<String>,
+        spaceId: SpaceId,
+        chatId: ChatId? = null,
+        triggerMessageId: MessageId? = null,
+    ): Pair<String, List<FloatArray?>>? =
+        texts.takeIf { it.any(String::isNotBlank) }?.let { service.embedQueries(it, spaceId, chatId, triggerMessageId) }
+
     companion object {
         const val OWNER_KIND = "memory"
         private const val BATCH = 64

@@ -294,19 +294,41 @@ fun KiraApp(
         if (!ui.settings.deepDebugMode) return@LaunchedEffect
         var prevNanos = 0L
         var lastLogNanos = 0L
-        while (true) {
-            withFrameNanos { nowNanos ->
-                if (prevNanos != 0L) {
-                    val frameMs = (nowNanos - prevNanos) / 1_000_000L
-                    if (frameMs in 101L..5_000L && (nowNanos - lastLogNanos) >= 1_000_000_000L) {
-                        lastLogNanos = nowNanos
-                        KiraLog.trace(LogCategory.UI, "FrameWatchdog", "frame_stall", durationMs = frameMs) {
-                            mapOf("route" to navigation.current::class.simpleName.orEmpty())
+        var suppressUntilNanos = 0L
+        val bgJob = launch {
+            KiraAppEvents.background.collect {
+                prevNanos = 0L
+            }
+        }
+        val fgJob = launch {
+            KiraAppEvents.foreground.collect {
+                prevNanos = 0L
+                suppressUntilNanos = Long.MAX_VALUE
+            }
+        }
+        try {
+            while (true) {
+                withFrameNanos { nowNanos ->
+                    if (suppressUntilNanos == Long.MAX_VALUE) {
+                        suppressUntilNanos = nowNanos + 600_000_000L
+                        prevNanos = nowNanos
+                        return@withFrameNanos
+                    }
+                    if (prevNanos != 0L && nowNanos >= suppressUntilNanos) {
+                        val frameMs = (nowNanos - prevNanos) / 1_000_000L
+                        if (frameMs in 101L..2_500L && (nowNanos - lastLogNanos) >= 1_000_000_000L) {
+                            lastLogNanos = nowNanos
+                            KiraLog.trace(LogCategory.UI, "FrameWatchdog", "frame_stall", durationMs = frameMs) {
+                                mapOf("route" to navigation.current::class.simpleName.orEmpty())
+                            }
                         }
                     }
+                    prevNanos = nowNanos
                 }
-                prevNanos = nowNanos
             }
+        } finally {
+            bgJob.cancel()
+            fgJob.cancel()
         }
     }
 

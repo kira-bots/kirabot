@@ -37,6 +37,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -87,6 +88,8 @@ class KiraDaemonClient(
     private val savedTunnelDaemonIds = mutableSetOf<String>()
     private val lastErrors = mutableMapOf<String, String>()
     private val relayPreferredDaemons = mutableSetOf<String>()
+    private val inFlightHealth = mutableMapOf<String, CompletableDeferred<Outcome<DaemonHostInfo>>>()
+    private val recentHealth = mutableMapOf<String, Pair<Long, DaemonHostInfo>>()
 
     @Serializable
     private data class StoredDeviceIdentity(
@@ -112,11 +115,36 @@ class KiraDaemonClient(
         val clean = relayUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
         if (clean == null) {
             store.settings.delete(relayUrlSettingKey(daemonId))
-            relayPreferredDaemons.remove(daemonId)
+            setRelayPreferred(daemonId, false)
         } else {
             store.settings.put(relayUrlSettingKey(daemonId), clean)
         }
+        stateLock.withLock { recentHealth.remove(daemonId) }
         syncDestinations()
+    }
+
+    private fun isRelayPreferred(daemonId: String): Boolean {
+        if (stateLock.withLock { daemonId in relayPreferredDaemons }) return true
+        val persisted = store.settings.get(relayPreferredSettingKey(daemonId)) == "1"
+        if (persisted) {
+            stateLock.withLock { relayPreferredDaemons.add(daemonId) }
+        }
+        return persisted
+    }
+
+    private fun setRelayPreferred(daemonId: String, preferred: Boolean) {
+        val changed = stateLock.withLock {
+            if (preferred) relayPreferredDaemons.add(daemonId) else relayPreferredDaemons.remove(daemonId)
+        }
+        if (preferred) {
+            if (changed || store.settings.get(relayPreferredSettingKey(daemonId)) != "1") {
+                store.settings.putQuiet(relayPreferredSettingKey(daemonId), "1")
+            }
+        } else {
+            if (changed || store.settings.get(relayPreferredSettingKey(daemonId)) != null) {
+                store.settings.delete(relayPreferredSettingKey(daemonId))
+            }
+        }
     }
 
     /** Custom self-hosted global relay override saved by the user, or null when using the built-in default. */
@@ -147,8 +175,8 @@ class KiraDaemonClient(
     fun transportModeFor(daemonId: String, status: String): String {
         val isOnline = status.equals("online", ignoreCase = true) || status.equals("connected", ignoreCase = true)
         if (!isOnline) return "offline"
-        if (daemonId in relayPreferredDaemons) return "relay"
-        if (activeTunnels.containsKey(daemonId)) return "ssh_tunnel"
+        if (isRelayPreferred(daemonId)) return "relay"
+        if (stateLock.withLock { activeTunnels.containsKey(daemonId) }) return "ssh_tunnel"
         val storedRelay = relayUrlFor(daemonId)
         val endpoint = store.daemons.get(daemonId)?.endpoint_url?.trimEnd('/')
         if (storedRelay != null && (endpoint.isNullOrBlank() || endpoint.equals(storedRelay, ignoreCase = true))) {
@@ -159,7 +187,7 @@ class KiraDaemonClient(
 
     /** True when [daemonId] has an active or saved SSH tunnel configuration. */
     fun hasSavedTunnel(daemonId: String): Boolean =
-        stateLock.withLock { daemonId in savedTunnelDaemonIds } || activeTunnels.containsKey(daemonId)
+        stateLock.withLock { daemonId in savedTunnelDaemonIds || activeTunnels.containsKey(daemonId) }
 
     /** Concise last transport/auth error recorded for [daemonId], cleared on the next successful call. */
     fun lastErrorFor(daemonId: String): String? = stateLock.withLock { lastErrors[daemonId] }
@@ -186,6 +214,7 @@ class KiraDaemonClient(
         } else {
             store.settings.put(DEFAULT_RELAY_URL_SETTING_KEY, clean)
         }
+        stateLock.withLock { recentHealth.clear() }
         syncDestinations()
     }
 
@@ -214,7 +243,8 @@ class KiraDaemonClient(
                     )
                 }
             }
-        val tunnelEntries = activeTunnels.entries.mapNotNull { (id, info) ->
+        val tunnelSnapshot = stateLock.withLock { activeTunnels.toMap() }
+        val tunnelEntries = tunnelSnapshot.entries.mapNotNull { (id, info) ->
             Origin.parse("https://${info.localHost}:${info.localPort}")?.let { origin ->
                 AllowedDestination(
                     origin = origin,
@@ -232,30 +262,39 @@ class KiraDaemonClient(
 
     /** Stops and removes any active SSH tunnel and stored tunnel/relay credentials for [daemonId]. */
     suspend fun disconnectTunnel(daemonId: String, clearSavedConfig: Boolean = false) {
-        tunnelMutex.withLock {
-            activeTunnels.remove(daemonId)?.let { sshTransport.stopTunnel(it.tunnelId) }
+        val stopped = tunnelMutex.withLock {
+            val old = stateLock.withLock {
+                recentHealth.remove(daemonId)
+                activeTunnels.remove(daemonId)
+            }
+            if (clearSavedConfig) {
+                stateLock.withLock {
+                    savedTunnelDaemonIds.remove(daemonId)
+                    lastErrors.remove(daemonId)
+                }
+            }
+            syncDestinations()
+            old
         }
+        stopped?.let { runCatching { sshTransport.stopTunnel(it.tunnelId) } }
         if (clearSavedConfig) {
             secrets.delete(tunnelSecretRef(daemonId))
-            stateLock.withLock {
-                savedTunnelDaemonIds.remove(daemonId)
-                lastErrors.remove(daemonId)
-            }
             store.settings.delete(relayUrlSettingKey(daemonId))
-            relayPreferredDaemons.remove(daemonId)
+            setRelayPreferred(daemonId, false)
+            syncDestinations()
         }
-        syncDestinations()
     }
 
     /**
      * Forces a fresh connection attempt for [daemonId]: tears down any stale/half-open SSH tunnel,
-     * clears cached relay preference, refreshes allowed destinations, and runs `/v1/host` health check.
+     * clears cached relay preference and health cache, refreshes allowed destinations, and runs `/v1/host`.
      */
     suspend fun forceReconnect(daemonId: String): Outcome<DaemonHostInfo> {
         invalidateTunnel(daemonId)
-        relayPreferredDaemons.remove(daemonId)
+        setRelayPreferred(daemonId, false)
+        stateLock.withLock { recentHealth.remove(daemonId) }
         syncDestinations()
-        return health(daemonId)
+        return healthInternal(daemonId, probeDirectFirst = true, bypassCache = true)
     }
 
     /**
@@ -301,16 +340,19 @@ class KiraDaemonClient(
         return forceReconnect(daemonId)
     }
 
-    /** Best-effort reconnect and health check for all enabled paired daemons (direct + Kira Link relay + legacy tunnels). */
+    /** Best-effort reconnect and health check for all enabled paired daemons (Kira Link relay first, legacy SSH fallback). */
     suspend fun reconnectTunnels() {
         val enabledDaemons = store.daemons.list().filter { it.enabled != 0L }
         for (daemon in enabledDaemons) {
-            if (sshTransport.supported && daemon.id !in relayPreferredDaemons && loadTunnelConfig(daemon.id) != null) {
+            val relayAvailable = effectiveRelayUrlFor(daemon.id) != null
+            if (!relayAvailable && sshTransport.supported && !isRelayPreferred(daemon.id) && loadTunnelConfig(daemon.id) != null) {
                 // Recycle any tunnel whose underlying SSH session died while app was backgrounded/idle.
                 val stale = tunnelMutex.withLock {
-                    val cur = activeTunnels[daemon.id]
+                    val cur = stateLock.withLock { activeTunnels[daemon.id] }
                     if (cur != null && !sshTransport.isTunnelAlive(cur.tunnelId)) {
-                        activeTunnels.remove(daemon.id)
+                        stateLock.withLock { activeTunnels.remove(daemon.id) }
+                        syncDestinations()
+                        cur
                     } else {
                         null
                     }
@@ -356,10 +398,13 @@ class KiraDaemonClient(
             is Outcome.Success -> {
                 val savedRow = claimed.value
                 saveTunnelConfig(savedRow.id, tunnelConfig)
-                tunnelMutex.withLock {
-                    activeTunnels.put(savedRow.id, started)?.let { old ->
-                        if (old.tunnelId != started.tunnelId) sshTransport.stopTunnel(old.tunnelId)
-                    }
+                val oldTunnel = tunnelMutex.withLock {
+                    val prev = stateLock.withLock { activeTunnels.put(savedRow.id, started) }
+                    syncDestinations()
+                    prev
+                }
+                if (oldTunnel != null && oldTunnel.tunnelId != started.tunnelId) {
+                    runCatching { sshTransport.stopTunnel(oldTunnel.tunnelId) }
                 }
                 val displayEndpoint = "https://${tunnelConfig.sshHost}:${tunnelConfig.remotePort}"
                 val updated = store.daemons.upsert(
@@ -552,7 +597,7 @@ class KiraDaemonClient(
             )
             if (cleanRelayUrl != null) {
                 store.settings.put(relayUrlSettingKey(respNode), cleanRelayUrl)
-                if (usedRelay) relayPreferredDaemons.add(respNode) else relayPreferredDaemons.remove(respNode)
+                setRelayPreferred(respNode, usedRelay)
             }
             Outcome.Success(saved)
         } catch (e: CancellationException) {
@@ -564,7 +609,66 @@ class KiraDaemonClient(
         }
     }
 
-    override suspend fun health(daemonId: String): Outcome<DaemonHostInfo> {
+    override suspend fun health(daemonId: String): Outcome<DaemonHostInfo> =
+        healthInternal(daemonId, probeDirectFirst = false, bypassCache = false)
+
+    private suspend fun healthInternal(
+        daemonId: String,
+        probeDirectFirst: Boolean,
+        bypassCache: Boolean,
+    ): Outcome<DaemonHostInfo> {
+        if (!bypassCache) {
+            val now = clock.nowMillis()
+            val cached = stateLock.withLock { recentHealth[daemonId] }
+            if (cached != null && now - cached.first in 0L until HEALTH_CACHE_TTL_MS) {
+                val tunnelOk = isRelayPreferred(daemonId) ||
+                    !hasSavedTunnel(daemonId) ||
+                    stateLock.withLock { activeTunnels[daemonId] }?.let { sshTransport.isTunnelAlive(it.tunnelId) } == true
+                if (tunnelOk) {
+                    return Outcome.Success(cached.second)
+                }
+            }
+        }
+        val (deferred, isLeader) = stateLock.withLock {
+            val existing = if (!bypassCache) inFlightHealth[daemonId] else null
+            if (existing != null) {
+                existing to false
+            } else {
+                val created = CompletableDeferred<Outcome<DaemonHostInfo>>()
+                inFlightHealth[daemonId] = created
+                created to true
+            }
+        }
+        if (!isLeader) {
+            return deferred.await()
+        }
+        val outcome = try {
+            performHealthCheck(daemonId, probeDirectFirst = probeDirectFirst)
+        } catch (e: CancellationException) {
+            stateLock.withLock {
+                if (inFlightHealth[daemonId] === deferred) inFlightHealth.remove(daemonId)
+            }
+            deferred.cancel(e)
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(t.toKiraError())
+        }
+        stateLock.withLock {
+            if (inFlightHealth[daemonId] === deferred) inFlightHealth.remove(daemonId)
+            if (outcome is Outcome.Success) {
+                recentHealth[daemonId] = clock.nowMillis() to outcome.value
+            } else {
+                recentHealth.remove(daemonId)
+            }
+        }
+        deferred.complete(outcome)
+        return outcome
+    }
+
+    private suspend fun performHealthCheck(
+        daemonId: String,
+        probeDirectFirst: Boolean,
+    ): Outcome<DaemonHostInfo> {
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
         val resp = when (
@@ -574,7 +678,7 @@ class KiraDaemonClient(
                 pathAndQuery = "/v1/host",
                 headersProvider = { emptyMap() },
                 body = "",
-                probeDirectFirst = true,
+                probeDirectFirst = probeDirectFirst,
             )
         ) {
             is Outcome.Failure -> {
@@ -1044,8 +1148,14 @@ class KiraDaemonClient(
         val relayUrl = effectiveRelayUrlFor(daemon.id)
         val hasSeparateDirect = daemon.endpoint_url.isNotBlank() &&
             !daemon.endpoint_url.trimEnd('/').equals(relayUrl, ignoreCase = true)
+        val hasSavedSshTunnel = hasSavedTunnel(daemon.id) || loadTunnelConfig(daemon.id) != null
+        val preferRelayFirst = relayUrl != null && (
+            !hasSeparateDirect ||
+                hasSavedSshTunnel ||
+                (isRelayPreferred(daemon.id) && !probeDirectFirst)
+            )
 
-        if (relayUrl != null && (!hasSeparateDirect || (daemon.id in relayPreferredDaemons && !probeDirectFirst))) {
+        if (preferRelayFirst) {
             val relayed = sendViaRelay(
                 nodeId = daemon.id,
                 hostPubkeyHex = daemon.host_pubkey_hex,
@@ -1055,14 +1165,18 @@ class KiraDaemonClient(
                 headers = headersProvider(),
                 body = body,
             )
-            if (relayed is Outcome.Success || !hasSeparateDirect) return relayed
+            if (relayed is Outcome.Success) {
+                setRelayPreferred(daemon.id, true)
+                return relayed
+            }
+            if (!hasSeparateDirect) return relayed
         }
 
         val directOutcome: Outcome<DaemonHttpResponse> = when (val ep = resolveActiveEndpoint(daemon)) {
             is Outcome.Failure -> ep
             is Outcome.Success -> {
                 val (baseUrl, origin, effectivePin) = ep.value
-                when (val clientOut = daemonHttpClient(origin, effectivePin)) {
+                val rawOutcome: Outcome<DaemonHttpResponse> = when (val clientOut = daemonHttpClient(origin, effectivePin)) {
                     is Outcome.Failure -> clientOut
                     is Outcome.Success -> try {
                         val reqHeaders = headersProvider()
@@ -1094,15 +1208,23 @@ class KiraDaemonClient(
                         Outcome.Failure(t.toKiraError())
                     }
                 }
+                if (rawOutcome is Outcome.Failure &&
+                    origin.host in LOCAL_HOSTS &&
+                    isNotAllowlistedError(rawOutcome.error)
+                ) {
+                    Outcome.Failure(KiraError.Network("stale local tunnel origin (NOT_ALLOWLISTED)"))
+                } else {
+                    rawOutcome
+                }
             }
         }
 
         if (directOutcome is Outcome.Success) {
-            relayPreferredDaemons.remove(daemon.id)
+            setRelayPreferred(daemon.id, false)
             return directOutcome
         }
 
-        if (relayUrl != null && (isTransportConnectivityError((directOutcome as Outcome.Failure).error) || directOutcome.error is KiraError.Auth)) {
+        if (!preferRelayFirst && relayUrl != null && (isTransportConnectivityError((directOutcome as Outcome.Failure).error) || directOutcome.error is KiraError.Auth)) {
             val relayed = sendViaRelay(
                 nodeId = daemon.id,
                 hostPubkeyHex = daemon.host_pubkey_hex,
@@ -1113,7 +1235,7 @@ class KiraDaemonClient(
                 body = body,
             )
             if (relayed is Outcome.Success) {
-                relayPreferredDaemons.add(daemon.id)
+                setRelayPreferred(daemon.id, true)
                 return relayed
             }
             if (relayUrlFor(daemon.id) != null) return relayed
@@ -1122,7 +1244,11 @@ class KiraDaemonClient(
     }
 
     private suspend fun invalidateTunnel(daemonId: String) {
-        val old = tunnelMutex.withLock { activeTunnels.remove(daemonId) } ?: return
+        val old = tunnelMutex.withLock {
+            val removed = stateLock.withLock { activeTunnels.remove(daemonId) }
+            if (removed != null) syncDestinations()
+            removed
+        } ?: return
         runCatching { sshTransport.stopTunnel(old.tunnelId) }
     }
 
@@ -1217,6 +1343,12 @@ class KiraDaemonClient(
         }
     }
 
+    private fun isNotAllowlistedError(error: KiraError): Boolean {
+        if (error !is KiraError.Policy) return false
+        val detail = error.detail?.lowercase().orEmpty()
+        return "not_allowlisted" in detail || "not allowlisted" in detail
+    }
+
     private fun isTransportConnectivityError(error: KiraError): Boolean = when (error) {
         is KiraError.Network,
         is KiraError.ProviderUnavailable,
@@ -1270,17 +1402,20 @@ class KiraDaemonClient(
         val tunnelCfg = loadTunnelConfig(daemon.id)
         if (tunnelCfg != null && sshTransport.supported) {
             val tunnelInfo = tunnelMutex.withLock {
-                val existing = activeTunnels[daemon.id]
+                val existing = stateLock.withLock { activeTunnels[daemon.id] }
                 if (existing != null && sshTransport.isTunnelAlive(existing.tunnelId)) {
+                    syncDestinations()
                     existing
                 } else {
                     existing?.let { sshTransport.stopTunnel(it.tunnelId) }
                     when (val started = sshTransport.startTunnel(
-                        spec = tunnelCfg.toConnectionSpec(timeoutSecs = 25),
+                        spec = tunnelCfg.toConnectionSpec(timeoutSecs = SSH_TUNNEL_CONNECT_TIMEOUT_SECS),
                         remoteHost = tunnelCfg.remoteHost,
                         remotePort = tunnelCfg.remotePort,
                     )) {
                         is Outcome.Failure -> {
+                            stateLock.withLock { activeTunnels.remove(daemon.id) }
+                            syncDestinations()
                             KiraLog.w(
                                 LogCategory.NET,
                                 "Daemon",
@@ -1289,13 +1424,13 @@ class KiraDaemonClient(
                             return started
                         }
                         is Outcome.Success -> {
-                            activeTunnels[daemon.id] = started.value
+                            stateLock.withLock { activeTunnels[daemon.id] = started.value }
+                            syncDestinations()
                             started.value
                         }
                     }
                 }
             }
-            syncDestinations()
             val localUrl = "https://${tunnelInfo.localHost}:${tunnelInfo.localPort}"
             val localOrigin = Origin.parse(localUrl)
                 ?: return Outcome.Failure(KiraError.InvalidRequest("invalid local tunnel origin"))
@@ -1389,8 +1524,11 @@ class KiraDaemonClient(
         const val DEFAULT_RELAY_URL_SETTING_KEY: String = "daemon.default_relay_url"
         const val BUILTIN_DEFAULT_RELAY_URL: String = "https://kira-daemon-relay.abdofahmymr14.workers.dev"
         private const val DIRECT_PROBE_TIMEOUT_MS: Long = 3_500L
+        private const val SSH_TUNNEL_CONNECT_TIMEOUT_SECS: Int = 6
+        private const val HEALTH_CACHE_TTL_MS: Long = 2_000L
         private const val TRANSIENT_RETRY_BACKOFF_MS: Long = 250L
         fun relayUrlSettingKey(daemonId: String): String = "daemon.relay_url.$daemonId"
+        fun relayPreferredSettingKey(daemonId: String): String = "daemon.relay_preferred.$daemonId"
         fun tunnelSecretRef(daemonId: String): SecretRef = SecretRef("daemon/ssh_tunnel/$daemonId")
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")
 

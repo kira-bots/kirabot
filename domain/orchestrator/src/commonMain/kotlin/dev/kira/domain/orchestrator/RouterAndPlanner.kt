@@ -463,7 +463,7 @@ object ToolSubsetter {
         // Tier-2 On-Demand (monotonically sticky once activated in a thread).
         val needT3 = plan.t3Machines.isNotEmpty() || ToolScope.T3 in stickyScopes
         val needMcp = plan.mcpServers.isNotEmpty() || plan.t3Machines.isNotEmpty() || ToolScope.MCP in stickyScopes
-        val needDaemon = plan.enableDaemon || plan.t3Machines.isNotEmpty() || plan.mcpServers.isNotEmpty() || ToolScope.DAEMON in stickyScopes
+        val needDaemon = plan.enableDaemon || ToolScope.DAEMON in stickyScopes
         val needBrowser = activeBrowserSession || plan.enableBrowser || ToolScope.BROWSER in stickyScopes
 
         if (hasT3Machines && needT3) add(ToolScope.T3)

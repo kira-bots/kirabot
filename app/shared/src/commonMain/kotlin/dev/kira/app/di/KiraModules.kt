@@ -417,8 +417,11 @@ class KiraRuntime(
         )
         KiraLog.setSinkListener(debugLogSinkUploader::enqueue)
         store.onSlowQuery = { op, ms ->
-            KiraLog.trace(LogCategory.DB, "KiraStore", "slow_$op", durationMs = ms) {
-                mapOf("op" to op)
+            // Ignore monotonic-clock jumps > 30s caused by iOS/Android background process suspension.
+            if (ms <= 30_000L) {
+                KiraLog.trace(LogCategory.DB, "KiraStore", "slow_$op", durationMs = ms) {
+                    mapOf("op" to op)
+                }
             }
         }
         syncDebugSinkDestination()
@@ -1613,6 +1616,9 @@ class KiraRuntime(
                 turnQueryEmbedder = { query, spaceId, chatId, triggerMessageId ->
                     memoryEmbeddings.query(query, spaceId, chatId, triggerMessageId)
                 },
+                turnQueryBatchEmbedder = { queries, spaceId, chatId, triggerMessageId ->
+                    memoryEmbeddings.queryBatch(queries, spaceId, chatId, triggerMessageId)
+                },
                 // Hard cases only: a turn that needed memory and found none asks the planner model for new queries.
                 queryRewriter = contextPlanner,
                 knowledgeSearch = { space, query ->
@@ -1641,7 +1647,7 @@ class KiraRuntime(
                     val prompt = buildString {
                         if (!prevSummary.isNullOrBlank()) {
                             appendLine("Previous conversation checkpoint:")
-                            appendLine(prevSummary.take(1_800))
+                            appendLine(prevSummary.take(2_400))
                             appendLine()
                         }
                         appendLine("Newly compacted messages:")
@@ -1652,7 +1658,7 @@ class KiraRuntime(
                     val req = dev.kira.domain.providers.InferenceRequest(
                         route = route.route,
                         account = route.account,
-                        systemPrompt = "Update the structured rolling conversation checkpoint concisely (under 1800 characters) in the conversation's language. " +
+                        systemPrompt = "Update the structured rolling conversation checkpoint concisely (under 2400 characters) in the conversation's language. " +
                             "Merge previous checkpoint facts with the newly compacted turns. Preserve key decisions, early facts, names, preferences, URLs, code identifiers, numbers, and open tasks. Return only bullet points.",
                         messages = listOf(
                             dev.kira.domain.providers.InferenceMessage(
@@ -1661,7 +1667,7 @@ class KiraRuntime(
                             ),
                         ),
                         options = port.decisionProfile.reasoningOptionsFor(route.route.modelId),
-                        maxOutputTokens = 700,
+                        maxOutputTokens = 1_400,
                         temperature = 0.2,
                     )
                     val out = StringBuilder()

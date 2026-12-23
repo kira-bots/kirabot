@@ -114,7 +114,7 @@ object KiraLinkCrypto {
      * Daemon-side helper (for cross-verification tests): opens a [SealedClientRequest] using the daemon's
      * Ed25519 keypair and seals a response back to the client.
      */
-    internal suspend fun daemonOpenAndReply(
+    suspend fun daemonOpenAndReply(
         hostEd25519PublicKey: ByteArray,
         hostEd25519SecretKey: ByteArray,
         req: SealedClientRequest,

@@ -211,11 +211,29 @@ class EmbeddingService(
         chatId: ChatId? = null,
         triggerMessageId: MessageId? = null,
     ): Pair<String, FloatArray>? {
+        val batch = embedQueries(listOf(text), spaceId, chatId, triggerMessageId) ?: return null
+        val vec = batch.second.firstOrNull() ?: return null
+        return batch.first to vec
+    }
+
+    /**
+     * Embeds multiple query strings in a single provider HTTP request, preserving input order
+     * and deduplicating identical texts; returns null when no embedding route is configured.
+     */
+    suspend fun embedQueries(
+        texts: List<String>,
+        spaceId: SpaceId? = null,
+        chatId: ChatId? = null,
+        triggerMessageId: MessageId? = null,
+    ): Pair<String, List<FloatArray?>>? {
+        if (texts.isEmpty()) return null
+        val distinct = texts.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (distinct.isEmpty()) return null
         val resolved = (routeSelector.select(ModelRole.EMBEDDINGS, CapabilityRequirements(embeddings = true)) as? Outcome.Success)?.value
             ?: return null
         val port = (dialects.requirePort(resolved.account.dialect) as? Outcome.Success)?.value ?: return null
         val started = kotlin.time.TimeSource.Monotonic.markNow()
-        val res = (port.embed(EmbedRequest(resolved.route, resolved.account, listOf(text), targetDimensions)) as? Outcome.Success)?.value
+        val res = (port.embed(EmbedRequest(resolved.route, resolved.account, distinct, targetDimensions)) as? Outcome.Success)?.value
             ?: return null
         val latencyMs = started.elapsedNow().inWholeMilliseconds
         usageSink?.record(
@@ -229,8 +247,14 @@ class EmbeddingService(
                 latencyMs = latencyMs,
             ),
         )
-        val vec = res.vectors.firstOrNull() ?: return null
-        return resolved.route.modelId to vec
+        val byText = buildMap<String, FloatArray> {
+            distinct.forEachIndexed { idx, q ->
+                res.vectors.getOrNull(idx)?.let { put(q, it) }
+            }
+        }
+        val mapped = texts.map { byText[it.trim()] }
+        if (mapped.all { it == null }) return null
+        return resolved.route.modelId to mapped
     }
 
     companion object {

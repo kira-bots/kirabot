@@ -25,6 +25,17 @@ export interface DurableObjectStateLike {
   getWebSockets?(tag?: string): WebSocket[];
 }
 
+interface DaemonSocketAttachment {
+  verified: boolean;
+  nodeId: string;
+  nonce?: string;
+}
+
+type HibernatableWebSocket = WebSocket & {
+  serializeAttachment?(attachment: unknown): void;
+  deserializeAttachment?(): unknown;
+};
+
 export interface RelayRegisterFrame {
   type: "register";
   nodeId: string;
@@ -232,15 +243,44 @@ export class DaemonRelayRoom {
     this.env = env;
   }
 
+  private readAttachment(ws: WebSocket): DaemonSocketAttachment | null {
+    try {
+      const raw = (ws as HibernatableWebSocket).deserializeAttachment?.();
+      if (!raw || typeof raw !== "object") return null;
+      const att = raw as Partial<DaemonSocketAttachment>;
+      if (typeof att.nodeId !== "string") return null;
+      return {
+        verified: Boolean(att.verified),
+        nodeId: att.nodeId,
+        nonce: typeof att.nonce === "string" ? att.nonce : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private writeAttachment(ws: WebSocket, att: DaemonSocketAttachment): void {
+    try {
+      (ws as HibernatableWebSocket).serializeAttachment?.(att);
+    } catch {}
+  }
+
+  private isVerifiedSocket(ws: WebSocket): boolean {
+    return this.verifiedSockets.has(ws) || this.readAttachment(ws)?.verified === true;
+  }
+
   private activeDaemonSocket(): WebSocket | null {
     if (this.state.getWebSockets) {
-      const tagged = this.state.getWebSockets("verified");
-      if (tagged.length > 0) return tagged[tagged.length - 1];
+      const all = this.state.getWebSockets();
+      for (let i = all.length - 1; i >= 0; i--) {
+        if (this.isVerifiedSocket(all[i])) return all[i];
+      }
     }
+    let last: WebSocket | null = null;
     for (const ws of this.verifiedSockets) {
-      return ws;
+      last = ws;
     }
-    return null;
+    return last;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -270,6 +310,7 @@ export class DaemonRelayRoom {
       }
       const nonce = randomHex(32);
       this.pendingChallenges.set(serverWs, { nodeId, nonce });
+      this.writeAttachment(serverWs, { verified: false, nodeId, nonce });
       serverWs.send(JSON.stringify({ type: "challenge", nodeId, nonce }));
       return new Response(null, { status: 101, webSocket: clientWs } as ResponseInit & { webSocket: WebSocket });
     }
@@ -352,7 +393,10 @@ export class DaemonRelayRoom {
       return;
     }
     if (kind === "register") {
-      const challenge = this.pendingChallenges.get(ws);
+      const att = this.readAttachment(ws);
+      const challenge =
+        this.pendingChallenges.get(ws) ??
+        (att && !att.verified && att.nonce ? { nodeId: att.nodeId, nonce: att.nonce } : undefined);
       if (!challenge) {
         ws.close(1008, "unexpected_register");
         return;
@@ -369,9 +413,14 @@ export class DaemonRelayRoom {
         return;
       }
       this.pendingChallenges.delete(ws);
-      // Replace any stale daemon socket on this node_id cleanly.
-      for (const old of this.verifiedSockets) {
+      // Replace any stale daemon socket on this node_id cleanly (including sockets surviving hibernation).
+      const existing = new Set<WebSocket>(this.verifiedSockets);
+      for (const s of this.state.getWebSockets?.() ?? []) {
+        if (this.isVerifiedSocket(s)) existing.add(s);
+      }
+      for (const old of existing) {
         if (old !== ws) {
+          this.writeAttachment(old, { verified: false, nodeId: challenge.nodeId });
           try {
             old.close(1000, "replaced_by_new_connection");
           } catch {}
@@ -379,11 +428,12 @@ export class DaemonRelayRoom {
       }
       this.verifiedSockets.clear();
       this.verifiedSockets.add(ws);
+      this.writeAttachment(ws, { verified: true, nodeId: challenge.nodeId });
       ws.send(JSON.stringify({ type: "registered", nodeId: challenge.nodeId, protocol: "kira-link-v1" }));
       return;
     }
 
-    if (kind === "relay_resp" && this.verifiedSockets.has(ws)) {
+    if (kind === "relay_resp" && this.isVerifiedSocket(ws)) {
       const reqId = typeof msg.reqId === "string" ? msg.reqId : "";
       const pending = this.pendingRequests.get(reqId);
       if (pending) {
@@ -397,7 +447,11 @@ export class DaemonRelayRoom {
   webSocketClose(ws: WebSocket): void {
     this.pendingChallenges.delete(ws);
     this.verifiedSockets.delete(ws);
-    if (this.verifiedSockets.size === 0) {
+    const att = this.readAttachment(ws);
+    if (att) {
+      this.writeAttachment(ws, { verified: false, nodeId: att.nodeId });
+    }
+    if (this.activeDaemonSocket() === null) {
       for (const [reqId, p] of this.pendingRequests) {
         clearTimeout(p.timer);
         p.reject(new Error("daemon_disconnected"));

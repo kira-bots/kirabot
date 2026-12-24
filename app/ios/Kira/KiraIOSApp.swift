@@ -43,6 +43,7 @@ struct KiraIOSApp: App {
                     let bgSeconds = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
                     if memoryWarningInBackground || bgSeconds >= 15 {
                         memoryWarningInBackground = false
+                        MainViewControllerKt.prepareForSurfaceRebuild()
                         surfaceGeneration &+= 1
                     }
                     backgroundedAt = nil

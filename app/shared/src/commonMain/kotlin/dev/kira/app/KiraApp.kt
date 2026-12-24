@@ -247,13 +247,7 @@ fun KiraApp(
     }
     val ui by (controller?.ui?.collectAsState() ?: remember { mutableStateOf(KiraUiSnapshot()) })
     var navigation by remember(controller) {
-        mutableStateOf(
-            if (controller != null && KiraShellNavigationMemory.owner === controller) {
-                KiraShellNavigationMemory.last ?: KiraShellNavigation()
-            } else {
-                KiraShellNavigation()
-            },
-        )
+        mutableStateOf(KiraShellNavigationMemory.consumeFor(controller))
     }
     LaunchedEffect(controller, navigation) {
         if (controller != null) {
@@ -1758,7 +1752,18 @@ private fun DesktopContextInspector(
  * Retains the active shell route across iOS `ComposeUIViewController` surface rebuilds triggered on
  * background memory warnings so recreating Skia's Metal context never drops the user back to Home.
  */
-private object KiraShellNavigationMemory {
+internal object KiraShellNavigationMemory {
     var owner: KiraAppController? = null
     var last: KiraShellNavigation? = null
+    var restoreOnce: Boolean = false
+
+    fun armSurfaceRebuild() {
+        restoreOnce = true
+    }
+
+    fun consumeFor(controller: KiraAppController?): KiraShellNavigation {
+        val shouldRestore = restoreOnce && controller != null && owner === controller
+        restoreOnce = false
+        return if (shouldRestore) (last ?: KiraShellNavigation()) else KiraShellNavigation()
+    }
 }

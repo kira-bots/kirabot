@@ -165,6 +165,12 @@ private val iosOAuthBrowser = IosOAuthBrowser(
 @Suppress("unused")
 fun handleDeepLinkUrl(url: String): Boolean = publishIosDeepLink(url)
 
+/** Arms one-shot shell route restoration right before SwiftUI recreates `ComposeUIViewController` on iOS Metal recovery. */
+@Suppress("unused")
+fun prepareForSurfaceRebuild() {
+    KiraShellNavigationMemory.armSurfaceRebuild()
+}
+
 private val iosLiveBrowser = IosLiveBrowser()
 
 /** Routes an inbound Universal Link (`NSUserActivityTypeBrowsingWeb` / `onOpenURL`) into a pending OAuth sign-in (#106). */

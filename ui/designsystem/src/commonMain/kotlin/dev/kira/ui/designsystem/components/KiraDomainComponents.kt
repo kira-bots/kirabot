@@ -833,11 +833,15 @@ fun KiraErrorBanner(
     retryTestTag: String? = null,
 ) {
     val shape = RoundedCornerShape(KiraRadius.m)
+    val isDark = Kira.colors.isDark
+    val bannerSurface = if (isDark) Color(0xFF341418) else Color(0xFFFDECEC)
+    val bannerBorder = Kira.colors.danger.copy(alpha = if (isDark) 0.44f else 0.28f)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Kira.colors.danger.copy(alpha = if (Kira.colors.isDark) 0.14f else 0.08f))
+            .background(bannerSurface)
+            .border(1.dp, bannerBorder, shape)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,

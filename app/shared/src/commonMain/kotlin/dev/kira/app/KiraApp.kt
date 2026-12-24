@@ -283,7 +283,12 @@ fun KiraApp(
     if (LocalNavigationEventDispatcherOwner.current != null) {
         NavigationBackHandler(
             state = rememberNavigationEventState(NavigationEventInfo.None),
-            isBackEnabled = navigation.canGoBack && canLeave && modalCount.intValue == 0,
+            isBackEnabled = ui.remoteBrowserCanvas != null,
+            onBackCompleted = { controller?.returnBrowserControl() },
+        )
+        NavigationBackHandler(
+            state = rememberNavigationEventState(NavigationEventInfo.None),
+            isBackEnabled = ui.remoteBrowserCanvas == null && navigation.canGoBack && canLeave && modalCount.intValue == 0,
             onBackCompleted = goBack,
         )
     }
@@ -672,6 +677,7 @@ fun KiraApp(
                                             controller?.deleteMessageFromChat(id, includeReply)
                                         },
                                         onDraftChanged = { controller?.updateChatDraft(it) },
+                                        onFlushDraft = { controller?.flushChatDrafts() },
                                         onCancelQueuedFollowUp = { controller?.cancelQueuedFollowUp() },
                                         onApproveEffect = { controller?.approveEffect(it, createStandingRule = false) },
                                         onApproveEffectAlways = { controller?.approveEffect(it, createStandingRule = true) },
@@ -695,6 +701,7 @@ fun KiraApp(
                                         onBrowserTakeControl = { controller?.takeBrowserControl() },
                                         onBrowserReturnControl = { controller?.returnBrowserControl() },
                                         onBrowserClose = { controller?.closeLiveBrowser() },
+                                        onBrowserSyncToWorkspace = controller?.let { c -> { c.syncBrowserSessionToWorkspace() } },
                                         onSubmitBrowserSecret = { key, value, domain, ref, snapId ->
                                             controller?.submitInlineBrowserSecret(key, value, domain, ref, snapId)
                                         },

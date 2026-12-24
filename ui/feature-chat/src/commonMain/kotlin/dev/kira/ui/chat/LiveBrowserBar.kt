@@ -36,6 +36,9 @@ import dev.kira.ui.designsystem.resources.browser_status_error
 import dev.kira.ui.designsystem.resources.browser_status_loading
 import dev.kira.ui.designsystem.resources.browser_status_user_control
 import dev.kira.ui.designsystem.resources.browser_status_waiting_approval
+import dev.kira.ui.designsystem.resources.browser_sync_syncing
+import dev.kira.ui.designsystem.resources.browser_sync_to_workspace
+import dev.kira.ui.designsystem.resources.browser_sync_to_workspace_cd
 import dev.kira.ui.designsystem.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
@@ -56,6 +59,9 @@ data class LiveBrowserBarUi(
     val userHasControl: Boolean = false,
     val sheetOpen: Boolean = false,
     val incognito: Boolean = false,
+    val canSyncToWorkspace: Boolean = false,
+    val syncingToWorkspace: Boolean = false,
+    val syncStatusMessage: String? = null,
 )
 
 /**
@@ -68,6 +74,7 @@ fun KiraLiveBrowserBar(
     onTakeControl: () -> Unit,
     onReturnControl: () -> Unit,
     onClose: () -> Unit,
+    onSyncToWorkspace: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
@@ -86,11 +93,15 @@ fun KiraLiveBrowserBar(
             stringResource(Res.string.browser_status_browsing) to colors.primary
     }
     val headline = buildString {
-        append(session.domain.ifBlank { strings.liveBrowserTitle })
-        val cleanTitle = session.title.trim()
-        if (cleanTitle.isNotEmpty() && !cleanTitle.equals(session.domain, ignoreCase = true)) {
-            append(" · ")
-            append(cleanTitle)
+        if (!session.syncStatusMessage.isNullOrBlank()) {
+            append(session.syncStatusMessage)
+        } else {
+            append(session.domain.ifBlank { strings.liveBrowserTitle })
+            val cleanTitle = session.title.trim()
+            if (cleanTitle.isNotEmpty() && !cleanTitle.equals(session.domain, ignoreCase = true)) {
+                append(" · ")
+                append(cleanTitle)
+            }
         }
     }
     val controlLabel = if (session.userHasControl) strings.browserReturnToKira else strings.browserTakeControl
@@ -130,6 +141,38 @@ fun KiraLiveBrowserBar(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).testTag("chat.browser.title"),
         )
+        if (session.canSyncToWorkspace && onSyncToWorkspace != null) {
+            val syncLabel = stringResource(
+                if (session.syncingToWorkspace) Res.string.browser_sync_syncing
+                else Res.string.browser_sync_to_workspace,
+            )
+            val syncCd = stringResource(Res.string.browser_sync_to_workspace_cd)
+            Box(
+                modifier = Modifier
+                    .clip(controlShape)
+                    .background(colors.surfaceVariant)
+                    .border(1.dp, colors.borderSubtle, controlShape)
+                    .kiraClickable(
+                        shape = controlShape,
+                        role = Role.Button,
+                        enabled = !session.syncingToWorkspace,
+                        contentDescriptionText = syncCd,
+                        onClick = onSyncToWorkspace,
+                    )
+                    .heightIn(min = 30.dp)
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                    .testTag("chat.browser.sync-workspace"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = syncLabel,
+                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
         Box(
             modifier = Modifier
                 .clip(controlShape)

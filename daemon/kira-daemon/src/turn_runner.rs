@@ -871,18 +871,14 @@ impl TurnRunner {
         history: &[Value],
         live: &Arc<Mutex<LiveTurnState>>,
     ) -> Result<LlmStepOutput, String> {
-        let base = req.base_url.trim().trim_end_matches('/');
-        let base = if base.is_empty() {
-            "https://generativelanguage.googleapis.com/v1beta"
-        } else {
-            base
-        };
+        let base = normalize_gemini_base_url(&req.base_url);
         let model_path = if req.model_id.starts_with("models/") {
             req.model_id.clone()
         } else {
             format!("models/{}", req.model_id)
         };
         let url = format!("{base}/{model_path}:streamGenerateContent?alt=sse");
+        let endpoint_hint = format!("{model_path}:streamGenerateContent");
 
         let contents: Vec<Value> = history
             .iter()
@@ -916,13 +912,21 @@ impl TurnRunner {
                         "name": t.name,
                         "description": t.description,
                     });
-                    if t.input_schema.is_object() {
-                        d["parameters"] = t.input_schema.clone();
+                    if let Some(sanitized) = sanitize_for_gemini_schema(&t.input_schema, true) {
+                        let has_props = sanitized
+                            .get("properties")
+                            .and_then(Value::as_object)
+                            .map(|m| !m.is_empty())
+                            .unwrap_or(false);
+                        if has_props {
+                            d["parameters"] = sanitized;
+                        }
                     }
                     d
                 })
                 .collect();
             body["tools"] = json!([{ "functionDeclarations": decls }]);
+            body["toolConfig"] = json!({ "functionCallingConfig": { "mode": "AUTO" } });
         }
         if let Some(ref effort) = req.thinking_effort {
             let lower = effort.trim().to_ascii_lowercase();
@@ -943,20 +947,43 @@ impl TurnRunner {
             }
         }
 
-        let mut http_req = self.http.post(&url).json(&body);
-        if !api_key.is_empty() {
-            http_req = http_req.header("x-goog-api-key", api_key);
-        }
-        let mut resp = http_req.send().await.map_err(|e| format!("gemini network: {e}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            let err_body = resp.text().await.unwrap_or_default();
-            return Err(format!(
-                "Gemini HTTP {}: {}",
+        let mut attempt = 0u8;
+        let mut resp = loop {
+            attempt += 1;
+            let mut http_req = self.http.post(&url).json(&body);
+            if !api_key.is_empty() {
+                http_req = http_req.header("x-goog-api-key", api_key);
+            }
+            let r = http_req
+                .send()
+                .await
+                .map_err(|e| format!("gemini network: {e}"))?;
+            let status = r.status();
+            if status.is_success() {
+                break r;
+            }
+            let err_body = r.text().await.unwrap_or_default();
+            // Transparently invalidate & retry once without `cachedContent` if Gemini reports 404 for an expired cache handle.
+            if attempt == 1
+                && status.as_u16() == 404
+                && body.as_object().map(|o| o.contains_key("cachedContent")).unwrap_or(false)
+            {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.remove("cachedContent");
+                }
+                tracing::warn!(
+                    model = %req.model_id,
+                    "Gemini cachedContent returned 404 NOT_FOUND; invalidating cache handle and retrying once without cachedContent"
+                );
+                continue;
+            }
+            return Err(format_http_error(
+                "Gemini",
                 status.as_u16(),
-                err_body.chars().take(280).collect::<String>()
+                &endpoint_hint,
+                &err_body,
             ));
-        }
+        };
 
         let mut out = LlmStepOutput::default();
         let mut buf = String::new();
@@ -1106,10 +1133,11 @@ impl TurnRunner {
         let status = resp.status();
         if !status.is_success() {
             let err_body = resp.text().await.unwrap_or_default();
-            return Err(format!(
-                "Provider HTTP {}: {}",
+            return Err(format_http_error(
+                "Provider",
                 status.as_u16(),
-                err_body.chars().take(280).collect::<String>()
+                "chat/completions",
+                &err_body,
             ));
         }
 
@@ -1502,5 +1530,354 @@ mod tests {
 
         llm_task.abort();
         push_task.abort();
+    }
+
+    #[test]
+    fn gemini_base_url_normalization_appends_v1beta_when_missing() {
+        assert_eq!(
+            normalize_gemini_base_url(""),
+            "https://generativelanguage.googleapis.com/v1beta"
+        );
+        assert_eq!(
+            normalize_gemini_base_url("https://generativelanguage.googleapis.com"),
+            "https://generativelanguage.googleapis.com/v1beta"
+        );
+        assert_eq!(
+            normalize_gemini_base_url("https://generativelanguage.googleapis.com/"),
+            "https://generativelanguage.googleapis.com/v1beta"
+        );
+        assert_eq!(
+            normalize_gemini_base_url("https://generativelanguage.googleapis.com/v1beta/"),
+            "https://generativelanguage.googleapis.com/v1beta"
+        );
+        assert_eq!(
+            normalize_gemini_base_url("https://proxy.example.com/v1"),
+            "https://proxy.example.com/v1"
+        );
+    }
+
+    #[test]
+    fn gemini_schema_sanitizer_strips_unsupported_keywords_and_empty_objects() {
+        let raw = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "query": { "type": ["string", "null"], "default": "", "title": "Query" },
+                "tags": { "type": "array" },
+                "meta": { "type": "object", "properties": {} },
+                "mode": { "anyOf": [{ "type": "null" }, { "type": "string", "description": "mode" }] }
+            },
+            "required": ["query", "nonexistent"]
+        });
+        let clean = sanitize_for_gemini_schema(&raw, true).expect("sanitized schema");
+        assert!(clean.get("$schema").is_none());
+        assert!(clean.get("additionalProperties").is_none());
+        assert_eq!(clean["properties"]["query"]["type"], json!("string"));
+        assert_eq!(clean["properties"]["query"]["nullable"], json!(true));
+        assert!(clean["properties"]["query"].get("default").is_none());
+        assert_eq!(clean["properties"]["tags"]["items"]["type"], json!("string"));
+        assert_eq!(clean["properties"]["meta"]["type"], json!("string"));
+        assert_eq!(clean["properties"]["mode"]["type"], json!("string"));
+        assert_eq!(clean["required"], json!(["query"]));
+    }
+
+    #[test]
+    fn format_http_error_never_emits_trailing_blank_colon() {
+        let empty = format_http_error("Gemini", 404, "models/gemini-4-helium:streamGenerateContent", "   ");
+        assert!(empty.contains("Gemini HTTP 404"));
+        assert!(empty.contains("empty response body"));
+        assert!(empty.contains("models/gemini-4-helium:streamGenerateContent"));
+        let json_err = format_http_error(
+            "Gemini",
+            404,
+            "models/gemini-4-helium:streamGenerateContent",
+            r#"{"error":{"code":404,"message":"CachedContent not found","status":"NOT_FOUND"}}"#,
+        );
+        assert!(json_err.contains("CachedContent not found"));
+    }
+
+    #[tokio::test]
+    async fn gemini_turn_hits_v1beta_path_when_base_url_omits_version() {
+        use axum::{routing::post, Router};
+
+        let mock_app = Router::new().route(
+            "/v1beta/models/gemini-4-helium:streamGenerateContent",
+            post(|| async move {
+                let sse = concat!(
+                    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello Gemini v1beta!\"}]}}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":4}}\n\n"
+                );
+                (
+                    axum::http::StatusCode::OK,
+                    [("content-type", "text/event-stream")],
+                    sse,
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let db = DaemonDb::open_in_memory().unwrap();
+        let id = HostIdentity::from_seed([7u8; 32]);
+        let vault = Arc::new(DaemonVault::new_unlocked(id.node_id.clone(), [8u8; 32]));
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let sched = Arc::new(
+            RoutineScheduler::new(db.clone(), vault.clone(), mcp.clone(), "http://127.0.0.1:11434".into())
+                .with_node_id(id.node_id.clone()),
+        );
+        let runner = TurnRunner::new(db.clone(), vault.clone(), mcp, sched, Arc::new(NoopBrowserHandler));
+        let sealed = vault.seal_grant("g_gem_1", LLM_PROVIDER_GRANT_SCOPE, b"fake-gem-key").unwrap();
+        db.upsert_vault_grant(VaultGrantRow {
+            grant_id: "g_gem_1".into(),
+            scope: LLM_PROVIDER_GRANT_SCOPE.into(),
+            label: "Gemini".into(),
+            provider_or_server: "acct_gemini".into(),
+            nonce_hex: sealed.nonce_hex,
+            ciphertext_b64: sealed.ciphertext_b64,
+            expires_at: None,
+            created_at: now_unix_millis(),
+            revoked: false,
+        })
+        .await
+        .unwrap();
+
+        runner
+            .start_turn(TurnStartRequest {
+                turn_id: "turn_gem_404_fix".into(),
+                space_id: "space_1".into(),
+                chat_id: "chat_1".into(),
+                trigger_msg_id: None,
+                assistant_msg_id: "msg_a2".into(),
+                chat_title: None,
+                dialect: "gemini".into(),
+                base_url: format!("http://{addr}"),
+                model_id: "gemini-4-helium".into(),
+                provider_label: Some("Gemini".into()),
+                provider_key: "acct_gemini".into(),
+                system_prompt: "You are Kira.".into(),
+                messages: vec![TurnInputMessage {
+                    role: "user".into(),
+                    text: "ping".into(),
+                }],
+                tools: vec![TurnToolSpec {
+                    name: "browser_open".into(),
+                    description: "Open page".into(),
+                    input_schema: json!({
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": { "url": { "type": "string", "default": "https://x.com" } },
+                        "required": ["url"]
+                    }),
+                }],
+                max_steps: 2,
+                thinking_effort: Some("low".into()),
+                ephemeral: false,
+                notify_policy: "approvals_errors_only".into(),
+                notify_threshold_secs: 15,
+                phone_connected: true,
+            })
+            .await
+            .unwrap();
+
+        let mut poll = json!({});
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            poll = runner.poll_turn("turn_gem_404_fix", 0).await.unwrap();
+            if poll["finished"] == json!(true) {
+                break;
+            }
+        }
+        assert_eq!(poll["status"], json!("completed"), "poll={poll}");
+        assert_eq!(poll["replyText"], json!("Hello Gemini v1beta!"));
+        server_task.abort();
+    }
+}
+
+/// Normalizes a Gemini API base URL so `/v1beta` is appended when the caller provides only the origin
+/// (e.g. `https://generativelanguage.googleapis.com`), matching `GeminiAdapter.kt`.
+pub fn normalize_gemini_base_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "https://generativelanguage.googleapis.com/v1beta".to_string();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with("/v1beta") || lower.ends_with("/v1") || lower.ends_with("/v1alpha") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/v1beta")
+    }
+}
+
+/// Formats an upstream HTTP error cleanly without ever leaking keys or emitting a blank trailing reason.
+fn format_http_error(prefix: &str, status: u16, endpoint_hint: &str, raw_body: &str) -> String {
+    let trimmed = raw_body.trim();
+    let extracted = serde_json::from_str::<Value>(trimmed)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| {
+                    e.get("message")
+                        .and_then(Value::as_str)
+                        .or_else(|| e.as_str())
+                })
+                .or_else(|| v.get("message").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        });
+    let detail = if let Some(msg) = extracted {
+        msg.chars().take(240).collect::<String>()
+    } else if !trimmed.is_empty() {
+        trimmed.chars().take(240).collect::<String>()
+    } else {
+        "empty response body".to_string()
+    };
+    format!("{prefix} HTTP {status} ({endpoint_hint}): {detail}")
+}
+
+const GEMINI_UNSUPPORTED_SCHEMA_KEYS: &[&str] = &[
+    "$schema",
+    "$defs",
+    "definitions",
+    "$id",
+    "$ref",
+    "additionalProperties",
+    "unevaluatedProperties",
+    "default",
+    "examples",
+    "title",
+    "const",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "propertyNames",
+    "patternProperties",
+    "minProperties",
+    "maxProperties",
+];
+
+/// Strips JSON Schema keywords rejected by Gemini's OpenAPI subset (`additionalProperties`, `$schema`,
+/// `default`, empty nested `properties: {}`, `type` arrays, `anyOf`/`oneOf` unions), matching `GeminiAdapter.kt`.
+pub fn sanitize_for_gemini_schema(value: &Value, is_root: bool) -> Option<Value> {
+    match value {
+        Value::Object(map) => {
+            if let Some(union) = map
+                .get("anyOf")
+                .or_else(|| map.get("oneOf"))
+                .and_then(Value::as_array)
+            {
+                if !union.is_empty() {
+                    let chosen = union
+                        .iter()
+                        .find(|el| {
+                            el.as_object()
+                                .and_then(|o| o.get("type"))
+                                .and_then(Value::as_str)
+                                != Some("null")
+                        })
+                        .unwrap_or(&union[0]);
+                    let mut base = sanitize_for_gemini_schema(chosen, is_root)
+                        .and_then(|v| v.as_object().cloned())
+                        .unwrap_or_else(|| {
+                            let mut m = serde_json::Map::new();
+                            m.insert("type".to_string(), json!("string"));
+                            m
+                        });
+                    if let Some(desc) = map.get("description") {
+                        base.entry("description".to_string())
+                            .or_insert_with(|| desc.clone());
+                    }
+                    return Some(Value::Object(base));
+                }
+            }
+            let mut filtered = serde_json::Map::new();
+            for (k, v) in map {
+                if GEMINI_UNSUPPORTED_SCHEMA_KEYS.contains(&k.as_str()) {
+                    continue;
+                }
+                if k == "type" {
+                    if let Some(arr) = v.as_array() {
+                        let types: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+                        let non_null = types
+                            .iter()
+                            .copied()
+                            .find(|t| !t.eq_ignore_ascii_case("null"))
+                            .unwrap_or("string");
+                        filtered.insert("type".to_string(), json!(non_null));
+                        if types.iter().any(|t| t.eq_ignore_ascii_case("null")) {
+                            filtered.insert("nullable".to_string(), json!(true));
+                        }
+                        continue;
+                    }
+                }
+                if k == "properties" {
+                    if let Some(props) = v.as_object() {
+                        if props.is_empty() {
+                            continue;
+                        }
+                        let mut clean_props = serde_json::Map::new();
+                        for (pk, pv) in props {
+                            if let Some(cpv) = sanitize_for_gemini_schema(pv, false) {
+                                clean_props.insert(pk.clone(), cpv);
+                            }
+                        }
+                        if !clean_props.is_empty() {
+                            filtered.insert("properties".to_string(), Value::Object(clean_props));
+                        }
+                        continue;
+                    }
+                }
+                if let Some(cv) = sanitize_for_gemini_schema(v, false) {
+                    filtered.insert(k.clone(), cv);
+                }
+            }
+            let prop_keys: Vec<String> = filtered
+                .get("properties")
+                .and_then(Value::as_object)
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default();
+            if let Some(req_arr) = filtered.get("required").and_then(Value::as_array).cloned() {
+                let valid_req: Vec<Value> = req_arr
+                    .into_iter()
+                    .filter(|el| {
+                        el.as_str()
+                            .map(|s| prop_keys.iter().any(|k| k == s))
+                            .unwrap_or(false)
+                    })
+                    .collect();
+                if valid_req.is_empty() {
+                    filtered.remove("required");
+                } else {
+                    filtered.insert("required".to_string(), Value::Array(valid_req));
+                }
+            }
+            let type_is_array = filtered
+                .get("type")
+                .and_then(Value::as_str)
+                .map(|s| s.eq_ignore_ascii_case("array"))
+                .unwrap_or(false);
+            if type_is_array && !filtered.contains_key("items") {
+                filtered.insert("items".to_string(), json!({ "type": "string" }));
+            }
+            let type_is_object = filtered
+                .get("type")
+                .and_then(Value::as_str)
+                .map(|s| s.eq_ignore_ascii_case("object"))
+                .unwrap_or(false);
+            if !is_root && type_is_object && prop_keys.is_empty() {
+                filtered.remove("required");
+                filtered.insert("type".to_string(), json!("string"));
+            }
+            Some(Value::Object(filtered))
+        }
+        Value::Array(arr) => Some(Value::Array(
+            arr.iter()
+                .filter_map(|el| sanitize_for_gemini_schema(el, false))
+                .collect(),
+        )),
+        other => Some(other.clone()),
     }
 }

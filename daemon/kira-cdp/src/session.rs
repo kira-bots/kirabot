@@ -75,7 +75,7 @@ struct ManagedSession {
 /// Manages Tier 2 authenticated browser sessions across `(space_id, profile_id)` keys.
 pub struct BrowserService {
     vault: Arc<ProfileVault>,
-    launcher_config: LauncherConfig,
+    launcher_config: std::sync::RwLock<LauncherConfig>,
     resolver: Option<Arc<dyn HostResolver>>,
     sessions: Mutex<HashMap<ProfileKey, ManagedSession>>,
 }
@@ -88,10 +88,17 @@ impl BrowserService {
     ) -> Arc<Self> {
         Arc::new(Self {
             vault,
-            launcher_config,
+            launcher_config: std::sync::RwLock::new(launcher_config),
             resolver,
             sessions: Mutex::new(HashMap::new()),
         })
+    }
+
+    fn current_launcher_config(&self) -> LauncherConfig {
+        self.launcher_config
+            .read()
+            .expect("launcher_config lock poisoned")
+            .clone()
     }
 
     /// Spawns a periodic idle-hibernation task that shuts down idle Chrome instances and
@@ -108,7 +115,7 @@ impl BrowserService {
     }
 
     pub async fn hibernate_idle_sessions(&self) {
-        let threshold = self.launcher_config.idle_hibernate_after;
+        let threshold = self.current_launcher_config().idle_hibernate_after;
         let to_hibernate: Vec<ProfileKey> = {
             let guard = self.sessions.lock().await;
             let mut keys = Vec::new();
@@ -185,6 +192,8 @@ impl BrowserService {
             "browser.takeover.frame" => self.rpc_takeover_frame(key, params).await,
             "browser.takeover.input" => self.rpc_takeover_input(key, params).await,
             "browser.takeover.viewport" => self.rpc_takeover_viewport(key, params).await,
+            "browser.sync_session" => self.rpc_sync_session(key, params).await,
+            "browser.config" => self.rpc_config(params).await,
             other => Err(BrowserServiceError::UnknownMethod(other.to_string())),
         }
     }
@@ -209,10 +218,11 @@ impl BrowserService {
             }
         }
         if !sessions.contains_key(key) {
+            let launcher_cfg = self.current_launcher_config();
             let browser = RunningBrowser::launch(
                 &self.vault,
                 key,
-                &self.launcher_config,
+                &launcher_cfg,
                 self.resolver.clone(),
             )
             .await?;
@@ -325,7 +335,7 @@ impl BrowserService {
                 self.resolver
                     .clone()
                     .unwrap_or_else(|| Arc::new(crate::ssrf_proxy::TokioHostResolver)),
-                self.launcher_config.ssrf_policy.clone(),
+                self.current_launcher_config().ssrf_policy,
             );
             guard.check_url(url).await?;
         }
@@ -764,9 +774,33 @@ impl BrowserService {
         let mut sessions = self.sessions.lock().await;
         let session = self.ensure_session(&mut sessions, &key).await?;
 
+        // Default to mobile viewport (390x844 @2x) so phone takeover fills portrait screens cleanly
+        // without desktop landscape letterboxing.
+        let mobile = params.get("mobile").and_then(Value::as_bool).unwrap_or(true);
+        let (vp_w, vp_h) = if mobile { MOBILE_VIEWPORT } else { DESKTOP_VIEWPORT };
+        let dsf = if mobile { 2.0 } else { 1.0 };
+        let sid = session.page_session_id.as_deref();
+        session
+            .browser
+            .cdp
+            .emulation_set_device_metrics_override(vp_w, vp_h, dsf, mobile, sid)
+            .await?;
+        session.mobile_viewport = mobile;
+        session.viewport_width = vp_w;
+        session.viewport_height = vp_h;
+
+        let default_max_w = if mobile { 540 } else { 640 };
+        let default_max_h = if mobile { 1280 } else { 960 };
         let cfg_override = ScreencastConfig {
             quality: params.get("quality").and_then(Value::as_u64).unwrap_or(55) as u8,
-            max_width: params.get("maxWidth").and_then(Value::as_u64).unwrap_or(640) as u32,
+            max_width: params
+                .get("maxWidth")
+                .and_then(Value::as_u64)
+                .unwrap_or(default_max_w) as u32,
+            max_height: params
+                .get("maxHeight")
+                .and_then(Value::as_u64)
+                .unwrap_or(default_max_h) as u32,
             ..Default::default()
         };
 
@@ -1003,12 +1037,297 @@ impl BrowserService {
         session.viewport_width = width;
         session.viewport_height = height;
 
+        // Restart CDP screencast when takeover is active so Chrome immediately emits frames at the
+        // new portrait/desktop aspect ratio instead of reusing stale dimensions.
+        if session.screencast.is_takeover_active() {
+            let _ = session.browser.cdp.page_stop_screencast(sid).await;
+            let cfg_override = ScreencastConfig {
+                max_width: if mobile { 540 } else { 640 },
+                max_height: if mobile { 1280 } else { 960 },
+                ..Default::default()
+            };
+            let _ = session
+                .screencast
+                .start_cdp_screencast(&session.browser.cdp, sid, Some(cfg_override))
+                .await;
+        }
+
         Ok(json!({
             "width": width,
             "height": height,
             "mobile": mobile,
         }))
     }
+
+    /// Injects domain-scoped cookies (including `HttpOnly` auth cookies exported from mobile)
+    /// and optional `localStorage` entries into the persistent `kira-cdp` Chrome profile.
+    /// Never logs cookie or localStorage values.
+    async fn rpc_sync_session(
+        &self,
+        key: ProfileKey,
+        params: Value,
+    ) -> Result<Value, BrowserServiceError> {
+        let raw_url = params
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let raw_domain = params
+            .get("domain")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let target_url = if let Some(u) = raw_url {
+            u.to_string()
+        } else if let Some(d) = raw_domain {
+            format!("https://{}/", d.trim_start_matches('.'))
+        } else {
+            return Err(BrowserServiceError::InvalidParams(
+                "missing 'domain' or 'url' for browser.sync_session".into(),
+            ));
+        };
+        if !is_scheme_allowed(&target_url) || !target_url.to_ascii_lowercase().starts_with("https://") {
+            return Err(BrowserServiceError::Cdp(CdpError::BlockedScheme(target_url)));
+        }
+
+        let guard = SsrfGuard::new(
+            self.resolver
+                .clone()
+                .unwrap_or_else(|| Arc::new(crate::ssrf_proxy::TokioHostResolver)),
+            self.current_launcher_config().ssrf_policy,
+        );
+        let pinned = guard.check_url(&target_url).await?;
+        let target_root = registrable_domain(&pinned.host);
+
+        let raw_cookies = params
+            .get("cookies")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut sanitized_cookies: Vec<Value> = Vec::with_capacity(raw_cookies.len().min(200));
+        for c in raw_cookies.iter().take(200) {
+            let Some(obj) = c.as_object() else { continue };
+            let name = obj.get("name").and_then(Value::as_str).unwrap_or("").trim();
+            let value = obj.get("value").and_then(Value::as_str).unwrap_or("");
+            if name.is_empty() || name.len() > 256 || value.len() > 16_384 {
+                continue;
+            }
+            let cookie_domain = obj
+                .get("domain")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&pinned.host);
+            if !cookie_domain_matches_root(cookie_domain, &target_root) {
+                continue;
+            }
+            let path = obj
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|s| s.starts_with('/'))
+                .unwrap_or("/");
+            let secure = obj.get("secure").and_then(Value::as_bool).unwrap_or(true);
+            let http_only = obj.get("httpOnly").and_then(Value::as_bool).unwrap_or(false);
+            let mut cdp_cookie = json!({
+                "name": name,
+                "value": value,
+                "domain": cookie_domain,
+                "path": path,
+                "secure": secure,
+                "httpOnly": http_only,
+            });
+            if let Some(ss) = obj.get("sameSite").and_then(Value::as_str) {
+                let norm = match ss.to_ascii_lowercase().as_str() {
+                    "strict" => Some("Strict"),
+                    "lax" => Some("Lax"),
+                    "none" => Some("None"),
+                    _ => None,
+                };
+                if let Some(n) = norm {
+                    cdp_cookie["sameSite"] = json!(n);
+                }
+            }
+            if let Some(exp) = obj.get("expires").and_then(Value::as_f64) {
+                if exp > 0.0 {
+                    cdp_cookie["expires"] = json!(exp);
+                }
+            }
+            sanitized_cookies.push(cdp_cookie);
+        }
+
+        let local_storage_entries: Vec<(String, String)> = params
+            .get("localStorage")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .take(64)
+                    .filter_map(|(k, v)| {
+                        let val = v.as_str()?;
+                        if k.len() <= 256 && val.len() <= 16_384 {
+                            Some((k.clone(), val.to_string()))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut sessions = self.sessions.lock().await;
+        let session = self.ensure_session(&mut sessions, &key).await?;
+        let sid = session.page_session_id.as_deref();
+
+        let _ = session
+            .browser
+            .cdp
+            .send_with_session("Network.enable", json!({}), sid)
+            .await;
+
+        let cookies_applied = if !sanitized_cookies.is_empty() {
+            session
+                .browser
+                .cdp
+                .network_set_cookies(&sanitized_cookies, sid)
+                .await?;
+            sanitized_cookies.len()
+        } else {
+            0
+        };
+
+        let mut local_storage_applied = 0usize;
+        if !local_storage_entries.is_empty() {
+            let current_host = url::Url::parse(&session.current_url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+                .unwrap_or_default();
+            if current_host != pinned.host {
+                let origin_url = format!("https://{}/", pinned.host);
+                session.browser.cdp.page_navigate(&origin_url, sid).await?;
+                session.current_url = origin_url;
+                wait_for_navigation_settle(session).await;
+            }
+            let payload_json = serde_json::to_string(&local_storage_entries).unwrap_or_else(|_| "[]".into());
+            let expr = format!(
+                "(function(entries){{var n=0;for(var i=0;i<entries.length;i++){{try{{window.localStorage.setItem(entries[i][0],entries[i][1]);n++;}}catch(_e){{}}}}return n;}})({payload_json})"
+            );
+            if let Ok(res) = session
+                .browser
+                .cdp
+                .send_with_session(
+                    "Runtime.evaluate",
+                    json!({ "expression": expr, "returnByValue": true }),
+                    sid,
+                )
+                .await
+            {
+                local_storage_applied = res
+                    .get("result")
+                    .and_then(|r| r.get("value"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+            }
+        }
+
+        info!(
+            domain = %pinned.host,
+            cookies_applied,
+            local_storage_applied,
+            "synced encrypted browser session into persistent kira-cdp profile"
+        );
+
+        Ok(json!({
+            "synced": true,
+            "domain": pinned.host,
+            "cookiesApplied": cookies_applied,
+            "localStorageApplied": local_storage_applied,
+        }))
+    }
+
+    /// Reads or updates runtime browser configuration (such as optional outbound HTTP/SOCKS5 proxy).
+    async fn rpc_config(&self, params: Value) -> Result<Value, BrowserServiceError> {
+        if let Some(proxy_val) = params.get("upstreamProxy") {
+            let next_proxy = match proxy_val {
+                Value::Null => None,
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        crate::ssrf_proxy::validate_upstream_proxy_url(trimmed)
+                            .map_err(BrowserServiceError::InvalidParams)?;
+                        Some(trimmed.to_string())
+                    }
+                }
+                _ => {
+                    return Err(BrowserServiceError::InvalidParams(
+                        "upstreamProxy must be a string or null".into(),
+                    ))
+                }
+            };
+            {
+                let mut cfg = self
+                    .launcher_config
+                    .write()
+                    .expect("launcher_config lock poisoned");
+                cfg.ssrf_policy.upstream_proxy = next_proxy;
+            }
+            // Hibernate existing browser instances so subsequent navigations pick up the new proxy.
+            let old_sessions: Vec<ManagedSession> = {
+                let mut map = self.sessions.lock().await;
+                map.drain().map(|(_, s)| s).collect()
+            };
+            for session in old_sessions {
+                if let Some(h) = session.screencast_listener {
+                    h.abort();
+                }
+                session.screencast.end_takeover();
+                let _ = session.browser.hibernate(&self.vault).await;
+            }
+        }
+
+        let cfg = self.current_launcher_config();
+        let proxy_redacted = cfg.ssrf_policy.upstream_proxy.as_deref().and_then(|raw| {
+            url::Url::parse(raw).ok().map(|u| {
+                let host = u.host_str().unwrap_or("");
+                let port = u.port_or_known_default().unwrap_or(0);
+                format!("{}://{}:{}", u.scheme(), host, port)
+            })
+        });
+        Ok(json!({
+            "headless": cfg.headless,
+            "xvfbAvailable": crate::launcher::discover_xvfb_binary().is_some(),
+            "upstreamProxyConfigured": cfg.ssrf_policy.upstream_proxy.is_some(),
+            "upstreamProxyRedacted": proxy_redacted,
+        }))
+    }
+}
+
+fn registrable_domain(host: &str) -> String {
+    let clean = host.trim().trim_start_matches('.').to_ascii_lowercase();
+    let parts: Vec<&str> = clean.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.len() <= 2 {
+        return clean;
+    }
+    let last = parts[parts.len() - 1];
+    let second_last = parts[parts.len() - 2];
+    let multi_part_tld = matches!(
+        (second_last, last),
+        ("co" | "com" | "org" | "net" | "gov" | "edu" | "ac", "uk" | "au" | "jp" | "nz" | "br" | "eg" | "in" | "za")
+    );
+    if multi_part_tld && parts.len() >= 3 {
+        format!("{}.{}.{}", parts[parts.len() - 3], second_last, last)
+    } else {
+        format!("{second_last}.{last}")
+    }
+}
+
+fn cookie_domain_matches_root(cookie_domain: &str, target_root: &str) -> bool {
+    let cd = cookie_domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    if cd.is_empty() || target_root.is_empty() {
+        return false;
+    }
+    cd == target_root || cd.ends_with(&format!(".{target_root}"))
 }
 
 fn is_retryable_cdp_transport_error(err: &BrowserServiceError) -> bool {
@@ -1029,6 +1348,7 @@ fn can_respawn_method(method: &str) -> bool {
             | "browser.screenshot"
             | "browser.back"
             | "browser.takeover.start"
+            | "browser.sync_session"
     )
 }
 
@@ -1047,7 +1367,7 @@ fn extract_profile_key(params: &Value) -> Result<ProfileKey, BrowserServiceError
 async fn wait_for_navigation_settle(session: &ManagedSession) {
     let mut rx = session.browser.cdp.subscribe();
     let sid = session.page_session_id.as_deref();
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(2_000);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(2_500);
     loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
@@ -1064,6 +1384,30 @@ async fn wait_for_navigation_settle(session: &ManagedSession) {
             Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
             _ => break,
         }
+    }
+    // Brief SPA hydration settle: static pages pass on iteration 0 (0ms overhead), while React/X SPAs
+    // get up to 2.5s to mount visible content instead of returning an empty skeleton.
+    let spa_deadline = tokio::time::Instant::now() + Duration::from_millis(2_500);
+    loop {
+        let text_len = session
+            .browser
+            .cdp
+            .send_with_session(
+                "Runtime.evaluate",
+                json!({
+                    "expression": "(document.body && document.body.innerText ? document.body.innerText.trim().length : 0)",
+                    "returnByValue": true
+                }),
+                sid,
+            )
+            .await
+            .ok()
+            .and_then(|v| v.get("result")?.get("value")?.as_u64())
+            .unwrap_or(0);
+        if text_len >= 40 || tokio::time::Instant::now() >= spa_deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
 
@@ -1578,7 +1922,27 @@ mod live_tests {
         assert_eq!(unmatched["snapshot"]["selectorMatched"], json!(false));
         assert_eq!(unmatched["snapshot"]["elements"].as_array().map(|a| a.len()), Some(0));
 
-        // 4. Clean close & seal.
+        // 4. Takeover start defaults to mobile 390x844 viewport (no landscape desktop letterboxing).
+        let takeover = svc
+            .handle_rpc(
+                "browser.takeover.start",
+                json!({ "spaceId": "live-test", "profileId": "smoke" }),
+            )
+            .await
+            .expect("takeover start");
+        assert_eq!(takeover["active"], json!(true));
+        assert_eq!(takeover["mobile"], json!(true));
+        assert_eq!(takeover["viewportWidth"], json!(390));
+        assert_eq!(takeover["viewportHeight"], json!(844));
+        let _ = svc
+            .handle_rpc(
+                "browser.takeover.stop",
+                json!({ "spaceId": "live-test", "profileId": "smoke" }),
+            )
+            .await
+            .expect("takeover stop");
+
+        // 5. Clean close & seal.
         let _ = svc
             .handle_rpc(
                 "browser.close",
@@ -1587,5 +1951,17 @@ mod live_tests {
             .await
             .expect("close session");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn registrable_domain_and_cookie_scope_filter_cross_site_cookies() {
+        assert_eq!(registrable_domain("www.x.com"), "x.com");
+        assert_eq!(registrable_domain("api.mobile.x.com"), "x.com");
+        assert_eq!(registrable_domain("news.bbc.co.uk"), "bbc.co.uk");
+        assert!(cookie_domain_matches_root(".x.com", "x.com"));
+        assert!(cookie_domain_matches_root("x.com", "x.com"));
+        assert!(cookie_domain_matches_root("api.x.com", "x.com"));
+        assert!(!cookie_domain_matches_root("evilx.com", "x.com"));
+        assert!(!cookie_domain_matches_root("google.com", "x.com"));
     }
 }

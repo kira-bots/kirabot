@@ -25,6 +25,8 @@ pub struct DaemonConfig {
     pub behind_proxy: bool,
     pub debug_logs_token: Option<String>,
     pub ollama_base_url: String,
+    #[serde(default)]
+    pub browser_proxy: Option<String>,
     pub release_pubkey_hex: Option<String>,
     pub db_encryption_key_hex: Option<String>,
 }

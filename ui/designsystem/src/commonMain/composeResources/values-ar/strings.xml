@@ -706,6 +706,11 @@
     <string name="browser_status_error">خطأ</string>
     <string name="browser_close_session">إغلاق جلسة المتصفح</string>
     <string name="browser_incognito_badge">خاص</string>
+    <string name="browser_sync_to_workspace">مزامنة</string>
+    <string name="browser_sync_to_workspace_cd">مزامنة جلسة الدخول إلى متصفح مساحة العمل</string>
+    <string name="browser_sync_syncing">جاري المزامنة…</string>
+    <string name="browser_sync_done_fmt">تمت مزامنة %1$d ملفات تعريف لـ %2$s</string>
+    <string name="browser_sync_failed">تعذرت مزامنة جلسة المتصفح</string>
     <string name="settings_clear_browser_data_title">مسح بيانات جلسة المتصفح</string>
     <string name="settings_clear_browser_data_subtitle">إزالة ملفات تعريف الارتباط وتسجيلات الدخول وبيانات المواقع من متصفح كيرا المباشر.</string>
     <string name="settings_clear_browser_data_confirm_title">مسح بيانات جلسة المتصفح؟</string>

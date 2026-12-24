@@ -12,6 +12,8 @@ import dev.kira.domain.orchestrator.BrowserSessionState
 import dev.kira.domain.orchestrator.BrowserSnapshotOptions
 import dev.kira.domain.orchestrator.BrowserTarget
 import dev.kira.domain.orchestrator.BrowserUrlCheck
+import dev.kira.domain.orchestrator.ExportedBrowserCookie
+import dev.kira.domain.orchestrator.ExportedBrowserSession
 import kotlin.coroutines.resume
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -25,7 +27,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -266,6 +270,51 @@ class IosLiveBrowser : BrowserSessionPort {
                 put("op", "set_user_control")
                 put("active", effective)
             }.toString(),
+        )
+    }
+
+    override suspend fun exportSessionForSync(domainOverride: String?): Outcome<ExportedBrowserSession> {
+        val cmd = buildJsonObject {
+            put("op", "export_session")
+            domainOverride?.trim()?.takeIf { it.isNotEmpty() }?.let { put("domain", it) }
+        }.toString()
+        val raw = when (val res = callBridge(cmd, timeoutMillis = EVAL_TIMEOUT_MILLIS)) {
+            is Outcome.Failure -> return res
+            is Outcome.Success -> res.value
+        }
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            ?: return Outcome.Failure(KiraError.Storage("Invalid exported browser session payload"))
+        val url = obj["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val domain = obj["domain"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (domain.isBlank()) {
+            return Outcome.Failure(KiraError.InvalidRequest("No active browser domain to export"))
+        }
+        val cookies = obj["cookies"]?.jsonArray.orEmpty().mapNotNull { el ->
+            val c = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+            val name = c["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val value = c["value"]?.jsonPrimitive?.contentOrNull ?: ""
+            ExportedBrowserCookie(
+                name = name,
+                value = value,
+                domain = c["domain"]?.jsonPrimitive?.contentOrNull ?: domain,
+                path = c["path"]?.jsonPrimitive?.contentOrNull ?: "/",
+                secure = c["secure"]?.jsonPrimitive?.booleanOrNull ?: true,
+                httpOnly = c["httpOnly"]?.jsonPrimitive?.booleanOrNull ?: false,
+                sameSite = c["sameSite"]?.jsonPrimitive?.contentOrNull,
+                expires = c["expires"]?.jsonPrimitive?.doubleOrNull,
+            )
+        }
+        val storage = (obj["localStorage"] as? kotlinx.serialization.json.JsonObject)?.entries
+            ?.mapNotNull { (k, v) -> v.jsonPrimitive.contentOrNull?.let { k to it } }
+            ?.toMap()
+            .orEmpty()
+        return Outcome.Success(
+            ExportedBrowserSession(
+                url = url.ifBlank { "https://$domain/" },
+                domain = domain,
+                cookies = cookies,
+                localStorage = storage,
+            ),
         )
     }
 

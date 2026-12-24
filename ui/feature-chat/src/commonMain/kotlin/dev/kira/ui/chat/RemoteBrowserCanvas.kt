@@ -9,11 +9,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
@@ -86,6 +94,7 @@ import dev.kira.ui.designsystem.theme.KiraRadius
 import dev.kira.ui.designsystem.theme.KiraSpacing
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.min
+import kotlin.time.TimeSource
 
 enum class RemoteViewportMode(val cssWidth: Int, val cssHeight: Int) {
     MOBILE(cssWidth = 390, cssHeight = 844),
@@ -227,7 +236,12 @@ fun RemoteBrowserCanvas(
         modifier = modifier
             .fillMaxSize()
             .background(Kira.colors.surface)
-            .imePadding()
+            .windowInsetsPadding(
+                WindowInsets.statusBars
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+            )
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
             .padding(KiraSpacing.m),
         verticalArrangement = Arrangement.spacedBy(KiraSpacing.s),
     ) {
@@ -235,13 +249,15 @@ fun RemoteBrowserCanvas(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s),
         ) {
             KiraStatusPill(
                 text = stringResource(Res.string.remote_browser_human_control_badge),
                 tone = KiraPillTone.WARNING,
                 showDot = true,
-                modifier = Modifier.testTag("remote_browser_blind_badge"),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .testTag("remote_browser_blind_badge"),
             )
             ViewportModeToggle(
                 mode = state.viewportMode,
@@ -327,9 +343,27 @@ fun RemoteBrowserCanvas(
                     }
                 }
                 .pointerInput(state.viewportWidthCss, state.viewportHeightCss) {
-                    detectDragGestures { change, dragAmount ->
+                    var accDx = 0.0
+                    var accDy = 0.0
+                    var lastAnchor = CssPoint(state.viewportWidthCss / 2.0, state.viewportHeightCss / 2.0)
+                    var lastFlushMark = TimeSource.Monotonic.markNow()
+                    fun flushAccumulatedScroll() {
+                        if (accDx != 0.0 || accDy != 0.0) {
+                            callbacks.onScroll(lastAnchor.x, lastAnchor.y, accDx, accDy)
+                            accDx = 0.0
+                            accDy = 0.0
+                            lastFlushMark = TimeSource.Monotonic.markNow()
+                        }
+                    }
+                    detectDragGestures(
+                        onDragEnd = { flushAccumulatedScroll() },
+                        onDragCancel = {
+                            accDx = 0.0
+                            accDy = 0.0
+                        },
+                    ) { change, dragAmount ->
                         change.consume()
-                        val anchor = mapCanvasPointToCssViewport(
+                        lastAnchor = mapCanvasPointToCssViewport(
                             tap = change.position,
                             canvasSize = canvasSize,
                             viewportWidthCss = state.viewportWidthCss,
@@ -341,8 +375,10 @@ fun RemoteBrowserCanvas(
                             viewportWidthCss = state.viewportWidthCss,
                             viewportHeightCss = state.viewportHeightCss,
                         )
-                        if (delta.deltaX != 0.0 || delta.deltaY != 0.0) {
-                            callbacks.onScroll(anchor.x, anchor.y, delta.deltaX, delta.deltaY)
+                        accDx += delta.deltaX
+                        accDy += delta.deltaY
+                        if (lastFlushMark.elapsedNow().inWholeMilliseconds >= 150L) {
+                            flushAccumulatedScroll()
                         }
                     }
                 },

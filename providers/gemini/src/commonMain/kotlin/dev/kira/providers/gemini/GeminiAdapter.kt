@@ -224,12 +224,14 @@ class GeminiAdapter(
         }
 
         val url = ProviderHttp.endpoint(request.account.baseUrl, "/v1beta/$modelPath:streamGenerateContent?alt=sse")
-        val payload = buildGenerateRequestBody(request).toString()
-        val payloadBytes = payload.encodeToByteArray().size
+        val initialBodyObj = buildGenerateRequestBody(request)
+        val hasCachedContent = "cachedContent" in initialBodyObj
+        val initialPayload = initialBodyObj.toString()
+        val payloadBytes = initialPayload.encodeToByteArray().size
         val startMark = kotlin.time.TimeSource.Monotonic.markNow()
         KiraLog.i(
             "GeminiAdapter",
-            "stream start model=${request.route.modelId} messages=${request.messages.size} tools=${if (isGeminiImageModel(request.route.modelId)) 0 else request.tools.size} payloadBytes=$payloadBytes webSearch=${request.enableWebSearch} responseSchema=${request.responseSchema != null}",
+            "stream start model=${request.route.modelId} messages=${request.messages.size} tools=${if (isGeminiImageModel(request.route.modelId)) 0 else request.tools.size} payloadBytes=$payloadBytes webSearch=${request.enableWebSearch} responseSchema=${request.responseSchema != null} cachedContent=$hasCachedContent",
         )
         var lastUsage: TokenUsage? = null
         var stopReason = StopReason.END_TURN
@@ -242,103 +244,126 @@ class GeminiAdapter(
         var generatedImages = 0
 
         try {
-            client.preparePost(url) {
-                contentType(ContentType.Application.Json)
-                header(HttpHeaders.Accept, "text/event-stream")
-                header("x-goog-api-key", apiKey)
-                request.account.extraHeaders.forEach { (k, v) -> header(k, v) }
-                setBody(payload)
-            }.execute { response ->
-                if (response.status.value !in 200..299) {
-                    val errBody = response.bodyAsText()
-                    val mapped = ProviderHttp.mapHttpError(response.status.value, errBody, response.headers)
-                    KiraLog.e(
-                        "GeminiAdapter",
-                        "stream HTTP ${response.status.value} model=${request.route.modelId} tools=${request.tools.map { it.name }} detail=${mapped.detail}",
-                    )
-                    failed = true
-                    send(InferenceEvent.Failed(mapped))
-                    return@execute
-                }
-                response.bodyAsChannel().parseSseEvents().collect { sse ->
-                    val data = sse.data.trim()
-                    if (data.isEmpty() || data == "[DONE]") return@collect
-                    val chunk = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@collect
-
-                    val blockReason = (chunk["promptFeedback"] as? JsonObject)
-                        ?.get("blockReason")?.jsonPrimitive?.contentOrNull
-                    if (!blockReason.isNullOrBlank()) {
-                        stopReason = StopReason.CONTENT_FILTER
-                        sawTerminalEvent = true
-                    }
-
-                    (chunk["usageMetadata"] as? JsonObject)?.let { u ->
-                        val candidateOut = u["candidatesTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L
-                        val thoughtsOut = u["thoughtsTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L
-                        lastUsage = TokenUsage(
-                            inputTokens = u["promptTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L,
-                            cachedInputTokens = u["cachedContentTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L,
-                            outputTokens = candidateOut + thoughtsOut,
-                            reasoningTokens = thoughtsOut,
+            var activePayload = initialPayload
+            var retriedWithoutCache = false
+            while (true) {
+                var shouldRetryWithoutCache = false
+                client.preparePost(url) {
+                    contentType(ContentType.Application.Json)
+                    header(HttpHeaders.Accept, "text/event-stream")
+                    header("x-goog-api-key", apiKey)
+                    request.account.extraHeaders.forEach { (k, v) -> header(k, v) }
+                    setBody(activePayload)
+                }.execute { response ->
+                    if (response.status.value !in 200..299) {
+                        val errBody = response.bodyAsText()
+                        if (response.status.value == 404 && hasCachedContent && !retriedWithoutCache) {
+                            KiraLog.w(
+                                "GeminiAdapter",
+                                "stream HTTP 404 with cachedContent for model=${request.route.modelId}; invalidating cache handle and retrying once without cachedContent",
+                            )
+                            shouldRetryWithoutCache = true
+                            return@execute
+                        }
+                        val mapped = ProviderHttp.mapHttpError(
+                            response.status.value,
+                            errBody.ifBlank { """{"error":{"message":"HTTP ${response.status.value} ($modelPath:streamGenerateContent: empty response body)"}}""" },
+                            response.headers,
                         )
+                        KiraLog.e(
+                            "GeminiAdapter",
+                            "stream HTTP ${response.status.value} model=${request.route.modelId} tools=${request.tools.map { it.name }} detail=${mapped.detail}",
+                        )
+                        failed = true
+                        send(InferenceEvent.Failed(mapped))
+                        return@execute
                     }
+                    response.bodyAsChannel().parseSseEvents().collect { sse ->
+                        val data = sse.data.trim()
+                        if (data.isEmpty() || data == "[DONE]") return@collect
+                        val chunk = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return@collect
 
-                    val candidate = chunk["candidates"]?.jsonArray?.firstOrNull() as? JsonObject
-                    val content = candidate?.get("content") as? JsonObject
-                    content?.get("parts")?.jsonArray.orEmpty().forEach { partEl ->
-                        val part = partEl as? JsonObject ?: return@forEach
-                        val text = part["text"]?.jsonPrimitive?.contentOrNull
-                        val isThought = part["thought"]?.jsonPrimitive?.booleanOrNull == true
-                        if (!text.isNullOrEmpty()) {
-                            if (isThought) send(InferenceEvent.ReasoningSummaryDelta(text))
-                            else {
-                                textChars += text.length
-                                send(InferenceEvent.TextDelta(text))
+                        val blockReason = (chunk["promptFeedback"] as? JsonObject)
+                            ?.get("blockReason")?.jsonPrimitive?.contentOrNull
+                        if (!blockReason.isNullOrBlank()) {
+                            stopReason = StopReason.CONTENT_FILTER
+                            sawTerminalEvent = true
+                        }
+
+                        (chunk["usageMetadata"] as? JsonObject)?.let { u ->
+                            val candidateOut = u["candidatesTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L
+                            val thoughtsOut = u["thoughtsTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L
+                            lastUsage = TokenUsage(
+                                inputTokens = u["promptTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L,
+                                cachedInputTokens = u["cachedContentTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L,
+                                outputTokens = candidateOut + thoughtsOut,
+                                reasoningTokens = thoughtsOut,
+                            )
+                        }
+
+                        val candidate = chunk["candidates"]?.jsonArray?.firstOrNull() as? JsonObject
+                        val content = candidate?.get("content") as? JsonObject
+                        content?.get("parts")?.jsonArray.orEmpty().forEach { partEl ->
+                            val part = partEl as? JsonObject ?: return@forEach
+                            val text = part["text"]?.jsonPrimitive?.contentOrNull
+                            val isThought = part["thought"]?.jsonPrimitive?.booleanOrNull == true
+                            if (!text.isNullOrEmpty()) {
+                                if (isThought) send(InferenceEvent.ReasoningSummaryDelta(text))
+                                else {
+                                    textChars += text.length
+                                    send(InferenceEvent.TextDelta(text))
+                                }
+                            }
+                            ((part["inlineData"] ?: part["inline_data"]) as? JsonObject)?.let { inline ->
+                                val mime = (inline["mimeType"] ?: inline["mime_type"])?.jsonPrimitive?.contentOrNull.orEmpty()
+                                val b64 = inline["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                if (mime.startsWith("image/", ignoreCase = true) && b64.isNotBlank()) {
+                                    generatedImages++
+                                    send(InferenceEvent.GeneratedImage(mimeType = mime, base64Data = b64))
+                                }
+                            }
+                            (part["functionCall"] as? JsonObject)?.let { fc ->
+                                val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@let
+                                toolCallCount++
+                                val callId = fc["id"]?.jsonPrimitive?.contentOrNull ?: "gemini_call_${++callSeq}"
+                                val argsJson = (fc["args"] as? JsonObject)?.toString() ?: "{}"
+                                val thoughtSig = part["thoughtSignature"]?.jsonPrimitive?.contentOrNull
+                                sawToolCall = true
+                                send(InferenceEvent.ToolCallStart(callId, name, thoughtSignature = thoughtSig))
+                                send(InferenceEvent.ToolCallArgsDelta(callId, argsJson))
+                                send(InferenceEvent.ToolCallEnd(callId))
                             }
                         }
-                        ((part["inlineData"] ?: part["inline_data"]) as? JsonObject)?.let { inline ->
-                            val mime = (inline["mimeType"] ?: inline["mime_type"])?.jsonPrimitive?.contentOrNull.orEmpty()
-                            val b64 = inline["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (mime.startsWith("image/", ignoreCase = true) && b64.isNotBlank()) {
-                                generatedImages++
-                                send(InferenceEvent.GeneratedImage(mimeType = mime, base64Data = b64))
+
+                        val grounding = candidate?.get("groundingMetadata") as? JsonObject
+                        grounding?.get("groundingChunks")?.jsonArray.orEmpty().forEach { gcEl ->
+                            val web = (gcEl as? JsonObject)?.get("web") as? JsonObject ?: return@forEach
+                            val webUrl = web["uri"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                            send(
+                                InferenceEvent.Citation(
+                                    title = web["title"]?.jsonPrimitive?.contentOrNull,
+                                    url = webUrl,
+                                ),
+                            )
+                        }
+
+                        candidate?.get("finishReason")?.jsonPrimitive?.contentOrNull?.let { reason ->
+                            sawTerminalEvent = true
+                            stopReason = when (reason) {
+                                "STOP" -> if (sawToolCall) StopReason.TOOL_USE else StopReason.END_TURN
+                                "MAX_TOKENS" -> StopReason.MAX_TOKENS
+                                "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII" -> StopReason.CONTENT_FILTER
+                                else -> if (sawToolCall) StopReason.TOOL_USE else StopReason.OTHER
                             }
-                        }
-                        (part["functionCall"] as? JsonObject)?.let { fc ->
-                            val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@let
-                            toolCallCount++
-                            val callId = fc["id"]?.jsonPrimitive?.contentOrNull ?: "gemini_call_${++callSeq}"
-                            val argsJson = (fc["args"] as? JsonObject)?.toString() ?: "{}"
-                            val thoughtSig = part["thoughtSignature"]?.jsonPrimitive?.contentOrNull
-                            sawToolCall = true
-                            send(InferenceEvent.ToolCallStart(callId, name, thoughtSignature = thoughtSig))
-                            send(InferenceEvent.ToolCallArgsDelta(callId, argsJson))
-                            send(InferenceEvent.ToolCallEnd(callId))
-                        }
-                    }
-
-                    val grounding = candidate?.get("groundingMetadata") as? JsonObject
-                    grounding?.get("groundingChunks")?.jsonArray.orEmpty().forEach { gcEl ->
-                        val web = (gcEl as? JsonObject)?.get("web") as? JsonObject ?: return@forEach
-                        val webUrl = web["uri"]?.jsonPrimitive?.contentOrNull ?: return@forEach
-                        send(
-                            InferenceEvent.Citation(
-                                title = web["title"]?.jsonPrimitive?.contentOrNull,
-                                url = webUrl,
-                            ),
-                        )
-                    }
-
-                    candidate?.get("finishReason")?.jsonPrimitive?.contentOrNull?.let { reason ->
-                        sawTerminalEvent = true
-                        stopReason = when (reason) {
-                            "STOP" -> if (sawToolCall) StopReason.TOOL_USE else StopReason.END_TURN
-                            "MAX_TOKENS" -> StopReason.MAX_TOKENS
-                            "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII" -> StopReason.CONTENT_FILTER
-                            else -> if (sawToolCall) StopReason.TOOL_USE else StopReason.OTHER
                         }
                     }
                 }
+                if (shouldRetryWithoutCache) {
+                    retriedWithoutCache = true
+                    activePayload = JsonObject(initialBodyObj.filterKeys { it != "cachedContent" }).toString()
+                    continue
+                }
+                break
             }
             if (!failed) {
                 val elapsedMs = startMark.elapsedNow().inWholeMilliseconds
@@ -591,6 +616,12 @@ class GeminiAdapter(
             request.systemPrompt to null
         }
         if (!isImageModel) {
+            (request.options["cachedContent"] ?: request.options["cached_content"])
+                ?.jsonPrimitive
+                ?.contentOrNull
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { put("cachedContent", it) }
             stableSystem?.takeIf { it.isNotBlank() }?.let { sys ->
                 put(
                     "systemInstruction",

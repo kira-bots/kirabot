@@ -706,6 +706,11 @@
     <string name="browser_status_error">Error</string>
     <string name="browser_close_session">Close browser session</string>
     <string name="browser_incognito_badge">Private</string>
+    <string name="browser_sync_to_workspace">Sync</string>
+    <string name="browser_sync_to_workspace_cd">Sync signed-in session to workspace browser</string>
+    <string name="browser_sync_syncing">Syncing…</string>
+    <string name="browser_sync_done_fmt">Synced %1$d cookies for %2$s</string>
+    <string name="browser_sync_failed">Could not sync browser session</string>
     <string name="settings_clear_browser_data_title">Clear browser session data</string>
     <string name="settings_clear_browser_data_subtitle">Remove saved cookies, logins, and site storage from Kira's live browser.</string>
     <string name="settings_clear_browser_data_confirm_title">Clear browser session data?</string>

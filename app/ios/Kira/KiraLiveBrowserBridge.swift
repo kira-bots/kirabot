@@ -175,6 +175,10 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         case "clear_data":
             self.clearPersistentData(completion: onComplete)
 
+        case "export_session":
+            let domainOverride = (obj["domain"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.exportSession(domainOverride: domainOverride, completion: onComplete)
+
         default:
             onComplete(nil, "unknown browser op: \(op)")
         }
@@ -731,6 +735,120 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         sheetController?.updateChrome()
         emitStateEvent()
         failPendingNavigation(error: error.localizedDescription)
+    }
+
+    private func exportSession(
+        domainOverride: String?,
+        completion: @escaping @Sendable (String?, String?) -> Void
+    ) {
+        let activeUrl = webView?.url ?? lastUrlString.flatMap { URL(string: $0) }
+        let targetDomain: String
+        let targetUrlStr: String
+        if let ov = domainOverride, !ov.isEmpty {
+            let clean = ov.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+            targetDomain = clean
+            targetUrlStr = (activeUrl?.host?.lowercased() == clean ? activeUrl?.absoluteString : nil) ?? "https://\(clean)/"
+        } else if let u = activeUrl, let host = u.host, !host.isEmpty {
+            targetDomain = host.lowercased()
+            targetUrlStr = u.absoluteString
+        } else {
+            completion(nil, "No active browser domain to export")
+            return
+        }
+
+        guard let parsedTarget = URL(string: targetUrlStr), Self.isUrlAllowed(parsedTarget) else {
+            completion(nil, "Blocked domain for session export: \(targetDomain)")
+            return
+        }
+
+        let targetRoot = Self.registrableDomain(targetDomain)
+        let dataStore = currentIncognito ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore.default()
+        dataStore.httpCookieStore.getAllCookies { [weak self] allCookies in
+            let matchingCookies: [[String: Any]] = allCookies.compactMap { cookie in
+                let cDom = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+                guard cDom == targetRoot || cDom.hasSuffix(".\(targetRoot)") else { return nil }
+                var dict: [String: Any] = [
+                    "name": cookie.name,
+                    "value": cookie.value,
+                    "domain": cookie.domain,
+                    "path": cookie.path.isEmpty ? "/" : cookie.path,
+                    "secure": cookie.isSecure,
+                    "httpOnly": cookie.isHTTPOnly,
+                ]
+                if let ss = cookie.sameSitePolicy {
+                    dict["sameSite"] = ss.rawValue
+                }
+                if let exp = cookie.expiresDate {
+                    let secs = exp.timeIntervalSince1970
+                    if secs > 0 { dict["expires"] = secs }
+                }
+                return dict
+            }
+
+            let finishWithStorage: ([String: String]) -> Void = { storageMap in
+                let payload: [String: Any] = [
+                    "url": targetUrlStr,
+                    "domain": targetDomain,
+                    "cookies": matchingCookies,
+                    "localStorage": storageMap,
+                ]
+                guard let data = try? JSONSerialization.data(withJSONObject: payload),
+                      let text = String(data: data, encoding: .utf8) else {
+                    completion(nil, "Failed to encode exported browser session")
+                    return
+                }
+                completion(text, nil)
+            }
+
+            // Capture localStorage only when the live WKWebView is currently on the same registrable domain.
+            if let wv = self?.webView,
+               let liveHost = wv.url?.host?.lowercased(),
+               (liveHost == targetRoot || liveHost.hasSuffix(".\(targetRoot)")) {
+                let js = """
+                (function(){
+                  var out = {};
+                  try {
+                    var total = 0;
+                    for (var i = 0; i < window.localStorage.length && i < 64; i++) {
+                      var k = window.localStorage.key(i);
+                      if (!k) continue;
+                      var v = window.localStorage.getItem(k);
+                      if (v == null) continue;
+                      if (total + k.length + v.length > 65536) break;
+                      out[k] = v;
+                      total += k.length + v.length;
+                    }
+                  } catch (_e) {}
+                  return JSON.stringify(out);
+                })()
+                """
+                wv.evaluateJavaScript(js) { raw, _ in
+                    var map: [String: String] = [:]
+                    if let s = raw as? String,
+                       let d = s.data(using: .utf8),
+                       let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: String] {
+                        map = obj
+                    }
+                    finishWithStorage(map)
+                }
+            } else {
+                finishWithStorage([:])
+            }
+        }
+    }
+
+    nonisolated private static func registrableDomain(_ host: String) -> String {
+        let clean = host.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+        let parts = clean.split(separator: ".").map(String.init)
+        guard parts.count > 2 else { return clean }
+        let last = parts[parts.count - 1]
+        let second = parts[parts.count - 2]
+        let multi = ["co", "com", "org", "net", "gov", "edu", "ac"].contains(second) &&
+            ["uk", "au", "jp", "nz", "br", "eg", "in", "za"].contains(last)
+        if multi && parts.count >= 3 {
+            return "\(parts[parts.count - 3]).\(second).\(last)"
+        }
+        return "\(second).\(last)"
     }
 
     // MARK: - Event Emission

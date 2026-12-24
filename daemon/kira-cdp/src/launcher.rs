@@ -48,7 +48,9 @@ pub struct LauncherConfig {
     pub renderer_process_limit: u32,
     pub js_max_old_space_mb: u32,
     pub idle_hibernate_after: Duration,
-    /// Use `--headless=new` without requiring an X11/Xvfb server (default `true` on Linux VPS/containers).
+    /// Use `--headless=new` without requiring an X11/Xvfb server. Defaults to `false` when `Xvfb` is
+    /// installed on Linux (so real headed Chrome runs cleanly under virtual X11 without `HeadlessChrome`),
+    /// falling back to `true` when `Xvfb` is absent or `KIRA_CHROME_HEADLESS=1` is set.
     pub headless: bool,
     /// Only enable when running as root or inside a container without user namespaces.
     pub disable_sandbox_for_container: bool,
@@ -57,9 +59,26 @@ pub struct LauncherConfig {
 
 impl Default for LauncherConfig {
     fn default() -> Self {
-        let headed = std::env::var("KIRA_CHROME_HEADED")
+        let force_headless = std::env::var("KIRA_CHROME_HEADLESS")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
+        let force_headed = std::env::var("KIRA_CHROME_HEADED")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let headless = if force_headless {
+            true
+        } else if force_headed {
+            false
+        } else {
+            discover_xvfb_binary().is_none()
+        };
+        let mut ssrf_policy = SsrfPolicy::default();
+        if let Ok(raw_proxy) = std::env::var("KIRA_BROWSER_PROXY") {
+            let trimmed = raw_proxy.trim();
+            if !trimmed.is_empty() {
+                ssrf_policy.upstream_proxy = Some(trimmed.to_string());
+            }
+        }
         Self {
             chrome_binary: None,
             xvfb_display: DEFAULT_XVFB_DISPLAY.to_string(),
@@ -67,11 +86,30 @@ impl Default for LauncherConfig {
             renderer_process_limit: DEFAULT_RENDERER_PROCESS_LIMIT,
             js_max_old_space_mb: DEFAULT_JS_MAX_OLD_SPACE_MB,
             idle_hibernate_after: Duration::from_secs(DEFAULT_IDLE_HIBERNATE_SECS),
-            headless: !headed,
+            headless,
             disable_sandbox_for_container: should_auto_disable_sandbox(),
-            ssrf_policy: SsrfPolicy::default(),
+            ssrf_policy,
         }
     }
+}
+
+/// Discovers an installed `Xvfb` binary on PATH or standard Linux paths.
+pub fn discover_xvfb_binary() -> Option<PathBuf> {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("Xvfb");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    for dir in ["/usr/bin", "/usr/local/bin", "/opt/X11/bin"] {
+        let candidate = Path::new(dir).join("Xvfb");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 /// Detects root/container Linux environments where Chromium's user-namespace sandbox aborts on startup.
@@ -208,6 +246,11 @@ fn display_socket_path(display: &str) -> PathBuf {
     PathBuf::from(format!("/tmp/.X11-unix/X{num}"))
 }
 
+fn display_lock_path(display: &str) -> PathBuf {
+    let num = display.trim_start_matches(':').split('.').next().unwrap_or("99");
+    PathBuf::from(format!("/tmp/.X{num}-lock"))
+}
+
 /// Manages a lazily spawned `Xvfb` process if the configured X11 display is not already active.
 pub struct XvfbGuard {
     display: String,
@@ -215,18 +258,65 @@ pub struct XvfbGuard {
 }
 
 impl XvfbGuard {
+    /// Checks if an X11 Unix socket is backed by a genuinely listening X server (not a stale dead socket).
+    fn is_live_x11_socket(sock: &Path) -> bool {
+        std::os::unix::net::UnixStream::connect(sock).is_ok()
+    }
+
     pub async fn ensure_running(x_display: &str, screen_spec: &str) -> Result<Self, LauncherError> {
         let sock = display_socket_path(x_display);
-        if sock.exists() {
-            debug!("reusing existing Xvfb display {x_display}");
+        if Self::is_live_x11_socket(&sock) {
+            debug!("reusing existing live Xvfb display {x_display}");
             return Ok(Self {
                 display: x_display.to_string(),
                 child: None,
             });
         }
+        // Clean stale dead socket & lock file left over from an earlier killed/restarted Xvfb process.
+        if sock.exists() {
+            let _ = std::fs::remove_file(&sock);
+        }
+        let lock = display_lock_path(x_display);
+        if lock.exists() {
+            let _ = std::fs::remove_file(&lock);
+        }
 
-        let args = build_xvfb_args(x_display, screen_spec);
-        let child = Command::new("Xvfb")
+        // If the preferred display socket/lock couldn't be removed (e.g. owned by another user),
+        // fall back to scanning an ephemeral display slot `:99`..`:129`.
+        let chosen_display = if !sock.exists() && !lock.exists() {
+            x_display.to_string()
+        } else {
+            let mut found = None;
+            for num in 95..130 {
+                let candidate = format!(":{num}");
+                let c_sock = display_socket_path(&candidate);
+                if Self::is_live_x11_socket(&c_sock) {
+                    debug!("reusing existing live Xvfb display {candidate}");
+                    return Ok(Self {
+                        display: candidate,
+                        child: None,
+                    });
+                }
+                if c_sock.exists() {
+                    let _ = std::fs::remove_file(&c_sock);
+                }
+                let c_lock = display_lock_path(&candidate);
+                if c_lock.exists() {
+                    let _ = std::fs::remove_file(&c_lock);
+                }
+                if !c_sock.exists() && !c_lock.exists() {
+                    found = Some(candidate);
+                    break;
+                }
+            }
+            found.ok_or_else(|| LauncherError::XvfbFailed("no free Xvfb display slot available".into()))?
+        };
+
+        let chosen_sock = display_socket_path(&chosen_display);
+        let xvfb_bin = discover_xvfb_binary()
+            .ok_or_else(|| LauncherError::XvfbFailed("Xvfb binary not found".into()))?;
+        let args = build_xvfb_args(&chosen_display, screen_spec);
+        let child = Command::new(xvfb_bin)
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -235,12 +325,12 @@ impl XvfbGuard {
             .spawn()
             .map_err(|e| LauncherError::XvfbFailed(e.to_string()))?;
 
-        // Wait up to 3s for Xvfb Unix socket readiness.
+        // Wait up to 3s for Xvfb Unix socket to actively accept connections.
         for _ in 0..30 {
-            if sock.exists() {
-                info!("started Xvfb on {x_display} ({screen_spec})");
+            if Self::is_live_x11_socket(&chosen_sock) {
+                info!("started Xvfb on {chosen_display} ({screen_spec})");
                 return Ok(Self {
-                    display: x_display.to_string(),
+                    display: chosen_display,
                     child: Some(child),
                 });
             }
@@ -248,7 +338,7 @@ impl XvfbGuard {
         }
         Err(LauncherError::XvfbFailed(format!(
             "timed out waiting for Xvfb socket {}",
-            sock.display()
+            chosen_sock.display()
         )))
     }
 
@@ -297,20 +387,24 @@ impl RunningBrowser {
             }
         };
 
-        let xvfb = if config.headless {
+        let mut effective_config = config.clone();
+        let xvfb = if effective_config.headless {
             None
         } else {
-            match XvfbGuard::ensure_running(&config.xvfb_display, &config.screen_spec).await {
+            match XvfbGuard::ensure_running(&effective_config.xvfb_display, &effective_config.screen_spec).await {
                 Ok(x) => Some(x),
                 Err(err) => {
-                    proxy.shutdown().await;
-                    let _ = vault.seal_profile(&mounted);
-                    return Err(err);
+                    warn!(
+                        error = %err,
+                        "Xvfb unavailable; falling back to --headless=new for Chrome launch"
+                    );
+                    effective_config.headless = true;
+                    None
                 }
             }
         };
 
-        let args = build_chrome_args(&mounted, proxy.local_addr().port(), config);
+        let args = build_chrome_args(&mounted, proxy.local_addr().port(), &effective_config);
 
         // Create Unix pipes for `--remote-debugging-pipe`:
         // Chrome reads from FD 3 (`chrome_read`), Chrome writes to FD 4 (`chrome_write`).

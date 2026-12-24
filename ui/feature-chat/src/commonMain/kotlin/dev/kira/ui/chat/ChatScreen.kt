@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -481,6 +482,7 @@ fun ChatScreen(
     /** Called once the composer has taken [ChatScreenState.sharedText]. */
     onSharedTextUsed: () -> Unit = {},
     onDraftChanged: (String) -> Unit = {},
+    onFlushDraft: () -> Unit = {},
     onCancelQueuedFollowUp: () -> Unit = {},
     onApproveEffect: (String) -> Unit = {},
     onApproveEffectAlways: (String) -> Unit = {},
@@ -492,6 +494,7 @@ fun ChatScreen(
     onBrowserTakeControl: () -> Unit = {},
     onBrowserReturnControl: () -> Unit = {},
     onBrowserClose: () -> Unit = {},
+    onBrowserSyncToWorkspace: (() -> Unit)? = null,
     onSubmitBrowserSecret: (secretKey: String, value: String, domain: String, ref: String?, snapshotId: String?) -> Unit = { _, _, _, _, _ -> },
     onDismissBrowserSecret: () -> Unit = {},
     onContinueMessage: (String) -> Unit = {},
@@ -515,6 +518,16 @@ fun ChatScreen(
     val coroutineScope = rememberCoroutineScope()
     var draft by rememberSaveable(state.activeChatId, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(state.savedDraft, TextRange(state.savedDraft.length)))
+    }
+    LaunchedEffect(state.activeChatId, state.savedDraft) {
+        if (draft.text.isEmpty() && state.savedDraft.isNotEmpty()) {
+            draft = TextFieldValue(state.savedDraft, TextRange(state.savedDraft.length))
+        }
+    }
+    DisposableEffect(state.activeChatId) {
+        onDispose {
+            onFlushDraft()
+        }
     }
     // Shared text goes into the composer after anything already typed; nothing is sent until the user sends it.
     LaunchedEffect(state.sharedText) {
@@ -1373,6 +1386,7 @@ fun ChatScreen(
                     onTakeControl = onBrowserTakeControl,
                     onReturnControl = onBrowserReturnControl,
                     onClose = onBrowserClose,
+                    onSyncToWorkspace = onBrowserSyncToWorkspace,
                     modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
                 )
             }

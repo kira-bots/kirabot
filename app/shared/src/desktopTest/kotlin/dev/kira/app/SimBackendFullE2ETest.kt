@@ -339,13 +339,33 @@ class SimBackendFullE2ETest {
                 }
                 assertEquals(2, afterQueue.chat.messages.count { it.isUser })
 
-                // Per-chat draft persistence across chat switch
+                // Per-chat draft persistence: immediate UI state + chat switch + SQLite persistence across restart
                 val chatA = assertNotNull(afterQueue.chat.activeChatId)
                 controller.updateChatDraft("Unsent draft for chat A")
+                assertEquals("Unsent draft for chat A", controller.ui.value.chat.savedDraft)
+                controller.flushChatDrafts()
                 controller.createNewChat()
                 assertEquals("", controller.ui.value.chat.savedDraft)
                 controller.selectChat(chatA)
                 controller.ui.first { it.chat.activeChatId == chatA && it.chat.savedDraft == "Unsent draft for chat A" }
+                // Confirm draft was persisted in encrypted SQLCipher settings and clears ONLY when sent.
+                var persistedDraft: String? = null
+                repeat(20) {
+                    persistedDraft = rt.store.settings.get("chat.draft.$chatA")
+                    if (persistedDraft == "Unsent draft for chat A") return@repeat
+                    delay(25L)
+                }
+                assertEquals("Unsent draft for chat A", persistedDraft)
+                controller.sendMessageAsync("Sent message clearing draft")
+                controller.ui.first { it.chat.activeChatId == chatA && it.chat.savedDraft.isEmpty() }
+                controller.ui.first { !it.chat.streaming && it.chat.messages.any { m -> m.isUser && "Sent message clearing draft" in m.text } }
+                var afterSendDraft: String? = "stale"
+                repeat(20) {
+                    afterSendDraft = rt.store.settings.get("chat.draft.$chatA")
+                    if (afterSendDraft == null) return@repeat
+                    delay(25L)
+                }
+                assertNull(afterSendDraft, "Persisted draft must clear once message is actually sent")
 
                 // Private / Incognito mode: zero memory extraction
                 val spaceId = SpaceId(rt.store.spaces.list().first().id)

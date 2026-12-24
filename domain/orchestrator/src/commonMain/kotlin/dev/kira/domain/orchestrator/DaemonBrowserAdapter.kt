@@ -54,7 +54,7 @@ data class PendingBrowserHitl(
 interface RemoteBrowserTakeoverPort {
     val pendingHitl: StateFlow<PendingBrowserHitl?>
 
-    suspend fun startTakeover(quality: Int = 55, maxWidth: Int = 640): Outcome<RemoteTakeoverFrame>
+    suspend fun startTakeover(quality: Int = 55, maxWidth: Int = 640, mobile: Boolean = true): Outcome<RemoteTakeoverFrame>
 
     suspend fun stopTakeover(): Outcome<Unit>
 
@@ -303,11 +303,12 @@ class DaemonBrowserAdapter(
 
     // ---- RemoteBrowserTakeoverPort ----
 
-    override suspend fun startTakeover(quality: Int, maxWidth: Int): Outcome<RemoteTakeoverFrame> {
+    override suspend fun startTakeover(quality: Int, maxWidth: Int, mobile: Boolean): Outcome<RemoteTakeoverFrame> {
         val daemonId = resolveDaemonId() ?: return noDaemonFailure()
         val params = baseParams {
             put("quality", quality.coerceIn(45, 65))
             put("maxWidth", maxWidth.coerceIn(540, 720))
+            put("mobile", mobile)
         }
         return when (val res = daemonBridge.callRpc(daemonId, "browser.takeover.start", params)) {
             is Outcome.Failure -> {
@@ -331,8 +332,8 @@ class DaemonBrowserAdapter(
                         active = isActive,
                         jpegBytes = null,
                         frameSessionId = null,
-                        width = obj["viewportWidth"]?.jsonPrimitive?.intOrNull ?: 390,
-                        height = obj["viewportHeight"]?.jsonPrimitive?.intOrNull ?: 844,
+                        width = obj["viewportWidth"]?.jsonPrimitive?.intOrNull ?: if (mobile) 390 else 1280,
+                        height = obj["viewportHeight"]?.jsonPrimitive?.intOrNull ?: if (mobile) 844 else 800,
                         url = _session.value?.url.orEmpty(),
                         title = _session.value?.title.orEmpty(),
                         passwordFocused = false,
@@ -344,13 +345,64 @@ class DaemonBrowserAdapter(
     }
 
     override suspend fun stopTakeover(): Outcome<Unit> {
-        val daemonId = resolveDaemonId() ?: return noDaemonFailure()
-        val res = daemonBridge.callRpc(daemonId, "browser.takeover.stop", baseParams())
+        // Exit local paused_user_control immediately so the UI can never hang waiting for a slow RPC.
         setUserControl(false)
         dismissInteractive()
+        val daemonId = resolveDaemonId() ?: return Outcome.Success(Unit)
+        val res = daemonBridge.callRpc(daemonId, "browser.takeover.stop", baseParams())
         return when (res) {
             is Outcome.Failure -> res
             is Outcome.Success -> Outcome.Success(Unit)
+        }
+    }
+
+    /** Injects exported domain cookies and localStorage into the paired daemon's persistent Chrome profile over E2EE Kira Link. */
+    suspend fun syncSession(session: ExportedBrowserSession): Outcome<BrowserSessionSyncResult> {
+        val daemonId = resolveDaemonId() ?: return noDaemonFailure()
+        val params = baseParams {
+            put("url", session.url)
+            put("domain", session.domain)
+            put(
+                "cookies",
+                kotlinx.serialization.json.buildJsonArray {
+                    session.cookies.forEach { c ->
+                        add(
+                            buildJsonObject {
+                                put("name", c.name)
+                                put("value", c.value)
+                                put("domain", c.domain)
+                                put("path", c.path)
+                                put("secure", c.secure)
+                                put("httpOnly", c.httpOnly)
+                                c.sameSite?.let { put("sameSite", it) }
+                                c.expires?.let { put("expires", it) }
+                            },
+                        )
+                    }
+                },
+            )
+            if (session.localStorage.isNotEmpty()) {
+                put(
+                    "localStorage",
+                    buildJsonObject {
+                        session.localStorage.forEach { (k, v) -> put(k, v) }
+                    },
+                )
+            }
+        }
+        return when (val res = daemonBridge.callRpc(daemonId, "browser.sync_session", params)) {
+            is Outcome.Failure -> res
+            is Outcome.Success -> {
+                val obj = res.value
+                Outcome.Success(
+                    BrowserSessionSyncResult(
+                        synced = obj["synced"]?.jsonPrimitive?.booleanOrNull ?: true,
+                        domain = obj["domain"]?.jsonPrimitive?.contentOrNull ?: session.domain,
+                        cookiesApplied = obj["cookiesApplied"]?.jsonPrimitive?.intOrNull ?: 0,
+                        localStorageApplied = obj["localStorageApplied"]?.jsonPrimitive?.intOrNull ?: 0,
+                    ),
+                )
+            }
         }
     }
 
@@ -776,6 +828,25 @@ class CompositeBrowserSessionPort(
     override fun setUserControl(active: Boolean) {
         activePort.setUserControl(active)
         mirrorActiveSession()
+    }
+
+    override suspend fun exportSessionForSync(domainOverride: String?): Outcome<ExportedBrowserSession> =
+        phoneBrowser.exportSessionForSync(domainOverride)
+
+    /** Exports the active domain's cookies + localStorage from the phone browser and injects them into the paired daemon over E2EE Kira Link. */
+    suspend fun syncPhoneSessionToDaemon(domainOverride: String? = null): Outcome<BrowserSessionSyncResult> {
+        if (!phoneBrowser.supported) {
+            return Outcome.Failure(KiraError.Policy("Phone live browser is not available on this platform"))
+        }
+        val adapter = daemonBrowser as? DaemonBrowserAdapter
+        if (adapter == null || !adapter.supported) {
+            return Outcome.Failure(KiraError.ProviderUnavailable("No paired workspace daemon is connected"))
+        }
+        val exported = when (val exp = phoneBrowser.exportSessionForSync(domainOverride)) {
+            is Outcome.Failure -> return exp
+            is Outcome.Success -> exp.value
+        }
+        return adapter.syncSession(exported)
     }
 
     override suspend fun clearPersistentSessionData(): Outcome<Unit> {

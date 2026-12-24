@@ -39,6 +39,8 @@ import dev.kira.domain.orchestrator.BrowserSessionState
 import dev.kira.domain.orchestrator.BrowserSnapshotOptions
 import dev.kira.domain.orchestrator.BrowserTarget
 import dev.kira.domain.orchestrator.BrowserUrlCheck
+import dev.kira.domain.orchestrator.ExportedBrowserCookie
+import dev.kira.domain.orchestrator.ExportedBrowserSession
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlin.coroutines.resume
@@ -50,6 +52,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Android Tier 1 on-device live browser backed by an Activity-bound `android.webkit.WebView`.
@@ -567,6 +573,79 @@ class AndroidLiveBrowser(
         if (rePark) {
             webView?.let { parkIfDetachedOnMain(it) }
         }
+    }
+
+    override suspend fun exportSessionForSync(domainOverride: String?): Outcome<ExportedBrowserSession> {
+        val current = _session.value
+        val targetDomain = domainOverride?.trim()?.trimStart('.')?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: current?.domain?.takeIf { it.isNotBlank() }
+            ?: return Outcome.Failure(KiraError.InvalidRequest("No active browser domain to export"))
+        val targetUrl = current?.url?.takeIf { it.startsWith("https://", ignoreCase = true) && targetDomain in it }
+            ?: "https://$targetDomain/"
+        when (val chk = BrowserUrlGuard.validate(targetUrl)) {
+            is BrowserUrlCheck.Blocked -> return Outcome.Failure(KiraError.Policy(chk.reason))
+            is BrowserUrlCheck.Allowed -> Unit
+        }
+        val cookieHeader = runOnMain {
+            CookieManager.getInstance().flush()
+            CookieManager.getInstance().getCookie(targetUrl).orEmpty()
+        }
+        val cookies = cookieHeader.split(';')
+            .map { it.trim() }
+            .filter { '=' in it }
+            .mapNotNull { pair ->
+                val idx = pair.indexOf('=')
+                val name = pair.substring(0, idx).trim()
+                val value = pair.substring(idx + 1).trim()
+                if (name.isEmpty()) null
+                else ExportedBrowserCookie(
+                    name = name,
+                    value = value,
+                    domain = ".$targetDomain",
+                    path = "/",
+                    secure = true,
+                    httpOnly = false,
+                )
+            }
+        val storageRaw = if (current?.domain?.equals(targetDomain, ignoreCase = true) == true) {
+            evaluateJs(
+                """
+                (function(){
+                  var out = {};
+                  try {
+                    var total = 0;
+                    for (var i = 0; i < window.localStorage.length && i < 64; i++) {
+                      var k = window.localStorage.key(i);
+                      if (!k) continue;
+                      var v = window.localStorage.getItem(k);
+                      if (v == null) continue;
+                      if (total + k.length + v.length > 65536) break;
+                      out[k] = v;
+                      total += k.length + v.length;
+                    }
+                  } catch (_e) {}
+                  return JSON.stringify(out);
+                })()
+                """.trimIndent(),
+            )
+        } else {
+            null
+        }
+        val storageMap = storageRaw?.let { raw ->
+            runCatching {
+                (json.parseToJsonElement(raw) as? JsonObject)?.entries
+                    ?.mapNotNull { (k, v) -> v.jsonPrimitive.contentOrNull?.let { k to it } }
+                    ?.toMap()
+            }.getOrNull()
+        }.orEmpty()
+        return Outcome.Success(
+            ExportedBrowserSession(
+                url = targetUrl,
+                domain = targetDomain,
+                cookies = cookies,
+                localStorage = storageMap,
+            ),
+        )
     }
 
     private fun destroyWebViewOnMain() {

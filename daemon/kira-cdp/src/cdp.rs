@@ -653,6 +653,15 @@ impl CdpClient {
             .await
     }
 
+    pub async fn network_set_cookies(
+        &self,
+        cookies: &[Value],
+        session_id: Option<&str>,
+    ) -> Result<Value, CdpError> {
+        self.send_with_session("Network.setCookies", json!({ "cookies": cookies }), session_id)
+            .await
+    }
+
     pub async fn browser_set_download_behavior_deny(&self) -> Result<Value, CdpError> {
         self.send(
             "Browser.setDownloadBehavior",

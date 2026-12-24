@@ -31,6 +31,7 @@ val BROWSER_TOOL_NAMES: Set<String> = setOf(
     "browser_interact",
     "browser_commit",
     "browser_close",
+    "browser_sync_session",
     "browser_list_secrets",
     "browser_fill_secret",
     "browser_request_secret",
@@ -997,6 +998,46 @@ class BrowserRequestSecretTool internal constructor(
     }
 }
 
+/** Syncs the signed-in phone browser session (domain cookies + localStorage) into the paired workspace daemon over E2EE Kira Link without exposing cookie values to the LLM. */
+class BrowserSyncSessionTool internal constructor(
+    private val browserPort: BrowserSessionPort,
+) : KiraTool {
+    override val name = "browser_sync_session"
+    override val description = "Sync the user's signed-in phone browser session (including HttpOnly cookies and localStorage) for the active or specified public domain into the paired workspace daemon's persistent Chrome profile over E2EE Kira Link. Cookie values are never shown to the model."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BROWSER
+    override val untrustedByDefault = false
+    override val inputSchema = browserObjectSchema(
+        mapOf(
+            "domain" to browserStringProp("Optional public domain to sync (e.g. x.com). Defaults to the active phone browser domain."),
+        ),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val composite = browserPort as? CompositeBrowserSessionPort
+            ?: return ToolOutcome.Error("browser_sync_unsupported", "Session sync requires both phone and paired workspace daemon browsers.")
+        val domainOverride = args["domain"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        return when (val res = composite.syncPhoneSessionToDaemon(domainOverride)) {
+            is Outcome.Failure -> ToolOutcome.Error(
+                "browser_sync_failed",
+                res.error.detail ?: res.error.messageKey,
+            )
+            is Outcome.Success -> {
+                val r = res.value
+                ToolOutcome.Result(
+                    data = buildJsonObject {
+                        put("synced", r.synced)
+                        put("domain", r.domain)
+                        put("cookies_applied", r.cookiesApplied)
+                        put("local_storage_applied", r.localStorageApplied)
+                    },
+                    displayText = "Synced ${r.cookiesApplied} cookies and ${r.localStorageApplied} storage entries for ${r.domain} to the paired workspace daemon (values redacted).",
+                )
+            }
+        }
+    }
+}
+
 /** Registers the full Tier 1/2 live browser tool suite into [registry]. */
 fun registerLiveBrowserTools(
     registry: ToolRegistrar,
@@ -1011,6 +1052,9 @@ fun registerLiveBrowserTools(
         add(BrowserInteractTool(browserPort, cache, fullAutonomyEnabled))
         add(BrowserCommitTool(browserPort, cache, fullAutonomyEnabled))
         add(BrowserCloseTool(browserPort, cache))
+        if (browserPort is CompositeBrowserSessionPort) {
+            add(BrowserSyncSessionTool(browserPort))
+        }
         if (secretsStore != null) {
             add(BrowserListSecretsTool(secretsStore))
             add(BrowserFillSecretTool(browserPort, cache, secretsStore))

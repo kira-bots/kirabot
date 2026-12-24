@@ -535,4 +535,55 @@ class GeminiAdapterTest {
         assertTrue(doneLog.message.contains("thoughts=15"), doneLog.message)
         broker.close()
     }
+
+    @Test fun streamRetriesOnceWithoutCachedContentOnHttp404AndNeverEmitsBlank404() = runTest {
+        var callCount = 0
+        val capturedBodies = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            callCount++
+            capturedBodies += (request.body as? TextContent)?.text.orEmpty()
+            if (callCount == 1) {
+                respond(
+                    content = """{"error":{"code":404,"message":"CachedContent not found","status":"NOT_FOUND"}}""",
+                    status = HttpStatusCode.NotFound,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            } else {
+                val sse = """data: {"candidates":[{"content":{"parts":[{"text":"Recovered without stale cache"}]},"finishReason":"STOP"}]}""" + "\n\n"
+                respond(sse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream"))
+            }
+        }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = GeminiAdapter(broker, creds)
+        val events = adapter.stream(
+            InferenceRequest(
+                route = route,
+                account = account,
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("hi")))),
+                options = kotlinx.serialization.json.JsonObject(mapOf("cachedContent" to kotlinx.serialization.json.JsonPrimitive("cachedContents/expired-123"))),
+            ),
+        ).toList()
+
+        assertEquals(2, callCount, "Expected exactly 1 retry without cachedContent on HTTP 404")
+        assertTrue("\"cachedContent\":\"cachedContents/expired-123\"" in capturedBodies[0])
+        assertFalse("\"cachedContent\"" in capturedBodies[1], "Retry payload must strip stale cachedContent")
+        assertEquals("Recovered without stale cache", events.filterIsInstance<InferenceEvent.TextDelta>().single().text)
+        assertEquals(StopReason.END_TURN, events.filterIsInstance<InferenceEvent.Completed>().single().stopReason)
+
+        // Empty HTTP 404 body without cachedContent must produce a descriptive non-blank error detail.
+        val empty404Engine = MockEngine { respond("", HttpStatusCode.NotFound) }
+        val (broker2, creds2) = fixtureBroker(empty404Engine)
+        val failedEvents = GeminiAdapter(broker2, creds2).stream(
+            InferenceRequest(
+                route = route,
+                account = account,
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("hi")))),
+            ),
+        ).toList()
+        val failure = failedEvents.filterIsInstance<InferenceEvent.Failed>().single()
+        assertTrue(failure.error.detail?.contains("empty response body") == true, "detail=${failure.error.detail}")
+
+        broker.close()
+        broker2.close()
+    }
 }

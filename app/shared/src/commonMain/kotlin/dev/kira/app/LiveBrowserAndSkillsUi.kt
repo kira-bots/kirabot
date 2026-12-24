@@ -12,6 +12,9 @@ import dev.kira.ui.memory.SkillItemUi
 
 internal fun BrowserSessionState.toLiveBrowserBarUi(
     pendingApprovals: List<ChatApprovalUi> = emptyList(),
+    canSyncToWorkspace: Boolean = false,
+    syncingToWorkspace: Boolean = false,
+    syncStatusMessage: String? = null,
 ): LiveBrowserBarUi {
     val waitingApproval = pendingApprovals.any { it.kind == KIND_BROWSER_OPEN || it.kind == KIND_BROWSER_COMMIT }
     val mappedStatus = when {
@@ -29,6 +32,9 @@ internal fun BrowserSessionState.toLiveBrowserBarUi(
         userHasControl = userHasControl,
         sheetOpen = sheetOpen,
         incognito = incognito,
+        canSyncToWorkspace = canSyncToWorkspace && !incognito,
+        syncingToWorkspace = syncingToWorkspace,
+        syncStatusMessage = syncStatusMessage,
     )
 }
 

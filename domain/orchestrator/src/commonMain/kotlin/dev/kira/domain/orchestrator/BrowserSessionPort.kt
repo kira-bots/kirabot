@@ -129,6 +129,34 @@ data class BrowserScreenshot(
     val height: Int,
 )
 
+@Serializable
+data class ExportedBrowserCookie(
+    val name: String,
+    val value: String,
+    val domain: String,
+    val path: String = "/",
+    val secure: Boolean = true,
+    val httpOnly: Boolean = false,
+    val sameSite: String? = null,
+    val expires: Double? = null,
+)
+
+@Serializable
+data class ExportedBrowserSession(
+    val url: String,
+    val domain: String,
+    val cookies: List<ExportedBrowserCookie> = emptyList(),
+    val localStorage: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class BrowserSessionSyncResult(
+    val synced: Boolean,
+    val domain: String,
+    val cookiesApplied: Int,
+    val localStorageApplied: Int,
+)
+
 /**
  * Unified SPI for both Tier 1 on-device live browser (`WKWebView` / Android `WebView`) and Tier 2
  * authenticated server browser inside `kira-daemon`. Keeps domain tools strictly decoupled from UI/platform.
@@ -170,6 +198,10 @@ interface BrowserSessionPort {
 
     /** Associates the currently active live browser session with [chatId] so it does not leak into other chats. */
     fun setOwnerChatId(chatId: String?) = Unit
+
+    /** Exports domain-scoped cookies (including HttpOnly on iOS) + localStorage for encrypted sync to a paired daemon. */
+    suspend fun exportSessionForSync(domainOverride: String? = null): Outcome<ExportedBrowserSession> =
+        Outcome.Failure(KiraError.Policy("Browser session export is not supported on this platform"))
 
     suspend fun clearPersistentSessionData(): Outcome<Unit>
 

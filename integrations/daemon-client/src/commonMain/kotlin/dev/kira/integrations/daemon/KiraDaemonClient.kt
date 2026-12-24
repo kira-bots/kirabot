@@ -1384,10 +1384,12 @@ class KiraDaemonClient(
                 return relayed
             }
             if (!hasSeparateDirect) return relayed
-            // Never dial legacy/rotated SSH tunnel credentials on transient relay 503/504 or network drops
+            // Never dial legacy/rotated SSH tunnel credentials on transient relay 429/503/504 or network drops
             // when this daemon is already using Kira Link Relay.
             if (relayed is Outcome.Failure &&
-                (relayed.error is KiraError.Network || relayed.error is KiraError.ProviderUnavailable) &&
+                (relayed.error is KiraError.Network ||
+                    relayed.error is KiraError.ProviderUnavailable ||
+                    relayed.error is KiraError.RateLimit) &&
                 (isRelayPreferred(daemon.id) || hasSavedTunnel(daemon.id))
             ) {
                 return relayed

@@ -777,6 +777,7 @@ mod tests {
             behind_proxy: false,
             debug_logs_token: None,
             ollama_base_url: DEFAULT_OLLAMA_URL.into(),
+            browser_proxy: None,
             release_pubkey_hex: None,
             db_encryption_key_hex: None,
         };

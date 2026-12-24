@@ -13,6 +13,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::Incoming;
@@ -22,7 +24,7 @@ use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use thiserror::Error;
-use tokio::io::copy_bidirectional;
+use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tracing::{debug, warn};
@@ -357,6 +359,9 @@ pub struct SsrfPolicy {
     pub blocked_ports: HashSet<u16>,
     /// Optional explicitly user-allowed local hosts (empty by default).
     pub allowed_local_hosts: HashSet<String>,
+    /// Optional user-configured outbound proxy (`http://[user:pass@]host:port` or `socks5://[user:pass@]host:port`).
+    /// SSRF public-destination checks are ALWAYS enforced BEFORE tunneling via an upstream proxy.
+    pub upstream_proxy: Option<String>,
 }
 
 impl Default for SsrfPolicy {
@@ -369,8 +374,30 @@ impl Default for SsrfPolicy {
         Self {
             blocked_ports,
             allowed_local_hosts: HashSet::new(),
+            upstream_proxy: None,
         }
     }
+}
+
+/// Validates an optional user-configured outbound proxy URL (`http://` or `socks5://`).
+pub fn validate_upstream_proxy_url(raw: &str) -> Result<Url, String> {
+    let trimmed = raw.trim();
+    let parsed = Url::parse(trimmed).map_err(|e| format!("invalid proxy URL: {e}"))?;
+    match parsed.scheme() {
+        "http" | "socks5" | "socks5h" => {}
+        other => {
+            return Err(format!(
+                "unsupported proxy scheme '{other}' (expected http:// or socks5://)"
+            ))
+        }
+    }
+    if parsed.host_str().is_none() {
+        return Err("proxy URL missing host".into());
+    }
+    if parsed.port_or_known_default().is_none() {
+        return Err("proxy URL missing port".into());
+    }
+    Ok(parsed)
 }
 
 /// Resolves and validates outbound browser destinations, returning pinned socket addresses.
@@ -620,8 +647,9 @@ async fn handle_connect(req: Request<Incoming>, guard: Arc<SsrfGuard>) -> Respon
         }
     };
 
-    // Connect directly to validated pinned SocketAddr(s) — zero second DNS lookup.
-    let upstream = match connect_pinned(&pinned.pinned_addrs).await {
+    // Connect either through the explicitly configured outbound proxy (after SSRF validation!)
+    // or directly to validated pinned SocketAddr(s) — zero second DNS lookup.
+    let upstream = match connect_target(&pinned, guard.policy().upstream_proxy.as_deref()).await {
         Ok(s) => s,
         Err(err) => return bad_gateway_response(format!("upstream connect failed: {err}")),
     };
@@ -672,7 +700,7 @@ async fn handle_plain_http(mut req: Request<Incoming>, guard: Arc<SsrfGuard>) ->
         }
     };
 
-    let upstream = match connect_pinned(&pinned.pinned_addrs).await {
+    let upstream = match connect_target(&pinned, guard.policy().upstream_proxy.as_deref()).await {
         Ok(s) => s,
         Err(err) => return bad_gateway_response(format!("upstream connect failed: {err}")),
     };
@@ -747,6 +775,164 @@ fn parse_host_port(raw: &str, default_port: u16) -> Result<(String, u16), SsrfEr
         Ok((h.to_string(), port))
     } else {
         Ok((trimmed.to_string(), default_port))
+    }
+}
+
+async fn connect_target(
+    pinned: &PinnedTarget,
+    upstream_proxy: Option<&str>,
+) -> std::io::Result<TcpStream> {
+    if let Some(raw_proxy) = upstream_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        return connect_via_upstream_proxy(raw_proxy, &pinned.host, pinned.port).await;
+    }
+    connect_pinned(&pinned.pinned_addrs).await
+}
+
+async fn connect_via_upstream_proxy(
+    raw_proxy: &str,
+    target_host: &str,
+    target_port: u16,
+) -> std::io::Result<TcpStream> {
+    let parsed = validate_upstream_proxy_url(raw_proxy)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let proxy_host = parsed.host_str().unwrap_or_default();
+    let proxy_port = parsed.port_or_known_default().unwrap_or(8080);
+    let mut stream = TcpStream::connect((proxy_host, proxy_port)).await?;
+
+    match parsed.scheme() {
+        "http" => {
+            let mut req = format!(
+                "CONNECT {target_host}:{target_port} HTTP/1.1\r\nHost: {target_host}:{target_port}\r\nProxy-Connection: Keep-Alive\r\n"
+            );
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                let creds = format!("{}:{}", parsed.username(), parsed.password().unwrap_or(""));
+                let encoded = BASE64.encode(creds.as_bytes());
+                req.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
+            }
+            req.push_str("\r\n");
+            stream.write_all(req.as_bytes()).await?;
+
+            let mut buf = Vec::with_capacity(512);
+            let mut byte = [0u8; 1];
+            while buf.len() < 8192 {
+                let n = stream.read(&mut byte).await?;
+                if n == 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "upstream HTTP proxy closed during CONNECT",
+                    ));
+                }
+                buf.push(byte[0]);
+                if buf.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let status_line = String::from_utf8_lossy(&buf)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            if !status_line.contains(" 200") {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("upstream HTTP proxy CONNECT rejected: {status_line}"),
+                ));
+            }
+            Ok(stream)
+        }
+        "socks5" | "socks5h" => {
+            let has_auth = !parsed.username().is_empty() || parsed.password().is_some();
+            if has_auth {
+                stream.write_all(&[0x05, 0x02, 0x00, 0x02]).await?;
+            } else {
+                stream.write_all(&[0x05, 0x01, 0x00]).await?;
+            }
+            let mut greet = [0u8; 2];
+            stream.read_exact(&mut greet).await?;
+            if greet[0] != 0x05 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "invalid SOCKS5 server greeting",
+                ));
+            }
+            match greet[1] {
+                0x00 => {}
+                0x02 if has_auth => {
+                    let user = parsed.username().as_bytes();
+                    let pass = parsed.password().unwrap_or("").as_bytes();
+                    if user.len() > 255 || pass.len() > 255 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "SOCKS5 credentials exceed 255 bytes",
+                        ));
+                    }
+                    let mut auth_msg = Vec::with_capacity(3 + user.len() + pass.len());
+                    auth_msg.push(0x01);
+                    auth_msg.push(user.len() as u8);
+                    auth_msg.extend_from_slice(user);
+                    auth_msg.push(pass.len() as u8);
+                    auth_msg.extend_from_slice(pass);
+                    stream.write_all(&auth_msg).await?;
+                    let mut auth_resp = [0u8; 2];
+                    stream.read_exact(&mut auth_resp).await?;
+                    if auth_resp[1] != 0x00 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "SOCKS5 authentication failed",
+                        ));
+                    }
+                }
+                other => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("unsupported SOCKS5 auth method: 0x{other:02x}"),
+                    ));
+                }
+            }
+            let host_bytes = target_host.as_bytes();
+            if host_bytes.len() > 255 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "target host exceeds SOCKS5 domain limit",
+                ));
+            }
+            let mut req = Vec::with_capacity(7 + host_bytes.len());
+            req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, host_bytes.len() as u8]);
+            req.extend_from_slice(host_bytes);
+            req.extend_from_slice(&target_port.to_be_bytes());
+            stream.write_all(&req).await?;
+
+            let mut head = [0u8; 4];
+            stream.read_exact(&mut head).await?;
+            if head[0] != 0x05 || head[1] != 0x00 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionRefused,
+                    format!("SOCKS5 CONNECT failed with reply code 0x{:02x}", head[1]),
+                ));
+            }
+            match head[3] {
+                0x01 => {
+                    let mut skip = [0u8; 6];
+                    stream.read_exact(&mut skip).await?;
+                }
+                0x03 => {
+                    let mut len = [0u8; 1];
+                    stream.read_exact(&mut len).await?;
+                    let mut skip = vec![0u8; len[0] as usize + 2];
+                    stream.read_exact(&mut skip).await?;
+                }
+                0x04 => {
+                    let mut skip = [0u8; 18];
+                    stream.read_exact(&mut skip).await?;
+                }
+                _ => {}
+            }
+            Ok(stream)
+        }
+        other => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unsupported upstream proxy scheme: {other}"),
+        )),
     }
 }
 
@@ -1082,5 +1268,15 @@ mod tests {
         assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
 
         proxy.shutdown().await;
+    }
+
+    #[test]
+    fn validates_optional_upstream_proxy_urls() {
+        assert!(validate_upstream_proxy_url("http://proxy.example.com:8080").is_ok());
+        assert!(validate_upstream_proxy_url("http://user:pass@proxy.example.com:8080").is_ok());
+        assert!(validate_upstream_proxy_url("socks5://127.0.0.1:1080").is_ok());
+        assert!(validate_upstream_proxy_url("socks5h://user:pass@proxy.example.com:1080").is_ok());
+        assert!(validate_upstream_proxy_url("ftp://proxy.example.com:21").is_err());
+        assert!(validate_upstream_proxy_url("not-a-url").is_err());
     }
 }

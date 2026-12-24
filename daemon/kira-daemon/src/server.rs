@@ -2813,6 +2813,7 @@ mod tests {
             relay_url: None,
             debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
+            browser_proxy: None,
             release_pubkey_hex: None,
             db_encryption_key_hex: None,
         };
@@ -2989,6 +2990,7 @@ mod tests {
             relay_url: None,
             debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
+            browser_proxy: None,
             release_pubkey_hex: None,
             db_encryption_key_hex: None,
         };
@@ -3021,6 +3023,7 @@ mod tests {
             relay_url: None,
             debug_logs_token: Some("s3cr3t-debug-token".into()),
             ollama_base_url: "http://127.0.0.1:11434".into(),
+            browser_proxy: None,
             release_pubkey_hex: None,
             db_encryption_key_hex: None,
         };
@@ -3173,6 +3176,7 @@ mod tests {
             relay_url: None,
             debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
+            browser_proxy: None,
             release_pubkey_hex: None,
             db_encryption_key_hex: None,
         };

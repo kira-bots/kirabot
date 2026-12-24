@@ -377,6 +377,16 @@ class KiraAppController(
     private val chatPreviewCache = mutableMapOf<String, Triple<Long, String, Boolean>>()
     private val draftLock = dev.kira.core.common.SimpleLock()
     private val chatDrafts = mutableMapOf<String, String>()
+    private val dirtyDraftChatIds = mutableSetOf<String>()
+    private val loadedDraftChatIds = mutableSetOf<String>()
+    private var draftPersistJob: Job? = null
+    private data class PendingRemoteScroll(val x: Double, val y: Double, val dx: Double, val dy: Double)
+    private var pendingRemoteScroll: PendingRemoteScroll? = null
+    private var remoteScrollJob: Job? = null
+    @Volatile
+    private var browserSyncingToWorkspace: Boolean = false
+    @Volatile
+    private var browserSyncStatusMessage: String? = null
     private val queuedFollowUps = mutableMapOf<String, String>()
     private var latestDaemonRelease: dev.kira.integrations.daemon.DaemonReleaseInfo? = null
     private var lastDaemonReleaseCheckMs: Long = 0L
@@ -560,9 +570,10 @@ class KiraAppController(
         if (runtime == null && _ui.value.storeIssue != null) retryStart()
     }
 
-    /** The app left the foreground: starts the app lock timer (T-R1-SEC-02) and flushes debug logs. */
+    /** The app left the foreground: starts the app lock timer (T-R1-SEC-02), flushes drafts and debug logs. */
     fun onAppBackgrounded() {
         appLock?.onBackground()
+        flushChatDrafts()
         val rt = runtime ?: return
         scope.launch {
             runCatching {
@@ -882,7 +893,14 @@ class KiraAppController(
                 _ui.update { ui ->
                     val activeId = ui.chat.activeChatId
                     val owned = browserSession?.takeIf { it.ownerChatId == null || it.ownerChatId == activeId }
-                    val mapped = owned?.toLiveBrowserBarUi(ui.chat.pendingApprovals)
+                    val canSync = owned?.target == BrowserTarget.PHONE &&
+                        ui.machines.daemons.any { it.status.equals("online", ignoreCase = true) }
+                    val mapped = owned?.toLiveBrowserBarUi(
+                        pendingApprovals = ui.chat.pendingApprovals,
+                        canSyncToWorkspace = canSync,
+                        syncingToWorkspace = browserSyncingToWorkspace,
+                        syncStatusMessage = browserSyncStatusMessage,
+                    )
                     if (mapped == ui.chat.liveBrowser) ui else ui.copy(chat = ui.chat.copy(liveBrowser = mapped))
                 }
             }
@@ -1453,6 +1471,12 @@ class KiraAppController(
 
                         var resolvedDeepLink = deepLink
                         if (writeChatBubble == "turn") {
+                            val isForegroundTracked = turnId != null &&
+                                draftLock.withLock { activeDaemonTurns.values.any { it.second == turnId } }
+                            if (isForegroundTracked) {
+                                // Active foreground daemon turn polling owns this message lifecycle; avoid racing or writing duplicate failure bubbles.
+                                continue
+                            }
                             val targetChat = originChatId
                                 ?.let { rt.store.chats.get(it) }
                                 ?.takeIf { it.state != "trashed" }
@@ -2769,6 +2793,7 @@ class KiraAppController(
     }
 
     fun selectChat(chatId: String, focusMessageId: String? = null) {
+        flushChatDrafts()
         val cid = ChatId(chatId)
         conversationSelection.update { it.copy(chatId = cid, branch = focusMessageId?.let(::MessageId)) }
         val rt = runtime
@@ -2776,11 +2801,21 @@ class KiraAppController(
         if (rt != null && sid != null) {
             persistActiveChat(rt, sid, cid)
         }
+        val restoredDraft = loadDraftForChatCached(rt, chatId)
+        _ui.update { prev ->
+            prev.copy(
+                chat = prev.chat.copy(
+                    activeChatId = chatId,
+                    savedDraft = restoredDraft,
+                ),
+            )
+        }
         scope.launch { refreshAll() }
     }
 
     /** Switches directly back to the permanent Main Kira home conversation of the active Space. */
     fun openHomeChat() {
+        flushChatDrafts()
         val rt = runtime ?: return
         val sid = conversationSelection.value.spaceId ?: return
         val home = rt.store.chats.ensureHomeChat(sid.value)
@@ -2788,6 +2823,16 @@ class KiraAppController(
             if (current.spaceId == sid) ConversationSelection(sid, ChatId(home.id)) else current
         }
         persistActiveChat(rt, sid, ChatId(home.id))
+        val restoredDraft = loadDraftForChatCached(rt, home.id)
+        _ui.update { prev ->
+            prev.copy(
+                chat = prev.chat.copy(
+                    activeChatId = home.id,
+                    isHomeChat = true,
+                    savedDraft = restoredDraft,
+                ),
+            )
+        }
         scope.launch { refreshAll() }
     }
 
@@ -2824,6 +2869,7 @@ class KiraAppController(
     }
 
     fun createNewChat() {
+        flushChatDrafts()
         val rt = runtime ?: return
         val sid = conversationSelection.value.spaceId ?: return
         // No stored title: the chat shows the localized "New chat" and is named after its first prompt.
@@ -2854,6 +2900,7 @@ class KiraAppController(
 
     /** Creates an ephemeral/incognito chat: no memories injected, extracted, or included in backups (Phase 3C). */
     fun createNewPrivateChat() {
+        flushChatDrafts()
         val rt = runtime ?: return
         val sid = conversationSelection.value.spaceId ?: return
         val created = rt.store.chats.create(sid.value, incognito = true)
@@ -3345,11 +3392,96 @@ class KiraAppController(
         runCatching { TitleService.applyAutoTitle(rt.store, cid, TitleService.heuristicTitle(prompt)) }
     }
 
+    private fun chatDraftSettingKey(chatId: String): String = "chat.draft.$chatId"
+
+    private fun loadDraftForChatCached(rt: KiraRuntime?, chatId: String): String {
+        val (alreadyLoaded, cached) = draftLock.withLock {
+            (chatId in loadedDraftChatIds) to chatDrafts[chatId].orEmpty()
+        }
+        if (alreadyLoaded) return cached
+        if (rt == null) return cached
+        val isIncognito = runCatching { rt.store.chats.get(chatId)?.incognito != 0L }.getOrDefault(false)
+        val persisted = if (isIncognito) {
+            ""
+        } else {
+            runCatching { rt.store.settings.get(chatDraftSettingKey(chatId)).orEmpty() }.getOrDefault("")
+        }
+        return draftLock.withLock {
+            if (chatId in loadedDraftChatIds) {
+                chatDrafts[chatId].orEmpty()
+            } else {
+                loadedDraftChatIds += chatId
+                if (persisted.isNotEmpty()) chatDrafts[chatId] = persisted else chatDrafts.remove(chatId)
+                persisted
+            }
+        }
+    }
+
     fun updateChatDraft(text: String) {
         val cid = conversationSelection.value.chatId?.value ?: return
         draftLock.withLock {
+            loadedDraftChatIds += cid
+            dirtyDraftChatIds += cid
             if (text.isEmpty()) chatDrafts.remove(cid) else chatDrafts[cid] = text
         }
+        _ui.update { prev ->
+            if (prev.chat.activeChatId == cid && prev.chat.savedDraft != text) {
+                prev.copy(chat = prev.chat.copy(savedDraft = text))
+            } else {
+                prev
+            }
+        }
+        if (text.isEmpty()) {
+            flushChatDrafts()
+        } else {
+            draftPersistJob?.cancel()
+            draftPersistJob = scope.launch {
+                delay(250L)
+                flushChatDrafts()
+            }
+        }
+    }
+
+    /** Flushes any unsaved per-chat composer drafts to encrypted SQLCipher immediately. */
+    fun flushChatDrafts() {
+        draftPersistJob?.cancel()
+        draftPersistJob = null
+        val rt = runtime ?: return
+        val snapshot: List<Pair<String, String>> = draftLock.withLock {
+            if (dirtyDraftChatIds.isEmpty()) return@withLock emptyList()
+            val items = dirtyDraftChatIds.map { id -> id to chatDrafts[id].orEmpty() }
+            dirtyDraftChatIds.clear()
+            items
+        }
+        if (snapshot.isEmpty()) return
+        scope.launch(storeDispatcher) {
+            for ((chatId, draftText) in snapshot) {
+                runCatching {
+                    val isIncognito = rt.store.chats.get(chatId)?.incognito != 0L
+                    if (isIncognito || draftText.isEmpty()) {
+                        rt.store.settings.deleteQuiet(chatDraftSettingKey(chatId))
+                    } else {
+                        rt.store.settings.putQuiet(chatDraftSettingKey(chatId), draftText)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun clearChatDraft(chatId: String) {
+        draftLock.withLock {
+            loadedDraftChatIds += chatId
+            dirtyDraftChatIds += chatId
+            chatDrafts.remove(chatId)
+        }
+        _ui.update { prev ->
+            if (prev.chat.activeChatId == chatId && prev.chat.savedDraft.isNotEmpty()) {
+                prev.copy(chat = prev.chat.copy(savedDraft = ""))
+            } else {
+                prev
+            }
+        }
+        flushChatDrafts()
     }
 
     fun cancelQueuedFollowUp() {
@@ -3615,6 +3747,7 @@ class KiraAppController(
         val sid = conversationSelection.value.spaceId
         if (cid != null && text.isNotBlank() && (cid in rt.conversationEngine.streamingChats.value || _ui.value.chat.streaming)) {
             val trimmed = text.trim()
+            clearChatDraft(cid.value)
             draftLock.withLock { queuedFollowUps[cid.value] = trimmed }
             _ui.update { it.copy(chat = it.chat.copy(queuedFollowUp = trimmed)) }
             return
@@ -3627,6 +3760,9 @@ class KiraAppController(
         }
         val hasPendingAttachments = readyPending.isNotEmpty()
         if (trimmed.isEmpty() && !hasPendingAttachments) return
+        if (cid != null) {
+            clearChatDraft(cid.value)
+        }
         var optimisticSeqForSend: Long? = null
         // Optimistic frame-1 feedback: clear any stale branch pin and render user bubble + streaming indicator immediately,
         // before any SQLite write lock, route resolution, or Decision Model pre-call runs.
@@ -4081,6 +4217,7 @@ class KiraAppController(
         var afterDeltaSeq = 0L
         var lastCheckpointMs = 0L
         var consecutivePollFailures = 0
+        var sawAnyToolOrText = false
         val bridgedCallIds = mutableSetOf<String>()
 
         try {
@@ -4110,6 +4247,9 @@ class KiraAppController(
                             afterDeltaSeq = dto.lastDeltaSeq
                         }
                         for (delta in dto.deltas) {
+                            if (delta.kind == "tool_start" || delta.kind == "tool_end" || delta.kind == "phone_tool_request" || delta.kind == "text") {
+                                sawAnyToolOrText = true
+                            }
                             if (delta.kind == "phone_tool_request") {
                                 val callId = delta.callId?.takeIf { it.isNotBlank() } ?: continue
                                 val toolName = delta.toolName?.takeIf { it.isNotBlank() } ?: continue
@@ -4165,6 +4305,30 @@ class KiraAppController(
                                 "completed" -> "complete"
                                 "cancelled" -> "stopped"
                                 else -> "interrupted"
+                            }
+                            // If daemon failed before generating any reply text or running any tool, seamlessly
+                            // fall back to on-device execution when offlineFallback permits instead of leaving an
+                            // empty Interrupted bubble.
+                            val canFallbackPreToken = finalState == "interrupted" &&
+                                dto.replyText.isBlank() &&
+                                !sawAnyToolOrText &&
+                                placement.fallbackToPhoneOnError
+                            if (canFallbackPreToken) {
+                                KiraLog.w(
+                                    LogCategory.NET,
+                                    "DaemonTurn",
+                                    "daemon turn $turnId failed pre-token (${dto.error}); falling back seamlessly on-device",
+                                )
+                                withContext(storeDispatcher) {
+                                    rt.store.messages.deleteMessage(assistantMsg.id)
+                                    rt.store.messages.deleteMessage(userMsg.id)
+                                }
+                                if (placement.ephemeral) {
+                                    runCatching {
+                                        rt.daemonClient.ackPurgeEphemeralTurn(placement.daemonId, turnId = turnId)
+                                    }
+                                }
+                                return false
                             }
                             withContext(storeDispatcher) {
                                 val current = rt.store.messages.get(assistantMsg.id)
@@ -4976,7 +5140,7 @@ class KiraAppController(
             var lastAck: Long? = null
             // Verify daemon screencast takeover actually starts BEFORE opening the sheet or flipping to
             // "Return to Kira", eliminating split-second bounce and stuck paused_user_control states.
-            when (val started = rt.remoteTakeover.startTakeover()) {
+            when (val started = rt.remoteTakeover.startTakeover(quality = 55, maxWidth = 640, mobile = true)) {
                 is Outcome.Success -> {
                     val f = started.value
                     if (!f.active) {
@@ -4996,6 +5160,7 @@ class KiraAppController(
                                 jpegBytes = f.jpegBytes,
                                 viewportWidthCss = f.width.coerceAtLeast(1),
                                 viewportHeightCss = f.height.coerceAtLeast(1),
+                                viewportMode = if (f.width <= 500) RemoteViewportMode.MOBILE else RemoteViewportMode.DESKTOP,
                                 passwordFieldFocused = f.passwordFocused,
                                 passkeyDetected = f.passkeyHint?.detected == true,
                             ),
@@ -5019,10 +5184,13 @@ class KiraAppController(
                     return@launch
                 }
             }
+            var consecutiveErrors = 0
             while (_ui.value.remoteBrowserCanvas != null) {
-                delay(220L)
+                delay(380L)
+                if (_ui.value.remoteBrowserCanvas == null) break
                 when (val polled = rt.remoteTakeover.pollTakeoverFrame(ackSessionId = lastAck)) {
                     is Outcome.Success -> {
+                        consecutiveErrors = 0
                         val f = polled.value
                         if (!f.active) {
                             rt.browser.setUserControl(false)
@@ -5047,17 +5215,36 @@ class KiraAppController(
                             )
                         }
                     }
-                    is Outcome.Failure -> delay(600L)
+                    is Outcome.Failure -> {
+                        consecutiveErrors++
+                        val backoffMs = if (polled.error is KiraError.RateLimit) {
+                            (1_500L * consecutiveErrors.coerceAtMost(4))
+                        } else {
+                            (900L * consecutiveErrors.coerceAtMost(4))
+                        }
+                        delay(backoffMs)
+                    }
                 }
             }
         }
     }
 
     private fun stopRemoteBrowserTakeover(rt: KiraRuntime) {
+        // Optimistically dismiss and release paused_user_control immediately so the UI NEVER hangs
+        // waiting for a slow/rate-limited relay RPC.
         remoteTakeoverPollJob?.cancel()
         remoteTakeoverPollJob = null
+        remoteScrollJob?.cancel()
+        remoteScrollJob = null
+        draftLock.withLock { pendingRemoteScroll = null }
         _ui.update { it.copy(remoteBrowserCanvas = null) }
-        scope.launch { rt.remoteTakeover.stopTakeover() }
+        rt.browser.setUserControl(false)
+        rt.browser.dismissInteractive()
+        scope.launch {
+            kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                runCatching { rt.remoteTakeover.stopTakeover() }
+            }
+        }
     }
 
     fun remoteBrowserTap(cssX: Double, cssY: Double) {
@@ -5074,7 +5261,78 @@ class KiraAppController(
 
     fun remoteBrowserScroll(cssX: Double, cssY: Double, deltaX: Double, deltaY: Double) {
         val rt = runtime ?: return
-        scope.launch { rt.remoteTakeover.sendScroll(cssX, cssY, deltaX, deltaY) }
+        val shouldStartWorker = draftLock.withLock {
+            val prev = pendingRemoteScroll
+            pendingRemoteScroll = if (prev == null) {
+                PendingRemoteScroll(cssX, cssY, deltaX, deltaY)
+            } else {
+                PendingRemoteScroll(cssX, cssY, prev.dx + deltaX, prev.dy + deltaY)
+            }
+            remoteScrollJob?.isActive != true
+        }
+        if (shouldStartWorker) {
+            remoteScrollJob = scope.launch {
+                while (true) {
+                    val batch = draftLock.withLock {
+                        val b = pendingRemoteScroll
+                        pendingRemoteScroll = null
+                        b
+                    } ?: break
+                    if (_ui.value.remoteBrowserCanvas == null) break
+                    runCatching { rt.remoteTakeover.sendScroll(batch.x, batch.y, batch.dx, batch.dy) }
+                    delay(180L)
+                }
+            }
+        }
+    }
+
+    /** 1-tap encrypted session/cookie sync from the phone browser into the paired workspace daemon Chrome profile. */
+    fun syncBrowserSessionToWorkspace() {
+        val rt = runtime ?: return
+        if (browserSyncingToWorkspace) return
+        browserSyncingToWorkspace = true
+        browserSyncStatusMessage = null
+        updateLiveBrowserBarSyncState(rt)
+        scope.launch {
+            val outcome = runCatching { rt.compositeBrowser.syncPhoneSessionToDaemon() }
+                .getOrElse { Outcome.Failure(KiraError.Unknown(it.message ?: "sync failed")) }
+            browserSyncingToWorkspace = false
+            browserSyncStatusMessage = when (outcome) {
+                is Outcome.Success -> {
+                    val r = outcome.value
+                    "Synced ${r.cookiesApplied} cookies for ${r.domain}"
+                }
+                is Outcome.Failure -> {
+                    KiraLog.w(
+                        LogCategory.BROWSER,
+                        "Browser",
+                        "sync_session_failed: ${outcome.error.detail ?: outcome.error.messageKey}",
+                    )
+                    outcome.error.detail?.take(48) ?: "Sync failed"
+                }
+            }
+            updateLiveBrowserBarSyncState(rt)
+            delay(4_000L)
+            browserSyncStatusMessage = null
+            updateLiveBrowserBarSyncState(rt)
+        }
+    }
+
+    private fun updateLiveBrowserBarSyncState(rt: KiraRuntime) {
+        val browserSession = rt.browser.session.value
+        _ui.update { ui ->
+            val activeId = ui.chat.activeChatId
+            val owned = browserSession?.takeIf { it.ownerChatId == null || it.ownerChatId == activeId }
+            val canSync = owned?.target == BrowserTarget.PHONE &&
+                ui.machines.daemons.any { it.status.equals("online", ignoreCase = true) }
+            val mapped = owned?.toLiveBrowserBarUi(
+                pendingApprovals = ui.chat.pendingApprovals,
+                canSyncToWorkspace = canSync,
+                syncingToWorkspace = browserSyncingToWorkspace,
+                syncStatusMessage = browserSyncStatusMessage,
+            )
+            ui.copy(chat = ui.chat.copy(liveBrowser = mapped))
+        }
     }
 
     fun remoteBrowserInsertText(text: String) {
@@ -6410,7 +6668,15 @@ class KiraAppController(
         if (ids.isEmpty()) return
         scope.launch {
             chatMutation.withLock {
-                ids.forEach { id -> rt.conversationManagement.trash(sid, ChatId(id), cascadeChildren = cascadeChildren) }
+                ids.forEach { id ->
+                    rt.conversationManagement.trash(sid, ChatId(id), cascadeChildren = cascadeChildren)
+                    draftLock.withLock {
+                        chatDrafts.remove(id)
+                        dirtyDraftChatIds.remove(id)
+                        loadedDraftChatIds.remove(id)
+                    }
+                    runCatching { rt.store.settings.deleteQuiet(chatDraftSettingKey(id)) }
+                }
             }
             reconcileActiveChatAfterRemoval(rt, sid)
             refreshAll()
@@ -7651,7 +7917,7 @@ class KiraAppController(
         val chatMemConfirms = pendingMems.map { pm ->
             ChatMemoryConfirmUi(pm.id, pm.displayText, pm.type)
         }
-        val savedDraft = cid?.value?.let { id -> draftLock.withLock { chatDrafts[id].orEmpty() } }.orEmpty()
+        val savedDraft = cid?.value?.let { id -> loadDraftForChatCached(rt, id) }.orEmpty()
         val queuedFollowUp = cid?.value?.let { id -> draftLock.withLock { queuedFollowUps[id] } }
         val reminders = reminderRows.map { ReminderUi(it.id, it.title, it.local_iso, it.state) }
         val nowMillis = rt.clock.nowMillis()
@@ -7845,9 +8111,17 @@ class KiraAppController(
         val parentChatRow = activeChat?.parent_chat_id
             ?.takeIf { it != activeChat.id }
             ?.let { pid -> chats.firstOrNull { it.id == pid } ?: rt.store.chats.get(pid)?.takeIf { it.state != "trashed" } }
+        val hasOnlineDaemon = daemonRows.any { it.enabled != 0L && it.status.equals("online", ignoreCase = true) }
         val liveBrowserUi = rt.browser.session.value
             ?.takeIf { it.ownerChatId == null || it.ownerChatId == cid?.value }
-            ?.toLiveBrowserBarUi(chatApprovals)
+            ?.let { owned ->
+                owned.toLiveBrowserBarUi(
+                    pendingApprovals = chatApprovals,
+                    canSyncToWorkspace = owned.target == BrowserTarget.PHONE && hasOnlineDaemon,
+                    syncingToWorkspace = browserSyncingToWorkspace,
+                    syncStatusMessage = browserSyncStatusMessage,
+                )
+            }
         val pendingBrowserSecretUi = rt.browserSecrets.pendingRequest.value
             ?.takeIf { it.chatId == cid?.value }
             ?.let {

@@ -92,6 +92,24 @@ class DaemonBrowserAdapterTest {
         }
 
         override suspend fun clearPersistentSessionData(): Outcome<Unit> = Outcome.Success(Unit)
+
+        override suspend fun exportSessionForSync(domainOverride: String?): Outcome<ExportedBrowserSession> =
+            Outcome.Success(
+                ExportedBrowserSession(
+                    url = "https://x.com/notifications",
+                    domain = domainOverride ?: "x.com",
+                    cookies = listOf(
+                        ExportedBrowserCookie(
+                            name = "auth_token",
+                            value = "redacted-test-cookie",
+                            domain = ".x.com",
+                            httpOnly = true,
+                            secure = true,
+                        ),
+                    ),
+                    localStorage = mapOf("theme" to "dark"),
+                ),
+            )
     }
 
     private fun sampleSnapshotJson(url: String = "https://shop.example.com/checkout"): JsonObject = buildJsonObject {
@@ -280,6 +298,65 @@ class DaemonBrowserAdapterTest {
         )
         assertIs<KiraError.Policy>(blocked.error)
         assertTrue(phone.openedUrls.isEmpty(), "SSRF policy denial must not fall back to phone browser")
+    }
+
+    @Test fun takeoverDefaultsToMobileViewportStopReleasesImmediatelyAndSyncSessionCallsDaemonRpc() = runTest {
+        val phone = FakePhoneBrowser(supported = true)
+        var failStop = true
+        val bridge = FakeDaemonBridge(supported = true) { _, method, params ->
+            when (method) {
+                "browser.open" -> Outcome.Success(sampleSnapshotJson("https://x.com/notifications"))
+                "browser.takeover.start" -> {
+                    assertEquals("true", params["mobile"]?.toString())
+                    Outcome.Success(
+                        buildJsonObject {
+                            put("active", true)
+                            put("viewportWidth", 390)
+                            put("viewportHeight", 844)
+                            put("mobile", true)
+                        },
+                    )
+                }
+                "browser.takeover.stop" -> {
+                    if (failStop) Outcome.Failure(KiraError.RateLimit(retryAfterMillis = 5_000L, detail = "HTTP 429"))
+                    else Outcome.Success(buildJsonObject { put("active", false) })
+                }
+                "browser.sync_session" -> {
+                    assertEquals("x.com", params["domain"]?.toString()?.trim('"'))
+                    Outcome.Success(
+                        buildJsonObject {
+                            put("synced", true)
+                            put("domain", "x.com")
+                            put("cookiesApplied", 1)
+                            put("localStorageApplied", 1)
+                        },
+                    )
+                }
+                else -> Outcome.Success(buildJsonObject { put("ok", true) })
+            }
+        }
+        val daemon = DaemonBrowserAdapter(bridge, daemonIdProvider = { "daemon-1" })
+        val composite = CompositeBrowserSessionPort(phoneBrowser = phone, daemonBrowser = daemon)
+
+        assertIs<Outcome.Success<BrowserPageSnapshot>>(daemon.open("https://x.com/notifications"))
+        val started = assertIs<Outcome.Success<RemoteTakeoverFrame>>(daemon.startTakeover()).value
+        assertEquals(390, started.width)
+        assertEquals(844, started.height)
+        assertTrue(daemon.session.value?.userHasControl == true)
+
+        // Even when daemon returns HTTP 429 on stopTakeover, local paused_user_control MUST clear immediately.
+        assertIs<Outcome.Failure>(daemon.stopTakeover())
+        assertFalse(daemon.session.value?.userHasControl ?: true, "userHasControl must clear immediately on hand-back")
+        assertFalse(daemon.session.value?.sheetOpen ?: true)
+
+        // Encrypted phone -> daemon cookie sync calls browser.sync_session and returns redacted counts.
+        val synced = assertIs<Outcome.Success<BrowserSessionSyncResult>>(
+            composite.syncPhoneSessionToDaemon("x.com"),
+        ).value
+        assertTrue(synced.synced)
+        assertEquals("x.com", synced.domain)
+        assertEquals(1, synced.cookiesApplied)
+        assertEquals(1, synced.localStorageApplied)
     }
 
     companion object {

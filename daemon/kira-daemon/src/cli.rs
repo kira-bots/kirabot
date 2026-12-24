@@ -61,6 +61,9 @@ pub enum Commands {
         debug_logs_token: Option<String>,
         #[arg(long, default_value = DEFAULT_OLLAMA_URL, env = "KIRA_OLLAMA_URL")]
         ollama_url: String,
+        /// Optional outbound HTTP or SOCKS5 proxy for the daemon's Chrome browser (e.g. `http://user:pass@host:port` or `socks5://host:port`).
+        #[arg(long, env = "KIRA_BROWSER_PROXY")]
+        browser_proxy: Option<String>,
         #[arg(long, env = "KIRA_RELEASE_PUBKEY_HEX")]
         release_pubkey: Option<String>,
         #[arg(long, env = "KIRA_DB_KEY_HEX")]
@@ -184,6 +187,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
                 relay_url: norm_relay,
                 debug_logs_token: None,
                 ollama_base_url: ollama_url,
+                browser_proxy: None,
                 release_pubkey_hex: None,
                 db_encryption_key_hex: None,
             };
@@ -242,6 +246,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
             no_relay,
             debug_logs_token,
             ollama_url,
+            browser_proxy,
             release_pubkey,
             db_key_hex,
         }) => {
@@ -256,6 +261,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
                 relay_url: resolve_relay_url(relay_url, no_relay),
                 debug_logs_token: normalize_optional_string(debug_logs_token),
                 ollama_base_url: ollama_url,
+                browser_proxy: normalize_optional_string(browser_proxy),
                 release_pubkey_hex: release_pubkey,
                 db_encryption_key_hex: db_key_hex,
             };
@@ -292,6 +298,9 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
                                 let mut launcher_cfg = kira_cdp::launcher::LauncherConfig::default();
                                 launcher_cfg.ssrf_policy.blocked_ports.insert(cfg.bind_addr.port());
                                 launcher_cfg.ssrf_policy.blocked_ports.insert(8443);
+                                if let Some(ref proxy) = cfg.browser_proxy {
+                                    launcher_cfg.ssrf_policy.upstream_proxy = Some(proxy.clone());
+                                }
                                 let service = kira_cdp::session::BrowserService::new(
                                     Arc::new(profile_vault),
                                     launcher_cfg,
@@ -568,6 +577,7 @@ mod tests {
             relay_url: None,
             debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
+            browser_proxy: None,
             release_pubkey_hex: None,
             db_encryption_key_hex: None,
         };
@@ -607,6 +617,7 @@ mod tests {
             relay_url: Some("https://relay.kira.dev/".into()),
             debug_logs_token: None,
             ollama_base_url: "http://127.0.0.1:11434".into(),
+            browser_proxy: None,
             release_pubkey_hex: None,
             db_encryption_key_hex: None,
         };

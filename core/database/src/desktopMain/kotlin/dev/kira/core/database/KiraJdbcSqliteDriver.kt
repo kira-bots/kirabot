@@ -40,6 +40,7 @@ internal class KiraJdbcSqliteDriver(
     private val listeners = linkedMapOf<String, MutableSet<Query.Listener>>()
     private val idle = ConcurrentLinkedDeque<Connection>()
     private val opened = AtomicInteger()
+    private val stateLock = Any()
 
     @Volatile private var closed = false
 
@@ -53,10 +54,22 @@ internal class KiraJdbcSqliteDriver(
 
     override fun getConnection(): Connection {
         connections.get()?.let { return it }
-        if (closed) throw IllegalStateException(CLOSED)
-        val connection = idle.pollFirst() ?: DriverManager.getConnection(url, properties).also { conn ->
+        val propsCopy: Properties? = synchronized(stateLock) {
+            if (closed) throw IllegalStateException(CLOSED)
+            val pooled = idle.pollFirst()
+            if (pooled != null) {
+                connections.set(pooled)
+                return pooled
+            }
+            Properties().apply { putAll(properties) }
+        }
+        val connection = DriverManager.getConnection(url, propsCopy).also { conn ->
             opened.incrementAndGet()
             runCatching { conn.createStatement().use { it.execute("PRAGMA wal_autocheckpoint=4000") } }
+        }
+        if (closed) {
+            runCatching { connection.close() }
+            throw IllegalStateException(CLOSED)
         }
         connections.set(connection)
         return connection
@@ -124,8 +137,10 @@ internal class KiraJdbcSqliteDriver(
     }
 
     override fun close() {
-        closed = true
-        properties.clear()
+        synchronized(stateLock) {
+            closed = true
+            properties.clear()
+        }
         drainIdle()
     }
 

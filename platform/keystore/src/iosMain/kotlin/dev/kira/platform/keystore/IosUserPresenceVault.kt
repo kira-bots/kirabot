@@ -42,10 +42,11 @@ import platform.CoreFoundation.kCFBooleanTrue
 import platform.CoreFoundation.kCFStringEncodingUTF8
 import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
 import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import platform.Foundation.CFBridgingRetain
-import platform.Foundation.NSDate
 import platform.Foundation.NSError
-import platform.Foundation.timeIntervalSince1970
 import platform.LocalAuthentication.LAContext
 import platform.LocalAuthentication.LAErrorAppCancel
 import platform.LocalAuthentication.LAErrorPasscodeNotSet
@@ -92,10 +93,11 @@ class IosUserPresenceVault(
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : UserPresenceVault {
     private val mutex = Mutex()
+    private val contextMutex = Mutex()
 
     /** The context the user last authenticated, reused for a few seconds so one action shows one prompt. */
     private var lastContext: LAContext? = null
-    private var lastAuthenticatedAt: Double = 0.0
+    private var lastAuthenticatedMark: TimeMark? = null
 
     override suspend fun availability(): UserAuthAvailability = memScoped {
         val error = alloc<ObjCObjectVar<NSError?>>()
@@ -110,8 +112,10 @@ class IosUserPresenceVault(
         val context = LAContext()
         val result = evaluate(context, reason)
         if (result is UserAuthResult.Success) {
-            lastContext = context
-            lastAuthenticatedAt = now()
+            contextMutex.withLock {
+                lastContext = context
+                lastAuthenticatedMark = TimeSource.Monotonic.markNow()
+            }
         }
         return result
     }
@@ -119,7 +123,6 @@ class IosUserPresenceVault(
     override suspend fun seal(ref: SecretRef, value: ByteArray, reason: String): UserAuthResult<Unit> {
         if (availability() != UserAuthAvailability.AVAILABLE) return UserAuthResult.Failed("no passcode is set on this device")
         return onIo {
-            deleteItem(ref)
             val access = SecAccessControlCreateWithFlags(
                 null,
                 kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
@@ -128,6 +131,7 @@ class IosUserPresenceVault(
             ) ?: return@onIo UserAuthResult.Failed("could not create the access control")
             val data = cfData(value)
             try {
+                deleteItem(ref)
                 val status = withQuery(ref, kSecValueData to data, kSecAttrAccessControl to access) { SecItemAdd(it, null) }
                 if (status == errSecSuccess) UserAuthResult.Success(Unit) else UserAuthResult.Failed("keychain add failed with OSStatus $status")
             } finally {
@@ -142,8 +146,10 @@ class IosUserPresenceVault(
         val context = freshContext() ?: LAContext().also { fresh ->
             val auth = evaluate(fresh, reason)
             if (auth !is UserAuthResult.Success) return auth.notSuccess()
-            lastContext = fresh
-            lastAuthenticatedAt = now()
+            contextMutex.withLock {
+                lastContext = fresh
+                lastAuthenticatedMark = TimeSource.Monotonic.markNow()
+            }
         }
         return onIo {
             val bridged = CFBridgingRetain(context)
@@ -208,8 +214,10 @@ class IosUserPresenceVault(
         withQuery(ref) { SecItemDelete(it) }
     }
 
-    private fun freshContext(): LAContext? =
-        lastContext?.takeIf { now() - lastAuthenticatedAt < REUSE_WINDOW_SECONDS }
+    private suspend fun freshContext(): LAContext? = contextMutex.withLock {
+        val mark = lastAuthenticatedMark ?: return@withLock null
+        if (mark.elapsedNow() < REUSE_WINDOW) lastContext else null
+    }
 
     private suspend fun evaluate(context: LAContext, reason: String): UserAuthResult<Unit> =
         suspendCancellableCoroutine { continuation ->
@@ -249,10 +257,8 @@ class IosUserPresenceVault(
 
     private companion object {
         const val DEFAULT_SERVICE = "dev.kira.locked"
-        const val REUSE_WINDOW_SECONDS = 10.0
+        val REUSE_WINDOW = 10.seconds
         val CANCEL_CODES = setOf(LAErrorUserCancel, LAErrorAppCancel, LAErrorSystemCancel)
-
-        fun now(): Double = NSDate().timeIntervalSince1970
 
         fun cfString(s: String): CFStringRef = CFStringCreateWithCString(null, s, kCFStringEncodingUTF8)!!
 

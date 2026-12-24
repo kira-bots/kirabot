@@ -114,14 +114,17 @@ object ProviderHttp {
             429 -> {
                 if (codeLower == "insufficient_quota" ||
                     codeLower == "billing_hard_limit_reached" ||
+                    codeLower == "billing_not_active" ||
                     "insufficient_quota" in lower ||
-                    "billing" in lower ||
+                    "billing_hard_limit" in lower ||
+                    "exceeded your current quota" in lower ||
                     "credit balance" in lower
                 ) {
                     KiraError.Quota(if ("insufficient_quota" in detail.lowercase()) detail else "$detail (insufficient_quota)")
                 } else {
-                    val retryAfterMs = headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()?.times(1_000L)
-                    KiraError.RateLimit(retryAfterMillis = retryAfterMs, detail = detail)
+                    val retryAfterMs = headers["retry-after-ms"]?.trim()?.toLongOrNull()
+                        ?: headers[HttpHeaders.RetryAfter]?.trim()?.toDoubleOrNull()?.let { (it * 1_000.0).toLong() }
+                    KiraError.RateLimit(retryAfterMillis = retryAfterMs?.coerceAtLeast(0L), detail = detail)
                 }
             }
             // Gemini refuses a bad key with 400 INVALID_ARGUMENT and reason API_KEY_INVALID: the account needs fixing.

@@ -19,6 +19,7 @@ internal class FileSecretDirectory(private val dir: Path) {
         ensureDir()
         val tmp = Files.createTempFile(dir, ".w", ".tmp")
         try {
+            runCatching { Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------")) }
             Files.write(tmp, bytes)
             Files.move(tmp, path(ref), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally {
@@ -39,8 +40,9 @@ internal class FileSecretDirectory(private val dir: Path) {
     }
 
     private fun ensureDir() {
-        if (dir.exists()) return
-        Files.createDirectories(dir)
+        if (!dir.exists()) {
+            Files.createDirectories(dir)
+        }
         runCatching { Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------")) }
     }
 

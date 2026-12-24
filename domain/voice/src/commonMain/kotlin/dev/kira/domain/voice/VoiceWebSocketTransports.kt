@@ -1,5 +1,6 @@
 package dev.kira.domain.voice
 
+import dev.kira.core.common.SimpleLock
 import dev.kira.core.logging.KiraLog
 import dev.kira.core.model.KiraError
 import dev.kira.core.net.EgressBroker
@@ -19,7 +20,9 @@ import io.ktor.websocket.close
 import io.ktor.websocket.readBytes
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
@@ -213,7 +216,10 @@ class OpenAiRealtimeTransport(
                 emit(VoiceEvent.Reconnecting(attempt))
                 delay(reconnectBaseDelayMs * attempt)
             } catch (e: CancellationException) {
-                sessionMutex.withLock { session = null }
+                val toClose = sessionMutex.withLock { session.also { session = null } }
+                withContext(NonCancellable) {
+                    runCatching { toClose?.close() }
+                }
                 throw e
             } catch (t: Throwable) {
                 KiraLog.e("OpenAiRealtime", "transport error model=${config.route.modelId} attempt=$attempt", t)
@@ -292,6 +298,7 @@ class OpenAiRealtimeTransport(
             closedByCaller = true
             session.also { session = null }
         }
+        pendingCallLock.withLock { pendingCallNames.clear() }
         ws?.close()
     }
 }
@@ -331,6 +338,7 @@ class GeminiLiveTransport(
     private val userTranscript = StringBuilder()
 
     // Gemini's function response names the function it answers; the call's name is kept until then (#103).
+    private val pendingCallLock = SimpleLock()
     private val pendingCallNames = mutableMapOf<String, String>()
 
     /** Gemini Live sends its JSON messages in binary frames; text frames are read the same way. */
@@ -392,7 +400,7 @@ class GeminiLiveTransport(
             val id = fc["id"]?.jsonPrimitive?.contentOrNull ?: "gem_call"
             val name = fc["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
             val args = (fc["args"] as? JsonObject) ?: JsonObject(emptyMap())
-            pendingCallNames[id] = name
+            pendingCallLock.withLock { pendingCallNames[id] = name }
             events += VoiceEvent.ToolCallRequested(id, name, args)
         }
         return events
@@ -451,6 +459,7 @@ class GeminiLiveTransport(
                 }
                 KiraLog.i("GeminiLive", "setupComplete model=${config.route.modelId}")
                 userTranscript.setLength(0)
+                pendingCallLock.withLock { pendingCallNames.clear() }
                 sessionMutex.withLock { session = ws }
                 emit(VoiceEvent.Connected(sessionId = "gem-live", dialect = dialectName))
                 for (frame in ws.incoming) {
@@ -478,15 +487,20 @@ class GeminiLiveTransport(
                 emit(VoiceEvent.Reconnecting(attempt))
                 delay(reconnectBaseDelayMs * attempt)
             } catch (e: CancellationException) {
-                sessionMutex.withLock { session = null }
+                val toClose = sessionMutex.withLock { session.also { session = null } }
+                pendingCallLock.withLock { pendingCallNames.clear() }
+                withContext(NonCancellable) {
+                    runCatching { toClose?.close() }
+                }
                 throw e
             } catch (t: Throwable) {
-                KiraLog.e("OpenAiRealtime", "transport error model=${config.route.modelId} attempt=$attempt", t)
+                KiraLog.e("GeminiLive", "transport error model=${config.route.modelId} attempt=$attempt", t)
                 val wasClosed = sessionMutex.withLock {
                     session = null
                     closedByCaller
                 }
-                if (wasClosed || attempt >= maxReconnectAttempts) {
+                pendingCallLock.withLock { pendingCallNames.clear() }
+                if (wasClosed || t is SetupRefused || attempt >= maxReconnectAttempts) {
                     emit(VoiceEvent.Failed(if (t is SetupRefused) KiraError.ProviderUnavailable(t.message) else t.toKiraError()))
                     return@flow
                 }
@@ -520,7 +534,7 @@ class GeminiLiveTransport(
                     put("toolResponse", buildJsonObject {
                         put("functionResponses", JsonArray(listOf(buildJsonObject {
                             put("id", callId)
-                            pendingCallNames.remove(callId)?.let { put("name", it) }
+                            pendingCallLock.withLock { pendingCallNames.remove(callId) }?.let { put("name", it) }
                             put("response", buildJsonObject { put("output", outputJson) })
                         })))
                     })
@@ -560,6 +574,7 @@ class GeminiLiveTransport(
             closedByCaller = true
             session.also { session = null }
         }
+        pendingCallLock.withLock { pendingCallNames.clear() }
         ws?.close()
     }
 }

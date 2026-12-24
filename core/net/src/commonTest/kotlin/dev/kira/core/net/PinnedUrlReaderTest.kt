@@ -176,4 +176,98 @@ class PinnedUrlReaderTest {
         assertEquals("POST", log.entries.value.single().method)
         assertEquals(EgressResult.COMPLETED, log.entries.value.single().result)
     }
+
+    @Test fun stripsCredentialsOnCrossOriginRedirectHandles100ContinueAndRejectsCrlfContentType() = runTest {
+        val resolver = HostResolver { host ->
+            when (host) {
+                "a.example" -> listOf(IpAddress.parse("93.184.215.50")!!)
+                "b.example" -> listOf(IpAddress.parse("93.184.215.51")!!)
+                else -> emptyList()
+            }
+        }
+        val received = mutableMapOf<String, String>()
+        val transport = PinnedTransport { address, _, _ ->
+            val addr = address.toString()
+            var responseBytes = when (addr) {
+                "93.184.215.50" ->
+                    "HTTP/1.1 302 Found\r\nLocation: https://b.example/final\r\nContent-Length: 0\r\n\r\n".encodeToByteArray()
+                else ->
+                    "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone".encodeToByteArray()
+            }
+            object : PinnedConnection {
+                override suspend fun write(bytes: ByteArray) {
+                    received[addr] = (received[addr] ?: "") + bytes.decodeToString()
+                }
+
+                override suspend fun read(max: Int): ByteArray? {
+                    if (responseBytes.isEmpty()) return null
+                    val out = responseBytes
+                    responseBytes = ByteArray(0)
+                    return out
+                }
+
+                override fun close() = Unit
+            }
+        }
+        val res = reader(transport, resolver).read(
+            "https://a.example/start",
+            headers = mapOf(
+                "Authorization" to "Bearer top-secret",
+                "X-Subscription-Token" to "brave-secret",
+                "X-Safe" to "keep-me",
+            ),
+        )
+        val ok = assertIs<Outcome.Success<UrlReadResult>>(res).value
+        assertEquals(200, ok.status)
+        assertEquals("done", ok.body.decodeToString())
+        val firstReq = received["93.184.215.50"]!!
+        val secondReq = received["93.184.215.51"]!!
+        assertTrue("Authorization: Bearer top-secret" in firstReq)
+        assertTrue("Authorization" !in secondReq, "cross-origin redirect must strip Authorization")
+        assertTrue("X-Subscription-Token" !in secondReq, "cross-origin redirect must strip X-Subscription-Token")
+        assertTrue("X-Safe: keep-me" in secondReq)
+
+        // CRLF in contentType must be rejected before writing raw HTTP/1.1 headers.
+        val crlf = reader(transport, resolver).post("https://b.example/x", "a=1", "text/plain\r\nX-Injected: yes")
+        assertIs<Outcome.Failure>(crlf)
+    }
+
+    @Test fun sendWebhookUsesPinnedTransportOnIosWithoutGuardedEngine() = runTest {
+        val resolver = HostResolver { listOf(IpAddress.parse("93.184.215.60")!!) }
+        var sentBody = ""
+        val transport = PinnedTransport { _, _, _ ->
+            var responseBytes = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".encodeToByteArray()
+            object : PinnedConnection {
+                override suspend fun write(bytes: ByteArray) {
+                    sentBody += bytes.decodeToString()
+                }
+
+                override suspend fun read(max: Int): ByteArray? {
+                    if (responseBytes.isEmpty()) return null
+                    val out = responseBytes
+                    responseBytes = ByteArray(0)
+                    return out
+                }
+
+                override fun close() = Unit
+            }
+        }
+        val broker = EgressBroker(
+            policy = DestinationPolicy(),
+            log = log,
+            guard = SsrfGuard(resolver),
+            engines = EngineFactory { guard ->
+                check(guard == null) { "untrusted URLs must use pinnedTransport on iOS" }
+                error("should not allocate allowlisted engine for non-allowlisted webhook")
+            },
+            pinnedTransport = transport,
+        )
+        val res = broker.sendWebhook("https://hooks.example.com/notify", """{"ok":true}""")
+        val ok = assertIs<Outcome.Success<UrlReadResult>>(res).value
+        assertEquals(200, ok.status)
+        assertTrue("""{"ok":true}""" in sentBody)
+        // Cleartext non-allowlisted webhook must be blocked.
+        assertIs<Outcome.Failure>(broker.sendWebhook("http://hooks.example.com/notify", "{}"))
+        broker.close()
+    }
 }

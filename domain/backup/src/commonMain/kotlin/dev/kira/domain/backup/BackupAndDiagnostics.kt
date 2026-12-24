@@ -449,8 +449,13 @@ class BackupService(
         val salt = SecureRandomSource.random.nextBytes(SymmetricCrypto.SALT_BYTES)
         val saltB64 = Base64.encode(salt)
         val key = SymmetricCrypto.derivePasswordKey(passphrase, salt, profile)
-        val aad = headerAad(BackupPayload.SCHEMA_ID, profile.name, saltB64)
-        val sealed = SymmetricCrypto.encrypt(plainBytes, key, associatedData = aad)
+        val sealed = try {
+            val aad = headerAad(BackupPayload.SCHEMA_ID, profile.name, saltB64)
+            SymmetricCrypto.encrypt(plainBytes, key, associatedData = aad)
+        } finally {
+            key.fill(0)
+            plainBytes.fill(0)
+        }
         val envelope = EncryptedBackupEnvelope(
             profile = profile.name,
             saltBase64 = saltB64,
@@ -492,7 +497,11 @@ class BackupService(
 
         val key = SymmetricCrypto.derivePasswordKey(passphrase, salt, profile)
         val aad = headerAad(envelope.format, envelope.profile, envelope.saltBase64)
-        val plainBytes = SymmetricCrypto.decrypt(sealed, key, associatedData = aad)
+        val plainBytes = try {
+            SymmetricCrypto.decrypt(sealed, key, associatedData = aad)
+        } finally {
+            key.fill(0)
+        }
             ?: return Outcome.Failure(KiraError.Auth("wrong passphrase or tampered backup archive"))
         val payload = runCatching { json.decodeFromString<BackupPayload>(plainBytes.decodeToString()) }
             .getOrElse { return Outcome.Failure(KiraError.Storage("invalid decrypted backup JSON")) }

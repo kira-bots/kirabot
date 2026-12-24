@@ -282,4 +282,36 @@ class AnthropicMessagesAdapterTest {
         assertTrue("## Current Time" in noUserSys[1].jsonObject["text"]!!.jsonPrimitive.content)
         broker.close()
     }
+
+    @Test fun extendedThinkingEnsuresMaxTokensHeadroomAndOmitsOnForcedToolChoice() {
+        val broker = EgressBroker(DestinationPolicy(), InMemoryEgressLog(), engines = EngineFactory { MockEngine { respondOk() } })
+        val adapter = AnthropicMessagesAdapter(broker, CredentialResolver(InMemorySecretStore()))
+        val account = ProviderAccount(AccountId("a-think"), "Anthropic", Dialect.ANTHROPIC, AuthKind.API_KEY, "https://api.anthropic.com", null, true)
+        val route = ModelRoute(RouteId("r-think"), account.id, "claude-sonnet-4-5", "Claude Sonnet", ModelRole.MAIN, 0, true, ModelCapabilities(maxOutputTokens = 32_768))
+
+        val highThinking = adapter.buildMessagesRequestBody(
+            InferenceRequest(
+                route = route,
+                account = account,
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Solve this")))),
+                options = buildJsonObject { put("thinking_budget_tokens", 10_000) },
+            ),
+        )
+        val maxTokens = highThinking["max_tokens"]!!.jsonPrimitive.content.toInt()
+        val budgetTokens = highThinking["thinking"]!!.jsonObject["budget_tokens"]!!.jsonPrimitive.content.toInt()
+        assertTrue(maxTokens > budgetTokens, "Anthropic requires max_tokens ($maxTokens) > budget_tokens ($budgetTokens)")
+
+        val forcedTool = adapter.buildMessagesRequestBody(
+            InferenceRequest(
+                route = route,
+                account = account,
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Call tool")))),
+                tools = listOf(ToolDefinition("search", "Search", buildJsonObject { put("type", "object") })),
+                toolChoice = ToolChoice.Required,
+                options = buildJsonObject { put("thinking_budget_tokens", 4_096) },
+            ),
+        )
+        assertEquals(null, forcedTool["thinking"], "Anthropic forbids thinking when tool_choice is forced")
+        broker.close()
+    }
 }

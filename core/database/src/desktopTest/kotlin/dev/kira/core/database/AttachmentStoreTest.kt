@@ -230,4 +230,20 @@ class AttachmentStoreTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun fileBlobStorageRejectsBlankRootAndTraversalPaths() {
+        val dir = Files.createTempDirectory("kira-blob-safe").toFile()
+        try {
+            val blobs = FileBlobStorage(dir)
+            assertTrue(runCatching { blobs.delete("") }.isFailure)
+            assertTrue(runCatching { blobs.delete(".") }.isFailure)
+            assertTrue(runCatching { blobs.delete("../escape") }.isFailure)
+            blobs.writeAtomic("blobs/ab/test.enc", "ok".encodeToByteArray())
+            assertTrue(blobs.exists("blobs/ab/test.enc"))
+            assertTrue(blobs.delete("blobs/ab/test.enc"))
+            assertTrue(dir.isDirectory, "root directory must remain intact")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

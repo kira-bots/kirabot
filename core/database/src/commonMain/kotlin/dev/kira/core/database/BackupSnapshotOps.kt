@@ -51,7 +51,7 @@ data class StoreSnapshot(
  * budgets, standing rules, and quarantined MCP/T3 entries inside one SQLite transaction.
  */
 class BackupSnapshotOps internal constructor(private val store: KiraStore) {
-    fun captureSnapshot(): StoreSnapshot = store.read {
+    fun captureSnapshot(): StoreSnapshot = store.readSnapshot {
         val spaces = store.db.spaceQueries.listAllSpaces().executeAsList()
         val chats = spaces.flatMap { sp ->
             store.db.chatQueries.listChats(sp.id, "active", 100_000L).executeAsList() +
@@ -104,6 +104,8 @@ class BackupSnapshotOps internal constructor(private val store: KiraStore) {
         RestoreScope(this).block()
     }
 }
+
+private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
 
 /** Idempotent original-ID restore primitives usable only inside [BackupSnapshotOps.restoreAtomic]. */
 class RestoreScope internal constructor(private val scope: WriteScope) {
@@ -393,18 +395,21 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
         sha256: String,
         mime: String,
         bytes: Long,
-        encPath: String,
+        @Suppress("UNUSED_PARAMETER") encPath: String,
         width: Long?,
         height: Long?,
         pages: Long?,
         extractedTextRef: String?,
     ) {
+        val cleanSha = sha256.trim().lowercase()
+        if (!SHA256_HEX_REGEX.matches(cleanSha)) return
+        val canonicalEncPath = "blobs/${cleanSha.take(2)}/$cleanSha.enc"
         db.messageQueries.insertAttachment(
-            sha256 = sha256,
+            sha256 = cleanSha,
             space_id = spaceId,
             mime = mime,
             bytes = bytes,
-            enc_path = encPath,
+            enc_path = canonicalEncPath,
             width = width,
             height = height,
             pages = pages,
@@ -413,7 +418,7 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
             epoch = identity.epoch,
         )
         if (extractedTextRef != null) {
-            db.messageQueries.setAttachmentExtractedText(extractedTextRef, pages, now, sha256)
+            db.messageQueries.setAttachmentExtractedText(extractedTextRef, pages, now, cleanSha)
         }
     }
 

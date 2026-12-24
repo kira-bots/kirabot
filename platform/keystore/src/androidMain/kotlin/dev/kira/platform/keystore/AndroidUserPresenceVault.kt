@@ -103,8 +103,8 @@ class AndroidUserPresenceVault(
         val bytes = onIo { fileFor(ref).takeIf { it.exists() }?.let { AtomicFile(it).readFully() } }
             ?: return UserAuthResult.Success(null)
         if (bytes.size < 2 || bytes[0] != FORMAT_VERSION) return UserAuthResult.Failed("unknown sealed format")
-        val ivLength = bytes[1].toInt()
-        if (bytes.size < 2 + ivLength + TAG_BYTES) return UserAuthResult.Failed("truncated sealed value")
+        val ivLength = bytes[1].toInt() and 0xFF
+        if (ivLength <= 0 || bytes.size < 2 + ivLength + TAG_BYTES) return UserAuthResult.Failed("truncated sealed value")
         val key = try {
             onIo { key(createIfMissing = false) }
         } catch (e: GeneralSecurityException) {

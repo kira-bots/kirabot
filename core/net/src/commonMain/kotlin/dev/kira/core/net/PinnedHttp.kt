@@ -123,18 +123,29 @@ class PinnedHttpFetcher(
         val payload = if (body != null && body.isNotEmpty()) headerBytesOut + body else headerBytesOut
         connection.write(payload)
         val reader = Reader(connection)
-        val statusLine = reader.line(maxHeaderBytes) ?: throw IOException("no response")
-        val status = parseStatus(statusLine)
+        var statusLine: String
+        var status: Int
         val headers = linkedMapOf<String, String>()
-        var headerBytes = statusLine.length
+        var interimCount = 0
         while (true) {
-            val line = reader.line(maxHeaderBytes) ?: throw IOException("headers ended early")
-            if (line.isEmpty()) break
-            headerBytes += line.length
-            if (headerBytes > maxHeaderBytes) throw IOException("response headers too large")
-            val colon = line.indexOf(':')
-            if (colon <= 0) throw IOException("malformed header")
-            headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+            statusLine = reader.line(maxHeaderBytes) ?: throw IOException("no response")
+            status = parseStatus(statusLine)
+            headers.clear()
+            var headerBytes = statusLine.length
+            while (true) {
+                val line = reader.line(maxHeaderBytes) ?: throw IOException("headers ended early")
+                if (line.isEmpty()) break
+                headerBytes += line.length
+                if (headerBytes > maxHeaderBytes) throw IOException("response headers too large")
+                val colon = line.indexOf(':')
+                if (colon <= 0) throw IOException("malformed header")
+                headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+            }
+            if (status in 100..199 && status != 101 && interimCount < 8) {
+                interimCount++
+                continue
+            }
+            break
         }
         val out = Buffer()
         var truncated = false
@@ -164,7 +175,8 @@ class PinnedHttpFetcher(
                         if (!take(piece)) break
                     }
                     if (truncated) break
-                    reader.line(2) // the CRLF after the chunk
+                    val term = reader.line(2) ?: throw IOException("chunk terminator missing")
+                    if (term.isNotEmpty()) throw IOException("malformed chunk terminator")
                 }
             }
             headers["content-length"] != null -> {
@@ -192,7 +204,11 @@ class PinnedHttpFetcher(
         extraHeaders: Map<String, String>,
     ): ByteArray {
         val target = url.encodedPath.ifEmpty { "/" } + url.encodedQuery.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+        if (method.any { it == '\r' || it == '\n' || it == ' ' }) throw IOException("malformed HTTP method")
         if (target.any { it == '\r' || it == '\n' || it == ' ' }) throw IOException("malformed request target")
+        val safeContentType = contentType?.takeIf { it.isNotBlank() }?.also { ct ->
+            if (ct.any { it == '\r' || it == '\n' }) throw IOException("malformed content-type header")
+        }
         val defaultPort = if (url.protocol.name == "https") 443 else 80
         val hostHeader = (if (':' in url.host) "[${url.host}]" else url.host) +
             if (url.port != defaultPort) ":${url.port}" else ""
@@ -207,8 +223,8 @@ class PinnedHttpFetcher(
             if ("accept" !in extraLowerKeys) append("Accept: */*\r\n")
             append("Accept-Encoding: identity\r\n")
             if (body != null) {
-                if (!contentType.isNullOrBlank() && "content-type" !in extraLowerKeys) {
-                    append("Content-Type: ").append(contentType).append("\r\n")
+                if (safeContentType != null && "content-type" !in extraLowerKeys) {
+                    append("Content-Type: ").append(safeContentType).append("\r\n")
                 }
                 append("Content-Length: ").append(body.size).append("\r\n")
             }
@@ -252,6 +268,7 @@ class PinnedHttpFetcher(
                 val lf = (offset until pending.size).firstOrNull { pending[it] == '\n'.code.toByte() }
                 if (lf != null) {
                     val end = if (lf > offset && pending[lf - 1] == '\r'.code.toByte()) lf - 1 else lf
+                    if (end - offset > max) throw IOException("line too long")
                     val text = pending.decodeToString(offset, end)
                     offset = lf + 1
                     return text

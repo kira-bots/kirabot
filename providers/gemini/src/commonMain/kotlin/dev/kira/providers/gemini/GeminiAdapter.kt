@@ -615,13 +615,18 @@ class GeminiAdapter(
         } else {
             request.systemPrompt to null
         }
-        if (!isImageModel) {
+        val cachedContent = if (!isImageModel) {
             (request.options["cachedContent"] ?: request.options["cached_content"])
                 ?.jsonPrimitive
                 ?.contentOrNull
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
-                ?.let { put("cachedContent", it) }
+        } else {
+            null
+        }
+        if (cachedContent != null) {
+            put("cachedContent", cachedContent)
+        } else if (!isImageModel) {
             stableSystem?.takeIf { it.isNotBlank() }?.let { sys ->
                 put(
                     "systemInstruction",
@@ -631,76 +636,80 @@ class GeminiAdapter(
                 )
             }
         }
+        // Merge consecutive turns sharing the same Gemini role (e.g. parallel MessageRole.TOOL responses
+        // both map to "user") so Gemini receives all functionResponse parts in one user turn.
+        val mergedContents = mutableListOf<Pair<String, MutableList<JsonObject>>>()
+        request.messages.forEachIndexed { msgIdx, msg ->
+            val role = when (msg.role) {
+                MessageRole.ASSISTANT -> "model"
+                MessageRole.USER, MessageRole.TOOL, MessageRole.SYSTEM -> "user"
+            }
+            val msgParts = mutableListOf<JsonObject>()
+            if (!isImageModel && msgIdx == lastUserIdx && !volatileTurnContext.isNullOrBlank()) {
+                msgParts += buildJsonObject { put("text", volatileTurnContext) }
+            }
+            msg.parts.forEach { part ->
+                when (part) {
+                    is InferencePart.Text -> msgParts += buildJsonObject { put("text", part.text) }
+                    is InferencePart.ToolCall -> if (!isImageModel) {
+                        val argsObj = runCatching { json.parseToJsonElement(part.argsJson).jsonObject }
+                            .getOrDefault(JsonObject(emptyMap()))
+                        msgParts += buildJsonObject {
+                            put(
+                                "functionCall",
+                                buildJsonObject {
+                                    put("id", part.callId)
+                                    put("name", part.name)
+                                    put("args", argsObj)
+                                },
+                            )
+                            part.thoughtSignature?.let { put("thoughtSignature", it) }
+                        }
+                    }
+                    is InferencePart.ToolResult -> if (!isImageModel) msgParts += buildJsonObject {
+                        put(
+                            "functionResponse",
+                            buildJsonObject {
+                                put("id", part.callId)
+                                put("name", part.name)
+                                put("response", buildJsonObject { put("content", part.content) })
+                            },
+                        )
+                    }
+                    is InferencePart.Attachment -> when {
+                        part.base64Data != null -> msgParts += buildJsonObject {
+                            put(
+                                "inlineData",
+                                buildJsonObject { put("mimeType", part.mime); put("data", part.base64Data) },
+                            )
+                        }
+                        part.extractedText != null -> msgParts += buildJsonObject { put("text", part.extractedText) }
+                    }
+                    is InferencePart.ReasoningSummary,
+                    is InferencePart.ThinkingBlock,
+                    is InferencePart.OpaqueReasoning,
+                    -> Unit
+                }
+            }
+            if (msgParts.isNotEmpty()) {
+                val prev = mergedContents.lastOrNull()
+                if (prev != null && prev.first == role) {
+                    prev.second.addAll(msgParts)
+                } else {
+                    mergedContents += role to msgParts
+                }
+            }
+        }
         put(
             "contents",
             buildJsonArray {
-                request.messages.forEachIndexed { msgIdx, msg ->
-                    val role = when (msg.role) {
-                        MessageRole.ASSISTANT -> "model"
-                        MessageRole.USER, MessageRole.TOOL, MessageRole.SYSTEM -> "user"
-                    }
-                    val parts = buildJsonArray {
-                        if (!isImageModel && msgIdx == lastUserIdx && !volatileTurnContext.isNullOrBlank()) {
-                            add(buildJsonObject { put("text", volatileTurnContext) })
-                        }
-                        msg.parts.forEach { part ->
-                            when (part) {
-                                is InferencePart.Text -> add(buildJsonObject { put("text", part.text) })
-                                is InferencePart.ToolCall -> if (!isImageModel) {
-                                    val argsObj = runCatching { json.parseToJsonElement(part.argsJson).jsonObject }
-                                        .getOrDefault(JsonObject(emptyMap()))
-                                    add(
-                                        buildJsonObject {
-                                            put(
-                                                "functionCall",
-                                                buildJsonObject {
-                                                    put("id", part.callId)
-                                                    put("name", part.name)
-                                                    put("args", argsObj)
-                                                },
-                                            )
-                                            part.thoughtSignature?.let { put("thoughtSignature", it) }
-                                        },
-                                    )
-                                }
-                                is InferencePart.ToolResult -> if (!isImageModel) add(
-                                    buildJsonObject {
-                                        put(
-                                            "functionResponse",
-                                            buildJsonObject {
-                                                put("id", part.callId)
-                                                put("name", part.name)
-                                                put("response", buildJsonObject { put("content", part.content) })
-                                            },
-                                        )
-                                    },
-                                )
-                                is InferencePart.Attachment -> when {
-                                    part.base64Data != null -> add(
-                                        buildJsonObject {
-                                            put(
-                                                "inlineData",
-                                                buildJsonObject { put("mimeType", part.mime); put("data", part.base64Data) },
-                                            )
-                                        },
-                                    )
-                                    part.extractedText != null -> add(buildJsonObject { put("text", part.extractedText) })
-                                }
-                                is InferencePart.ReasoningSummary,
-                                is InferencePart.ThinkingBlock,
-                                is InferencePart.OpaqueReasoning,
-                                -> Unit
-                            }
-                        }
-                    }
-                    if (parts.isNotEmpty()) {
-                        add(buildJsonObject { put("role", role); put("parts", parts) })
-                    }
+                mergedContents.forEach { (role, parts) ->
+                    add(buildJsonObject { put("role", role); put("parts", JsonArray(parts)) })
                 }
             },
         )
         val toolsArray = buildJsonArray {
-            if (!isImageModel && request.tools.isNotEmpty()) {
+            if (!isImageModel && cachedContent == null && request.tools.isNotEmpty()) {
                 add(
                     buildJsonObject {
                         put(
@@ -725,7 +734,7 @@ class GeminiAdapter(
                     },
                 )
             }
-            if (!isImageModel && request.enableWebSearch) {
+            if (!isImageModel && cachedContent == null && request.enableWebSearch) {
                 add(buildJsonObject { put("googleSearch", JsonObject(emptyMap())) })
             }
         }

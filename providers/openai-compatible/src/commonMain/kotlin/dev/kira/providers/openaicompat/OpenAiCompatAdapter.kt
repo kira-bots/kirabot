@@ -292,6 +292,10 @@ class OpenAiCompatAdapter(
                                 sawToolCall = true
                                 send(InferenceEvent.ToolCallStart(callId = it, name = name.orEmpty(), thoughtSignature = signature))
                             }
+                            // Some OpenAI-compatible servers send `id` in chunk 1 with an empty name and `function.name` in chunk 2.
+                            if (!name.isNullOrEmpty() && callId in startedCalls && id == null) {
+                                send(InferenceEvent.ToolCallStart(callId = callId, name = name, thoughtSignature = signature))
+                            }
                             if (signature != null) signatures[callId] = signature
                             val argDelta = fn?.get("arguments")?.jsonPrimitive?.contentOrNull.orEmpty()
                             if (argDelta.isNotEmpty()) send(InferenceEvent.ToolCallArgsDelta(callId, argDelta))
@@ -568,10 +572,15 @@ class OpenAiCompatAdapter(
         // discount) hits consistently; move volatile time & retrieved-memory suffixes onto the latest user message.
         val (stableSystem, volatileSuffix) = splitVolatileSystemSections(request.systemPrompt)
         val lastUserIdx = request.messages.indexOfLast { it.role == MessageRole.USER }
+        val effectiveSystem = if (lastUserIdx < 0 && !volatileSuffix.isNullOrBlank()) {
+            listOfNotNull(stableSystem?.takeIf { it.isNotBlank() }, volatileSuffix).joinToString("\n\n")
+        } else {
+            stableSystem
+        }
         put(
             "messages",
             buildJsonArray {
-                stableSystem?.takeIf { it.isNotBlank() }?.let { sys ->
+                effectiveSystem?.takeIf { it.isNotBlank() }?.let { sys ->
                     add(buildJsonObject { put("role", "system"); put("content", sys) })
                 }
                 request.messages.forEachIndexed { idx, msg ->

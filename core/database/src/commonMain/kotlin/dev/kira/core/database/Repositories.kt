@@ -633,6 +633,10 @@ class MessageRepository internal constructor(private val store: KiraStore) {
         db.messageQueries.deletePartsForMessage(msg.id)
         db.messageQueries.deleteMessage(msg.id)
         db.chatQueries.touchChat(now = now, id = msg.chat_id)
+        val chat = db.chatQueries.getChat(msg.chat_id).executeAsOneOrNull()
+        if (chat == null || chat.incognito == 0L) {
+            recordDeletionTombstone("message", msg.id)
+        }
         event(msg.space_id, "message", msg.id, "delete", buildJsonObject {
             put("chat_id", msg.chat_id)
             put("role", msg.role)
@@ -727,12 +731,27 @@ class RunRepository internal constructor(private val store: KiraStore) {
     fun startToolCall(runId: String, tool: String, argsJson: String, tainted: Boolean): Tool_call = store.write {
         val run = requireNotNull(db.runQueries.getRun(runId).executeAsOneOrNull()) { "no run $runId" }
         val id = newId()
+        val taintedLong = tainted.toLong()
         db.runQueries.insertToolCall(
             id = id, space_id = run.space_id, run_id = runId, tool = tool, args_json = argsJson,
-            tainted = tainted.toLong(), now = now, lineage_id = identity.lineageId, epoch = identity.epoch,
+            tainted = taintedLong, now = now, lineage_id = identity.lineageId, epoch = identity.epoch,
         )
         event(run.space_id, "tool_call", id, "create", buildJsonObject { put("run_id", runId); put("tool", tool); put("tainted", tainted) })
-        db.runQueries.toolCallsForRun(runId).executeAsList().first { it.id == id }
+        Tool_call(
+            id = id,
+            space_id = run.space_id,
+            run_id = runId,
+            tool = tool,
+            args_json = argsJson,
+            status = "running",
+            tainted = taintedLong,
+            result_part_ref = null,
+            duration_ms = null,
+            created_at = now,
+            updated_at = now,
+            lineage_id = identity.lineageId,
+            epoch = identity.epoch,
+        )
     }
 
     fun finishToolCall(id: String, spaceId: String, status: String, resultPartRef: String?, durationMs: Long?) = store.write {

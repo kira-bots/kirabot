@@ -142,9 +142,11 @@ class DesktopAudioIO : AudioIOPort {
     }
 
     private fun ensurePlaybackLine(sampleRateHz: Int): SourceDataLine? = lock.withLock {
-        owners.playbackStarted()
         val existing = playbackLine
-        if (existing != null && playbackRateHz == sampleRateHz && existing.isOpen) return@withLock existing
+        if (existing != null && playbackRateHz == sampleRateHz && existing.isOpen) {
+            owners.playbackStarted()
+            return@withLock existing
+        }
         if (existing != null) {
             completedLineMillis += currentLinePlayedMillisLocked()
             lineBaselineFrames = 0L
@@ -152,10 +154,17 @@ class DesktopAudioIO : AudioIOPort {
         runCatching { existing?.close() }
         val format = AudioFormat(sampleRateHz.toFloat(), 16, 1, true, false)
         val info = DataLine.Info(SourceDataLine::class.java, format)
-        if (!AudioSystem.isLineSupported(info)) return@withLock null
+        if (!AudioSystem.isLineSupported(info)) {
+            playbackLine = null
+            playbackRateHz = 0
+            return@withLock null
+        }
         val created = runCatching { (AudioSystem.getLine(info) as SourceDataLine).apply { open(format); start() } }.getOrNull()
         playbackLine = created
-        playbackRateHz = sampleRateHz
+        playbackRateHz = if (created != null) sampleRateHz else 0
+        if (created != null) {
+            owners.playbackStarted()
+        }
         created
     }
 }

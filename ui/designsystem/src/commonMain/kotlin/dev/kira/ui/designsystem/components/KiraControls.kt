@@ -417,15 +417,17 @@ fun KiraSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     preferHalfHeight: Boolean = true,
+    canDismiss: Boolean = true,
     content: @Composable ColumnScope.(close: () -> Unit) -> Unit,
 ) {
     RegisterKiraModal()
     val state = rememberAdaptiveSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val latestDismiss by rememberUpdatedState(onDismiss)
+    val latestCanDismiss by rememberUpdatedState(canDismiss)
     var dismissed by remember { mutableStateOf(false) }
     val dismissOnce: () -> Unit = {
-        if (!dismissed) {
+        if (!dismissed && latestCanDismiss) {
             dismissed = true
             latestDismiss()
         }
@@ -461,8 +463,10 @@ fun KiraSheet(
             }
         }
     val close: () -> Unit = {
-        dismissSheetKeyboard()
-        scope.launch { state.hide() }.invokeOnCompletion { dismissOnce() }
+        if (latestCanDismiss) {
+            dismissSheetKeyboard()
+            scope.launch { state.hide() }.invokeOnCompletion { dismissOnce() }
+        }
     }
     AdaptiveBottomSheet(
         onDismissRequest = {

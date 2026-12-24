@@ -3,10 +3,12 @@
 package dev.kira.ui.designsystem.components
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.uikit.LocalUIViewController
 import io.github.apdelrahman1911.kira.ui.navigation.UIKitUIBarButtonItem
+import kotlin.math.abs
 import kotlin.native.ref.WeakReference
 import kotlinx.cinterop.readValue
 import kotlinx.cinterop.useContents
@@ -47,6 +49,15 @@ internal actual fun SizeNativeBarActions(
     barKey: Any,
 ) {
     val host = LocalUIViewController.current
+    DisposableEffect(host) {
+        onDispose {
+            host.view.subviews.filterIsInstance<UINavigationBar>().forEach { bar ->
+                bar.subviews.filterIsInstance<UIView>()
+                    .filter { it.tag == OVERLAY_TAG }
+                    .forEach { it.removeFromSuperview() }
+            }
+        }
+    }
     LaunchedEffect(host, barKey, leading, trailing) {
         fun syncItem(
             visible: KiraBarButton,
@@ -68,15 +79,31 @@ internal actual fun SizeNativeBarActions(
             val menu = item.menu
             if (menu != null) {
                 visible.onPrimaryClick = {}
-                visible.menu = menu
-                visible.showsMenuAsPrimaryAction = true
-                target.menu = menu
-                target.showsMenuAsPrimaryAction = true
+                if (visible.menu !== menu) {
+                    visible.menu = menu
+                }
+                if (!visible.showsMenuAsPrimaryAction) {
+                    visible.showsMenuAsPrimaryAction = true
+                }
+                if (target.menu !== menu) {
+                    target.menu = menu
+                }
+                if (!target.showsMenuAsPrimaryAction) {
+                    target.showsMenuAsPrimaryAction = true
+                }
             } else {
-                visible.menu = null
-                visible.showsMenuAsPrimaryAction = false
-                target.menu = null
-                target.showsMenuAsPrimaryAction = false
+                if (visible.menu != null) {
+                    visible.menu = null
+                }
+                if (visible.showsMenuAsPrimaryAction) {
+                    visible.showsMenuAsPrimaryAction = false
+                }
+                if (target.menu != null) {
+                    target.menu = null
+                }
+                if (target.showsMenuAsPrimaryAction) {
+                    target.showsMenuAsPrimaryAction = false
+                }
                 visible.onPrimaryClick = model.onClick
             }
         }
@@ -118,21 +145,36 @@ internal actual fun SizeNativeBarActions(
                         target.tag = OVERLAY_TAG
 
                         // WeakReference breaks the visible -> overlay -> UIAction -> visible retain cycle.
+                        // Skip manual highlight/click dispatch when showsMenuAsPrimaryAction is enabled so
+                        // UIKit's UIContextMenuInteraction owns press feedback without mid-touch layout churn (#146).
                         val weakVisible = WeakReference(visible)
+                        val weakTarget = WeakReference(target)
                         visible.addAction(
-                            UIAction.actionWithHandler { _ -> weakVisible.value?.onPrimaryClick?.invoke() },
+                            UIAction.actionWithHandler { _ ->
+                                val btn = weakVisible.value ?: return@actionWithHandler
+                                if (!btn.showsMenuAsPrimaryAction) btn.onPrimaryClick()
+                            },
                             forControlEvents = UIControlEventTouchUpInside,
                         )
                         target.addAction(
-                            UIAction.actionWithHandler { _ -> weakVisible.value?.onPrimaryClick?.invoke() },
+                            UIAction.actionWithHandler { _ ->
+                                val t = weakTarget.value ?: return@actionWithHandler
+                                if (!t.showsMenuAsPrimaryAction) weakVisible.value?.onPrimaryClick?.invoke()
+                            },
                             forControlEvents = UIControlEventTouchUpInside,
                         )
                         target.addAction(
-                            UIAction.actionWithHandler { _ -> weakVisible.value?.highlighted = true },
+                            UIAction.actionWithHandler { _ ->
+                                val t = weakTarget.value ?: return@actionWithHandler
+                                if (!t.showsMenuAsPrimaryAction) weakVisible.value?.highlighted = true
+                            },
                             forControlEvents = UIControlEventTouchDown,
                         )
                         target.addAction(
-                            UIAction.actionWithHandler { _ -> weakVisible.value?.highlighted = false },
+                            UIAction.actionWithHandler { _ ->
+                                val t = weakTarget.value ?: return@actionWithHandler
+                                if (!t.showsMenuAsPrimaryAction) weakVisible.value?.highlighted = false
+                            },
                             forControlEvents = UIControlEventTouchUpInside or UIControlEventTouchUpOutside or UIControlEventTouchCancel,
                         )
 
@@ -234,9 +276,21 @@ private class KiraBarButton : UIButton(frame = CGRectMake(0.0, 0.0, MIN_TARGET_P
         val centre = bounds.useContents { CGPointMake(origin.x + size.width / 2, origin.y + size.height / 2) }
         val inHost = convertPoint(centre, toView = host)
         inHost.useContents {
-            view.setFrame(CGRectMake(x - MIN_TARGET_PT / 2, y - MIN_TARGET_PT / 2, MIN_TARGET_PT, MIN_TARGET_PT))
+            val targetX = x - MIN_TARGET_PT / 2
+            val targetY = y - MIN_TARGET_PT / 2
+            val changed = view.frame.useContents {
+                abs(origin.x - targetX) > 0.5 ||
+                    abs(origin.y - targetY) > 0.5 ||
+                    abs(size.width - MIN_TARGET_PT) > 0.5 ||
+                    abs(size.height - MIN_TARGET_PT) > 0.5
+            }
+            if (changed) {
+                view.setFrame(CGRectMake(targetX, targetY, MIN_TARGET_PT, MIN_TARGET_PT))
+            }
         }
-        host.bringSubviewToFront(view)
+        if (host.subviews.lastOrNull() !== view) {
+            host.bringSubviewToFront(view)
+        }
     }
 }
 

@@ -127,9 +127,12 @@ final class ShareViewController: UIViewController {
             }
 
             if let deepLink = URL(string: "kira://share-intake/\(intakeId)") {
-                self.openHostApp(url: deepLink)
+                self.openHostApp(url: deepLink) {
+                    self.extensionContext?.completeRequest(returningItems: nil)
+                }
+            } else {
+                self.extensionContext?.completeRequest(returningItems: nil)
             }
-            self.extensionContext?.completeRequest(returningItems: nil)
         }
     }
 
@@ -265,15 +268,18 @@ final class ShareViewController: UIViewController {
         return copied
     }
 
-    private func openHostApp(url: URL) {
+    private func openHostApp(url: URL, completion: @escaping () -> Void) {
         var responder: UIResponder? = self
         while let current = responder {
             if let app = current as? UIApplication {
-                app.open(url, options: [:], completionHandler: nil)
+                app.open(url, options: [:]) { _ in
+                    completion()
+                }
                 return
             }
             responder = current.next
         }
+        completion()
     }
 
     private func cleanupDirectory(_ dir: URL) {

@@ -1,5 +1,6 @@
 package dev.kira.integrations.t3code
 
+import dev.kira.core.common.SimpleLock
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.net.EgressBroker
@@ -13,6 +14,7 @@ import dev.kira.domain.t3.T3ThreadDiffDto
 import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.header
 import io.ktor.http.HttpHeaders
+import io.ktor.http.Url
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
@@ -29,7 +31,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import kotlin.concurrent.Volatile
 
 /**
  * Direct T3 Code WebSocket Effect-RPC bridge (Phase 2C).
@@ -47,9 +48,10 @@ class T3WsRpcBridge(
     private val timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-
-    @Volatile
+    private val seqLock = SimpleLock()
     private var nextSeq: Long = 1L
+
+    private fun allocateSeq(): Long = seqLock.withLock { nextSeq++ }
 
     suspend fun getThreadDiff(
         target: T3MachineTarget,
@@ -97,7 +99,7 @@ class T3WsRpcBridge(
         decision: String,
         feedback: String? = null,
     ): Outcome<Unit> {
-        val cmdId = "kira-rt-${nextSeq++}"
+        val cmdId = "kira-rt-${allocateSeq()}"
         val payload = buildJsonObject {
             put(
                 "command",
@@ -126,8 +128,13 @@ class T3WsRpcBridge(
             ?: return Outcome.Failure(KiraError.InvalidRequest("invalid T3 endpoint URL for WS RPC"))
         val origin = Origin.parse(target.endpointUrl)
             ?: return Outcome.Failure(KiraError.InvalidRequest("invalid T3 origin"))
-        val token = secrets.get(target.secretRef)?.decodeToString()?.takeIf { it.isNotBlank() }
-        val reqId = "kira-rpc-${nextSeq++}"
+        val tokenBytes = secrets.get(target.secretRef)
+        val token = try {
+            tokenBytes?.decodeToString()?.takeIf { it.isNotBlank() }
+        } finally {
+            tokenBytes?.fill(0)
+        }
+        val reqId = "kira-rpc-${allocateSeq()}"
         val frameText = encodeRpcRequest(reqId, tag, payload)
 
         return try {
@@ -163,20 +170,25 @@ class T3WsRpcBridge(
 
         /** Derives `<ws|wss>://<host[:port]>/ws` from a T3 MCP endpoint URL (e.g. `https://host/mcp`). */
         internal fun wsUrlFor(endpointUrl: String): String? {
-            val trimmed = endpointUrl.trim().trimEnd('/')
-            val (scheme, rest) = when {
-                trimmed.startsWith("https://", ignoreCase = true) -> "wss://" to trimmed.substring(8)
-                trimmed.startsWith("http://", ignoreCase = true) -> "ws://" to trimmed.substring(7)
-                trimmed.startsWith("wss://", ignoreCase = true) -> "wss://" to trimmed.substring(6)
-                trimmed.startsWith("ws://", ignoreCase = true) -> "ws://" to trimmed.substring(5)
+            val trimmed = endpointUrl.trim()
+            val parsed = runCatching { Url(trimmed) }.getOrNull() ?: return null
+            val scheme = when (parsed.protocol.name.lowercase()) {
+                "https", "wss" -> "wss://"
+                "http", "ws" -> "ws://"
                 else -> return null
             }
-            val withoutMcp = when {
-                rest.endsWith("/mcp") -> rest.removeSuffix("/mcp")
-                else -> rest
-            }.trimEnd('/')
-            if (withoutMcp.isEmpty()) return null
-            return if (withoutMcp.endsWith("/ws")) "$scheme$withoutMcp" else "$scheme$withoutMcp/ws"
+            val host = parsed.host.takeIf { it.isNotBlank() } ?: return null
+            val formattedHost = if (':' in host && !host.startsWith("[")) "[$host]" else host
+            val defaultPort = if (scheme == "wss://") 443 else 80
+            val portPart = if (parsed.specifiedPort != 0 && parsed.port != defaultPort) ":${parsed.port}" else ""
+            val cleanPath = parsed.encodedPath.trimEnd('/')
+            val withoutMcp = if (cleanPath.endsWith("/mcp", ignoreCase = true)) {
+                cleanPath.dropLast(4).trimEnd('/')
+            } else {
+                cleanPath
+            }
+            val wsPath = if (withoutMcp.endsWith("/ws", ignoreCase = true)) withoutMcp else "$withoutMcp/ws"
+            return "$scheme$formattedHost$portPart$wsPath"
         }
 
         internal fun encodeRpcRequest(requestId: String, tag: String, payload: JsonObject): String =
@@ -194,25 +206,33 @@ class T3WsRpcBridge(
             rawText: String,
             json: Json = Json { ignoreUnknownKeys = true },
         ): Outcome<JsonElement>? {
-            val root = runCatching { json.parseToJsonElement(rawText) }.getOrNull() as? JsonObject ?: return null
-            if (root["_tag"]?.jsonPrimitive?.contentOrNull != "Exit") return null
-            val respId = root["requestId"]?.jsonPrimitive?.contentOrNull ?: root["id"]?.jsonPrimitive?.contentOrNull
-            if (respId != requestId) return null
-            val exit = root["exit"] as? JsonObject ?: return Outcome.Failure(KiraError.Unknown("missing exit payload"))
-            return when (exit["_tag"]?.jsonPrimitive?.contentOrNull) {
-                "Success" -> Outcome.Success(exit["value"] ?: JsonObject(emptyMap()))
-                "Failure" -> {
-                    val cause = exit["cause"]?.toString().orEmpty().take(300)
-                    val lower = cause.lowercase()
-                    val err = when {
-                        "unauthorized" in lower || "forbidden" in lower -> KiraError.Auth(cause)
-                        "denied" in lower || "policy" in lower -> KiraError.Policy(cause)
-                        else -> KiraError.ProviderUnavailable(cause.ifBlank { "T3 WS RPC failure" })
-                    }
-                    Outcome.Failure(err)
-                }
-                else -> Outcome.Failure(KiraError.Unknown("unrecognized Effect RPC exit tag"))
+            val parsed = runCatching { json.parseToJsonElement(rawText) }.getOrNull() ?: return null
+            val candidates: List<JsonObject> = when (parsed) {
+                is JsonObject -> listOf(parsed)
+                is JsonArray -> parsed.mapNotNull { it as? JsonObject }
+                else -> return null
             }
+            for (root in candidates) {
+                if (root["_tag"]?.jsonPrimitive?.contentOrNull != "Exit") continue
+                val respId = root["requestId"]?.jsonPrimitive?.contentOrNull ?: root["id"]?.jsonPrimitive?.contentOrNull
+                if (respId != requestId) continue
+                val exit = root["exit"] as? JsonObject ?: return Outcome.Failure(KiraError.Unknown("missing exit payload"))
+                return when (exit["_tag"]?.jsonPrimitive?.contentOrNull) {
+                    "Success" -> Outcome.Success(exit["value"] ?: JsonObject(emptyMap()))
+                    "Failure" -> {
+                        val cause = exit["cause"]?.toString().orEmpty().take(300)
+                        val lower = cause.lowercase()
+                        val err = when {
+                            "unauthorized" in lower || "forbidden" in lower -> KiraError.Auth(cause)
+                            "denied" in lower || "policy" in lower -> KiraError.Policy(cause)
+                            else -> KiraError.ProviderUnavailable(cause.ifBlank { "T3 WS RPC failure" })
+                        }
+                        Outcome.Failure(err)
+                    }
+                    else -> Outcome.Failure(KiraError.Unknown("unrecognized Effect RPC exit tag"))
+                }
+            }
+            return null
         }
 
         internal fun parseRuntimeRequests(threadId: String, projection: JsonObject): List<T3RuntimeApprovalDto> {

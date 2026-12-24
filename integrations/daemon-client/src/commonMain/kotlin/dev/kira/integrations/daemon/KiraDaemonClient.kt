@@ -34,6 +34,7 @@ import dev.kira.domain.tools.daemon.DaemonTurnUsageDto
 import dev.kira.domain.tools.daemon.ProvisionedDaemonProviderDto
 import dev.kira.domain.tools.daemon.SyncedChatMessageDto
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -85,7 +86,12 @@ class KiraDaemonClient(
     private val egressPolicy: DestinationPolicy,
     private val clock: KiraClock = KiraClock.System,
     private val sshTransport: SshTransportPort = PlatformSshTransport.defaultTransport(),
-) : DaemonBridgePort {
+) : DaemonBridgePort, AutoCloseable {
+
+    private sealed interface HealthFlightOutcome {
+        class Done(val outcome: Outcome<DaemonHostInfo>) : HealthFlightOutcome
+        data object LeaderCancelled : HealthFlightOutcome
+    }
 
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val keyMutex = Mutex()
@@ -95,8 +101,18 @@ class KiraDaemonClient(
     private val savedTunnelDaemonIds = mutableSetOf<String>()
     private val lastErrors = mutableMapOf<String, String>()
     private val relayPreferredDaemons = mutableSetOf<String>()
-    private val inFlightHealth = mutableMapOf<String, CompletableDeferred<Outcome<DaemonHostInfo>>>()
+    private val inFlightHealth = mutableMapOf<String, CompletableDeferred<HealthFlightOutcome>>()
+    private val healthGenerations = mutableMapOf<String, Long>()
     private val recentHealth = mutableMapOf<String, Pair<Long, DaemonHostInfo>>()
+
+    override fun close() {
+        val tunnels = stateLock.withLock {
+            val copy = activeTunnels.values.toList()
+            activeTunnels.clear()
+            copy
+        }
+        tunnels.forEach { t -> runCatching { sshTransport.stopTunnel(t.tunnelId) } }
+    }
 
     @Serializable
     private data class StoredDeviceIdentity(
@@ -561,11 +577,22 @@ class KiraDaemonClient(
             val respHostProof = obj["hostProofHex"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
 
             if (respNode != pairingUri.nodeId ||
+                !DaemonPairingUri.NODE_ID_REGEX.matches(respNode) ||
+                respNode.contains("..") ||
                 respSpki != pairingUri.spkiSha256.lowercase() ||
                 respHostPk != pairingUri.hostPubkeyHex.lowercase()
             ) {
                 return Outcome.Failure(
                     KiraError.Auth("daemon identity or SPKI fingerprint mismatch during pairing"),
+                )
+            }
+
+            val existingDaemon = store.daemons.get(respNode)
+            if (existingDaemon != null &&
+                !existingDaemon.host_pubkey_hex.equals(respHostPk, ignoreCase = true)
+            ) {
+                return Outcome.Failure(
+                    KiraError.Auth("daemon node '$respNode' is already paired with a different host public key; remove it first to re-pair"),
                 )
             }
 
@@ -636,40 +663,49 @@ class KiraDaemonClient(
                 }
             }
         }
-        val (deferred, isLeader) = stateLock.withLock {
-            val existing = if (!bypassCache) inFlightHealth[daemonId] else null
-            if (existing != null) {
-                existing to false
-            } else {
-                val created = CompletableDeferred<Outcome<DaemonHostInfo>>()
-                inFlightHealth[daemonId] = created
-                created to true
+        while (true) {
+            val (deferred, isLeader, probeGen) = stateLock.withLock {
+                val existing = if (!bypassCache) inFlightHealth[daemonId] else null
+                if (existing != null) {
+                    Triple(existing, false, 0L)
+                } else {
+                    val created = CompletableDeferred<HealthFlightOutcome>()
+                    val gen = (healthGenerations[daemonId] ?: 0L) + 1L
+                    healthGenerations[daemonId] = gen
+                    inFlightHealth[daemonId] = created
+                    Triple(created, true, gen)
+                }
             }
-        }
-        if (!isLeader) {
-            return deferred.await()
-        }
-        val outcome = try {
-            performHealthCheck(daemonId, probeDirectFirst = probeDirectFirst)
-        } catch (e: CancellationException) {
+            if (!isLeader) {
+                when (val awaited = deferred.await()) {
+                    is HealthFlightOutcome.Done -> return awaited.outcome
+                    HealthFlightOutcome.LeaderCancelled -> continue
+                }
+            }
+            val outcome = try {
+                performHealthCheck(daemonId, probeDirectFirst = probeDirectFirst)
+            } catch (e: CancellationException) {
+                stateLock.withLock {
+                    if (inFlightHealth[daemonId] === deferred) inFlightHealth.remove(daemonId)
+                }
+                deferred.complete(HealthFlightOutcome.LeaderCancelled)
+                throw e
+            } catch (t: Throwable) {
+                Outcome.Failure(t.toKiraError())
+            }
             stateLock.withLock {
                 if (inFlightHealth[daemonId] === deferred) inFlightHealth.remove(daemonId)
+                if ((healthGenerations[daemonId] ?: 0L) == probeGen) {
+                    if (outcome is Outcome.Success) {
+                        recentHealth[daemonId] = clock.nowMillis() to outcome.value
+                    } else {
+                        recentHealth.remove(daemonId)
+                    }
+                }
             }
-            deferred.cancel(e)
-            throw e
-        } catch (t: Throwable) {
-            Outcome.Failure(t.toKiraError())
+            deferred.complete(HealthFlightOutcome.Done(outcome))
+            return outcome
         }
-        stateLock.withLock {
-            if (inFlightHealth[daemonId] === deferred) inFlightHealth.remove(daemonId)
-            if (outcome is Outcome.Success) {
-                recentHealth[daemonId] = clock.nowMillis() to outcome.value
-            } else {
-                recentHealth.remove(daemonId)
-            }
-        }
-        deferred.complete(outcome)
-        return outcome
     }
 
     private suspend fun performHealthCheck(
@@ -771,6 +807,7 @@ class KiraDaemonClient(
                     signHttpRequest("POST", "/v1/rpc", bodyBytes) + ("Content-Type" to "application/json")
                 },
                 body = bodyText,
+                idempotent = method in IDEMPOTENT_RPC_METHODS,
             )
         ) {
             is Outcome.Failure -> return r
@@ -1260,13 +1297,21 @@ class KiraDaemonClient(
         effectId: String,
         approved: Boolean,
     ): Outcome<JsonObject> {
+        if (!EFFECT_ID_REGEX.matches(effectId) || effectId.contains("..")) {
+            return Outcome.Failure(KiraError.InvalidRequest("invalid effectId"))
+        }
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
         val identity = ensureDeviceIdentity()
         val decision = if (approved) "approve" else "deny"
         val tsSecs = clock.nowMillis() / 1000L
         val sigMsg = "kira-approval-v1\n${daemon.id}\n$effectId\n$decision\n$tsSecs".encodeToByteArray()
-        val decisionSigHex = Ed25519.sign(sigMsg, identity.secretKeyHex.hexToBytes()).toHex()
+        val secretBytes = identity.secretKeyHex.hexToBytes()
+        val decisionSigHex = try {
+            Ed25519.sign(sigMsg, secretBytes).toHex()
+        } finally {
+            secretBytes.fill(0)
+        }
 
         val path = "/v1/approvals/$effectId/decision"
         val bodyText = buildJsonObject {
@@ -1317,6 +1362,7 @@ class KiraDaemonClient(
         headersProvider: suspend () -> Map<String, String>,
         body: String,
         probeDirectFirst: Boolean = false,
+        idempotent: Boolean = method.equals("GET", ignoreCase = true),
     ): Outcome<DaemonHttpResponse> {
         val first = executeDaemonHttpOnce(
             daemon = daemon,
@@ -1325,8 +1371,11 @@ class KiraDaemonClient(
             headersProvider = headersProvider,
             body = body,
             probeDirectFirst = probeDirectFirst,
+            idempotent = idempotent,
         )
         if (first is Outcome.Success) return first
+        // Never auto-retry non-idempotent POST mutations with a fresh nonce after an ambiguous timeout or drop.
+        if (!idempotent) return first
         val firstErr = (first as Outcome.Failure).error
         if (!isTransportConnectivityError(firstErr)) return first
 
@@ -1340,6 +1389,7 @@ class KiraDaemonClient(
             headersProvider = headersProvider,
             body = body,
             probeDirectFirst = false,
+            idempotent = false,
         )
         if (second is Outcome.Success) return second
         // One final retry with longer backoff for NAT / cellular-handoff tunnel re-establishment.
@@ -1353,6 +1403,7 @@ class KiraDaemonClient(
                 headersProvider = headersProvider,
                 body = body,
                 probeDirectFirst = false,
+                idempotent = false,
             )
         }
         return second
@@ -1365,6 +1416,7 @@ class KiraDaemonClient(
         headersProvider: suspend () -> Map<String, String>,
         body: String,
         probeDirectFirst: Boolean = false,
+        idempotent: Boolean = method.equals("GET", ignoreCase = true),
     ): Outcome<DaemonHttpResponse> {
         val relayUrl = effectiveRelayUrlFor(daemon.id)
         val hasSeparateDirect = daemon.endpoint_url.isNotBlank() &&
@@ -1387,8 +1439,8 @@ class KiraDaemonClient(
                 body = body,
             )
             // If a single transient network drop hits a previously-working relay connection (e.g. stale
-            // iOS wake TLS socket), recycle the relay pool and retry relay BEFORE dialing legacy SSH creds.
-            if (relayed is Outcome.Failure && relayed.error is KiraError.Network) {
+            // iOS wake TLS socket), recycle the relay pool and retry relay ONLY for idempotent requests.
+            if (idempotent && relayed is Outcome.Failure && relayed.error is KiraError.Network) {
                 Origin.parse(relayUrl)?.let { broker.resetOriginConnections(it) }
                 relayed = sendViaRelay(
                     nodeId = daemon.id,
@@ -1526,15 +1578,23 @@ class KiraDaemonClient(
             put("body", body)
         }.toString()
 
-        val sealed = KiraLinkCrypto.sealRequest(
-            nodeId = nodeId,
-            hostEd25519PubkeyHex = hostPubkeyHex,
-            deviceId = identity.deviceId,
-            devicePubkeyHex = identity.publicKeyHex,
-            deviceSecretKey = identity.secretKeyHex.hexToBytes(),
-            plaintext = innerJson.encodeToByteArray(),
-            timestampSecs = clock.nowMillis() / 1000L,
-        )
+        if (!DaemonPairingUri.NODE_ID_REGEX.matches(nodeId) || nodeId.contains("..")) {
+            return Outcome.Failure(KiraError.InvalidRequest("invalid daemon nodeId"))
+        }
+        val secretBytes = identity.secretKeyHex.hexToBytes()
+        val sealed = try {
+            KiraLinkCrypto.sealRequest(
+                nodeId = nodeId,
+                hostEd25519PubkeyHex = hostPubkeyHex,
+                deviceId = identity.deviceId,
+                devicePubkeyHex = identity.publicKeyHex,
+                deviceSecretKey = secretBytes,
+                plaintext = innerJson.encodeToByteArray(),
+                timestampSecs = clock.nowMillis() / 1000L,
+            )
+        } finally {
+            secretBytes.fill(0)
+        }
         return try {
             val envelopeBody = buildJsonObject {
                 put("reqId", sealed.reqId)
@@ -1549,6 +1609,10 @@ class KiraDaemonClient(
 
             val resp = broker.client(EgressPurpose.DAEMON, relayOrigin)
                 .post("$cleanRelay/v1/relay/$nodeId") {
+                    timeout {
+                        requestTimeoutMillis = RELAY_REQUEST_TIMEOUT_MS
+                        socketTimeoutMillis = RELAY_REQUEST_TIMEOUT_MS
+                    }
                     contentType(ContentType.Application.Json)
                     setBody(envelopeBody)
                 }
@@ -1769,9 +1833,24 @@ class KiraDaemonClient(
         const val DEFAULT_RELAY_URL_SETTING_KEY: String = "daemon.default_relay_url"
         const val BUILTIN_DEFAULT_RELAY_URL: String = "https://kira-daemon-relay.abdofahmymr14.workers.dev"
         private const val DIRECT_PROBE_TIMEOUT_MS: Long = 3_500L
+        private const val RELAY_REQUEST_TIMEOUT_MS: Long = 60_000L
         private const val SSH_TUNNEL_CONNECT_TIMEOUT_SECS: Int = 6
         private const val HEALTH_CACHE_TTL_MS: Long = 2_000L
         private const val TRANSIENT_RETRY_BACKOFF_MS: Long = 250L
+        private val EFFECT_ID_REGEX = Regex("^[A-Za-z0-9._-]{1,128}$")
+        private val IDEMPOTENT_RPC_METHODS = setOf(
+            "host.info",
+            "mcp.list_tools",
+            "turn.poll",
+            "turn.auth_status",
+            "sync.chat_pull",
+            "scripts.list",
+            "schedules.list",
+            "schedules.runs",
+            "browser.snapshot",
+            "fs.list",
+            "fs.read",
+        )
         fun relayUrlSettingKey(daemonId: String): String = "daemon.relay_url.$daemonId"
         fun relayPreferredSettingKey(daemonId: String): String = "daemon.relay_preferred.$daemonId"
         fun tunnelSecretRef(daemonId: String): SecretRef = SecretRef("daemon/ssh_tunnel/$daemonId")

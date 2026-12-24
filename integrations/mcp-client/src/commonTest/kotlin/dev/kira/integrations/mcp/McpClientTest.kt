@@ -490,4 +490,39 @@ class McpClientTest {
         assertEquals(1, initRequests, "immediate retry during cooldown must not storm down origin")
         broker.close()
     }
+
+    @Test fun oauthRejectsUnsafeAuthEndpointBlankStateAndMaps400InvalidGrantToAuth() = runTest {
+        val mockEngine = MockEngine {
+            respond(
+                """{"error":"invalid_grant","error_description":"token revoked"}""",
+                HttpStatusCode.BadRequest,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("https", "auth.example.com", 443), setOf(EgressPurpose.MCP), label = "Auth")),
+        )
+        val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
+        val oauth = McpOAuthClient(broker)
+
+        assertTrue(
+            runCatching {
+                oauth.beginAuthorization("javascript:alert(1)", "cid", "http://127.0.0.1:8765/cb")
+            }.isFailure,
+        )
+        val blankState = oauth.exchangeCode(
+            tokenEndpoint = "https://auth.example.com/token",
+            clientId = "cid",
+            redirectUri = "http://127.0.0.1:8765/cb",
+            code = "c",
+            expectedState = "",
+            receivedState = "",
+            pkceVerifier = "v",
+        )
+        assertIs<KiraError.Auth>(assertIs<Outcome.Failure>(blankState).error)
+
+        val revoked = oauth.refreshToken("https://auth.example.com/token", "cid", "rt-1")
+        assertIs<KiraError.Auth>(assertIs<Outcome.Failure>(revoked).error)
+        broker.close()
+    }
 }

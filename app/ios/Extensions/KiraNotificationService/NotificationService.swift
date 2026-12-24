@@ -130,8 +130,8 @@ final class NotificationService: UNNotificationServiceExtension {
             let envelope = try? JSONDecoder().decode(WirePushEnvelope.self, from: envelopeJson),
             envelope.v == 1,
             !envelope.kid.isEmpty,
-            envelope.epoch >= 0,
-            envelope.counter >= 0,
+            let epoch32 = UInt32(exactly: envelope.epoch),
+            let counter64 = UInt64(exactly: envelope.counter),
             let sealedCombined = Data(base64Encoded: envelope.sealed_b64),
             sealedCombined.count >= 12 + 16,
             let keyData = loadPushKey(kid: envelope.kid),
@@ -140,7 +140,7 @@ final class NotificationService: UNNotificationServiceExtension {
             return nil
         }
 
-        let expectedNonce = buildDeterministicNonce(epoch: UInt32(envelope.epoch), counter: UInt64(envelope.counter))
+        let expectedNonce = buildDeterministicNonce(epoch: epoch32, counter: counter64)
         guard sealedCombined.prefix(12) == expectedNonce else {
             return nil
         }

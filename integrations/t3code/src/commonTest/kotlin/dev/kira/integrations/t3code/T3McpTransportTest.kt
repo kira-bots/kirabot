@@ -335,5 +335,12 @@ class T3McpTransportTest {
         assertEquals(1, approvals.size)
         assertEquals("ap-1", approvals.single().requestId)
         assertEquals("rm -rf build", approvals.single().summary)
+
+        // Query strings, fragments, uppercase /MCP, and batched Effect-RPC array frames
+        assertEquals("wss://mac.ts.net/ws", T3WsRpcBridge.wsUrlFor("https://mac.ts.net/mcp?foo=1#frag"))
+        assertEquals("wss://mac.ts.net/ws", T3WsRpcBridge.wsUrlFor("https://mac.ts.net/MCP"))
+        val batched = """[{"_tag":"Ping"},{"_tag":"Exit","requestId":"rpc-2","exit":{"_tag":"Success","value":{"ok":true}}}]"""
+        val batchedExit = assertIs<Outcome.Success<JsonElement>>(T3WsRpcBridge.parseRpcExit("rpc-2", batched))
+        assertEquals("true", (batchedExit.value as JsonObject)["ok"]?.jsonPrimitive?.content)
     }
 }

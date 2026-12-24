@@ -102,13 +102,18 @@ class MainActivity : FragmentActivity() {
                 platformName = "android",
             ),
         )
-        // A recreated activity (rotation, process restore) gets its launch intent again: a share is taken once (#93).
+        // A recreated activity (rotation, process restore) gets its launch intent again: a share or deep link is taken once (#93).
         if (savedInstanceState == null) {
             runCatching { File(cacheDir, "camera").deleteRecursively() }
+            runCatching {
+                val diagDir = File(cacheDir, "diagnostics")
+                val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+                diagDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+            }
             handleShareIntent(intent, koin.get())
             handleOAuthCallbackIntent(intent, koin.get<PlatformServices>().oauthBrowser)
+            deepLinks.value = deepLinkOf(intent)
         }
-        deepLinks.value = deepLinkOf(intent)
 
         setContent {
             var microphoneResult by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
@@ -147,7 +152,13 @@ class MainActivity : FragmentActivity() {
                 val uri = withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine { continuation ->
                         documentResult = { picked -> if (continuation.isActive) continuation.resume(picked) }
-                        document.launch(PICKABLE_MIME_TYPES.toTypedArray())
+                        continuation.invokeOnCancellation { documentResult = null }
+                        try {
+                            document.launch(PICKABLE_MIME_TYPES.toTypedArray())
+                        } catch (_: Throwable) {
+                            documentResult = null
+                            if (continuation.isActive) continuation.resume(null)
+                        }
                     }
                 }
                 if (uri == null) FilePickResult.Cancelled else withContext(Dispatchers.IO) { readPickedDocument(uri) }
@@ -164,7 +175,13 @@ class MainActivity : FragmentActivity() {
                             cameraPermissionResult = { granted ->
                                 if (continuation.isActive) continuation.resume(granted)
                             }
-                            cameraPermission.launch(Manifest.permission.CAMERA)
+                            continuation.invokeOnCancellation { cameraPermissionResult = null }
+                            try {
+                                cameraPermission.launch(Manifest.permission.CAMERA)
+                            } catch (_: Throwable) {
+                                cameraPermissionResult = null
+                                if (continuation.isActive) continuation.resume(false)
+                            }
                         }
                     }
                 }
@@ -179,7 +196,13 @@ class MainActivity : FragmentActivity() {
                             takePictureResult = { captured ->
                                 if (continuation.isActive) continuation.resume(captured)
                             }
-                            takePicture.launch(photoUri)
+                            continuation.invokeOnCancellation { takePictureResult = null }
+                            try {
+                                takePicture.launch(photoUri)
+                            } catch (_: Throwable) {
+                                takePictureResult = null
+                                if (continuation.isActive) continuation.resume(false)
+                            }
                         }
                     }
                     if (!ok || !tempFile.isFile || tempFile.length() <= 0L) {
@@ -202,7 +225,13 @@ class MainActivity : FragmentActivity() {
                 val uris = withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine { continuation ->
                         photosResult = { picked -> if (continuation.isActive) continuation.resume(picked) }
-                        pickPhotosLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        continuation.invokeOnCancellation { photosResult = null }
+                        try {
+                            pickPhotosLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        } catch (_: Throwable) {
+                            photosResult = null
+                            if (continuation.isActive) continuation.resume(emptyList())
+                        }
                     }
                 }
                 if (uris.isEmpty()) return@photos FilePickResult.Cancelled
@@ -241,7 +270,13 @@ class MainActivity : FragmentActivity() {
                             val uri = withContext(Dispatchers.Main) {
                                 suspendCancellableCoroutine { continuation ->
                                     createResult = { created -> if (continuation.isActive) continuation.resume(created) }
-                                    create.launch(name to mimeType)
+                                    continuation.invokeOnCancellation { createResult = null }
+                                    try {
+                                        create.launch(name to mimeType)
+                                    } catch (_: Throwable) {
+                                        createResult = null
+                                        if (continuation.isActive) continuation.resume(null)
+                                    }
                                 }
                             }
                             if (uri == null) FileSaveResult.CANCELLED else withContext(Dispatchers.IO) { writeDocument(uri, bytes) }
@@ -251,7 +286,13 @@ class MainActivity : FragmentActivity() {
                         val uri = withContext(Dispatchers.Main) {
                             suspendCancellableCoroutine { continuation ->
                                 documentResult = { picked -> if (continuation.isActive) continuation.resume(picked) }
-                                document.launch(arrayOf("*/*"))
+                                continuation.invokeOnCancellation { documentResult = null }
+                                try {
+                                    document.launch(arrayOf("*/*"))
+                                } catch (_: Throwable) {
+                                    documentResult = null
+                                    if (continuation.isActive) continuation.resume(null)
+                                }
                             }
                         }
                         if (uri == null) {
@@ -264,7 +305,7 @@ class MainActivity : FragmentActivity() {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                         ) {
-                            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            runCatching { notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
                         }
                     },
                     requestMicrophone = {
@@ -276,7 +317,13 @@ class MainActivity : FragmentActivity() {
                                     microphoneResult = { granted ->
                                         if (continuation.isActive) continuation.resume(granted)
                                     }
-                                    microphone.launch(Manifest.permission.RECORD_AUDIO)
+                                    continuation.invokeOnCancellation { microphoneResult = null }
+                                    try {
+                                        microphone.launch(Manifest.permission.RECORD_AUDIO)
+                                    } catch (_: Throwable) {
+                                        microphoneResult = null
+                                        if (continuation.isActive) continuation.resume(false)
+                                    }
                                 }
                             }
                         }

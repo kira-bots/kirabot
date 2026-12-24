@@ -31,6 +31,8 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
@@ -51,19 +53,20 @@ class StdioMcpClient(
 
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val sessions = ConcurrentHashMap<String, Session>()
-    private val startLock = Mutex()
+    private val startLocks = ConcurrentHashMap<String, Mutex>()
+    private val shutdownHook = Thread({ close() }, "kira-mcp-stdio-shutdown")
 
     init {
-        Runtime.getRuntime().addShutdownHook(Thread({ close() }, "kira-mcp-stdio-shutdown"))
+        Runtime.getRuntime().addShutdownHook(shutdownHook)
     }
 
     private inner class Session(val serverId: String, val process: Process) {
         private val writer = process.outputStream.bufferedWriter(Charsets.UTF_8)
         private val pending = ConcurrentHashMap<Long, CompletableDeferred<JsonObject>>()
         private val nextId = AtomicLong(1)
+        private val stoppedFlag = AtomicBoolean(false)
 
-        @Volatile var stopped = false
-            private set
+        val stopped: Boolean get() = stoppedFlag.get()
         var initializeResult: JsonObject = JsonObject(emptyMap())
 
         init {
@@ -85,6 +88,10 @@ class StdioMcpClient(
             val id = nextId.getAndIncrement()
             val answer = CompletableDeferred<JsonObject>()
             pending[id] = answer
+            if (stopped) {
+                pending.remove(id)
+                return Outcome.Failure(KiraError.Network(STOPPED))
+            }
             try {
                 withContext(Dispatchers.IO) {
                     send(
@@ -115,7 +122,13 @@ class StdioMcpClient(
             }
             (message["error"] as? JsonObject)?.let { error ->
                 val text = error["message"]?.jsonPrimitive?.contentOrNull ?: "error"
-                return Outcome.Failure(KiraError.InvalidRequest("local MCP server: ${text.take(200)}"))
+                val code = error["code"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                val detail = "local MCP server: ${text.take(200)}"
+                return if (code == -32600 || code == -32601 || code == -32602) {
+                    Outcome.Failure(KiraError.InvalidRequest(detail))
+                } else {
+                    Outcome.Failure(KiraError.ProviderUnavailable(detail))
+                }
             }
             return Outcome.Success(message["result"] ?: JsonNull)
         }
@@ -127,12 +140,20 @@ class StdioMcpClient(
         }
 
         fun stop() {
-            if (stopped) return
-            stopped = true
+            if (!stoppedFlag.compareAndSet(false, true)) return
             sessions.remove(serverId, this)
+            runCatching { process.outputStream.close() }
             runCatching { process.destroy() }
-            pending.values.forEach { it.completeExceptionally(IOException(STOPPED)) }
-            pending.clear()
+            runCatching {
+                if (!process.waitFor(500, TimeUnit.MILLISECONDS)) {
+                    process.descendants().forEach { child -> runCatching { child.destroyForcibly() } }
+                    process.destroyForcibly()
+                }
+            }
+            val drained = pending.keys.toList()
+            for (k in drained) {
+                pending.remove(k)?.completeExceptionally(IOException(STOPPED))
+            }
         }
 
         private fun readLoop() {
@@ -188,7 +209,8 @@ class StdioMcpClient(
             return Outcome.Failure(KiraError.InvalidRequest("not a local MCP server"))
         }
         sessions[server.serverId]?.takeUnless { it.stopped }?.let { return Outcome.Success(it) }
-        return startLock.withLock {
+        val serverLock = startLocks.computeIfAbsent(server.serverId) { Mutex() }
+        return serverLock.withLock {
             sessions[server.serverId]?.takeUnless { it.stopped }?.let { return@withLock Outcome.Success(it) }
             start(server)
         }
@@ -197,7 +219,14 @@ class StdioMcpClient(
     private suspend fun start(server: McpServerEndpoint): Outcome<Session> {
         val spec = McpStdioSpec.parse(server.endpoint)
             ?: return Outcome.Failure(KiraError.InvalidRequest("the local MCP server's command is missing"))
-        val env = server.secretRef?.let { ref -> secrets.get(ref)?.let(McpStdioSpec::decodeEnv) }.orEmpty()
+        val env = server.secretRef?.let { ref ->
+            val raw = secrets.get(ref) ?: return@let null
+            try {
+                McpStdioSpec.decodeEnv(raw)
+            } finally {
+                raw.fill(0)
+            }
+        }.orEmpty()
         val process = try {
             withContext(Dispatchers.IO) {
                 StdioLauncher.prepareProcess(listOf(spec.command) + spec.args, File(spec.workingDirectory), env).start()
@@ -295,8 +324,9 @@ class StdioMcpClient(
         sessions[serverId]?.stop()
     }
 
-    /** Stops every local server Kira started. */
+    /** Stops every local server Kira started and unregisters the JVM shutdown hook. */
     override fun close() {
+        runCatching { Runtime.getRuntime().removeShutdownHook(shutdownHook) }
         sessions.values.toList().forEach { it.stop() }
     }
 

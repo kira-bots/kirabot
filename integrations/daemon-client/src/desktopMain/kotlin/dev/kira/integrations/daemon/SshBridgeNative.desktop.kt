@@ -6,6 +6,7 @@ import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -85,8 +86,13 @@ class JnaSshTransport internal constructor(
                 val raw = takeString(outJson)
                     ?: return@withContext Outcome.Failure(KiraError.Unknown("empty SSH probe result"))
                 Outcome.Success(json.decodeFromString<SshHostKeyInfo>(raw))
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 Outcome.Failure(KiraError.Network(t.message ?: "SSH probe exception"))
+            } finally {
+                freeIfPresent(outJson)
+                freeIfPresent(outErr)
             }
         }
 
@@ -103,8 +109,13 @@ class JnaSshTransport internal constructor(
                 val raw = takeString(outJson)
                     ?: return@withContext Outcome.Failure(KiraError.Unknown("empty SSH exec output"))
                 Outcome.Success(json.decodeFromString<SshExecOutput>(raw))
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 Outcome.Failure(KiraError.Network(t.message ?: "SSH exec exception"))
+            } finally {
+                freeIfPresent(outJson)
+                freeIfPresent(outErr)
             }
         }
 
@@ -122,8 +133,12 @@ class JnaSshTransport internal constructor(
                 return@withContext Outcome.Failure(mapSshError(takeString(outErr) ?: "SSH upload failed ($rc)"))
             }
             Outcome.Success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             Outcome.Failure(KiraError.Network(t.message ?: "SSH upload exception"))
+        } finally {
+            freeIfPresent(outErr)
         }
     }
 
@@ -143,8 +158,13 @@ class JnaSshTransport internal constructor(
             val raw = takeString(outBundle)
                 ?: return@withContext Outcome.Failure(KiraError.Unknown("empty bootstrap bundle"))
             Outcome.Success(json.decodeFromString<SshBootstrapBundle>(raw))
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             Outcome.Failure(KiraError.Network(t.message ?: "SSH bootstrap exception"))
+        } finally {
+            freeIfPresent(outBundle)
+            freeIfPresent(outErr)
         }
     }
 
@@ -160,8 +180,13 @@ class JnaSshTransport internal constructor(
                 val raw = takeString(outJson)
                     ?: return@withContext Outcome.Failure(KiraError.Unknown("empty keygen output"))
                 Outcome.Success(json.decodeFromString<SshEd25519Keypair>(raw))
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 Outcome.Failure(KiraError.Unknown(t.message ?: "SSH keygen exception"))
+            } finally {
+                freeIfPresent(outJson)
+                freeIfPresent(outErr)
             }
         }
 
@@ -181,8 +206,13 @@ class JnaSshTransport internal constructor(
             val raw = takeString(outJson)
                 ?: return@withContext Outcome.Failure(KiraError.Unknown("empty tunnel info"))
             Outcome.Success(json.decodeFromString<SshTunnelInfo>(raw))
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             Outcome.Failure(KiraError.Network(t.message ?: "SSH tunnel exception"))
+        } finally {
+            freeIfPresent(outJson)
+            freeIfPresent(outErr)
         }
     }
 
@@ -192,11 +222,18 @@ class JnaSshTransport internal constructor(
 
     private fun takeString(ref: PointerByReference): String? {
         val ptr = ref.value ?: return null
+        ref.value = null
         return try {
             ptr.getString(0, "UTF-8")
         } finally {
             lib.kira_ssh_free_string(ptr)
         }
+    }
+
+    private fun freeIfPresent(ref: PointerByReference) {
+        val ptr = ref.value ?: return
+        ref.value = null
+        lib.kira_ssh_free_string(ptr)
     }
 
     private fun mapSshError(msg: String): KiraError {

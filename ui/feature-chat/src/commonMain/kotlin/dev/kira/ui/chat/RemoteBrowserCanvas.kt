@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -140,7 +141,11 @@ data class RemoteBrowserCanvasUiState(
             passwordFieldFocused == other.passwordFieldFocused &&
             passkeyDetected == other.passkeyDetected &&
             takeoverReason == other.takeoverReason &&
-            (jpegBytes === other.jpegBytes || (jpegBytes != null && other.jpegBytes != null && jpegBytes.contentEquals(other.jpegBytes)))
+            (
+                jpegBytes === other.jpegBytes ||
+                    (frameSeq > 0L && frameSeq == other.frameSeq && jpegBytes?.size == other.jpegBytes?.size) ||
+                    (jpegBytes != null && other.jpegBytes != null && jpegBytes.contentEquals(other.jpegBytes))
+                )
 
     override fun hashCode(): Int =
         listOf(url, title, daemonLabel, frameSeq, viewportWidthCss, viewportHeightCss, viewportMode, passwordFieldFocused, passkeyDetected, takeoverReason).hashCode()
@@ -233,8 +238,8 @@ fun RemoteBrowserCanvas(
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var draftText by remember { mutableStateOf("") }
-    var manualMaskOverride by remember { mutableStateOf(false) }
-    val maskInput = state.passwordFieldFocused || manualMaskOverride
+    var maskInput by remember(state.passwordFieldFocused) { mutableStateOf(state.passwordFieldFocused) }
+    val latestCallbacks by rememberUpdatedState(callbacks)
 
     Column(
         modifier = modifier
@@ -354,7 +359,7 @@ fun RemoteBrowserCanvas(
                             canvasSize = canvasSize,
                             viewportWidthCss = state.viewportWidthCss,
                             viewportHeightCss = state.viewportHeightCss,
-                        )?.let { pt -> callbacks.onTap(pt.x, pt.y) }
+                        )?.let { pt -> latestCallbacks.onTap(pt.x, pt.y) }
                     }
                 }
                 .pointerInput(state.viewportWidthCss, state.viewportHeightCss) {
@@ -364,7 +369,7 @@ fun RemoteBrowserCanvas(
                     var lastFlushMark = TimeSource.Monotonic.markNow()
                     fun flushAccumulatedScroll() {
                         if (accDx != 0.0 || accDy != 0.0) {
-                            callbacks.onScroll(lastAnchor.x, lastAnchor.y, accDx, accDy)
+                            latestCallbacks.onScroll(lastAnchor.x, lastAnchor.y, accDx, accDy)
                             accDx = 0.0
                             accDy = 0.0
                             lastFlushMark = TimeSource.Monotonic.markNow()
@@ -444,7 +449,7 @@ fun RemoteBrowserCanvas(
                 trailingAction = {
                     KiraIconButton(
                         contentDescription = stringResource(Res.string.remote_browser_mask_toggle_cd),
-                        onClick = { manualMaskOverride = !manualMaskOverride },
+                        onClick = { maskInput = !maskInput },
                         modifier = Modifier.testTag("remote_browser_mask_toggle"),
                     ) {
                         KiraVectorIcon(

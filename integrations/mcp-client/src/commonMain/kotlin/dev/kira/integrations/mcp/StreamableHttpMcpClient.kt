@@ -15,6 +15,7 @@ import dev.kira.domain.mcp.McpServerEndpoint
 import dev.kira.domain.mcp.McpToolSpec
 import dev.kira.domain.mcp.McpTransportKind
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
@@ -25,8 +26,6 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.io.Buffer
 import kotlinx.io.readByteArray
 import kotlinx.serialization.json.Json
@@ -36,6 +35,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /**
@@ -53,14 +53,19 @@ class StreamableHttpMcpClient(
     private val stdioFallback: McpClientPort? = null,
     private val maxResponseBytes: Long = MAX_RESPONSE_BYTES,
 ) : McpClientPort {
+    private sealed interface InitFlightOutcome {
+        class Done(val outcome: Outcome<JsonObject>) : InitFlightOutcome
+        data object LeaderCancelled : InitFlightOutcome
+    }
+
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val lock = SimpleLock()
     private val sessions = mutableMapOf<String, String>()
     private val negotiatedVersions = mutableMapOf<String, String>()
-    private val inFlightInit = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<Outcome<JsonObject>>>()
+    private val generations = mutableMapOf<String, Long>()
+    private val inFlightInit = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<InitFlightOutcome>>()
     private val initFailedUntil = mutableMapOf<String, kotlin.time.TimeSource.Monotonic.ValueTimeMark>()
     private var nextId = 1L
-    private val initMutex = Mutex()
 
     private fun clientFor(origin: Origin): HttpClient = broker.client(purpose, origin)
 
@@ -68,6 +73,7 @@ class StreamableHttpMcpClient(
 
     override fun release(serverId: String) {
         lock.withLock {
+            generations[serverId] = (generations[serverId] ?: 0L) + 1L
             sessions.remove(serverId)
             negotiatedVersions.remove(serverId)
             initFailedUntil.remove(serverId)
@@ -80,74 +86,94 @@ class StreamableHttpMcpClient(
             return stdioFallback?.initialize(server)
                 ?: Outcome.Failure(KiraError.Policy("stdio MCP transport is only available on desktop"))
         }
-        // Single-flight initialize per serverId: parallel tool calls coalesce onto one handshake
-        // instead of storming a down origin (e.g. Cloudflare HTTP 530) with 4 concurrent requests.
-        val (existingFlight, ownFlight, recentFailure) = lock.withLock {
-            val active = inFlightInit[server.serverId]
-            if (active != null) {
-                Triple(active, null, false)
-            } else {
-                val blockedUntil = initFailedUntil[server.serverId]
-                if (blockedUntil != null && blockedUntil.hasNotPassedNow()) {
-                    Triple(null, null, true)
+        // Single-flight initialize per serverId without any global cross-server mutex: parallel calls to the
+        // same server coalesce, and cancelling the leader lets active followers retry cleanly instead of cancelling them.
+        while (true) {
+            val (existingFlight, ownFlight, recentFailure, startGen) = lock.withLock {
+                val active = inFlightInit[server.serverId]
+                if (active != null) {
+                    Quad(active, null, false, 0L)
                 } else {
-                    val created = kotlinx.coroutines.CompletableDeferred<Outcome<JsonObject>>()
-                    inFlightInit[server.serverId] = created
-                    Triple(null, created, false)
-                }
-            }
-        }
-        if (existingFlight != null) return existingFlight.await()
-        if (recentFailure) {
-            return Outcome.Failure(KiraError.ProviderUnavailable("MCP server initialization recently failed; backing off briefly"))
-        }
-        val flight = ownFlight!!
-        val result: Outcome<JsonObject> = try {
-            val params = buildJsonObject {
-                put("protocolVersion", PROTOCOL_VERSION)
-                put("capabilities", buildJsonObject {})
-                put("clientInfo", buildJsonObject {
-                    put("name", CLIENT_NAME)
-                    put("version", CLIENT_VERSION)
-                })
-            }
-            when (val res = rpc(server, "initialize", params, allowReinit = false)) {
-                is Outcome.Failure -> {
-                    if (res.error is KiraError.ProviderUnavailable || res.error is KiraError.Network) {
-                        val until = kotlin.time.TimeSource.Monotonic.markNow() +
-                            kotlin.time.Duration.parse("${INIT_FAIL_COOLDOWN_MS}ms")
-                        lock.withLock { initFailedUntil[server.serverId] = until }
-                    }
-                    res
-                }
-                is Outcome.Success -> {
-                    val obj = res.value as? JsonObject ?: JsonObject(emptyMap())
-                    val serverVersion = obj["protocolVersion"]?.jsonPrimitive?.contentOrNull
-                    if (serverVersion != null && serverVersion !in SUPPORTED_PROTOCOL_VERSIONS) {
-                        Outcome.Failure(KiraError.InvalidRequest("unsupported MCP protocolVersion: $serverVersion"))
+                    val blockedUntil = initFailedUntil[server.serverId]
+                    if (blockedUntil != null && blockedUntil.hasNotPassedNow()) {
+                        Quad(null, null, true, 0L)
                     } else {
-                        val negotiated = serverVersion ?: PROTOCOL_VERSION
-                        lock.withLock {
-                            negotiatedVersions[server.serverId] = negotiated
-                            initFailedUntil.remove(server.serverId)
-                        }
-                        // MCP lifecycle requires sending `notifications/initialized` once initialize succeeds (Issue #27).
-                        sendNotification(server, "notifications/initialized", JsonObject(emptyMap()))
-                        Outcome.Success(obj)
+                        val created = kotlinx.coroutines.CompletableDeferred<InitFlightOutcome>()
+                        inFlightInit[server.serverId] = created
+                        Quad(null, created, false, generations[server.serverId] ?: 0L)
                     }
                 }
             }
-        } catch (e: CancellationException) {
-            lock.withLock { inFlightInit.remove(server.serverId) }
-            flight.cancel(e)
-            throw e
-        } catch (t: Throwable) {
-            Outcome.Failure(t.toKiraError())
+            if (existingFlight != null) {
+                when (val awaited = existingFlight.await()) {
+                    is InitFlightOutcome.Done -> return awaited.outcome
+                    InitFlightOutcome.LeaderCancelled -> continue
+                }
+            }
+            if (recentFailure) {
+                return Outcome.Failure(KiraError.ProviderUnavailable("MCP server initialization recently failed; backing off briefly"))
+            }
+            val flight = ownFlight!!
+            val result: Outcome<JsonObject> = try {
+                val params = buildJsonObject {
+                    put("protocolVersion", PROTOCOL_VERSION)
+                    put("capabilities", buildJsonObject {})
+                    put("clientInfo", buildJsonObject {
+                        put("name", CLIENT_NAME)
+                        put("version", CLIENT_VERSION)
+                    })
+                }
+                when (val res = rpc(server, "initialize", params, allowReinit = false, requestTimeoutMs = INIT_TIMEOUT_MS, expectedGen = startGen)) {
+                    is Outcome.Failure -> {
+                        if (res.error is KiraError.ProviderUnavailable || res.error is KiraError.Network) {
+                            val until = kotlin.time.TimeSource.Monotonic.markNow() +
+                                kotlin.time.Duration.parse("${INIT_FAIL_COOLDOWN_MS}ms")
+                            lock.withLock {
+                                if ((generations[server.serverId] ?: 0L) == startGen) {
+                                    initFailedUntil[server.serverId] = until
+                                }
+                            }
+                        }
+                        res
+                    }
+                    is Outcome.Success -> {
+                        val obj = res.value as? JsonObject ?: JsonObject(emptyMap())
+                        val serverVersion = obj["protocolVersion"]?.jsonPrimitive?.contentOrNull
+                        if (serverVersion != null && serverVersion !in SUPPORTED_PROTOCOL_VERSIONS) {
+                            Outcome.Failure(KiraError.InvalidRequest("unsupported MCP protocolVersion: $serverVersion"))
+                        } else {
+                            val negotiated = serverVersion ?: PROTOCOL_VERSION
+                            val stillCurrent = lock.withLock {
+                                if ((generations[server.serverId] ?: 0L) == startGen) {
+                                    negotiatedVersions[server.serverId] = negotiated
+                                    initFailedUntil.remove(server.serverId)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (stillCurrent) {
+                                // MCP lifecycle requires sending `notifications/initialized` once initialize succeeds (Issue #27).
+                                sendNotification(server, "notifications/initialized", JsonObject(emptyMap()))
+                            }
+                            Outcome.Success(obj)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                lock.withLock { inFlightInit.remove(server.serverId, flight) }
+                flight.complete(InitFlightOutcome.LeaderCancelled)
+                throw e
+            } catch (t: Throwable) {
+                Outcome.Failure(t.toKiraError())
+            }
+            lock.withLock { inFlightInit.remove(server.serverId, flight) }
+            flight.complete(InitFlightOutcome.Done(result))
+            return result
         }
-        lock.withLock { inFlightInit.remove(server.serverId) }
-        flight.complete(result)
-        return result
     }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     override suspend fun listTools(server: McpServerEndpoint): Outcome<List<McpToolSpec>> {
         if (server.transport == McpTransportKind.STDIO) {
@@ -221,18 +247,21 @@ class StreamableHttpMcpClient(
      */
     private suspend fun ensureInitialized(server: McpServerEndpoint): Outcome.Failure? {
         if (lock.withLock { server.serverId in negotiatedVersions }) return null
-        return initMutex.withLock {
-            if (lock.withLock { server.serverId in negotiatedVersions }) {
-                null
-            } else {
-                initialize(server) as? Outcome.Failure
-            }
+        return initialize(server) as? Outcome.Failure
+    }
+
+    private suspend fun readSecretToken(server: McpServerEndpoint): String? {
+        val raw = server.secretRef?.let { secrets.get(it) } ?: return null
+        return try {
+            raw.decodeToString()
+        } finally {
+            raw.fill(0)
         }
     }
 
     private suspend fun sendNotification(server: McpServerEndpoint, method: String, params: JsonObject) {
         val origin = Origin.parse(server.endpoint) ?: return
-        val token = server.secretRef?.let { secrets.get(it)?.decodeToString() }
+        val token = readSecretToken(server)
         val sessionId = lock.withLock { sessions[server.serverId] }
         val protocolVersion = lock.withLock { negotiatedVersions[server.serverId] } ?: PROTOCOL_VERSION
         val payload = buildJsonObject {
@@ -240,16 +269,25 @@ class StreamableHttpMcpClient(
             put("method", method)
             put("params", params)
         }.toString()
+        val hasAuthHeader = token != null && server.authKind != McpAuthKind.NONE
         runCatching {
             clientFor(origin).preparePost(server.endpoint) {
+                timeout {
+                    requestTimeoutMillis = NOTIFY_TIMEOUT_MS
+                    socketTimeoutMillis = NOTIFY_TIMEOUT_MS
+                }
                 contentType(ContentType.Application.Json)
                 header(HttpHeaders.Accept, "application/json, text/event-stream")
                 header("MCP-Protocol-Version", protocolVersion)
                 if (sessionId != null) header("Mcp-Session-Id", sessionId)
-                if (token != null && server.authKind != McpAuthKind.NONE) {
+                if (hasAuthHeader) {
                     header(HttpHeaders.Authorization, "Bearer $token")
                 }
-                server.extraHeaders.forEach { (k, v) -> header(k, v) }
+                server.extraHeaders.forEach { (k, v) ->
+                    if (k.equals(HttpHeaders.Origin, ignoreCase = true)) return@forEach
+                    if (hasAuthHeader && k.equals(HttpHeaders.Authorization, ignoreCase = true)) return@forEach
+                    header(k, v)
+                }
                 setBody(payload)
             }.execute { /* best-effort 202/204 notification acknowledgement */ }
         }
@@ -264,11 +302,14 @@ class StreamableHttpMcpClient(
         params: JsonObject,
         allowReinit: Boolean,
         stateless: StatelessForm? = null,
+        requestTimeoutMs: Long = RPC_TIMEOUT_MS,
+        expectedGen: Long? = null,
     ): Outcome<JsonElement> {
         val origin = Origin.parse(server.endpoint)
             ?: return Outcome.Failure(KiraError.InvalidRequest("invalid MCP endpoint"))
-        val token = server.secretRef?.let { secrets.get(it)?.decodeToString() }
+        val token = readSecretToken(server)
         val reqId = lock.withLock { nextId++ }
+        val genAtStart = expectedGen ?: lock.withLock { generations[server.serverId] ?: 0L }
         val sessionId = if (stateless != null) null else lock.withLock { sessions[server.serverId] }
         val protocolVersion = if (stateless != null) {
             STATELESS_PROTOCOL_VERSION
@@ -284,9 +325,14 @@ class StreamableHttpMcpClient(
         }.toString()
 
         val client = clientFor(origin)
+        val hasAuthHeader = token != null && server.authKind != McpAuthKind.NONE
         return try {
             var needsReinit = false
             val outcome: Outcome<JsonElement> = client.preparePost(server.endpoint) {
+                timeout {
+                    requestTimeoutMillis = requestTimeoutMs
+                    socketTimeoutMillis = requestTimeoutMs
+                }
                 contentType(ContentType.Application.Json)
                 header(HttpHeaders.Accept, "application/json, text/event-stream")
                 header("MCP-Protocol-Version", protocolVersion)
@@ -295,15 +341,23 @@ class StreamableHttpMcpClient(
                     header("Mcp-Method", method)
                     stateless.name?.let { header("Mcp-Name", it) }
                 }
-                if (token != null && server.authKind != McpAuthKind.NONE) {
+                if (hasAuthHeader) {
                     header(HttpHeaders.Authorization, "Bearer $token")
                 }
-                server.extraHeaders.forEach { (k, v) -> header(k, v) }
+                server.extraHeaders.forEach { (k, v) ->
+                    if (k.equals(HttpHeaders.Origin, ignoreCase = true)) return@forEach
+                    if (hasAuthHeader && k.equals(HttpHeaders.Authorization, ignoreCase = true)) return@forEach
+                    header(k, v)
+                }
                 setBody(payload)
             }.execute { response ->
                 if (stateless == null) {
                     response.headers["Mcp-Session-Id"]?.let { newSid ->
-                        lock.withLock { sessions[server.serverId] = newSid }
+                        lock.withLock {
+                            if ((generations[server.serverId] ?: 0L) == genAtStart) {
+                                sessions[server.serverId] = newSid
+                            }
+                        }
                     }
                 }
                 val status = response.status.value
@@ -336,7 +390,7 @@ class StreamableHttpMcpClient(
                 val bodyText = rawBytes.decodeToString()
                 val ct = response.headers[HttpHeaders.ContentType].orEmpty()
                 val bodyJson: JsonObject? = if (ct.contains("text/event-stream", ignoreCase = true)) {
-                    parseLastJsonRpcFromSse(bodyText)
+                    parseLastJsonRpcFromSse(bodyText, reqId)
                 } else {
                     runCatching { json.parseToJsonElement(bodyText).jsonObject }.getOrNull()
                 }
@@ -368,9 +422,20 @@ class StreamableHttpMcpClient(
                 Outcome.Success(bodyJson["result"] ?: JsonObject(emptyMap()))
             }
             if (needsReinit) {
-                lock.withLock { sessions.remove(server.serverId) }
+                lock.withLock {
+                    if (sessions[server.serverId] == sessionId) {
+                        sessions.remove(server.serverId)
+                    }
+                }
                 val reinit = initialize(server)
-                if (reinit is Outcome.Failure) return reinit
+                if (reinit is Outcome.Failure) {
+                    lock.withLock {
+                        if (sessions[server.serverId] == null) {
+                            negotiatedVersions.remove(server.serverId)
+                        }
+                    }
+                    return reinit
+                }
                 return rpc(server, method, params, allowReinit = false)
             }
             outcome
@@ -412,15 +477,23 @@ class StreamableHttpMcpClient(
         return Outcome.Success(out.readByteArray())
     }
 
-    private fun parseLastJsonRpcFromSse(sseText: String): JsonObject? {
-        var last: JsonObject? = null
+    private fun parseLastJsonRpcFromSse(sseText: String, expectedId: Long): JsonObject? {
+        var matched: JsonObject? = null
+        var fallback: JsonObject? = null
         val dataLines = mutableListOf<String>()
         fun flush() {
             if (dataLines.isEmpty()) return
             val raw = dataLines.joinToString("\n").trim()
             dataLines.clear()
             val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
-            if (obj.containsKey("result") || obj.containsKey("error")) last = obj
+            if (obj.containsKey("result") || obj.containsKey("error")) {
+                val idVal = obj["id"]?.jsonPrimitive?.longOrNull
+                if (idVal == expectedId) {
+                    matched = obj
+                } else {
+                    fallback = obj
+                }
+            }
         }
         for (rawLine in sseText.lines()) {
             val line = rawLine.trimEnd('\r')
@@ -431,7 +504,7 @@ class StreamableHttpMcpClient(
             }
         }
         flush()
-        return last
+        return matched ?: fallback
     }
 
     companion object {
@@ -451,5 +524,8 @@ class StreamableHttpMcpClient(
         const val MAX_RESPONSE_BYTES: Long = 512L * 1024L
         const val MAX_LIST_PAGES: Int = 20
         private const val INIT_FAIL_COOLDOWN_MS: Long = 2_000L
+        private const val INIT_TIMEOUT_MS: Long = 30_000L
+        private const val NOTIFY_TIMEOUT_MS: Long = 5_000L
+        private const val RPC_TIMEOUT_MS: Long = 90_000L
     }
 }

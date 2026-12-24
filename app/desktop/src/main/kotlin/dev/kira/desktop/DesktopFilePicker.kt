@@ -18,12 +18,18 @@ import kotlinx.coroutines.withContext
  * thread, which is the AWT event thread. The file is read off that thread, at most [PICK_READ_LIMIT] bytes.
  */
 internal suspend fun pickDesktopFile(owner: Frame?, title: String, readLimit: Int = PICK_READ_LIMIT): FilePickResult {
-    val dialog = FileDialog(owner, title, FileDialog.LOAD).apply { isMultipleMode = false }
-    dialog.isVisible = true
-    val directory = dialog.directory
-    val name = dialog.file
-    dialog.dispose()
-    if (directory == null || name == null) return FilePickResult.Cancelled
+    val selected = withContext(Dispatchers.Main) {
+        val dialog = FileDialog(owner, title, FileDialog.LOAD).apply { isMultipleMode = false }
+        try {
+            dialog.isVisible = true
+            val directory = dialog.directory
+            val name = dialog.file
+            if (directory == null || name == null) null else directory to name
+        } finally {
+            dialog.dispose()
+        }
+    } ?: return FilePickResult.Cancelled
+    val (directory, name) = selected
     val file = File(directory, name)
     return withContext(Dispatchers.IO) {
         runCatching {
@@ -52,12 +58,18 @@ internal suspend fun pickDesktopFile(owner: Frame?, title: String, readLimit: In
  * thread; an existing file is replaced only after the dialog's own overwrite confirmation.
  */
 internal suspend fun saveDesktopFile(owner: Frame?, title: String, suggestedName: String, bytes: ByteArray): FileSaveResult {
-    val dialog = FileDialog(owner, title, FileDialog.SAVE).apply { file = suggestedName }
-    dialog.isVisible = true
-    val directory = dialog.directory
-    val name = dialog.file
-    dialog.dispose()
-    if (directory == null || name == null) return FileSaveResult.CANCELLED
+    val selected = withContext(Dispatchers.Main) {
+        val dialog = FileDialog(owner, title, FileDialog.SAVE).apply { file = suggestedName }
+        try {
+            dialog.isVisible = true
+            val directory = dialog.directory
+            val name = dialog.file
+            if (directory == null || name == null) null else directory to name
+        } finally {
+            dialog.dispose()
+        }
+    } ?: return FileSaveResult.CANCELLED
+    val (directory, name) = selected
     return withContext(Dispatchers.IO) {
         runCatching { File(directory, name).writeBytes(bytes) }
             .fold(onSuccess = { FileSaveResult.SAVED }, onFailure = { FileSaveResult.FAILED })

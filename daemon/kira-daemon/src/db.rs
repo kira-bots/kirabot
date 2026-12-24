@@ -48,6 +48,20 @@ impl VaultGrantRow {
             nonce_hex: self.nonce_hex.clone(),
             ciphertext_b64: self.ciphertext_b64.clone(),
         }
+        DbCommand::FailOrphanedRunningTurns { reply } => {
+            let now = now_unix_millis();
+            let res = conn
+                .execute(
+                    "UPDATE daemon_turns
+                     SET status = 'failed',
+                         finished_at = COALESCE(finished_at, ?1),
+                         error_text = COALESCE(error_text, 'daemon restarted while turn was running')
+                     WHERE status = 'running'",
+                    params![now],
+                )
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
     }
 }
 
@@ -250,6 +264,10 @@ enum DbCommand {
     GetMeta {
         key: String,
         reply: oneshot::Sender<Result<Option<String>, DbError>>,
+    },
+    DeleteMeta {
+        key: String,
+        reply: oneshot::Sender<Result<(), DbError>>,
     },
     UpsertPairedDevice {
         device: PairedDevice,
@@ -471,6 +489,9 @@ enum DbCommand {
         turn_id: String,
         reply: oneshot::Sender<Result<Option<DaemonTurnRow>, DbError>>,
     },
+    FailOrphanedRunningTurns {
+        reply: oneshot::Sender<Result<usize, DbError>>,
+    },
 }
 
 /// Async handle to the single-writer SQLite actor.
@@ -536,6 +557,16 @@ impl DaemonDb {
 
     pub async fn get_meta(&self, key: String) -> Result<Option<String>, DbError> {
         self.call(|reply| DbCommand::GetMeta { key, reply }).await
+    }
+
+    pub async fn delete_meta(&self, key: String) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::DeleteMeta { key, reply })
+            .await
+    }
+
+    pub async fn fail_orphaned_running_turns(&self) -> Result<usize, DbError> {
+        self.call(|reply| DbCommand::FailOrphanedRunningTurns { reply })
+            .await
     }
 
     pub async fn upsert_paired_device(&self, device: PairedDevice) -> Result<(), DbError> {
@@ -987,6 +1018,20 @@ impl DaemonDb {
     pub async fn get_daemon_turn(&self, turn_id: String) -> Result<Option<DaemonTurnRow>, DbError> {
         self.call(|reply| DbCommand::GetDaemonTurn { turn_id, reply })
             .await
+        DbCommand::FailOrphanedRunningTurns { reply } => {
+            let now = now_unix_millis();
+            let res = conn
+                .execute(
+                    "UPDATE daemon_turns
+                     SET status = 'failed',
+                         finished_at = COALESCE(finished_at, ?1),
+                         error_text = COALESCE(error_text, 'daemon restarted while turn was running')
+                     WHERE status = 'running'",
+                    params![now],
+                )
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
     }
 }
 
@@ -1235,6 +1280,13 @@ fn handle_command(
                     |r| r.get(0),
                 )
                 .optional()
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::DeleteMeta { key, reply } => {
+            let res = conn
+                .execute("DELETE FROM daemon_meta WHERE key = ?1", params![key])
+                .map(|_| ())
                 .map_err(DbError::from);
             let _ = reply.send(res);
         }
@@ -1938,38 +1990,62 @@ fn handle_command(
         }
         DbCommand::RecoverInFlightEffects { reply } => {
             let res = (|| -> Result<Vec<String>, DbError> {
-                let mut stmt = conn.prepare(
-                    "SELECT effect_id FROM daemon_effects WHERE status = 'dispatching'",
-                )?;
-                let ids: Vec<String> = stmt
-                    .query_map([], |r| r.get(0))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                drop(stmt);
-
-                let now = now_unix_millis();
-                for id in &ids {
-                    conn.execute(
-                        "UPDATE daemon_effects
-                         SET status = 'outcome_unknown',
-                             last_error = 'daemon restarted mid-dispatch (TX5 recovery)',
-                             updated_at = ?1
-                         WHERE effect_id = ?2 AND status = 'dispatching'",
-                        params![now, id],
+                conn.execute_batch("BEGIN IMMEDIATE;")?;
+                let inner = (|| -> Result<(Vec<String>, Vec<DaemonEventRecord>), DbError> {
+                    let mut stmt = conn.prepare(
+                        "SELECT effect_id FROM daemon_effects WHERE status = 'dispatching'",
                     )?;
-                    let _ = insert_event_internal(
-                        conn,
-                        event_tx,
-                        "effect.outcome_unknown".to_string(),
-                        Some(id.clone()),
-                        None,
-                        serde_json::json!({
+                    let ids: Vec<String> = stmt
+                        .query_map([], |r| r.get(0))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    drop(stmt);
+
+                    let now = now_unix_millis();
+                    let mut created_events = Vec::with_capacity(ids.len());
+                    for id in &ids {
+                        conn.execute(
+                            "UPDATE daemon_effects
+                             SET status = 'outcome_unknown',
+                                 last_error = 'daemon restarted mid-dispatch (TX5 recovery)',
+                                 updated_at = ?1
+                             WHERE effect_id = ?2 AND status = 'dispatching'",
+                            params![now, id],
+                        )?;
+                        let payload_json = serde_json::json!({
                             "effect_id": id,
                             "reason": "crash_recovery_in_flight"
                         })
-                        .to_string(),
-                    );
+                        .to_string();
+                        conn.execute(
+                            "INSERT INTO daemon_event_log(kind, run_id, chat_id, payload_json, created_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params!["effect.outcome_unknown", Some(id.clone()), Option::<String>::None, payload_json, now],
+                        )?;
+                        let seq = conn.last_insert_rowid();
+                        created_events.push(DaemonEventRecord {
+                            seq,
+                            kind: "effect.outcome_unknown".to_string(),
+                            run_id: Some(id.clone()),
+                            chat_id: None,
+                            payload_json,
+                            created_at: now,
+                        });
+                    }
+                    Ok((ids, created_events))
+                })();
+                match inner {
+                    Ok((ids, events)) => {
+                        conn.execute_batch("COMMIT;")?;
+                        for ev in events {
+                            let _ = event_tx.send(ev);
+                        }
+                        Ok(ids)
+                    }
+                    Err(e) => {
+                        let _ = conn.execute_batch("ROLLBACK;");
+                        Err(e)
+                    }
                 }
-                Ok(ids)
             })();
             let _ = reply.send(res);
         }
@@ -2161,39 +2237,52 @@ fn handle_command(
                 let now = now_unix_millis();
                 let created_at = if event.created_at > 0 { event.created_at } else { now };
                 let updated_at = if event.updated_at > 0 { event.updated_at } else { now };
-                // Delete & re-insert on conflict so updated message revisions advance the monotonic cursor cleanly.
-                conn.execute(
-                    "DELETE FROM chat_sync_events WHERE chat_id = ?1 AND message_id = ?2",
-                    params![event.chat_id, event.message_id],
-                )?;
-                conn.execute(
-                    "INSERT INTO chat_sync_events(
-                        space_id, chat_id, message_id, client_msg_id, role, text, state,
-                        parent_id, model_id, provider_label, turn_id, created_at, updated_at,
-                        usage_json, steps, tool_events_json, paused_reason, can_continue
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-                    params![
-                        event.space_id,
-                        event.chat_id,
-                        event.message_id,
-                        event.client_msg_id,
-                        event.role,
-                        event.text,
-                        event.state,
-                        event.parent_id,
-                        event.model_id,
-                        event.provider_label,
-                        event.turn_id,
-                        created_at,
-                        updated_at,
-                        event.usage_json,
-                        event.steps,
-                        event.tool_events_json,
-                        event.paused_reason,
-                        if event.can_continue { 1i64 } else { 0i64 },
-                    ],
-                )?;
-                Ok(conn.last_insert_rowid())
+                conn.execute_batch("BEGIN IMMEDIATE;")?;
+                let inner = (|| -> Result<i64, DbError> {
+                    // Delete & re-insert on conflict so updated message revisions advance the monotonic cursor cleanly.
+                    conn.execute(
+                        "DELETE FROM chat_sync_events WHERE chat_id = ?1 AND message_id = ?2",
+                        params![event.chat_id, event.message_id],
+                    )?;
+                    conn.execute(
+                        "INSERT INTO chat_sync_events(
+                            space_id, chat_id, message_id, client_msg_id, role, text, state,
+                            parent_id, model_id, provider_label, turn_id, created_at, updated_at,
+                            usage_json, steps, tool_events_json, paused_reason, can_continue
+                        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                        params![
+                            event.space_id,
+                            event.chat_id,
+                            event.message_id,
+                            event.client_msg_id,
+                            event.role,
+                            event.text,
+                            event.state,
+                            event.parent_id,
+                            event.model_id,
+                            event.provider_label,
+                            event.turn_id,
+                            created_at,
+                            updated_at,
+                            event.usage_json,
+                            event.steps,
+                            event.tool_events_json,
+                            event.paused_reason,
+                            if event.can_continue { 1i64 } else { 0i64 },
+                        ],
+                    )?;
+                    Ok(conn.last_insert_rowid())
+                })();
+                match inner {
+                    Ok(rowid) => {
+                        conn.execute_batch("COMMIT;")?;
+                        Ok(rowid)
+                    }
+                    Err(e) => {
+                        let _ = conn.execute_batch("ROLLBACK;");
+                        Err(e)
+                    }
+                }
             })();
             let _ = reply.send(res);
         }
@@ -2267,23 +2356,36 @@ fn handle_command(
             reply,
         } => {
             let res = (|| -> Result<usize, DbError> {
-                let mut removed = 0usize;
-                if let Some(ref tid) = turn_id {
-                    removed += conn.execute("DELETE FROM chat_sync_events WHERE turn_id = ?1", params![tid])?;
-                    removed += conn.execute("DELETE FROM daemon_turns WHERE turn_id = ?1", params![tid])?;
-                }
-                if let (Some(ref cid), Some(ref mid)) = (&chat_id, &message_id) {
-                    removed += conn.execute(
-                        "DELETE FROM chat_sync_events WHERE chat_id = ?1 AND message_id = ?2",
-                        params![cid, mid],
-                    )?;
-                } else if let Some(ref cid) = chat_id {
-                    if turn_id.is_none() {
-                        removed += conn.execute("DELETE FROM chat_sync_events WHERE chat_id = ?1", params![cid])?;
-                        removed += conn.execute("DELETE FROM daemon_turns WHERE chat_id = ?1", params![cid])?;
+                conn.execute_batch("BEGIN IMMEDIATE;")?;
+                let inner = (|| -> Result<usize, DbError> {
+                    let mut removed = 0usize;
+                    if let Some(ref tid) = turn_id {
+                        removed += conn.execute("DELETE FROM chat_sync_events WHERE turn_id = ?1", params![tid])?;
+                        removed += conn.execute("DELETE FROM daemon_turns WHERE turn_id = ?1", params![tid])?;
+                    }
+                    if let (Some(ref cid), Some(ref mid)) = (&chat_id, &message_id) {
+                        removed += conn.execute(
+                            "DELETE FROM chat_sync_events WHERE chat_id = ?1 AND message_id = ?2",
+                            params![cid, mid],
+                        )?;
+                    } else if let Some(ref cid) = chat_id {
+                        if turn_id.is_none() {
+                            removed += conn.execute("DELETE FROM chat_sync_events WHERE chat_id = ?1", params![cid])?;
+                            removed += conn.execute("DELETE FROM daemon_turns WHERE chat_id = ?1", params![cid])?;
+                        }
+                    }
+                    Ok(removed)
+                })();
+                match inner {
+                    Ok(removed) => {
+                        conn.execute_batch("COMMIT;")?;
+                        Ok(removed)
+                    }
+                    Err(e) => {
+                        let _ = conn.execute_batch("ROLLBACK;");
+                        Err(e)
                     }
                 }
-                Ok(removed)
             })();
             let _ = reply.send(res);
         }
@@ -2377,6 +2479,20 @@ fn handle_command(
                     },
                 )
                 .optional()
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::FailOrphanedRunningTurns { reply } => {
+            let now = now_unix_millis();
+            let res = conn
+                .execute(
+                    "UPDATE daemon_turns
+                     SET status = 'failed',
+                         finished_at = COALESCE(finished_at, ?1),
+                         error_text = COALESCE(error_text, 'daemon restarted while turn was running')
+                     WHERE status = 'running'",
+                    params![now],
+                )
                 .map_err(DbError::from);
             let _ = reply.send(res);
         }
@@ -2538,5 +2654,19 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, "effect.outcome_unknown");
         assert_eq!(events[0].seq, 1);
+        DbCommand::FailOrphanedRunningTurns { reply } => {
+            let now = now_unix_millis();
+            let res = conn
+                .execute(
+                    "UPDATE daemon_turns
+                     SET status = 'failed',
+                         finished_at = COALESCE(finished_at, ?1),
+                         error_text = COALESCE(error_text, 'daemon restarted while turn was running')
+                     WHERE status = 'running'",
+                    params![now],
+                )
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
     }
 }

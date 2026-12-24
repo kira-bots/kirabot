@@ -2,13 +2,20 @@
 //! mandatory loopback SSRF proxy wiring, and automatic idle hibernation (0 MB RAM at rest).
 
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nix::fcntl::{fcntl, FcntlArg, FdFlag};
-use nix::unistd::{close, dup, dup2, pipe};
+#[cfg(target_os = "linux")]
+use nix::fcntl::OFlag;
+#[cfg(not(target_os = "linux"))]
+use nix::unistd::pipe;
+#[cfg(target_os = "linux")]
+use nix::unistd::pipe2;
+use nix::unistd::{close, dup, dup2};
 use thiserror::Error;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
@@ -251,22 +258,61 @@ fn display_lock_path(display: &str) -> PathBuf {
     PathBuf::from(format!("/tmp/.X{num}-lock"))
 }
 
-/// Resolves a short, writable temp directory for Chromium's `--disable-dev-shm-usage` IPC/SHM
-/// files so a full host `/tmp` tmpfs never breaks Chromium Zygote forks.
+/// Resolves a short, writable, user-owned `0700` temp directory for Chromium's
+/// `--disable-dev-shm-usage` IPC/SHM files so a full host `/tmp` tmpfs never breaks Chromium Zygote forks.
 fn resolve_chrome_tmpdir(runtime_root: &Path) -> Option<PathBuf> {
     let preferred = runtime_root.join("tmp");
     let preferred_len = preferred.as_os_str().len();
-    if preferred_len <= 76 && std::fs::create_dir_all(&preferred).is_ok() {
+    if preferred_len <= 76 && ensure_private_owned_dir(&preferred) {
         return Some(preferred);
     }
-    let var_tmp = PathBuf::from("/var/tmp/kira-cdp-tmp");
-    if std::fs::create_dir_all(&var_tmp).is_ok() {
-        return Some(var_tmp);
+    let uid = nix::unistd::geteuid().as_raw();
+    let user_tmp = std::env::temp_dir().join(format!("kira-cdp-tmp-{uid}"));
+    if ensure_private_owned_dir(&user_tmp) {
+        return Some(user_tmp);
     }
-    if std::fs::create_dir_all(&preferred).is_ok() {
+    if ensure_private_owned_dir(&preferred) {
         return Some(preferred);
     }
     None
+}
+
+fn ensure_private_owned_dir(path: &Path) -> bool {
+    let expected_uid = nix::unistd::geteuid().as_raw();
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != expected_uid {
+            return false;
+        }
+    } else if std::fs::create_dir_all(path).is_err() {
+        return false;
+    }
+    if std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).is_err() {
+        return false;
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            !meta.file_type().is_symlink()
+                && meta.is_dir()
+                && meta.uid() == expected_uid
+                && (meta.mode() & 0o777) == 0o700
+        }
+        Err(_) => false,
+    }
+}
+
+fn create_cloexec_pipe(label: &str) -> Result<(OwnedFd, OwnedFd), LauncherError> {
+    #[cfg(target_os = "linux")]
+    {
+        pipe2(OFlag::O_CLOEXEC)
+            .map_err(|e| LauncherError::Pipe(format!("pipe2({label}) failed: {e}")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let (r, w) = pipe().map_err(|e| LauncherError::Pipe(format!("pipe({label}) failed: {e}")))?;
+        set_cloexec(&r)?;
+        set_cloexec(&w)?;
+        Ok((r, w))
+    }
 }
 
 /// Manages a lazily spawned `Xvfb` process if the configured X11 display is not already active.
@@ -430,15 +476,10 @@ impl RunningBrowser {
 
         let args = build_chrome_args(&mounted, proxy.local_addr().port(), &effective_config);
 
-        // Create Unix pipes for `--remote-debugging-pipe`:
+        // Create atomic O_CLOEXEC Unix pipes for `--remote-debugging-pipe`:
         // Chrome reads from FD 3 (`chrome_read`), Chrome writes to FD 4 (`chrome_write`).
-        let (chrome_read, parent_write) =
-            pipe().map_err(|e| LauncherError::Pipe(format!("pipe(fd3) failed: {e}")))?;
-        let (parent_read, chrome_write) =
-            pipe().map_err(|e| LauncherError::Pipe(format!("pipe(fd4) failed: {e}")))?;
-
-        set_cloexec(&parent_write)?;
-        set_cloexec(&parent_read)?;
+        let (chrome_read, parent_write) = create_cloexec_pipe("fd3")?;
+        let (parent_read, chrome_write) = create_cloexec_pipe("fd4")?;
 
         let c_read_raw = chrome_read.as_raw_fd();
         let c_write_raw = chrome_write.as_raw_fd();
@@ -621,6 +662,7 @@ pub fn should_hibernate(idle_elapsed: Duration, threshold: Duration, takeover_ac
     idle_elapsed >= threshold
 }
 
+#[cfg(not(target_os = "linux"))]
 fn set_cloexec(fd: &OwnedFd) -> Result<(), LauncherError> {
     fcntl(fd.as_raw_fd(), FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))
         .map_err(|e| LauncherError::Pipe(format!("F_SETFD(FD_CLOEXEC) failed: {e}")))?;

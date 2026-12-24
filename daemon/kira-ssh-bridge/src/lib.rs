@@ -24,7 +24,14 @@ use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
+
+const MAX_SSH_OUTPUT_BYTES: usize = 4 * 1024 * 1024; // 4 MiB cap per stream
+const MAX_SSH_UPLOAD_STDERR_BYTES: usize = 64 * 1024;
+
+fn normalize_ssh_host(host: &str) -> &str {
+    host.trim().trim_start_matches('[').trim_end_matches(']')
+}
 
 #[derive(Debug, Error)]
 pub enum SshBridgeError {
@@ -131,7 +138,7 @@ impl client::Handler for ProbeHandler {
         server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         let info = extract_host_key_info(server_public_key);
-        *self.captured.lock().unwrap() = Some(info);
+        *self.captured.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
         // Reject immediately after capturing host key — probe never proceeds to auth.
         Ok(false)
     }
@@ -153,7 +160,7 @@ impl client::Handler for PinnedHostHandler {
         if normalize_fingerprint(&fp) == normalize_fingerprint(&self.expected_sha256) {
             Ok(true)
         } else {
-            *self.observed_mismatch.lock().unwrap() = Some(fp);
+            *self.observed_mismatch.lock().unwrap_or_else(|e| e.into_inner()) = Some(fp);
             Ok(false)
         }
     }
@@ -170,7 +177,8 @@ pub fn normalize_fingerprint(fp: &str) -> String {
 
 /// Probes an SSH server's host key without authenticating (strict TOFU verification step).
 pub async fn probe_hostkey(host: &str, port: u16) -> Result<HostKeyProbeResult, SshBridgeError> {
-    if host.trim().is_empty() || port == 0 {
+    let clean_host = normalize_ssh_host(host);
+    if clean_host.is_empty() || port == 0 {
         return Err(SshBridgeError::InvalidArg("invalid host or port".into()));
     }
     let captured = Arc::new(Mutex::new(None));
@@ -178,22 +186,21 @@ pub async fn probe_hostkey(host: &str, port: u16) -> Result<HostKeyProbeResult, 
         captured: captured.clone(),
     };
     let config = Arc::new(Config::default());
-    let addr = format!("{}:{}", host.trim(), port);
     let _ = tokio::time::timeout(
         Duration::from_secs(15),
-        client::connect(config, addr.as_str(), handler),
+        client::connect(config, (clean_host, port), handler),
     )
     .await
     .map_err(|_| SshBridgeError::Timeout)?;
 
     let (algorithm, sha256_fingerprint, public_key_open_ssh) = captured
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .take()
         .ok_or_else(|| SshBridgeError::Transport("failed to obtain SSH server host key".into()))?;
 
     Ok(HostKeyProbeResult {
-        host: host.trim().to_string(),
+        host: clean_host.to_string(),
         port,
         algorithm,
         sha256_fingerprint,
@@ -204,81 +211,7 @@ pub async fn probe_hostkey(host: &str, port: u16) -> Result<HostKeyProbeResult, 
 async fn connect_and_authenticate(
     cfg: &SshConfig,
 ) -> Result<Handle<PinnedHostHandler>, SshBridgeError> {
-    if cfg.host.trim().is_empty() || cfg.username.trim().is_empty() {
-        return Err(SshBridgeError::InvalidArg(
-            "host and username are required".into(),
-        ));
-    }
-    if cfg.expected_host_key_sha256.trim().is_empty() {
-        return Err(SshBridgeError::InvalidArg(
-            "expectedHostKeySha256 is required (TOFU pin)".into(),
-        ));
-    }
-
-    let mismatch = Arc::new(Mutex::new(None));
-    let handler = PinnedHostHandler {
-        expected_sha256: cfg.expected_host_key_sha256.clone(),
-        observed_mismatch: mismatch.clone(),
-    };
-    let ssh_cfg = Arc::new(Config {
-        inactivity_timeout: Some(Duration::from_secs(cfg.timeout_secs.max(15))),
-        ..Default::default()
-    });
-    let addr = format!("{}:{}", cfg.host.trim(), cfg.port);
-
-    let mut session = match tokio::time::timeout(
-        Duration::from_secs(cfg.timeout_secs.max(15)),
-        client::connect(ssh_cfg, addr.as_str(), handler),
-    )
-    .await
-    {
-        Ok(Ok(handle)) => handle,
-        Ok(Err(err)) => {
-            if let Some(actual) = mismatch.lock().unwrap().take() {
-                return Err(SshBridgeError::HostKeyMismatch {
-                    expected: cfg.expected_host_key_sha256.clone(),
-                    actual,
-                });
-            }
-            return Err(SshBridgeError::Transport(err.to_string()));
-        }
-        Err(_) => return Err(SshBridgeError::Timeout),
-    };
-
-    let authed = if let Some(key_pem) = cfg.private_key_pem.as_deref().filter(|s| !s.trim().is_empty()) {
-        let key_pair = decode_secret_key(key_pem, cfg.key_passphrase.as_deref())
-            .map_err(|e| SshBridgeError::InvalidArg(format!("decode SSH private key: {e}")))?;
-        let hash_alg = session
-            .best_supported_rsa_hash()
-            .await
-            .ok()
-            .flatten()
-            .flatten();
-        session
-            .authenticate_publickey(
-                cfg.username.clone(),
-                PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash_alg),
-            )
-            .await
-            .map_err(|e| SshBridgeError::Transport(e.to_string()))?
-            .success()
-    } else if let Some(password) = cfg.password.as_deref() {
-        session
-            .authenticate_password(cfg.username.clone(), password.to_string())
-            .await
-            .map_err(|e| SshBridgeError::Transport(e.to_string()))?
-            .success()
-    } else {
-        return Err(SshBridgeError::InvalidArg(
-            "either privateKeyPem or password must be provided".into(),
-        ));
-    };
-
-    if !authed {
-        return Err(SshBridgeError::AuthFailed);
-    }
-
-    Ok(session)
+    connect_and_authenticate_with_keepalive(cfg, false).await
 }
 
 /// Runs a remote command over a TOFU-pinned SSH session.
@@ -300,9 +233,19 @@ pub async fn ssh_exec(cfg: &SshConfig, command: &str) -> Result<SshExecResult, S
     let read_fut = async {
         while let Some(msg) = channel.wait().await {
             match msg {
-                ChannelMsg::Data { data } => stdout_buf.extend_from_slice(&data),
+                ChannelMsg::Data { data } => {
+                    let rem = MAX_SSH_OUTPUT_BYTES.saturating_sub(stdout_buf.len());
+                    if rem > 0 {
+                        let take = data.len().min(rem);
+                        stdout_buf.extend_from_slice(&data[..take]);
+                    }
+                }
                 ChannelMsg::ExtendedData { data, ext: 1 } => {
-                    stderr_buf.extend_from_slice(&data);
+                    let rem = MAX_SSH_OUTPUT_BYTES.saturating_sub(stderr_buf.len());
+                    if rem > 0 {
+                        let take = data.len().min(rem);
+                        stderr_buf.extend_from_slice(&data[..take]);
+                    }
                 }
                 ChannelMsg::ExitStatus { exit_status } => {
                     exit_code = exit_status;
@@ -343,44 +286,55 @@ pub async fn ssh_upload(
     let quoted_path = shell_quote(remote_path);
     let octal_mode = format!("{:o}", mode & 0o7777);
     let cmd = format!(
-        "set -eu; mkdir -p \"$(dirname {quoted_path})\"; base64 -d > {quoted_path}; chmod {octal_mode} {quoted_path}"
+        "set -eu; umask 077; mkdir -p -- \"$(dirname -- {quoted_path})\"; base64 -d > {quoted_path}; chmod {octal_mode} -- {quoted_path}"
     );
-    channel
-        .exec(true, cmd.as_str())
-        .await
-        .map_err(|e| SshBridgeError::Transport(e.to_string()))?;
-
-    let encoded = B64.encode(data);
-    for chunk in encoded.as_bytes().chunks(32 * 1024) {
+    let timeout = Duration::from_secs(cfg.timeout_secs.max(15));
+    let upload_fut = async {
         channel
-            .data(chunk)
+            .exec(true, cmd.as_str())
             .await
             .map_err(|e| SshBridgeError::Transport(e.to_string()))?;
-    }
-    channel
-        .eof()
-        .await
-        .map_err(|e| SshBridgeError::Transport(e.to_string()))?;
 
-    let mut stderr_buf = Vec::new();
-    let mut exit_code: u32 = 0;
-    while let Some(msg) = channel.wait().await {
-        match msg {
-            ChannelMsg::ExtendedData { data, ext: 1 } => {
-                stderr_buf.extend_from_slice(&data);
-            }
-            ChannelMsg::ExitStatus { exit_status } => exit_code = exit_status,
-            _ => {}
+        let encoded = Zeroizing::new(B64.encode(data));
+        for chunk in encoded.as_bytes().chunks(32 * 1024) {
+            channel
+                .data(chunk)
+                .await
+                .map_err(|e| SshBridgeError::Transport(e.to_string()))?;
         }
-    }
+        channel
+            .eof()
+            .await
+            .map_err(|e| SshBridgeError::Transport(e.to_string()))?;
 
-    if exit_code != 0 {
-        return Err(SshBridgeError::Transport(format!(
-            "upload exited {exit_code}: {}",
-            String::from_utf8_lossy(&stderr_buf).trim()
-        )));
-    }
-    Ok(())
+        let mut stderr_buf = Vec::new();
+        let mut exit_code: u32 = 0;
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::ExtendedData { data, ext: 1 } => {
+                    let rem = MAX_SSH_UPLOAD_STDERR_BYTES.saturating_sub(stderr_buf.len());
+                    if rem > 0 {
+                        let take = data.len().min(rem);
+                        stderr_buf.extend_from_slice(&data[..take]);
+                    }
+                }
+                ChannelMsg::ExitStatus { exit_status } => exit_code = exit_status,
+                _ => {}
+            }
+        }
+
+        if exit_code != 0 {
+            return Err(SshBridgeError::Transport(format!(
+                "upload exited {exit_code}: {}",
+                String::from_utf8_lossy(&stderr_buf).trim()
+            )));
+        }
+        Ok(())
+    };
+
+    tokio::time::timeout(timeout, upload_fut)
+        .await
+        .map_err(|_| SshBridgeError::Timeout)?
 }
 
 fn resolve_bootstrap_options(cfg: &SshConfig, opts: &BootstrapOptions) -> BootstrapOptions {
@@ -489,7 +443,8 @@ async fn connect_and_authenticate_with_keepalive(
     cfg: &SshConfig,
     keepalive: bool,
 ) -> Result<Handle<PinnedHostHandler>, SshBridgeError> {
-    if cfg.host.trim().is_empty() || cfg.username.trim().is_empty() {
+    let clean_host = normalize_ssh_host(&cfg.host);
+    if clean_host.is_empty() || cfg.username.trim().is_empty() {
         return Err(SshBridgeError::InvalidArg(
             "host and username are required".into(),
         ));
@@ -519,17 +474,16 @@ async fn connect_and_authenticate_with_keepalive(
         keepalive_max: 3,
         ..Default::default()
     });
-    let addr = format!("{}:{}", cfg.host.trim(), cfg.port);
 
     let mut session = match tokio::time::timeout(
         Duration::from_secs(cfg.timeout_secs.max(15)),
-        client::connect(ssh_cfg, addr.as_str(), handler),
+        client::connect(ssh_cfg, (clean_host, cfg.port), handler),
     )
     .await
     {
         Ok(Ok(handle)) => handle,
         Ok(Err(err)) => {
-            if let Some(actual) = mismatch.lock().unwrap().take() {
+            if let Some(actual) = mismatch.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 return Err(SshBridgeError::HostKeyMismatch {
                     expected: cfg.expected_host_key_sha256.clone(),
                     actual,
@@ -751,27 +705,36 @@ pub unsafe extern "C" fn kira_ssh_probe_hostkey(
     if !out_err.is_null() {
         *out_err = std::ptr::null_mut();
     }
-    let host_str = match read_c_str(host, "host") {
-        Ok(s) => s,
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
-            return -1;
-        }
-    };
-    match shared_runtime().block_on(probe_hostkey(&host_str, port)) {
-        Ok(res) => match serde_json::to_string(&res) {
-            Ok(json) => {
-                write_c_out(out_json, &json);
-                0
-            }
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let host_str = match read_c_str(host, "host") {
+            Ok(s) => s,
             Err(e) => {
                 write_c_out(out_err, &e.to_string());
-                -2
+                return -1;
             }
-        },
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
-            -3
+        };
+        match shared_runtime().block_on(probe_hostkey(&host_str, port)) {
+            Ok(res) => match serde_json::to_string(&res) {
+                Ok(json) => {
+                    write_c_out(out_json, &json);
+                    0
+                }
+                Err(e) => {
+                    write_c_out(out_err, &e.to_string());
+                    -2
+                }
+            },
+            Err(e) => {
+                write_c_out(out_err, &e.to_string());
+                -3
+            }
+        }
+    }));
+    match res {
+        Ok(code) => code,
+        Err(_) => {
+            write_c_out(out_err, "internal panic in kira_ssh_probe_hostkey");
+            -99
         }
     }
 }
@@ -791,41 +754,50 @@ pub unsafe extern "C" fn kira_ssh_exec(
     if !out_err.is_null() {
         *out_err = std::ptr::null_mut();
     }
-    let cfg_str = match read_c_str(config_json, "config_json") {
-        Ok(s) => s,
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
-            return -1;
-        }
-    };
-    let cmd_str = match read_c_str(command, "command") {
-        Ok(s) => s,
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
-            return -1;
-        }
-    };
-    let cfg: SshConfig = match serde_json::from_str(&cfg_str) {
-        Ok(c) => c,
-        Err(e) => {
-            write_c_out(out_err, &format!("invalid config_json: {e}"));
-            return -1;
-        }
-    };
-    match shared_runtime().block_on(ssh_exec(&cfg, &cmd_str)) {
-        Ok(res) => match serde_json::to_string(&res) {
-            Ok(json) => {
-                write_c_out(out_json, &json);
-                0
-            }
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let cfg_str = match read_c_str(config_json, "config_json") {
+            Ok(s) => Zeroizing::new(s),
             Err(e) => {
                 write_c_out(out_err, &e.to_string());
-                -2
+                return -1;
             }
-        },
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
-            -3
+        };
+        let cmd_str = match read_c_str(command, "command") {
+            Ok(s) => s,
+            Err(e) => {
+                write_c_out(out_err, &e.to_string());
+                return -1;
+            }
+        };
+        let cfg: SshConfig = match serde_json::from_str(&cfg_str) {
+            Ok(c) => c,
+            Err(e) => {
+                write_c_out(out_err, &format!("invalid config_json: {e}"));
+                return -1;
+            }
+        };
+        match shared_runtime().block_on(ssh_exec(&cfg, &cmd_str)) {
+            Ok(res) => match serde_json::to_string(&res) {
+                Ok(json) => {
+                    write_c_out(out_json, &json);
+                    0
+                }
+                Err(e) => {
+                    write_c_out(out_err, &e.to_string());
+                    -2
+                }
+            },
+            Err(e) => {
+                write_c_out(out_err, &e.to_string());
+                -3
+            }
+        }
+    }));
+    match res {
+        Ok(code) => code,
+        Err(_) => {
+            write_c_out(out_err, "internal panic in kira_ssh_exec");
+            -99
         }
     }
 }
@@ -844,41 +816,50 @@ pub unsafe extern "C" fn kira_ssh_upload(
     if !out_err.is_null() {
         *out_err = std::ptr::null_mut();
     }
-    let cfg_str = match read_c_str(config_json, "config_json") {
-        Ok(s) => s,
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let cfg_str = match read_c_str(config_json, "config_json") {
+            Ok(s) => Zeroizing::new(s),
+            Err(e) => {
+                write_c_out(out_err, &e.to_string());
+                return -1;
+            }
+        };
+        let path_str = match read_c_str(remote_path, "remote_path") {
+            Ok(s) => s,
+            Err(e) => {
+                write_c_out(out_err, &e.to_string());
+                return -1;
+            }
+        };
+        if data.is_null() && data_len > 0 {
+            write_c_out(out_err, "data pointer is NULL with non-zero length");
             return -1;
         }
-    };
-    let path_str = match read_c_str(remote_path, "remote_path") {
-        Ok(s) => s,
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
-            return -1;
+        let slice = if data_len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(data, data_len)
+        };
+        let cfg: SshConfig = match serde_json::from_str(&cfg_str) {
+            Ok(c) => c,
+            Err(e) => {
+                write_c_out(out_err, &format!("invalid config_json: {e}"));
+                return -1;
+            }
+        };
+        match shared_runtime().block_on(ssh_upload(&cfg, slice, &path_str, mode)) {
+            Ok(()) => 0,
+            Err(e) => {
+                write_c_out(out_err, &e.to_string());
+                -3
+            }
         }
-    };
-    if data.is_null() && data_len > 0 {
-        write_c_out(out_err, "data pointer is NULL with non-zero length");
-        return -1;
-    }
-    let slice = if data_len == 0 {
-        &[]
-    } else {
-        std::slice::from_raw_parts(data, data_len)
-    };
-    let cfg: SshConfig = match serde_json::from_str(&cfg_str) {
-        Ok(c) => c,
-        Err(e) => {
-            write_c_out(out_err, &format!("invalid config_json: {e}"));
-            return -1;
-        }
-    };
-    match shared_runtime().block_on(ssh_upload(&cfg, slice, &path_str, mode)) {
-        Ok(()) => 0,
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
-            -3
+    }));
+    match res {
+        Ok(code) => code,
+        Err(_) => {
+            write_c_out(out_err, "internal panic in kira_ssh_upload");
+            -99
         }
     }
 }
@@ -898,25 +879,25 @@ pub unsafe extern "C" fn kira_ssh_bootstrap_daemon(
     if !out_err.is_null() {
         *out_err = std::ptr::null_mut();
     }
-    let cfg_str = match read_c_str(config_json, "config_json") {
-        Ok(s) => s,
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
-            return -1;
-        }
-    };
-    let cfg: SshConfig = match serde_json::from_str(&cfg_str) {
-        Ok(c) => c,
-        Err(e) => {
-            write_c_out(out_err, &format!("invalid config_json: {e}"));
-            return -1;
-        }
-    };
-    let opts: BootstrapOptions = if options_json.is_null() {
-        BootstrapOptions::default()
-    } else {
-        match read_c_str(options_json, "options_json")
-            .and_then(|s| {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let cfg_str = match read_c_str(config_json, "config_json") {
+            Ok(s) => Zeroizing::new(s),
+            Err(e) => {
+                write_c_out(out_err, &e.to_string());
+                return -1;
+            }
+        };
+        let cfg: SshConfig = match serde_json::from_str(&cfg_str) {
+            Ok(c) => c,
+            Err(e) => {
+                write_c_out(out_err, &format!("invalid config_json: {e}"));
+                return -1;
+            }
+        };
+        let opts: BootstrapOptions = if options_json.is_null() {
+            BootstrapOptions::default()
+        } else {
+            match read_c_str(options_json, "options_json").and_then(|s| {
                 if s.trim().is_empty() {
                     Ok(BootstrapOptions::default())
                 } else {
@@ -924,27 +905,35 @@ pub unsafe extern "C" fn kira_ssh_bootstrap_daemon(
                         .map_err(|e| SshBridgeError::InvalidArg(format!("options_json: {e}")))
                 }
             }) {
-            Ok(o) => o,
+                Ok(o) => o,
+                Err(e) => {
+                    write_c_out(out_err, &e.to_string());
+                    return -1;
+                }
+            }
+        };
+        match shared_runtime().block_on(ssh_bootstrap_daemon(&cfg, &opts)) {
+            Ok(bundle) => match serde_json::to_string(&bundle) {
+                Ok(json) => {
+                    write_c_out(out_bundle_json, &json);
+                    0
+                }
+                Err(e) => {
+                    write_c_out(out_err, &e.to_string());
+                    -2
+                }
+            },
             Err(e) => {
                 write_c_out(out_err, &e.to_string());
-                return -1;
+                -3
             }
         }
-    };
-    match shared_runtime().block_on(ssh_bootstrap_daemon(&cfg, &opts)) {
-        Ok(bundle) => match serde_json::to_string(&bundle) {
-            Ok(json) => {
-                write_c_out(out_bundle_json, &json);
-                0
-            }
-            Err(e) => {
-                write_c_out(out_err, &e.to_string());
-                -2
-            }
-        },
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
-            -3
+    }));
+    match res {
+        Ok(code) => code,
+        Err(_) => {
+            write_c_out(out_err, "internal panic in kira_ssh_bootstrap_daemon");
+            -99
         }
     }
 }
@@ -963,31 +952,41 @@ pub unsafe extern "C" fn kira_ssh_generate_ed25519_keypair(
     if !out_err.is_null() {
         *out_err = std::ptr::null_mut();
     }
-    let comment_str = if comment.is_null() {
-        "kira-client".to_string()
-    } else {
-        match read_c_str(comment, "comment") {
-            Ok(s) => s,
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let comment_str = if comment.is_null() {
+            "kira-client".to_string()
+        } else {
+            match read_c_str(comment, "comment") {
+                Ok(s) => s,
+                Err(e) => {
+                    write_c_out(out_err, &e.to_string());
+                    return -1;
+                }
+            }
+        };
+        match generate_ed25519_keypair(&comment_str) {
+            Ok(kp) => match serde_json::to_string(&kp) {
+                Ok(json) => {
+                    let json = Zeroizing::new(json);
+                    write_c_out(out_json, &json);
+                    0
+                }
+                Err(e) => {
+                    write_c_out(out_err, &e.to_string());
+                    -2
+                }
+            },
             Err(e) => {
                 write_c_out(out_err, &e.to_string());
-                return -1;
+                -3
             }
         }
-    };
-    match generate_ed25519_keypair(&comment_str) {
-        Ok(kp) => match serde_json::to_string(&kp) {
-            Ok(json) => {
-                write_c_out(out_json, &json);
-                0
-            }
-            Err(e) => {
-                write_c_out(out_err, &e.to_string());
-                -2
-            }
-        },
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
-            -3
+    }));
+    match res {
+        Ok(code) => code,
+        Err(_) => {
+            write_c_out(out_err, "internal panic in kira_ssh_generate_ed25519_keypair");
+            -99
         }
     }
 }
@@ -1008,41 +1007,50 @@ pub unsafe extern "C" fn kira_ssh_tunnel_start(
     if !out_err.is_null() {
         *out_err = std::ptr::null_mut();
     }
-    let cfg_str = match read_c_str(config_json, "config_json") {
-        Ok(s) => s,
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
-            return -1;
-        }
-    };
-    let rhost_str = match read_c_str(remote_host, "remote_host") {
-        Ok(s) => s,
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
-            return -1;
-        }
-    };
-    let cfg: SshConfig = match serde_json::from_str(&cfg_str) {
-        Ok(c) => c,
-        Err(e) => {
-            write_c_out(out_err, &format!("invalid config_json: {e}"));
-            return -1;
-        }
-    };
-    match shared_runtime().block_on(ssh_tunnel_start(&cfg, &rhost_str, remote_port)) {
-        Ok(info) => match serde_json::to_string(&info) {
-            Ok(json) => {
-                write_c_out(out_json, &json);
-                0
-            }
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let cfg_str = match read_c_str(config_json, "config_json") {
+            Ok(s) => Zeroizing::new(s),
             Err(e) => {
                 write_c_out(out_err, &e.to_string());
-                -2
+                return -1;
             }
-        },
-        Err(e) => {
-            write_c_out(out_err, &e.to_string());
-            -3
+        };
+        let rhost_str = match read_c_str(remote_host, "remote_host") {
+            Ok(s) => s,
+            Err(e) => {
+                write_c_out(out_err, &e.to_string());
+                return -1;
+            }
+        };
+        let cfg: SshConfig = match serde_json::from_str(&cfg_str) {
+            Ok(c) => c,
+            Err(e) => {
+                write_c_out(out_err, &format!("invalid config_json: {e}"));
+                return -1;
+            }
+        };
+        match shared_runtime().block_on(ssh_tunnel_start(&cfg, &rhost_str, remote_port)) {
+            Ok(info) => match serde_json::to_string(&info) {
+                Ok(json) => {
+                    write_c_out(out_json, &json);
+                    0
+                }
+                Err(e) => {
+                    write_c_out(out_err, &e.to_string());
+                    -2
+                }
+            },
+            Err(e) => {
+                write_c_out(out_err, &e.to_string());
+                -3
+            }
+        }
+    }));
+    match res {
+        Ok(code) => code,
+        Err(_) => {
+            write_c_out(out_err, "internal panic in kira_ssh_tunnel_start");
+            -99
         }
     }
 }
@@ -1051,29 +1059,37 @@ pub unsafe extern "C" fn kira_ssh_tunnel_start(
 /// `tunnel_id` must be null or a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn kira_ssh_tunnel_status(tunnel_id: *const c_char) -> i32 {
-    let Ok(id) = read_c_str(tunnel_id, "tunnel_id") else {
-        return 0;
-    };
-    if ssh_tunnel_status(&id) { 1 } else { 0 }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let Ok(id) = read_c_str(tunnel_id, "tunnel_id") else {
+            return 0;
+        };
+        if ssh_tunnel_status(&id) { 1 } else { 0 }
+    }))
+    .unwrap_or(0)
 }
 
 /// # Safety
 /// `tunnel_id` must be null or a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn kira_ssh_tunnel_stop(tunnel_id: *const c_char) -> i32 {
-    let Ok(id) = read_c_str(tunnel_id, "tunnel_id") else {
-        return -1;
-    };
-    if ssh_tunnel_stop(&id) { 0 } else { -1 }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let Ok(id) = read_c_str(tunnel_id, "tunnel_id") else {
+            return -1;
+        };
+        if ssh_tunnel_stop(&id) { 0 } else { -1 }
+    }))
+    .unwrap_or(-99)
 }
 
 /// # Safety
 /// `ptr` must be null or a C string previously returned by this library's FFI functions.
 #[no_mangle]
 pub unsafe extern "C" fn kira_ssh_free_string(ptr: *mut c_char) {
-    if !ptr.is_null() {
-        drop(CString::from_raw(ptr));
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if !ptr.is_null() {
+            drop(CString::from_raw(ptr));
+        }
+    }));
 }
 
 #[cfg(test)]
@@ -1143,5 +1159,12 @@ mod tests {
         decode_secret_key(&kp.private_key_pem, None).expect("decode generated Ed25519 key");
         assert!(!ssh_tunnel_status("tun_nonexistent"));
         assert!(!ssh_tunnel_stop("tun_nonexistent"));
+    }
+
+    #[test]
+    fn normalize_ssh_host_handles_ipv6_brackets_and_whitespace() {
+        assert_eq!(normalize_ssh_host(" [2001:db8::1] "), "2001:db8::1");
+        assert_eq!(normalize_ssh_host("2001:db8::1"), "2001:db8::1");
+        assert_eq!(normalize_ssh_host(" 198.51.100.1 "), "198.51.100.1");
     }
 }

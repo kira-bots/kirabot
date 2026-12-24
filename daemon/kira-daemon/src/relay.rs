@@ -41,6 +41,7 @@ use zeroize::Zeroizing;
 const MAX_RELAY_BODY_BYTES: usize = 4 * 1024 * 1024;
 const RELAY_CLOCK_SKEW_SECS: i64 = 120;
 const RELAY_REQUEST_TIMEOUT_SECS: u64 = 35;
+const RELAY_IDLE_TIMEOUT_SECS: u64 = 70;
 
 /// Inner plaintext HTTP-like request tunneled inside E2EE `sealedB64`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,7 +200,7 @@ pub fn seal_client_envelope(
     OsRng.fill_bytes(&mut *eph_sk);
     let eph_pub = x25519_public_key(&eph_sk);
     let eph_pub_hex = hex::encode(eph_pub);
-    let shared = Zeroizing::new(x25519_shared_secret(&eph_sk, &host_x25519));
+    let shared = Zeroizing::new(x25519_shared_secret(&eph_sk, &host_x25519)?);
     let (req_key, resp_key) = derive_link_keys(&shared, &eph_pub, &host_pk);
 
     let plaintext = serde_json::to_vec(inner).map_err(|_| CryptoError::AeadFailed)?;
@@ -223,13 +224,22 @@ pub fn seal_client_envelope(
 }
 
 /// Processes one E2EE `RelayClientEnvelope` inside `kira-daemon`:
-/// verifies signature & clock skew, decrypts with X25519 + XChaCha20-Poly1305, dispatches through
-/// the exact same Axum router as direct HTTPS, and seals + signs the response!
+/// verifies signature, clock skew, & replay guard, decrypts with X25519 + XChaCha20-Poly1305,
+/// dispatches through the exact same Axum router as direct HTTPS, and seals + signs the response!
 pub async fn handle_relayed_envelope(
     state: Arc<AppState>,
     env: RelayClientEnvelope,
 ) -> RelayDaemonResponse {
-    match process_relayed_envelope_inner(state.clone(), &env).await {
+    let router = build_router(state.clone());
+    handle_relayed_envelope_with_router(state, router, env).await
+}
+
+async fn handle_relayed_envelope_with_router(
+    state: Arc<AppState>,
+    router: Router,
+    env: RelayClientEnvelope,
+) -> RelayDaemonResponse {
+    match process_relayed_envelope_inner(state.clone(), router, &env).await {
         Ok(resp) => resp,
         Err(err_msg) => RelayDaemonResponse {
             kind: "relay_resp".to_string(),
@@ -244,6 +254,7 @@ pub async fn handle_relayed_envelope(
 
 async fn process_relayed_envelope_inner(
     state: Arc<AppState>,
+    router: Router,
     env: &RelayClientEnvelope,
 ) -> Result<RelayDaemonResponse, String> {
     if env.node_id != state.identity.node_id {
@@ -272,6 +283,9 @@ async fn process_relayed_envelope_inner(
         .await
         .ok()
         .flatten();
+    if paired_device.as_ref().is_some_and(|d| d.revoked) {
+        return Err("device_revoked".into());
+    }
     let signer_pubkey = paired_device
         .as_ref()
         .map(|d| d.pubkey_hex.as_str())
@@ -286,9 +300,23 @@ async fn process_relayed_envelope_inner(
     verify_ed25519_hex(signer_pubkey, &sig_msg, &env.signature_hex)
         .map_err(|_| "invalid_client_signature".to_string())?;
 
+    // Deduplicate outer (device_id, req_id) envelopes via RequestReplayGuard.
+    let replay_nonce = format!("relay-v1:{}", env.req_id.trim());
+    state
+        .replay_guard
+        .check_and_record(&env.device_id, &replay_nonce, env.timestamp_secs, now)
+        .map_err(|e| match e {
+            CryptoError::ReplayDetected => "replay_detected".to_string(),
+            CryptoError::TimestampSkew => "timestamp_skew".to_string(),
+            _ => "invalid_req_id".to_string(),
+        })?;
+
     // Derive X25519 shared secret with our permanent host key + client ephemeral key.
     let host_x25519_sk = state.identity.x25519_secret_bytes();
-    let shared = Zeroizing::new(x25519_shared_secret(&host_x25519_sk, &eph_pub));
+    let shared = Zeroizing::new(
+        x25519_shared_secret(&host_x25519_sk, &eph_pub)
+            .map_err(|_| "invalid_x25519_key".to_string())?,
+    );
     let host_pk = state.identity.verifying_key().to_bytes();
     let (req_key, resp_key) = derive_link_keys(&shared, &eph_pub, &host_pk);
 
@@ -320,7 +348,6 @@ async fn process_relayed_envelope_inner(
         .body(Body::from(inner.body.into_bytes()))
         .map_err(|_| "build_inner_http_request".to_string())?;
 
-    let router = build_router(state.clone());
     let resp = router
         .oneshot(req)
         .await
@@ -447,9 +474,11 @@ async fn run_outbound_relay_session(state: Arc<AppState>, ws_url: &str) -> Resul
     }
     tracing::info!(node_id = %state.identity.node_id, ws_url = %ws_url, "kira-link outbound relay connected");
 
-    // 4. Process incoming opaque E2EE client envelopes concurrently with periodic keepalive pings.
+    // 4. Process incoming opaque E2EE client envelopes concurrently with periodic keepalive pings,
+    //    enforcing a liveness/pong idle timeout and immediate reconnect if the writer task exits.
+    let shared_router = build_router(state.clone());
     let (tx, mut rx) = mpsc::channel::<String>(64);
-    let writer_task = tokio::spawn(async move {
+    let mut writer_task = tokio::spawn(async move {
         let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
         loop {
             tokio::select! {
@@ -469,36 +498,59 @@ async fn run_outbound_relay_session(state: Arc<AppState>, ws_url: &str) -> Resul
         }
     });
 
-    while let Some(frame_res) = read.next().await {
-        let frame = match frame_res {
-            Ok(f) => f,
-            Err(e) => {
-                writer_task.abort();
-                return Err(format!("ws read: {e}"));
+    let idle_timeout = Duration::from_secs(RELAY_IDLE_TIMEOUT_SECS);
+    let idle_sleep = tokio::time::sleep(idle_timeout);
+    tokio::pin!(idle_sleep);
+
+    loop {
+        tokio::select! {
+            _ = &mut writer_task => {
+                return Err("relay ws writer exited".to_string());
             }
-        };
-        let Ok(text) = frame.into_text() else {
-            continue;
-        };
-        let Ok(val) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        if val.get("type").and_then(Value::as_str) == Some("relay_req") {
-            if let Ok(env) = serde_json::from_value::<RelayClientEnvelope>(val) {
-                let st = state.clone();
-                let reply_tx = tx.clone();
-                tokio::spawn(async move {
-                    let resp = handle_relayed_envelope(st, env).await;
-                    if let Ok(encoded) = serde_json::to_string(&resp) {
-                        let _ = reply_tx.send(encoded).await;
+            _ = &mut idle_sleep => {
+                writer_task.abort();
+                return Err("relay pong/liveness idle timeout".to_string());
+            }
+            frame_opt = read.next() => {
+                let Some(frame_res) = frame_opt else {
+                    writer_task.abort();
+                    return Ok(());
+                };
+                let frame = match frame_res {
+                    Ok(f) => f,
+                    Err(e) => {
+                        writer_task.abort();
+                        return Err(format!("ws read: {e}"));
                     }
-                });
+                };
+                // Any received WebSocket frame (including pong or relay_req) proves peer liveness.
+                idle_sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+                if matches!(frame, ClientWsMsg::Close(_)) {
+                    writer_task.abort();
+                    return Ok(());
+                }
+                let Ok(text) = frame.into_text() else {
+                    continue;
+                };
+                let Ok(val) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                if val.get("type").and_then(Value::as_str) == Some("relay_req") {
+                    if let Ok(env) = serde_json::from_value::<RelayClientEnvelope>(val) {
+                        let st = state.clone();
+                        let router = shared_router.clone();
+                        let reply_tx = tx.clone();
+                        tokio::spawn(async move {
+                            let resp = handle_relayed_envelope_with_router(st, router, env).await;
+                            if let Ok(encoded) = serde_json::to_string(&resp) {
+                                let _ = reply_tx.send(encoded).await;
+                            }
+                        });
+                    }
+                }
             }
         }
     }
-
-    writer_task.abort();
-    Ok(())
 }
 
 // ============================================================================
@@ -508,8 +560,8 @@ async fn run_outbound_relay_session(state: Arc<AppState>, ws_url: &str) -> Resul
 struct RelayServerState {
     /// Active bound daemon outbound WebSocket senders keyed by `node_id`.
     nodes: Mutex<HashMap<String, mpsc::Sender<String>>>,
-    /// In-flight client requests awaiting daemon response keyed by `req_id`.
-    pending: Mutex<HashMap<String, oneshot::Sender<RelayDaemonResponse>>>,
+    /// In-flight client requests awaiting daemon response keyed by `(node_id, req_id)`.
+    pending: Mutex<HashMap<(String, String), oneshot::Sender<RelayDaemonResponse>>>,
 }
 
 impl RelayServerState {
@@ -638,8 +690,11 @@ async fn handle_relay_daemon_ws(state: Arc<RelayServerState>, node_id: String, m
                     }
                     Some("relay_resp") => {
                         if let Ok(resp) = serde_json::from_value::<RelayDaemonResponse>(v) {
-                            if let Some(waiter) = state.pending.lock().await.remove(&resp.req_id) {
-                                let _ = waiter.send(resp);
+                            if resp.node_id == node_id {
+                                let key = (node_id.clone(), resp.req_id.clone());
+                                if let Some(waiter) = state.pending.lock().await.remove(&key) {
+                                    let _ = waiter.send(resp);
+                                }
                             }
                         }
                     }
@@ -653,8 +708,13 @@ async fn handle_relay_daemon_ws(state: Arc<RelayServerState>, node_id: String, m
 
     writer.abort();
     let mut nodes = state.nodes.lock().await;
-    if nodes.get(&node_id).is_some_and(|cur| cur.same_channel(&tx)) {
+    let is_current = nodes.get(&node_id).is_some_and(|cur| cur.same_channel(&tx));
+    if is_current {
         nodes.remove(&node_id);
+    }
+    drop(nodes);
+    if is_current {
+        state.pending.lock().await.retain(|(nid, _), _| nid != &node_id);
     }
     tracing::info!(node_id = %node_id, "daemon disconnected from self-hosted relay");
 }
@@ -695,8 +755,19 @@ async fn relay_client_post(
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "node_id_mismatch" }))).into_response();
     }
 
+    let pending_key = (node_id.clone(), env.req_id.clone());
     let (resp_tx, resp_rx) = oneshot::channel();
-    state.pending.lock().await.insert(env.req_id.clone(), resp_tx);
+    {
+        let mut pending = state.pending.lock().await;
+        if pending.contains_key(&pending_key) {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "duplicate_req_id" })),
+            )
+                .into_response();
+        }
+        pending.insert(pending_key.clone(), resp_tx);
+    }
     let forward = json!({
         "type": "relay_req",
         "reqId": env.req_id,
@@ -711,7 +782,7 @@ async fn relay_client_post(
     .to_string();
 
     if daemon_tx.send(forward).await.is_err() {
-        state.pending.lock().await.remove(&env.req_id);
+        state.pending.lock().await.remove(&pending_key);
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "error": "daemon_disconnected" })),
@@ -723,7 +794,7 @@ async fn relay_client_post(
         Ok(Ok(resp)) => Json(resp).into_response(),
         Ok(Err(_)) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": "daemon_dropped" }))).into_response(),
         Err(_) => {
-            state.pending.lock().await.remove(&env.req_id);
+            state.pending.lock().await.remove(&pending_key);
             (StatusCode::GATEWAY_TIMEOUT, Json(json!({ "error": "relay_timeout" }))).into_response()
         }
     }
@@ -844,7 +915,75 @@ mod tests {
         assert_eq!(dto["nodeId"], json!(state.identity.node_id));
         assert_eq!(dto["label"], json!("nat-dark-box"));
 
+        // 5. Replaying the exact same outer client envelope MUST be rejected by replay_guard!
+        let replayed_resp: RelayDaemonResponse = http
+            .post(format!("{relay_url}/v1/relay/{}", state.identity.node_id))
+            .json(&env)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(replayed_resp.error.as_deref(), Some("replay_detected"));
+
         connector.abort();
         relay_task.abort();
+    }
+
+    #[tokio::test]
+    async fn relay_server_isolates_pending_by_node_id_and_rejects_duplicate_in_flight_req_id() {
+        let state = RelayServerState::new();
+        let node_a = "node_aaaaaaaaaaaaaaaa".to_string();
+        let node_b = "node_bbbbbbbbbbbbbbbb".to_string();
+        let (tx_a, mut rx_a) = mpsc::channel::<String>(8);
+        let (tx_b, _rx_b) = mpsc::channel::<String>(8);
+        state.nodes.lock().await.insert(node_a.clone(), tx_a);
+        state.nodes.lock().await.insert(node_b.clone(), tx_b);
+
+        let (wait_tx, _wait_rx) = oneshot::channel();
+        state
+            .pending
+            .lock()
+            .await
+            .insert((node_a.clone(), "same_req_1".to_string()), wait_tx);
+
+        let router = Router::new()
+            .route("/v1/relay/{node_id}", post(relay_client_post))
+            .with_state(state.clone());
+
+        let env_dup = RelayClientEnvelope {
+            req_id: "same_req_1".into(),
+            node_id: node_a.clone(),
+            device_id: "dev1".into(),
+            device_pubkey_hex: "00".repeat(32),
+            timestamp_secs: now_unix_secs(),
+            eph_pub_hex: "11".repeat(32),
+            sealed_b64: "AAAA".into(),
+            signature_hex: "22".repeat(64),
+        };
+        let dup_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/relay/{node_a}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_string(&env_dup).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dup_resp.status(), StatusCode::CONFLICT);
+        assert!(rx_a.try_recv().is_err(), "duplicate req_id must not be forwarded");
+
+        // Same req_id on a DIFFERENT node_b is isolated and allowed to insert into pending.
+        let (wait_b_tx, _wait_b_rx) = oneshot::channel();
+        state
+            .pending
+            .lock()
+            .await
+            .insert((node_b.clone(), "same_req_1".to_string()), wait_b_tx);
+        assert_eq!(state.pending.lock().await.len(), 2);
     }
 }

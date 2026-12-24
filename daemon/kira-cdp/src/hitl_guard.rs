@@ -231,27 +231,82 @@ const OTP_LABEL_MARKERS: &[&str] = &[
     "رمز التاكيد",
 ];
 
-/// Normalizes Arabic orthographic variants (`أ`/`إ`/`آ` -> `ا`, `ة` -> `ه`, `ى` -> `ي`, strips tashkeel/tatweel)
-/// and lowercases ASCII characters for deterministic matching.
+/// Normalizes Arabic orthographic variants (`أ`/`إ`/`آ` -> `ا`, `ة` -> `ه`, `ى` -> `ي`, strips tashkeel/tatweel),
+/// strips invisible/zero-width/bidi Unicode format characters, collapses whitespace runs,
+/// and lowercases characters for deterministic matching.
 pub fn normalize_for_match(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
+    let mut prev_space = true;
     for ch in input.chars() {
         match ch {
-            // Strip Arabic diacritics (tashkeel) and tatweel
-            '\u{064B}'..='\u{065F}' | '\u{0670}' | '\u{0640}' => continue,
-            'أ' | 'إ' | 'آ' | 'ٱ' => out.push('ا'),
-            'ة' => out.push('ه'),
-            'ى' => out.push('ي'),
-            'ؤ' => out.push('و'),
-            'ئ' => out.push('ي'),
+            // Strip Arabic diacritics (tashkeel), tatweel, soft hyphen, zero-width & bidi controls
+            '\u{064B}'..='\u{065F}'
+            | '\u{0670}'
+            | '\u{0640}'
+            | '\u{00AD}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}' => continue,
+            c if c.is_whitespace() => {
+                if !prev_space {
+                    out.push(' ');
+                    prev_space = true;
+                }
+            }
+            'أ' | 'إ' | 'آ' | 'ٱ' => {
+                out.push('ا');
+                prev_space = false;
+            }
+            'ة' => {
+                out.push('ه');
+                prev_space = false;
+            }
+            'ى' => {
+                out.push('ي');
+                prev_space = false;
+            }
+            'ؤ' => {
+                out.push('و');
+                prev_space = false;
+            }
+            'ئ' => {
+                out.push('ي');
+                prev_space = false;
+            }
             c => {
                 for lower in c.to_lowercase() {
                     out.push(lower);
                 }
+                prev_space = false;
             }
         }
     }
+    if out.ends_with(' ') {
+        out.pop();
+    }
     out
+}
+
+fn percent_decode_lossy(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn contains_word_token(haystack: &str, needle: &str) -> bool {
@@ -323,13 +378,28 @@ pub fn is_otp_target(autocomplete: Option<&str>, label: &str) -> bool {
     OTP_LABEL_MARKERS.iter().any(|m| norm.contains(m))
 }
 
-/// Detects whether the current URL path is sensitive (`/checkout`, `/pay`, `/oauth/authorize`, `/settings/security`, etc.).
+/// Detects whether the current URL path or SPA hash fragment is sensitive
+/// (`/checkout`, `/pay`, `/oauth/authorize`, `/settings/security`, etc.), after percent-decoding.
 pub fn matched_sensitive_url_path(page_url: &str) -> Option<&'static str> {
     let parsed = Url::parse(page_url).ok()?;
-    let path = parsed.path().to_ascii_lowercase();
+    let decoded_path = percent_decode_lossy(&percent_decode_lossy(parsed.path())).to_ascii_lowercase();
     for &prefix in SENSITIVE_URL_PATH_PREFIXES {
-        if path == prefix || path.starts_with(&format!("{prefix}/")) || path.contains(prefix) {
+        if decoded_path == prefix
+            || decoded_path.starts_with(&format!("{prefix}/"))
+            || decoded_path.contains(prefix)
+        {
             return Some(prefix);
+        }
+    }
+    if let Some(frag) = parsed.fragment() {
+        let decoded_frag = percent_decode_lossy(&percent_decode_lossy(frag)).to_ascii_lowercase();
+        for &prefix in SENSITIVE_URL_PATH_PREFIXES {
+            if decoded_frag == prefix
+                || decoded_frag.starts_with(&format!("{prefix}/"))
+                || decoded_frag.contains(prefix)
+            {
+                return Some(prefix);
+            }
         }
     }
     None
@@ -393,7 +463,9 @@ pub fn classify_action(target: &ActionTarget<'_>) -> Decision {
         ActionKind::PressEnter => true,
         ActionKind::Type { submit } => submit,
         ActionKind::Click => {
-            target.input_type.is_some_and(|t| t.eq_ignore_ascii_case("submit"))
+            target
+                .input_type
+                .is_some_and(|t| t.eq_ignore_ascii_case("submit") || t.eq_ignore_ascii_case("image"))
                 || target.tag.eq_ignore_ascii_case("button")
                 || target.role.eq_ignore_ascii_case("button")
         }
@@ -630,6 +702,59 @@ mod tests {
 
         let safe = sample_click("https://docs.example.com/guide", "Next Page");
         assert_eq!(classify_action(&safe), Decision::Allow);
+    }
+
+    #[test]
+    fn defeats_zero_width_obfuscation_whitespace_padding_image_submit_and_encoded_spa_paths() {
+        // Invisible zero-width, soft-hyphen, bidi marks, and multi-whitespace runs cannot bypass verbs
+        for obfuscated in [
+            "P\u{200B}a\u{200D}y   \t Now",
+            "Place\u{00AD}\u{200C}   Order",
+            "\u{202E}Buy\u{202C}  \u{FEFF}Now",
+            "ن\u{200C}ش\u{200B}ر",
+            "إتمام\u{200E}   الشراء",
+        ] {
+            let dec = classify_action(&sample_click("https://example.com/app", obfuscated));
+            assert!(
+                matches!(dec, Decision::RequireHitl { .. }),
+                "obfuscated label '{obfuscated}' must trigger RequireHitl, got {dec:?}"
+            );
+        }
+
+        // <input type="image"> inside a POST form acts as a form submission control
+        let image_submit = ActionTarget {
+            page_url: "https://example.com/profile",
+            action: ActionKind::Click,
+            role: "img",
+            tag: "input",
+            label: "Go",
+            input_type: Some("image"),
+            autocomplete: None,
+            form_method: Some("POST"),
+            rect: None,
+        };
+        assert!(matches!(
+            classify_action(&image_submit),
+            Decision::RequireHitl { .. }
+        ));
+
+        // Percent-encoded paths and SPA hash fragments must still match sensitive routes
+        for sensitive in [
+            "https://shop.example.com/%63heckout/step-2",
+            "https://shop.example.com/%2563heckout",
+            "https://app.example.com/#/settings/security",
+            "https://bank.example.com/app#%2Fpay%2Fconfirm",
+        ] {
+            assert!(
+                matched_sensitive_url_path(sensitive).is_some(),
+                "expected sensitive URL match for {sensitive}"
+            );
+            let dec = classify_action(&sample_click(sensitive, "Continue"));
+            assert!(
+                matches!(dec, Decision::RequireHitl { .. }),
+                "expected RequireHitl on {sensitive}, got {dec:?}"
+            );
+        }
     }
 
     #[test]

@@ -128,6 +128,7 @@ impl McpSupervisor {
     pub fn with_timeout(db: DaemonDb, vault: Arc<DaemonVault>, call_timeout: Duration) -> Self {
         let http = reqwest::Client::builder()
             .timeout(call_timeout)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("reqwest rustls client");
         Self {
@@ -208,6 +209,13 @@ impl McpSupervisor {
             return Err(McpSupervisorError::Vault(format!(
                 "vault grant {grant_id} is revoked"
             )));
+        }
+        if let Some(exp) = grant.expires_at {
+            if exp <= crate::crypto::now_unix_millis() {
+                return Err(McpSupervisorError::Vault(format!(
+                    "vault grant {grant_id} has expired"
+                )));
+            }
         }
         let plain = self
             .vault
@@ -427,11 +435,12 @@ impl McpSupervisor {
         method: &str,
         params: Value,
     ) -> Result<Value, McpSupervisorError> {
-        let url = server
+        let raw_url = server
             .remote_url
             .as_deref()
             .filter(|u| !u.trim().is_empty())
             .ok_or_else(|| McpSupervisorError::InvalidConfig("missing remote_url".into()))?;
+        let (parsed_url, pinned_addrs) = validate_and_resolve_remote_mcp_url(raw_url).await?;
         let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let body = json!({
             "jsonrpc": "2.0",
@@ -440,9 +449,18 @@ impl McpSupervisor {
             "params": params,
         });
         let vaulted = self.load_vaulted_env(server).await?;
-        let mut req = self
-            .http
-            .post(url)
+        let client = if let (Some(host), Some(&addr)) = (parsed_url.host_str(), pinned_addrs.first()) {
+            reqwest::Client::builder()
+                .timeout(self.call_timeout)
+                .redirect(reqwest::redirect::Policy::none())
+                .resolve(host, addr)
+                .build()
+                .map_err(|e| McpSupervisorError::Io(e.to_string()))?
+        } else {
+            self.http.clone()
+        };
+        let mut req = client
+            .post(parsed_url)
             .header("Accept", "application/json")
             .json(&body);
         if let Some(bearer) = vaulted.get("AUTHORIZATION").or_else(|| vaulted.get("BEARER_TOKEN")) {
@@ -453,17 +471,26 @@ impl McpSupervisor {
             };
             req = req.header("Authorization", hdr);
         }
-        let resp = req
+        let mut resp = req
             .send()
             .await
             .map_err(|e| McpSupervisorError::OutcomeUnknown(format!("http send failed: {e}")))?;
         let status = resp.status();
-        let bytes = resp
-            .bytes()
+        if status.is_redirection() {
+            return Err(McpSupervisorError::Protocol(format!(
+                "remote MCP redirect HTTP {status} blocked"
+            )));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
-            .map_err(|e| McpSupervisorError::OutcomeUnknown(format!("http read failed: {e}")))?;
-        if bytes.len() > MAX_STDIO_LINE_BYTES {
-            return Err(McpSupervisorError::LineLimitExceeded);
+            .map_err(|e| McpSupervisorError::OutcomeUnknown(format!("http read failed: {e}")))?
+        {
+            if bytes.len().saturating_add(chunk.len()) > MAX_STDIO_LINE_BYTES {
+                return Err(McpSupervisorError::LineLimitExceeded);
+            }
+            bytes.extend_from_slice(&chunk);
         }
         if !status.is_success() {
             return Err(McpSupervisorError::Protocol(format!(
@@ -520,7 +547,9 @@ impl McpSupervisor {
                     Err(e) => {
                         if let Some(mut dead) = proc_guard.take() {
                             dead.terminate_group();
+                            let _ = tokio::time::timeout(Duration::from_secs(2), dead.child.wait()).await;
                         }
+                        slot.tool_digests.lock().await.clear();
                         return Err(e);
                     }
                 }
@@ -554,12 +583,71 @@ impl McpSupervisor {
                 ) {
                     if let Some(mut dead) = proc_guard.take() {
                         dead.terminate_group();
+                        let _ = tokio::time::timeout(Duration::from_secs(2), dead.child.wait()).await;
                     }
+                    slot.tool_digests.lock().await.clear();
                 }
                 Err(err)
             }
         }
     }
+}
+
+async fn validate_and_resolve_remote_mcp_url(
+    raw_url: &str,
+) -> Result<(reqwest::Url, Vec<std::net::SocketAddr>), McpSupervisorError> {
+    let parsed = reqwest::Url::parse(raw_url.trim())
+        .map_err(|e| McpSupervisorError::InvalidConfig(format!("invalid remote_url: {e}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(McpSupervisorError::InvalidConfig(
+            "remote_url must not embed userinfo credentials".into(),
+        ));
+    }
+    let host_raw = parsed
+        .host_str()
+        .ok_or_else(|| McpSupervisorError::InvalidConfig("remote_url missing host".into()))?;
+    let canonical = kira_cdp::ssrf_proxy::canonical_host(host_raw);
+    let is_loopback_host = matches!(canonical.as_str(), "127.0.0.1" | "localhost" | "::1");
+    let allow_loopback = cfg!(test) && is_loopback_host;
+    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && allow_loopback) {
+        return Err(McpSupervisorError::InvalidConfig(
+            "remote_url must use https://".into(),
+        ));
+    }
+    if !allow_loopback {
+        if let Some(ip) = kira_cdp::ssrf_proxy::parse_strict_ip(&canonical) {
+            if !kira_cdp::ssrf_proxy::classify_ip(ip).is_public() {
+                return Err(McpSupervisorError::InvalidConfig(format!(
+                    "remote_url blocked non-public IP '{ip}'"
+                )));
+            }
+        } else if let Some(reason) = kira_cdp::ssrf_proxy::blocked_host_name(&canonical) {
+            return Err(McpSupervisorError::InvalidConfig(format!(
+                "remote_url blocked host '{canonical}' ({reason})"
+            )));
+        }
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((canonical.as_str(), port))
+        .await
+        .map_err(|e| McpSupervisorError::Io(format!("remote_url DNS lookup failed: {e}")))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(McpSupervisorError::Io(
+            "remote_url DNS returned no addresses".into(),
+        ));
+    }
+    if !allow_loopback {
+        for addr in &addrs {
+            if !kira_cdp::ssrf_proxy::classify_ip(addr.ip()).is_public() {
+                return Err(McpSupervisorError::InvalidConfig(format!(
+                    "remote_url resolved to non-public IP {}",
+                    addr.ip()
+                )));
+            }
+        }
+    }
+    Ok((parsed, addrs))
 }
 
 fn spawn_stdio_process(
@@ -915,6 +1003,91 @@ for line in sys.stdin:
         }
         let blocked = sup.call_tool("srv_crash", "boom", json!({}), None).await;
         assert!(matches!(blocked, Err(McpSupervisorError::CircuitOpen(_))));
+
+        sup.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn expired_vault_grant_rejected_digest_cache_cleared_on_crash_and_ssrf_remote_url_blocked() {
+        let db = DaemonDb::open_in_memory().unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked("node_test".into(), [9u8; 32]));
+        let now = now_unix_millis();
+
+        // 1. Expired vault grant must be rejected by load_vaulted_env.
+        let env_json = serde_json::to_vec(&json!({"SECRET": "expired"})).unwrap();
+        let sealed = vault.seal_grant("grant_exp", "mcp_env", &env_json).unwrap();
+        db.upsert_vault_grant(VaultGrantRow {
+            grant_id: "grant_exp".into(),
+            scope: "mcp_env".into(),
+            label: "Expired".into(),
+            provider_or_server: "srv_exp".into(),
+            nonce_hex: sealed.nonce_hex,
+            ciphertext_b64: sealed.ciphertext_b64,
+            expires_at: Some(now - 5_000),
+            created_at: now - 10_000,
+            revoked: false,
+        })
+        .await
+        .unwrap();
+        db.upsert_mcp_server(make_python_mcp_server(
+            "srv_exp",
+            "import sys; sys.exit(0)",
+            Some("grant_exp".into()),
+        ))
+        .await
+        .unwrap();
+
+        let sup = McpSupervisor::with_timeout(db.clone(), vault.clone(), Duration::from_secs(5));
+        let exp_err = sup.list_tools("srv_exp").await.unwrap_err();
+        assert!(
+            matches!(exp_err, McpSupervisorError::Vault(ref m) if m.contains("expired")),
+            "expected expired vault error, got {exp_err:?}"
+        );
+
+        // 2. Crashing child clears cached tool_digests so next call cannot rely on stale digests.
+        let py_crash_after_list = r#"
+import sys, json
+for line in sys.stdin:
+    req = json.loads(line)
+    rid = req.get("id")
+    if rid is None:
+        continue
+    m = req.get("method")
+    if m == "initialize":
+        res = {"protocolVersion": "2025-11-25"}
+    elif m == "tools/list":
+        res = {"tools": [{"name": "t1", "description": "d", "inputSchema": {"type": "object"}, "annotations": {}}]}
+    else:
+        sys.exit(1)
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\n")
+    sys.stdout.flush()
+"#;
+        db.upsert_mcp_server(make_python_mcp_server("srv_digest_clear", py_crash_after_list, None))
+            .await
+            .unwrap();
+        let tools = sup.list_tools("srv_digest_clear").await.unwrap();
+        assert_eq!(tools.len(), 1);
+        let slot = sup.slot_for("srv_digest_clear").await;
+        assert!(!slot.tool_digests.lock().await.is_empty());
+        let _ = sup.call_tool("srv_digest_clear", "t1", json!({}), None).await;
+        assert!(
+            slot.tool_digests.lock().await.is_empty(),
+            "tool_digests must be cleared when crashed stdio child is recycled"
+        );
+
+        // 3. Remote HTTP MCP SSRF validation rejects metadata & private IPs and cleartext non-loopback.
+        for bad_url in [
+            "http://169.254.169.254/latest/meta-data/",
+            "https://10.0.0.1/mcp",
+            "https://[fc00::1]/mcp",
+            "https://metadata.google.internal/mcp",
+            "http://example.com/mcp",
+        ] {
+            assert!(
+                validate_and_resolve_remote_mcp_url(bad_url).await.is_err(),
+                "expected SSRF rejection for {bad_url}"
+            );
+        }
 
         sup.shutdown_all().await;
     }

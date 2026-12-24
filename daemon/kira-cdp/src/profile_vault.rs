@@ -11,7 +11,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -22,7 +22,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use sha2::Sha256;
 use thiserror::Error;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 const ARCHIVE_MAGIC: &[u8; 8] = b"KIRAPRF2";
 const NONCE_LEN: usize = 24;
@@ -341,15 +341,13 @@ impl ProfileVault {
         Ok(DerivedKey(okm))
     }
 
-    fn derive_gocryptfs_passphrase(&self, key: &ProfileKey) -> Result<String, VaultError> {
+    fn derive_gocryptfs_passphrase(&self, key: &ProfileKey) -> Result<Zeroizing<String>, VaultError> {
         let hk = Hkdf::<Sha256>::new(Some(b"kira-cdp-gocryptfs-v1"), self.master_key.as_bytes());
         let info = format!("gocryptfs:space={}/profile={}", key.space_id(), key.profile_id());
-        let mut okm = [0u8; 32];
-        hk.expand(info.as_bytes(), &mut okm)
+        let mut okm = Zeroizing::new([0u8; 32]);
+        hk.expand(info.as_bytes(), &mut *okm)
             .map_err(|e| VaultError::Crypto(format!("hkdf expand failed: {e}")))?;
-        let pass = hex::encode(okm);
-        okm.zeroize();
-        Ok(pass)
+        Ok(Zeroizing::new(hex::encode(&*okm)))
     }
 
     fn profile_aad(key: &ProfileKey) -> Vec<u8> {
@@ -373,9 +371,9 @@ impl ProfileVault {
         }
 
         // 1. Build uncompressed tar in memory, excluding ephemeral lock/cache paths.
-        let mut tar_buf = Vec::new();
+        let mut tar_buf = Zeroizing::new(Vec::new());
         {
-            let mut builder = tar::Builder::new(&mut tar_buf);
+            let mut builder = tar::Builder::new(&mut *tar_buf);
             append_dir_filtered(&mut builder, src_dir, Path::new(""))?;
             builder.finish()?;
         }
@@ -384,8 +382,8 @@ impl ProfileVault {
         let kek = self.derive_kek(key)?;
         let aad = Self::profile_aad(key);
 
-        let mut dek = [0u8; 32];
-        OsRng.fill_bytes(&mut dek);
+        let mut dek = Zeroizing::new([0u8; 32]);
+        OsRng.fill_bytes(&mut *dek);
 
         let mut kek_nonce_bytes = [0u8; NONCE_LEN];
         OsRng.fill_bytes(&mut kek_nonce_bytes);
@@ -394,7 +392,7 @@ impl ProfileVault {
             .encrypt(
                 XNonce::from_slice(&kek_nonce_bytes),
                 Payload {
-                    msg: &dek,
+                    msg: &*dek,
                     aad: &aad,
                 },
             )
@@ -402,34 +400,40 @@ impl ProfileVault {
 
         let mut payload_nonce_bytes = [0u8; NONCE_LEN];
         OsRng.fill_bytes(&mut payload_nonce_bytes);
-        let dek_cipher = XChaCha20Poly1305::new((&dek).into());
+        let dek_cipher = XChaCha20Poly1305::new((&*dek).into());
         let ciphertext = dek_cipher
             .encrypt(
                 XNonce::from_slice(&payload_nonce_bytes),
                 Payload {
-                    msg: &tar_buf,
+                    msg: tar_buf.as_slice(),
                     aad: &aad,
                 },
             )
             .map_err(|e| VaultError::Crypto(format!("archive encryption failed: {e}")))?;
-        dek.zeroize();
-        tar_buf.zeroize();
+        drop(dek);
+        drop(tar_buf);
 
-        // 3. Write atomically with 0600 permissions.
-        let tmp_path = dest_archive.with_extension("kira-profile.tmp");
-        {
+        // 3. Write atomically to a unique temp file created directly with 0600 permissions.
+        let mut tmp_rand = [0u8; 8];
+        OsRng.fill_bytes(&mut tmp_rand);
+        let tmp_path = dest_archive.with_extension(format!("kira-profile.{}.tmp", hex::encode(tmp_rand)));
+        let write_res: Result<(), std::io::Error> = (|| {
             let mut f = OpenOptions::new()
-                .create(true)
-                .truncate(true)
+                .create_new(true)
                 .write(true)
+                .mode(0o600)
                 .open(&tmp_path)?;
-            f.set_permissions(fs::Permissions::from_mode(0o600))?;
             f.write_all(ARCHIVE_MAGIC)?;
             f.write_all(&kek_nonce_bytes)?;
             f.write_all(&wrapped_dek)?;
             f.write_all(&payload_nonce_bytes)?;
             f.write_all(&ciphertext)?;
             f.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(VaultError::Io(err));
         }
         fs::rename(&tmp_path, dest_archive)?;
         Ok(())
@@ -459,44 +463,48 @@ impl ProfileVault {
         let aad = Self::profile_aad(key);
 
         let kek_cipher = XChaCha20Poly1305::new((&kek.0).into());
-        let mut dek_vec = kek_cipher
-            .decrypt(
-                XNonce::from_slice(kek_nonce),
-                Payload {
-                    msg: wrapped_dek,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| VaultError::Crypto("DEK authentication failed (wrong key or tampered profile)".into()))?;
+        let dek_vec = Zeroizing::new(
+            kek_cipher
+                .decrypt(
+                    XNonce::from_slice(kek_nonce),
+                    Payload {
+                        msg: wrapped_dek,
+                        aad: &aad,
+                    },
+                )
+                .map_err(|_| VaultError::Crypto("DEK authentication failed (wrong key or tampered profile)".into()))?,
+        );
         if dek_vec.len() != 32 {
-            dek_vec.zeroize();
             return Err(VaultError::Crypto("invalid unwrapped DEK length".into()));
         }
 
         let dek_cipher = XChaCha20Poly1305::new_from_slice(&dek_vec)
             .map_err(|e| VaultError::Crypto(format!("invalid DEK: {e}")))?;
-        dek_vec.zeroize();
+        drop(dek_vec);
 
-        let mut tar_bytes = dek_cipher
-            .decrypt(
-                XNonce::from_slice(payload_nonce),
-                Payload {
-                    msg: ciphertext,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| VaultError::Crypto("archive decryption failed (corrupted or tampered)".into()))?;
+        let tar_bytes = Zeroizing::new(
+            dek_cipher
+                .decrypt(
+                    XNonce::from_slice(payload_nonce),
+                    Payload {
+                        msg: ciphertext,
+                        aad: &aad,
+                    },
+                )
+                .map_err(|_| VaultError::Crypto("archive decryption failed (corrupted or tampered)".into()))?,
+        );
 
-        let mut archive = tar::Archive::new(Cursor::new(&tar_bytes));
+        let mut archive = tar::Archive::new(Cursor::new(tar_bytes.as_slice()));
         for entry_res in archive.entries()? {
             let mut entry = entry_res?;
             let rel_path = entry.path()?.into_owned();
             validate_safe_relative_path(&rel_path)?;
-            if entry.header().entry_type().is_symlink() || entry.header().entry_type().is_hard_link() {
+            let entry_type = entry.header().entry_type();
+            if !matches!(entry_type, tar::EntryType::Regular | tar::EntryType::Directory) {
                 return Err(VaultError::UnsafeArchivePath(rel_path.display().to_string()));
             }
             let out_path = dest_dir.join(&rel_path);
-            if entry.header().entry_type().is_dir() {
+            if entry_type == tar::EntryType::Directory {
                 fs::create_dir_all(&out_path)?;
             } else {
                 if let Some(parent) = out_path.parent() {
@@ -505,7 +513,6 @@ impl ProfileVault {
                 entry.unpack(&out_path)?;
             }
         }
-        tar_bytes.zeroize();
         Ok(())
     }
 
@@ -516,18 +523,16 @@ impl ProfileVault {
         mount_dir: &Path,
     ) -> Result<(), VaultError> {
         ensure_dir_0700(cipher_dir)?;
-        let mut passphrase = self.derive_gocryptfs_passphrase(key)?;
+        let passphrase = self.derive_gocryptfs_passphrase(key)?;
         if !cipher_dir.join("gocryptfs.conf").exists() {
             run_gocryptfs_with_pass(&["-init", "-q", "-passfile", "/dev/stdin"], cipher_dir, None, &passphrase)?;
         }
-        let res = run_gocryptfs_with_pass(
+        run_gocryptfs_with_pass(
             &["-q", "-passfile", "/dev/stdin"],
             cipher_dir,
             Some(mount_dir),
             &passphrase,
-        );
-        passphrase.zeroize();
-        res
+        )
     }
 }
 

@@ -471,22 +471,49 @@ impl BrowserService {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'key'".into()))?;
-            if let (Some(snap_id), Some(ref_id)) = (
-                params.get("snapshotId").and_then(Value::as_str),
-                params.get("ref").and_then(Value::as_str).filter(|s| !s.trim().is_empty()),
-            ) {
-                if let Ok((_, resolved)) = session.compiler.resolve_ref(snap_id, ref_id) {
-                    let bid = resolved.backend_node_id;
-                    let rect = resolved.rect;
-                    let _ = session.browser.cdp.dom_scroll_into_view_if_needed(bid, sid).await;
-                    let click_rect = query_element_rect(&session.browser.cdp, bid, sid)
-                        .await
-                        .unwrap_or(rect);
-                    let (cx, cy) = click_rect.center();
-                    let _ = dispatch_click(&session.browser.cdp, cx, cy, sid).await;
-                }
-            }
             let main_key = key_spec.rsplit('+').next().unwrap_or(key_spec);
+            let target_ref = match (
+                params.get("snapshotId").and_then(Value::as_str),
+                params
+                    .get("ref")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty()),
+            ) {
+                (Some(snap_id), Some(ref_id)) => {
+                    let (u, r) = session.compiler.resolve_ref(snap_id, ref_id)?;
+                    Some((u.to_string(), r.clone()))
+                }
+                _ => None,
+            };
+
+            let decision = classify_press_key_action(
+                main_key,
+                &session.current_url,
+                session.password_focused,
+                target_ref
+                    .as_ref()
+                    .map(|(u, r)| (u.as_str(), r)),
+            );
+            if let Some(early) =
+                enforce_hitl_decision(decision, approved, &session.browser.cdp, sid).await?
+            {
+                return Ok(early);
+            }
+
+            if let Some((_, resolved)) = target_ref {
+                let bid = resolved.backend_node_id;
+                let rect = resolved.rect;
+                let _ = session
+                    .browser
+                    .cdp
+                    .dom_scroll_into_view_if_needed(bid, sid)
+                    .await;
+                let click_rect = query_element_rect(&session.browser.cdp, bid, sid)
+                    .await
+                    .unwrap_or(rect);
+                let (cx, cy) = click_rect.center();
+                let _ = dispatch_click(&session.browser.cdp, cx, cy, sid).await;
+            }
             dispatch_special_key(&session.browser.cdp, main_key, sid).await?;
             let (snap, _) = capture_compiled_snapshot(session, DEFAULT_SNAPSHOT_ELEMENTS).await?;
             return Ok(json!({ "status": "ok", "snapshot": snap }));
@@ -501,7 +528,16 @@ impl BrowserService {
                 .get("ref")
                 .and_then(Value::as_str)
                 .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'ref'".into()))?;
-            let resolved = session.compiler.resolve_ref(snapshot_id, ref_id)?.1.clone();
+            let (page_url, resolved) = {
+                let (u, r) = session.compiler.resolve_ref(snapshot_id, ref_id)?;
+                (u.to_string(), r.clone())
+            };
+            let decision = classify_focus_action(&page_url, &resolved);
+            if let Some(early) =
+                enforce_hitl_decision(decision, approved, &session.browser.cdp, sid).await?
+            {
+                return Ok(early);
+            }
             let _ = session
                 .browser
                 .cdp
@@ -585,41 +621,10 @@ impl BrowserService {
             rect: Some(resolved.rect),
         });
 
-        match decision {
-            Decision::RequireHumanTakeover { reason, detail } => {
-                return Ok(json!({
-                    "status": "require_takeover",
-                    "reason": reason,
-                    "detail": detail,
-                }));
-            }
-            Decision::RequireHitl {
-                summary,
-                matched_rule,
-                target_rect,
-            } if !approved => {
-                let raw_b64 = session
-                    .browser
-                    .cdp
-                    .page_capture_screenshot("jpeg", Some(75), None, sid)
-                    .await?;
-                let raw_bytes = BASE64
-                    .decode(raw_b64.as_bytes())
-                    .map_err(|e| BrowserServiceError::InvalidParams(e.to_string()))?;
-                let annotated = if let Some(rect) = target_rect {
-                    annotate_red_box_jpeg(&raw_bytes, rect, 1.0)?
-                } else {
-                    raw_bytes
-                };
-                return Ok(json!({
-                    "status": "require_hitl",
-                    "summary": summary,
-                    "matchedRule": matched_rule,
-                    "targetRect": target_rect,
-                    "annotatedScreenshotBase64": BASE64.encode(annotated),
-                }));
-            }
-            Decision::Allow | Decision::RequireHitl { .. } => {}
+        if let Some(early) =
+            enforce_hitl_decision(decision, approved, &session.browser.cdp, sid).await?
+        {
+            return Ok(early);
         }
 
         // Scroll target into view and dispatch CDP action.
@@ -846,15 +851,21 @@ impl BrowserService {
         let default_max_w = if mobile { 540 } else { 640 };
         let default_max_h = if mobile { 1280 } else { 960 };
         let cfg_override = ScreencastConfig {
-            quality: params.get("quality").and_then(Value::as_u64).unwrap_or(55) as u8,
+            quality: params
+                .get("quality")
+                .and_then(Value::as_u64)
+                .unwrap_or(55)
+                .min(u8::MAX as u64) as u8,
             max_width: params
                 .get("maxWidth")
                 .and_then(Value::as_u64)
-                .unwrap_or(default_max_w) as u32,
+                .unwrap_or(default_max_w)
+                .min(u32::MAX as u64) as u32,
             max_height: params
                 .get("maxHeight")
                 .and_then(Value::as_u64)
-                .unwrap_or(default_max_h) as u32,
+                .unwrap_or(default_max_h)
+                .min(u32::MAX as u64) as u32,
             ..Default::default()
         };
 
@@ -1766,6 +1777,11 @@ async fn capture_compiled_snapshot_with_options(
                         {
                             dom_meta.extend(parse_cdp_dom_snapshot(&child_dom));
                         }
+                        let _ = session
+                            .browser
+                            .cdp
+                            .send("Target.detachFromTarget", json!({ "sessionId": child_sid }))
+                            .await;
                     }
                 }
             }
@@ -2047,6 +2063,115 @@ async fn dispatch_click(
     .await?;
     debug!("dispatched click at ({x:.1}, {y:.1})");
     Ok(())
+}
+
+async fn enforce_hitl_decision(
+    decision: Decision,
+    approved: bool,
+    cdp: &Arc<crate::cdp::CdpClient>,
+    sid: Option<&str>,
+) -> Result<Option<Value>, BrowserServiceError> {
+    match decision {
+        Decision::RequireHumanTakeover { reason, detail } => Ok(Some(json!({
+            "status": "require_takeover",
+            "reason": reason,
+            "detail": detail,
+        }))),
+        Decision::RequireHitl {
+            summary,
+            matched_rule,
+            target_rect,
+        } if !approved => {
+            let raw_b64 = cdp
+                .page_capture_screenshot("jpeg", Some(75), None, sid)
+                .await?;
+            let raw_bytes = BASE64
+                .decode(raw_b64.as_bytes())
+                .map_err(|e| BrowserServiceError::InvalidParams(e.to_string()))?;
+            let annotated = if let Some(rect) = target_rect {
+                annotate_red_box_jpeg(&raw_bytes, rect, 1.0)?
+            } else {
+                raw_bytes
+            };
+            Ok(Some(json!({
+                "status": "require_hitl",
+                "summary": summary,
+                "matchedRule": matched_rule,
+                "targetRect": target_rect,
+                "annotatedScreenshotBase64": BASE64.encode(annotated),
+            })))
+        }
+        Decision::Allow | Decision::RequireHitl { .. } => Ok(None),
+    }
+}
+
+pub(crate) fn classify_focus_action(
+    page_url: &str,
+    resolved: &crate::snapshot::ResolvedElement,
+) -> Decision {
+    classify_action(&ActionTarget {
+        page_url,
+        action: ActionKind::Click,
+        role: &resolved.role,
+        tag: &resolved.tag,
+        label: &resolved.label,
+        input_type: resolved.input_type.as_deref(),
+        autocomplete: resolved.autocomplete.as_deref(),
+        form_method: resolved.form_method.as_deref(),
+        rect: Some(resolved.rect),
+    })
+}
+
+pub(crate) fn classify_press_key_action(
+    main_key: &str,
+    current_url: &str,
+    password_focused: bool,
+    target_ref: Option<(&str, &crate::snapshot::ResolvedElement)>,
+) -> Decision {
+    let is_activating_key = main_key.eq_ignore_ascii_case("enter")
+        || main_key.eq_ignore_ascii_case("return")
+        || main_key.eq_ignore_ascii_case("space")
+        || main_key == " ";
+    if let Some((page_url, resolved)) = target_ref {
+        let action = if is_activating_key {
+            ActionKind::PressEnter
+        } else {
+            ActionKind::Click
+        };
+        classify_action(&ActionTarget {
+            page_url,
+            action,
+            role: &resolved.role,
+            tag: &resolved.tag,
+            label: &resolved.label,
+            input_type: resolved.input_type.as_deref(),
+            autocomplete: resolved.autocomplete.as_deref(),
+            form_method: resolved.form_method.as_deref(),
+            rect: Some(resolved.rect),
+        })
+    } else if is_activating_key || password_focused {
+        classify_action(&ActionTarget {
+            page_url: current_url,
+            action: if is_activating_key {
+                ActionKind::PressEnter
+            } else {
+                ActionKind::Click
+            },
+            role: "",
+            tag: "",
+            label: "",
+            input_type: if password_focused {
+                Some("password")
+            } else {
+                None
+            },
+            autocomplete: None,
+            form_method: None,
+            rect: None,
+        })
+    } else {
+        Decision::Allow
+    }
 }
 
 async fn dispatch_special_key(
@@ -2389,5 +2514,106 @@ mod live_tests {
         assert!(!diag_str.contains("SECRET_HOST_COOKIE"));
         assert!(diag_str.contains("auth_token"));
         assert!(diag_str.contains("twid"));
+    }
+
+    #[test]
+    fn focus_and_press_key_route_through_hitl_and_takeover_classifiers() {
+        use crate::hitl_guard::TakeoverReason;
+        use crate::snapshot::ResolvedElement;
+
+        let rect = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 36.0,
+        };
+        let password_el = ResolvedElement {
+            ref_id: "e1".into(),
+            backend_node_id: 101,
+            role: "textbox".into(),
+            tag: "input".into(),
+            label: "Password".into(),
+            input_type: Some("password".into()),
+            autocomplete: Some("current-password".into()),
+            form_method: Some("POST".into()),
+            rect,
+            sensitive: true,
+            disabled: false,
+        };
+        assert!(matches!(
+            classify_focus_action("https://example.com/login", &password_el),
+            Decision::RequireHumanTakeover {
+                reason: TakeoverReason::PasswordInput,
+                ..
+            }
+        ));
+
+        let delete_btn = ResolvedElement {
+            ref_id: "e2".into(),
+            backend_node_id: 102,
+            role: "button".into(),
+            tag: "button".into(),
+            label: "Delete Account".into(),
+            input_type: None,
+            autocomplete: None,
+            form_method: None,
+            rect,
+            sensitive: false,
+            disabled: false,
+        };
+        assert!(matches!(
+            classify_focus_action("https://example.com/settings", &delete_btn),
+            Decision::RequireHitl { .. }
+        ));
+
+        let post_input = ResolvedElement {
+            ref_id: "e3".into(),
+            backend_node_id: 103,
+            role: "textbox".into(),
+            tag: "input".into(),
+            label: "Comment".into(),
+            input_type: Some("text".into()),
+            autocomplete: None,
+            form_method: Some("POST".into()),
+            rect,
+            sensitive: false,
+            disabled: false,
+        };
+        assert!(matches!(
+            classify_press_key_action(
+                "Enter",
+                "https://example.com/post",
+                false,
+                Some(("https://example.com/post", &post_input)),
+            ),
+            Decision::RequireHitl { .. }
+        ));
+        assert!(matches!(
+            classify_press_key_action(
+                "Space",
+                "https://example.com/post",
+                false,
+                Some(("https://example.com/post", &post_input)),
+            ),
+            Decision::RequireHitl { .. }
+        ));
+        // Blind Enter on a sensitive page without ref still escalates to HITL
+        assert!(matches!(
+            classify_press_key_action("Enter", "https://shop.example.com/checkout", false, None),
+            Decision::RequireHitl { .. }
+        ));
+        // Blind key while password field is focused escalates to takeover
+        assert!(matches!(
+            classify_press_key_action("Tab", "https://example.com/login", true, None),
+            Decision::RequireHumanTakeover {
+                reason: TakeoverReason::PasswordInput,
+                ..
+            }
+        ));
+        // Non-activating key on benign non-sensitive page without ref is allowed
+        assert_eq!(
+            classify_press_key_action("Escape", "https://docs.example.com/guide", false, None),
+            Decision::Allow
+        );
     }
 }

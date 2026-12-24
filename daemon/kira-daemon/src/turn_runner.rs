@@ -26,6 +26,68 @@ const PHONE_BRIDGE_TIMEOUT_SECS: u64 = 25;
 const MAX_TURN_WALL_CLOCK_MS: i64 = 15 * 60 * 1000;
 const HARD_MAX_TURN_STEPS: usize = 120;
 const DEFAULT_MAX_TURN_STEPS: usize = 64;
+const TERMINAL_TURN_TTL_MS: i64 = 5 * 60 * 1000;
+const MAX_CACHED_TURNS: usize = 256;
+const MAX_SSE_LINE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+const MAX_EXEC_STDOUT_BYTES: u64 = 64 * 1024;
+const MAX_EXEC_STDERR_BYTES: u64 = 32 * 1024;
+const DAEMON_EXEC_ENV_ALLOWLIST: &[&str] = &[
+    "PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "USER", "TZ",
+];
+
+/// Bounded byte-level SSE line splitter that decodes UTF-8 only on complete `\n`-delimited lines,
+/// preventing multi-byte UTF-8 characters (Arabic/CJK/emoji) split across HTTP chunk boundaries
+/// from being corrupted into U+FFFD replacement characters.
+struct SseLineBuffer {
+    buf: Vec<u8>,
+    max_bytes: usize,
+}
+
+impl SseLineBuffer {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(4096),
+            max_bytes,
+        }
+    }
+
+    fn push_chunk(&mut self, chunk: &[u8]) -> Result<Vec<String>, String> {
+        if self.buf.len().saturating_add(chunk.len()) > self.max_bytes {
+            return Err(format!(
+                "SSE line buffer exceeded {} byte limit",
+                self.max_bytes
+            ));
+        }
+        self.buf.extend_from_slice(chunk);
+        let mut lines = Vec::new();
+        let mut start = 0usize;
+        while let Some(rel_nl) = self.buf[start..].iter().position(|&b| b == b'\n') {
+            let nl = start + rel_nl;
+            let line = String::from_utf8_lossy(&self.buf[start..nl])
+                .trim()
+                .to_string();
+            lines.push(line);
+            start = nl + 1;
+        }
+        if start > 0 {
+            self.buf.drain(..start);
+        }
+        Ok(lines)
+    }
+
+    fn flush_remaining(&mut self) -> Option<String> {
+        if self.buf.is_empty() {
+            return None;
+        }
+        let line = String::from_utf8_lossy(&self.buf).trim().to_string();
+        self.buf.clear();
+        if line.is_empty() {
+            None
+        } else {
+            Some(line)
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -211,6 +273,7 @@ impl TurnRunner {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(180))
             .connect_timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
             .user_agent("kira-daemon-turn-runner/0.2")
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
@@ -225,6 +288,44 @@ impl TurnRunner {
         })
     }
 
+    /// Marks any orphaned `status = 'running'` rows left over from a prior crash/restart as `'failed'`.
+    pub async fn fail_orphaned_running_turns(&self) -> Result<usize, crate::db::DbError> {
+        self.db.fail_orphaned_running_turns().await
+    }
+
+    /// Evicts terminal turns past TTL (or oldest terminal turns above `MAX_CACHED_TURNS`);
+    /// evicted completed turns remain readable via SQLite fallback in `poll_turn`.
+    async fn evict_stale_turns(&self, now_ms: i64) {
+        let snapshot: Vec<(String, Arc<Mutex<LiveTurnState>>)> = {
+            let map = self.turns.read().await;
+            map.iter().map(|(k, v)| (k.clone(), Arc::clone(v))).collect()
+        };
+        let mut to_remove = Vec::new();
+        let mut terminal_ages: Vec<(String, i64)> = Vec::new();
+        for (id, arc) in snapshot {
+            let st = arc.lock().await;
+            if st.status != "running" {
+                let fin = st.finished_at.unwrap_or(st.started_at);
+                if now_ms.saturating_sub(fin) >= TERMINAL_TURN_TTL_MS {
+                    to_remove.push(id);
+                } else {
+                    terminal_ages.push((id, fin));
+                }
+            }
+        }
+        let mut map = self.turns.write().await;
+        for id in to_remove {
+            map.remove(&id);
+        }
+        if map.len() > MAX_CACHED_TURNS {
+            terminal_ages.sort_by_key(|(_, fin)| *fin);
+            let excess = map.len() - MAX_CACHED_TURNS;
+            for (id, _) in terminal_ages.into_iter().take(excess) {
+                map.remove(&id);
+            }
+        }
+    }
+
     pub async fn start_turn(
         self: &Arc<Self>,
         req: TurnStartRequest,
@@ -237,10 +338,36 @@ impl TurnRunner {
             ));
         }
 
+        let now = now_unix_millis();
+        self.evict_stale_turns(now).await;
+
+        // Validate base_url (HTTPS + SSRF check unless explicitly localhost/Ollama or test harness).
+        let allow_localhost = req.provider_key.trim().is_empty()
+            || req.provider_key.trim().eq_ignore_ascii_case("local_none")
+            || cfg!(test);
+        let url_to_check = if req.dialect.trim().eq_ignore_ascii_case("gemini") {
+            normalize_gemini_base_url(&req.base_url)
+        } else {
+            req.base_url.clone()
+        };
+        crate::scheduler::resolve_and_validate_llm_base_url(&url_to_check, allow_localhost)
+            .await
+            .map_err(|msg| (axum::http::StatusCode::BAD_REQUEST, "invalid_base_url", msg))?;
+
+        // Reject duplicate running turn_id with 409 Conflict instead of clobbering active state.
+        if let Some(existing) = self.turns.read().await.get(&req.turn_id).cloned() {
+            if existing.lock().await.status == "running" {
+                return Err((
+                    axum::http::StatusCode::CONFLICT,
+                    "turn_already_running",
+                    format!("turnId '{}' is already running", req.turn_id),
+                ));
+            }
+        }
+
         // Resolve encrypted LLM API key from DaemonVault (local-none allowed for Ollama/local endpoints).
         let api_key = self.resolve_provider_api_key(&req.provider_key).await?;
 
-        let now = now_unix_millis();
         let turn_id = req.turn_id.clone();
 
         // Persist initial turn row + user trigger message if non-ephemeral.
@@ -1047,6 +1174,20 @@ impl TurnRunner {
         args: &Value,
         live: &Arc<Mutex<LiveTurnState>>,
     ) -> (String, bool, Option<DaemonBrowserToolMeta>) {
+        // Security gate: ONLY tools explicitly declared in `req.tools` may ever be invoked.
+        if !req.tools.iter().any(|t| t.name == tool_name) {
+            return (
+                json!({
+                    "error": "tool_not_allowed",
+                    "tool": tool_name,
+                    "message": format!("Tool '{tool_name}' was not declared in this turn's allowed tool list")
+                })
+                .to_string(),
+                true,
+                None,
+            );
+        }
+
         // 1. Daemon-native browser CDP tools (unless caller explicitly requested target="phone").
         let explicit_phone_browser = args
             .get("target")
@@ -1073,29 +1214,65 @@ impl TurnRunner {
             }
         }
 
-        // 3. Daemon workspace shell execution (`daemon_exec`).
+        // 3. Daemon workspace shell execution (`daemon_exec`) with scrubbed env, process-group kill on timeout, and bounded output.
         if tool_name == "daemon_exec" {
-            let cmd = args
+            let cmd_str = args
                 .get("command")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            if cmd.is_empty() {
+            if cmd_str.is_empty() {
                 return (json!({ "error": "missing command" }).to_string(), true, None);
             }
-            let out = tokio::time::timeout(
-                Duration::from_secs(30),
-                tokio::process::Command::new("/bin/sh")
-                    .arg("-lc")
-                    .arg(cmd)
-                    .output(),
-            )
-            .await;
-            return match out {
-                Ok(Ok(o)) => {
-                    let stdout = String::from_utf8_lossy(&o.stdout);
-                    let stderr = String::from_utf8_lossy(&o.stderr);
-                    let code = o.status.code().unwrap_or(-1);
+            let mut cmd = tokio::process::Command::new("/bin/sh");
+            cmd.arg("-lc")
+                .arg(cmd_str)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            cmd.env_clear();
+            for key in DAEMON_EXEC_ENV_ALLOWLIST {
+                if let Ok(val) = std::env::var(key) {
+                    cmd.env(key, val);
+                }
+            }
+            #[cfg(unix)]
+            cmd.process_group(0);
+
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => return (json!({ "error": e.to_string() }).to_string(), true, None),
+            };
+            #[cfg(unix)]
+            let pgid = child.id().map(|id| id as i32);
+
+            let stdout_pipe = child.stdout.take();
+            let stderr_pipe = child.stderr.take();
+            let stdout_task = tokio::spawn(async move {
+                use tokio::io::AsyncReadExt;
+                let mut buf = Vec::new();
+                if let Some(out) = stdout_pipe {
+                    let _ = out.take(MAX_EXEC_STDOUT_BYTES).read_to_end(&mut buf).await;
+                }
+                buf
+            });
+            let stderr_task = tokio::spawn(async move {
+                use tokio::io::AsyncReadExt;
+                let mut buf = Vec::new();
+                if let Some(err) = stderr_pipe {
+                    let _ = err.take(MAX_EXEC_STDERR_BYTES).read_to_end(&mut buf).await;
+                }
+                buf
+            });
+
+            return match tokio::time::timeout(Duration::from_secs(30), child.wait()).await {
+                Ok(Ok(status)) => {
+                    let stdout_bytes = stdout_task.await.unwrap_or_default();
+                    let stderr_bytes = stderr_task.await.unwrap_or_default();
+                    let stdout = String::from_utf8_lossy(&stdout_bytes);
+                    let stderr = String::from_utf8_lossy(&stderr_bytes);
+                    let code = status.code().unwrap_or(-1);
                     (
                         json!({
                             "exitCode": code,
@@ -1107,8 +1284,25 @@ impl TurnRunner {
                         None,
                     )
                 }
-                Ok(Err(e)) => (json!({ "error": e.to_string() }).to_string(), true, None),
-                Err(_) => (json!({ "error": "command timed out" }).to_string(), true, None),
+                Ok(Err(e)) => {
+                    stdout_task.abort();
+                    stderr_task.abort();
+                    (json!({ "error": e.to_string() }).to_string(), true, None)
+                }
+                Err(_) => {
+                    #[cfg(unix)]
+                    if let Some(pg) = pgid {
+                        // SAFETY: pg is a positive process group ID created by process_group(0).
+                        unsafe {
+                            libc::killpg(pg, libc::SIGKILL);
+                        }
+                    }
+                    let _ = child.start_kill();
+                    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                    stdout_task.abort();
+                    stderr_task.abort();
+                    (json!({ "error": "command timed out" }).to_string(), true, None)
+                }
             };
         }
 
@@ -1180,16 +1374,29 @@ impl TurnRunner {
             Value::Object(m) => m.clone(),
             _ => serde_json::Map::new(),
         };
+        // Security invariant: NEVER trust LLM-supplied `"approved"` flags, and NEVER auto-approve
+        // `browser_commit` inside TurnRunner without explicit human approval.
+        params.remove("approved");
         params.insert("spaceId".to_string(), json!(req.space_id));
         params.insert("profileId".to_string(), json!("default"));
+        if tool_name == "browser_commit" {
+            return Some((
+                json!({
+                    "status": "require_hitl",
+                    "error": "human_approval_required",
+                    "tool": "browser_commit",
+                    "target": "daemon",
+                    "message": "browser_commit requires explicit human approval and cannot be auto-approved by TurnRunner"
+                })
+                .to_string(),
+                true,
+                None,
+            ));
+        }
         let rpc_method = match tool_name {
             "browser_open" => "browser.open",
             "browser_snapshot" => "browser.snapshot",
             "browser_interact" => "browser.act",
-            "browser_commit" => {
-                params.insert("approved".to_string(), json!(true));
-                "browser.act"
-            }
             "browser_close" => "browser.close",
             _ => return None,
         };
@@ -1367,14 +1574,12 @@ impl TurnRunner {
         };
 
         let mut out = LlmStepOutput::default();
-        let mut buf = String::new();
+        let mut sse_buf = SseLineBuffer::new(MAX_SSE_LINE_BUFFER_BYTES);
         let mut call_counter = 0usize;
 
         while let Some(bytes) = resp.chunk().await.map_err(|e| format!("gemini stream: {e}"))? {
-            buf.push_str(&String::from_utf8_lossy(&bytes));
-            while let Some(nl) = buf.find('\n') {
-                let line = buf[..nl].trim().to_string();
-                buf.drain(..=nl);
+            let lines = sse_buf.push_chunk(&bytes)?;
+            for line in lines {
                 let Some(data) = line.strip_prefix("data:") else {
                     continue;
                 };
@@ -1465,6 +1670,7 @@ impl TurnRunner {
                 }
             }
         }
+        let _ = sse_buf.flush_remaining();
         Ok(out)
     }
 
@@ -1537,13 +1743,11 @@ impl TurnRunner {
 
         let mut out = LlmStepOutput::default();
         let mut partial_calls: HashMap<usize, (String, String, String)> = HashMap::new();
-        let mut buf = String::new();
+        let mut sse_buf = SseLineBuffer::new(MAX_SSE_LINE_BUFFER_BYTES);
 
         while let Some(bytes) = resp.chunk().await.map_err(|e| format!("openai-compat stream: {e}"))? {
-            buf.push_str(&String::from_utf8_lossy(&bytes));
-            while let Some(nl) = buf.find('\n') {
-                let line = buf[..nl].trim().to_string();
-                buf.drain(..=nl);
+            let lines = sse_buf.push_chunk(&bytes)?;
+            for line in lines {
                 let Some(data) = line.strip_prefix("data:") else {
                     continue;
                 };
@@ -2575,6 +2779,157 @@ mod tests {
         assert!(synced[0].can_continue);
         assert_eq!(synced[0].paused_reason.as_deref(), Some("step_limit_reached"));
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn undeclared_daemon_exec_rejected_browser_interact_strips_approved_and_commit_requires_hitl() {
+        use crate::browser_hook::BrowserHookError;
+
+        let captured_params = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let captured_ref = Arc::clone(&captured_params);
+        struct CapturingBrowser(Arc<Mutex<Vec<(String, Value)>>>);
+        #[async_trait::async_trait]
+        impl DaemonBrowserHandler for CapturingBrowser {
+            fn capabilities(&self) -> Vec<String> {
+                vec!["browser.cdp".to_string()]
+            }
+            fn handles_rpc_method(&self, method: &str) -> bool {
+                method.starts_with("browser.")
+            }
+            async fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, BrowserHookError> {
+                self.0.lock().await.push((method.to_string(), params));
+                Ok(json!({ "status": "ok" }))
+            }
+            async fn handle_ws_binary(&self, _session_id: &str, _frame: Vec<u8>) -> Result<Option<Vec<u8>>, BrowserHookError> {
+                Ok(None)
+            }
+        }
+
+        let db = DaemonDb::open_in_memory().unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked("node_sec".into(), [0x66u8; 32]));
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let sched = Arc::new(RoutineScheduler::new(db.clone(), vault.clone(), mcp.clone(), "http://127.0.0.1:11434".into()));
+        let runner = TurnRunner::new(db, vault, mcp, sched, Arc::new(CapturingBrowser(captured_ref)));
+
+        let req = TurnStartRequest {
+            turn_id: "t_sec_1".into(),
+            space_id: "sp_1".into(),
+            chat_id: "ch_1".into(),
+            trigger_msg_id: None,
+            assistant_msg_id: "a_1".into(),
+            chat_title: None,
+            dialect: "openai_chat_compat".into(),
+            base_url: "https://api.openai.com/v1".into(),
+            model_id: "gpt-4o".into(),
+            provider_label: None,
+            provider_key: "local_none".into(),
+            system_prompt: String::new(),
+            messages: vec![],
+            tools: vec![
+                TurnToolSpec {
+                    name: "browser_interact".into(),
+                    description: "Interact".into(),
+                    input_schema: json!({}),
+                },
+                TurnToolSpec {
+                    name: "browser_commit".into(),
+                    description: "Commit".into(),
+                    input_schema: json!({}),
+                },
+            ],
+            max_steps: 4,
+            thinking_effort: None,
+            ephemeral: false,
+            notify_policy: "every_turn".into(),
+            notify_threshold_secs: 15,
+            phone_connected: false,
+        };
+        let (seq_tx, _seq_rx) = watch::channel(0u64);
+        let live = Arc::new(Mutex::new(LiveTurnState {
+            status: "running".into(),
+            model_id: "gpt-4o".into(),
+            reply_text: String::new(),
+            thinking_text: String::new(),
+            error_text: None,
+            paused_reason: None,
+            can_continue: false,
+            usage: TurnUsageDto::default(),
+            steps: 1,
+            started_at: now_unix_millis(),
+            finished_at: None,
+            last_phone_poll_at: 0,
+            active_pollers: Arc::new(AtomicUsize::new(0)),
+            next_delta_seq: 0,
+            deltas: Vec::new(),
+            tool_events: Vec::new(),
+            pending_bridge: HashMap::new(),
+            seq_tx,
+            handle: None,
+        }));
+
+        // 1. Undeclared `daemon_exec` MUST be rejected with `tool_not_allowed`
+        let (exec_res, exec_err, _) = runner
+            .execute_tool(&req, "c_exec", "daemon_exec", &json!({ "command": "id" }), &live)
+            .await;
+        assert!(exec_err);
+        let exec_val: Value = serde_json::from_str(&exec_res).unwrap();
+        assert_eq!(exec_val["error"], json!("tool_not_allowed"));
+
+        // 2. `browser_interact` MUST strip LLM-supplied `"approved": true`
+        let (_, interact_err, _) = runner
+            .execute_tool(
+                &req,
+                "c_int",
+                "browser_interact",
+                &json!({ "action": "click", "ref": "e1", "approved": true }),
+                &live,
+            )
+            .await;
+        assert!(!interact_err);
+        {
+            let calls = captured_params.lock().await;
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, "browser.act");
+            assert!(
+                calls[0].1.get("approved").is_none(),
+                "approved flag must be stripped from LLM browser_interact args: {:?}",
+                calls[0].1
+            );
+        }
+
+        // 3. `browser_commit` MUST NOT auto-approve; returns `require_hitl` without invoking browser.act
+        let (commit_res, commit_err, _) = runner
+            .execute_tool(
+                &req,
+                "c_com",
+                "browser_commit",
+                &json!({ "action": "click", "ref": "e2", "approved": true }),
+                &live,
+            )
+            .await;
+        assert!(commit_err);
+        let commit_val: Value = serde_json::from_str(&commit_res).unwrap();
+        assert_eq!(commit_val["status"], json!("require_hitl"));
+        assert_eq!(captured_params.lock().await.len(), 1, "browser_commit must not call browser.act");
+    }
+
+    #[test]
+    fn sse_line_buffer_preserves_multibyte_arabic_and_emoji_split_across_chunks() {
+        let mut buf = SseLineBuffer::new(MAX_SSE_LINE_BUFFER_BYTES);
+        let full = "data: {\"text\":\"مرحبا بالعالم 🚀🔥\"}\n\n".as_bytes();
+        let mut collected = Vec::new();
+        // Feed 1 byte at a time so every multi-byte UTF-8 sequence is split across chunk boundaries.
+        for b in full {
+            collected.extend(buf.push_chunk(&[*b]).unwrap());
+        }
+        assert!(
+            collected.iter().any(|l| l.contains("مرحبا بالعالم 🚀🔥")),
+            "expected intact Arabic+emoji without U+FFFD corruption, got: {collected:?}"
+        );
+        assert!(
+            collected.iter().all(|l| !l.contains('\u{FFFD}')),
+            "must never contain replacement char U+FFFD: {collected:?}"
+        );
     }
 }
 

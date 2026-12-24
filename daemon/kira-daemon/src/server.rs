@@ -298,10 +298,16 @@ pub async fn serve(state: Arc<AppState>) -> Result<(), Box<dyn std::error::Error
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    // Crash recovery: transition any in-flight `dispatching` effects to `outcome_unknown`.
+    // Crash recovery: transition any in-flight `dispatching` effects to `outcome_unknown`
+    // and mark any orphaned `running` daemon turns as `failed`.
     if let Ok(recovered) = state.db.recover_in_flight_effects().await {
         if !recovered.is_empty() {
             tracing::warn!(count = recovered.len(), "recovered in-flight effects to outcome_unknown");
+        }
+    }
+    if let Ok(orphaned) = state.turn_runner.fail_orphaned_running_turns().await {
+        if orphaned > 0 {
+            tracing::warn!(count = orphaned, "marked orphaned running turns as failed on startup");
         }
     }
 
@@ -440,6 +446,8 @@ async fn handle_pairing_claim(
     if let Err(err) = state.pairing_nonces.consume(&req.pairing_nonce, now_s) {
         return api_error(StatusCode::UNAUTHORIZED, &err.to_string());
     }
+    // Remove persisted bootstrap pairing nonce immediately on consumption so restarts cannot replay it.
+    let _ = state.db.delete_meta("bootstrap_pairing_nonce".into()).await;
 
     let now_ms = now_unix_millis();
     let device = PairedDevice {
@@ -699,6 +707,13 @@ async fn dispatch_rpc(
                 .unwrap_or(80)
                 .clamp(1, 200) as usize;
             let resolved = resolve_workspace_path(requested)?;
+            if is_sensitive_daemon_file(&resolved, &state.config.data_dir) {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "forbidden_path",
+                    "listing private keys, vault material, or daemon state directories is blocked".into(),
+                ));
+            }
             let mut rd = tokio::fs::read_dir(&resolved).await.map_err(|e| {
                 (
                     StatusCode::BAD_REQUEST,
@@ -748,7 +763,7 @@ async fn dispatch_rpc(
                 .unwrap_or(32_768)
                 .clamp(256, 131_072) as usize;
             let resolved = resolve_workspace_path(requested)?;
-            if is_sensitive_daemon_file(&resolved) {
+            if is_sensitive_daemon_file(&resolved, &state.config.data_dir) {
                 return Err((
                     StatusCode::FORBIDDEN,
                     "forbidden_path",
@@ -790,45 +805,38 @@ async fn dispatch_rpc(
                 .unwrap_or(30)
                 .clamp(1, 120);
             let started = std::time::Instant::now();
-            let child = tokio::process::Command::new("sh")
-                .arg("-c")
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.arg("-c")
                 .arg(command)
                 .current_dir(&cwd)
+                .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "exec_failed",
-                        format!("failed to spawn shell command: {e}"),
-                    )
-                })?;
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(timeout_secs),
-                child.wait_with_output(),
-            )
-            .await
-            {
-                Ok(Ok(out)) => {
-                    let stdout_full = String::from_utf8_lossy(&out.stdout);
-                    let stderr_full = String::from_utf8_lossy(&out.stderr);
-                    Ok(json!({
-                        "cwd": cwd.to_string_lossy(),
-                        "exitCode": out.status.code().unwrap_or(-1),
-                        "timedOut": false,
-                        "durationMs": started.elapsed().as_millis() as u64,
-                        "stdout": stdout_full.chars().take(16_384).collect::<String>(),
-                        "stderr": stderr_full.chars().take(8_192).collect::<String>(),
-                    }))
-                }
-                Ok(Err(e)) => Err((
+                .kill_on_drop(true);
+            scrub_child_env(&mut cmd);
+            #[cfg(unix)]
+            cmd.process_group(0);
+            let mut child = cmd.spawn().map_err(|e| {
+                (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "exec_failed",
-                    format!("command wait failed: {e}"),
-                )),
-                Err(_) => Ok(json!({
+                    format!("failed to spawn shell command: {e}"),
+                )
+            })?;
+            match wait_child_bounded(&mut child, timeout_secs, 64 * 1024, 32 * 1024).await {
+                Ok(BoundedExecOutput::Finished {
+                    exit_code,
+                    stdout,
+                    stderr,
+                }) => Ok(json!({
+                    "cwd": cwd.to_string_lossy(),
+                    "exitCode": exit_code,
+                    "timedOut": false,
+                    "durationMs": started.elapsed().as_millis() as u64,
+                    "stdout": stdout.chars().take(16_384).collect::<String>(),
+                    "stderr": stderr.chars().take(8_192).collect::<String>(),
+                })),
+                Ok(BoundedExecOutput::TimedOut) => Ok(json!({
                     "cwd": cwd.to_string_lossy(),
                     "exitCode": -1,
                     "timedOut": true,
@@ -836,6 +844,11 @@ async fn dispatch_rpc(
                     "stdout": "",
                     "stderr": format!("command timed out after {timeout_secs}s"),
                 })),
+                Err(e) => Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "exec_failed",
+                    format!("command wait failed: {e}"),
+                )),
             }
         }
 
@@ -919,6 +932,7 @@ async fn dispatch_rpc(
                 .map(str::trim)
                 .filter(|s| matches!(*s, "action_or_error" | "every_run" | "errors_only"))
                 .map(ToString::to_string);
+            let _guard = daemon_scripts_lock().lock().await;
             let mut scripts = load_daemon_scripts(&state.db).await?;
             let prev = scripts.get(&script_id).cloned();
             let now = now_unix_millis();
@@ -948,6 +962,7 @@ async fn dispatch_rpc(
                 required_str(&params, "script_id", "scriptId")?,
                 "script_id",
             )?;
+            let _guard = daemon_scripts_lock().lock().await;
             let mut scripts = load_daemon_scripts(&state.db).await?;
             let deleted = scripts.remove(&script_id).is_some();
             save_daemon_scripts(&state.db, &scripts).await?;
@@ -1458,13 +1473,43 @@ async fn dispatch_rpc(
             let parsed_url = url::Url::parse(&relay_url).map_err(|_| {
                 (StatusCode::BAD_REQUEST, "invalid_params", "relay_url must be a valid URL".into())
             })?;
-            let is_loopback = matches!(parsed_url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
-            if parsed_url.scheme() != "https" && !(parsed_url.scheme() == "http" && is_loopback) {
+            if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "invalid_params",
+                    "relay_url must not embed userinfo credentials".into(),
+                ));
+            }
+            let host_canonical = kira_cdp::ssrf_proxy::canonical_host(
+                parsed_url.host_str().unwrap_or_default(),
+            );
+            let allow_test_loopback =
+                cfg!(test) && matches!(host_canonical.as_str(), "127.0.0.1" | "localhost" | "::1");
+            if parsed_url.scheme() != "https" && !(parsed_url.scheme() == "http" && allow_test_loopback) {
                 return Err((
                     StatusCode::BAD_REQUEST,
                     "invalid_params",
                     "relay_url must use https://".into(),
                 ));
+            }
+            if !allow_test_loopback {
+                if let Some(ip) = kira_cdp::ssrf_proxy::parse_strict_ip(&host_canonical)
+                    .or_else(|| host_canonical.parse::<std::net::IpAddr>().ok())
+                {
+                    if !kira_cdp::ssrf_proxy::classify_ip(ip).is_public() {
+                        return Err((
+                            StatusCode::BAD_REQUEST,
+                            "invalid_params",
+                            format!("relay_url blocked non-public IP '{ip}'"),
+                        ));
+                    }
+                } else if let Some(reason) = kira_cdp::ssrf_proxy::blocked_host_name(&host_canonical) {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        "invalid_params",
+                        format!("relay_url blocked host '{host_canonical}' ({reason})"),
+                    ));
+                }
             }
             use base64::Engine as _;
             let decoded_key = base64::engine::general_purpose::STANDARD
@@ -1477,69 +1522,30 @@ async fn dispatch_rpc(
                     "key_b64 must decode to exactly 32 bytes".into(),
                 ));
             }
-            let mut subs = crate::scheduler::load_push_subscriptions(&state.db)
-                .await
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e))?;
-            // Deduplicate by BOTH `device_id` AND `push_handle` so re-registering/re-pairing never leaves
-            // duplicate subscriptions pointing at the same APNs/FCM handle.
-            let mut prev_delivered_seqs: Vec<i64> = subs
-                .get(&device_id)
-                .map(|s| s.delivered_seqs.clone())
-                .unwrap_or_default();
-            let duplicate_ids: Vec<String> = subs
-                .iter()
-                .filter(|(id, rec)| *id != &device_id && rec.push_handle.trim() == push_handle.trim())
-                .map(|(id, _)| id.clone())
-                .collect();
-            for dup_id in duplicate_ids {
-                if let Some(removed) = subs.remove(&dup_id) {
-                    for s in removed.delivered_seqs {
-                        if !prev_delivered_seqs.contains(&s) {
-                            prev_delivered_seqs.push(s);
-                        }
-                    }
-                }
-            }
-            if prev_delivered_seqs.len() > 128 {
-                let excess = prev_delivered_seqs.len() - 128;
-                prev_delivered_seqs.drain(0..excess);
-            }
-            let prev_counter = subs
-                .get(&device_id)
-                .filter(|existing| existing.kid == kid && existing.epoch == epoch)
-                .map(|existing| existing.counter)
-                .unwrap_or(0);
-            subs.insert(
-                device_id.clone(),
-                crate::scheduler::PushSubscriptionRecord {
-                    device_id: device_id.clone(),
+            let count = state
+                .scheduler
+                .register_push_subscription(
+                    device_id.clone(),
                     relay_url,
                     push_handle,
                     kid,
                     key_b64,
                     epoch,
-                    counter: prev_counter,
-                    updated_at: now_unix_millis(),
                     redact_lock_screen,
                     sound,
-                    delivered_seqs: prev_delivered_seqs,
-                },
-            );
-            crate::scheduler::save_push_subscriptions(&state.db, &subs)
+                )
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e))?;
-            Ok(json!({ "registered": true, "deviceId": device_id, "count": subs.len() }))
+            Ok(json!({ "registered": true, "deviceId": device_id, "count": count }))
         }
         "push.unregister" => {
             let device_id = required_str(&params, "device_id", "deviceId")?.trim().to_string();
-            let mut subs = crate::scheduler::load_push_subscriptions(&state.db)
+            let (removed, count) = state
+                .scheduler
+                .unregister_push_subscription(&device_id)
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e))?;
-            let removed = subs.remove(&device_id).is_some();
-            crate::scheduler::save_push_subscriptions(&state.db, &subs)
-                .await
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e))?;
-            Ok(json!({ "removed": removed, "count": subs.len() }))
+            Ok(json!({ "removed": removed, "count": count }))
         }
         "push.status" => {
             let subs = crate::scheduler::load_push_subscriptions(&state.db)
@@ -1886,6 +1892,19 @@ async fn dispatch_rpc(
             }))
         }
         "daemon.self_update" => {
+            let Some(release_pk) = state
+                .config
+                .release_pubkey_hex
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return Err((
+                    StatusCode::PRECONDITION_FAILED,
+                    "release_key_missing",
+                    "OTA release_pubkey_hex is not configured".into(),
+                ));
+            };
             let requested_tag = params
                 .get("tag")
                 .and_then(|v| v.as_str())
@@ -1903,6 +1922,7 @@ async fn dispatch_rpc(
                 )
             })?;
             let report = execute_github_self_update(
+                release_pk,
                 &current_bin,
                 DAEMON_VERSION,
                 requested_tag.as_deref(),
@@ -1957,6 +1977,92 @@ async fn dispatch_rpc(
 }
 
 const DAEMON_SCRIPTS_META_KEY: &str = "daemon_scripts_v1";
+const CHILD_ENV_ALLOWLIST: &[&str] = &[
+    "PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "USER", "TZ",
+];
+
+fn daemon_scripts_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn scrub_child_env(cmd: &mut tokio::process::Command) {
+    cmd.env_clear();
+    for key in CHILD_ENV_ALLOWLIST {
+        if let Ok(val) = std::env::var(key) {
+            cmd.env(key, val);
+        }
+    }
+}
+
+enum BoundedExecOutput {
+    Finished {
+        exit_code: i32,
+        stdout: String,
+        stderr: String,
+    },
+    TimedOut,
+}
+
+async fn wait_child_bounded(
+    child: &mut tokio::process::Child,
+    timeout_secs: u64,
+    max_stdout: u64,
+    max_stderr: u64,
+) -> Result<BoundedExecOutput, std::io::Error> {
+    #[cfg(unix)]
+    let pgid = child.id().map(|id| id as i32);
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_task = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        if let Some(out) = stdout_pipe {
+            let _ = out.take(max_stdout).read_to_end(&mut buf).await;
+        }
+        buf
+    });
+    let stderr_task = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        if let Some(err) = stderr_pipe {
+            let _ = err.take(max_stderr).read_to_end(&mut buf).await;
+        }
+        buf
+    });
+
+    match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), child.wait()).await {
+        Ok(Ok(status)) => {
+            let out_bytes = stdout_task.await.unwrap_or_default();
+            let err_bytes = stderr_task.await.unwrap_or_default();
+            Ok(BoundedExecOutput::Finished {
+                exit_code: status.code().unwrap_or(-1),
+                stdout: String::from_utf8_lossy(&out_bytes).into_owned(),
+                stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
+            })
+        }
+        Ok(Err(e)) => {
+            stdout_task.abort();
+            stderr_task.abort();
+            Err(e)
+        }
+        Err(_) => {
+            #[cfg(unix)]
+            if let Some(pg) = pgid {
+                // SAFETY: pg is a positive process group ID created by process_group(0).
+                unsafe {
+                    libc::killpg(pg, libc::SIGKILL);
+                }
+            }
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
+            stdout_task.abort();
+            stderr_task.abort();
+            Ok(BoundedExecOutput::TimedOut)
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2044,6 +2150,7 @@ pub(crate) async fn run_saved_script_on_db(
             c
         }
     };
+    scrub_child_env(&mut cmd);
     cmd.current_dir(&cwd)
         .env("KIRA_SCRIPT_ID", &script.script_id)
         .env("KIRA_ARGS_JSON", args.to_string())
@@ -2051,6 +2158,8 @@ pub(crate) async fn run_saved_script_on_db(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
     if let Some(obj) = args.as_object() {
         for (k, v) in obj {
             let sanitized_key: String = k
@@ -2080,23 +2189,26 @@ pub(crate) async fn run_saved_script_on_db(
         let _ = stdin.write_all(args.to_string().as_bytes()).await;
     }
 
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(timeout_secs),
-        child.wait_with_output(),
-    )
-    .await
-    {
-        Ok(Ok(out)) => {
-            let stdout_full = String::from_utf8_lossy(&out.stdout);
-            let stderr_full = String::from_utf8_lossy(&out.stderr);
-            let exit_code = out.status.code().unwrap_or(-1);
+    match wait_child_bounded(&mut child, timeout_secs, 64 * 1024, 32 * 1024).await {
+        Ok(BoundedExecOutput::Finished {
+            exit_code,
+            stdout,
+            stderr,
+        }) => {
             let run_now = now_unix_millis();
-            if let Ok(mut all_scripts) = load_daemon_scripts(db).await {
-                if let Some(rec) = all_scripts.get_mut(&script.script_id) {
-                    rec.run_count = rec.run_count.saturating_add(1);
-                    rec.last_run_at = Some(run_now);
-                    rec.last_status = Some(if exit_code == 0 { "ok".to_string() } else { format!("exit_{exit_code}") });
-                    let _ = save_daemon_scripts(db, &all_scripts).await;
+            {
+                let _guard = daemon_scripts_lock().lock().await;
+                if let Ok(mut all_scripts) = load_daemon_scripts(db).await {
+                    if let Some(rec) = all_scripts.get_mut(&script.script_id) {
+                        rec.run_count = rec.run_count.saturating_add(1);
+                        rec.last_run_at = Some(run_now);
+                        rec.last_status = Some(if exit_code == 0 {
+                            "ok".to_string()
+                        } else {
+                            format!("exit_{exit_code}")
+                        });
+                        let _ = save_daemon_scripts(db, &all_scripts).await;
+                    }
                 }
             }
             Ok(json!({
@@ -2105,16 +2217,11 @@ pub(crate) async fn run_saved_script_on_db(
                 "exitCode": exit_code,
                 "timedOut": false,
                 "durationMs": started.elapsed().as_millis() as u64,
-                "stdout": stdout_full.chars().take(16_384).collect::<String>(),
-                "stderr": stderr_full.chars().take(8_192).collect::<String>(),
+                "stdout": stdout.chars().take(16_384).collect::<String>(),
+                "stderr": stderr.chars().take(8_192).collect::<String>(),
             }))
         }
-        Ok(Err(e)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "script_exec_failed",
-            format!("script wait failed: {e}"),
-        )),
-        Err(_) => Ok(json!({
+        Ok(BoundedExecOutput::TimedOut) => Ok(json!({
             "scriptId": script.script_id,
             "runtime": script.runtime,
             "exitCode": -1,
@@ -2123,6 +2230,11 @@ pub(crate) async fn run_saved_script_on_db(
             "stdout": "",
             "stderr": format!("script timed out after {timeout_secs}s"),
         })),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "script_exec_failed",
+            format!("script wait failed: {e}"),
+        )),
     }
 }
 
@@ -2195,16 +2307,42 @@ fn resolve_workspace_path(
     Ok(canonical)
 }
 
-fn is_sensitive_daemon_file(path: &std::path::Path) -> bool {
+fn is_sensitive_daemon_file(path: &std::path::Path, data_dir: &std::path::Path) -> bool {
+    let canonical_data_dir = data_dir
+        .canonicalize()
+        .unwrap_or_else(|_| data_dir.to_path_buf());
+    if path.starts_with(&canonical_data_dir) {
+        return true;
+    }
     let lower = path.to_string_lossy().to_ascii_lowercase();
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
     lower.contains("/.ssh/")
+        || lower.ends_with("/.ssh")
+        || lower.contains("/.gnupg/")
+        || lower.ends_with("/.gnupg")
+        || lower.contains("/.aws/credentials")
+        || lower.contains("/.kube/config")
+        || lower.contains("/browser_runtime")
+        || lower.contains("/browser_profiles")
+        || lower.contains("/debug-logs")
         || lower.ends_with(".pem")
         || lower.ends_with(".key")
         || lower.ends_with("daemon.sqlite")
         || lower.ends_with("daemon.sqlite-wal")
+        || lower.ends_with("daemon.sqlite-shm")
+        || lower.ends_with("kira-daemon.sqlite-shm")
         || lower.contains("vault.key")
-        || lower.contains("/.gnupg/")
-        || lower.ends_with("/.env")
+        || file_name == "vault.json"
+        || file_name == "vault_local.key"
+        || file_name == "host_identity.key"
+        || file_name == ".env"
+        || file_name.starts_with(".env.")
+        || file_name == ".netrc"
+        || file_name == ".git-credentials"
 }
 
 fn validate_sync_segment(
@@ -2419,6 +2557,13 @@ async fn handle_approval_decision(
         _ => return api_error(StatusCode::BAD_REQUEST, "decision must be 'approve' or 'deny'"),
     };
 
+    if (now_unix_secs() - decision_req.timestamp_secs).abs() > crate::crypto::REQUEST_CLOCK_SKEW_SECS {
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            "approval decision timestamp outside allowed clock skew window",
+        );
+    }
+
     // Verify dedicated Ed25519 approval signature bound to (node_id, effect_id, decision, timestamp).
     let sig_msg = approval_decision_message(
         &state.identity.node_id,
@@ -2502,8 +2647,11 @@ async fn handle_approval_decision(
         .await
         .map(|row| row.seq.max(0) as u64)
         .unwrap_or(0);
-    if settled.status == "completed" || settled.status == "failed" {
-        let is_failed = settled.status == "failed";
+    if matches!(
+        settled.status.as_str(),
+        "succeeded" | "completed" | "failed" | "outcome_unknown"
+    ) {
+        let is_failed = matches!(settled.status.as_str(), "failed" | "outcome_unknown");
         let _ = state
             .scheduler
             .dispatch_event_push(crate::scheduler::DaemonPushEvent {
@@ -2827,6 +2975,29 @@ async fn handle_ws_connection(state: Arc<AppState>, socket: WebSocket) {
                             }
                             "rpc" => {
                                 let req_id = val.get("id").cloned();
+                                let revoked = state
+                                    .db
+                                    .get_paired_device(authed_device.device_id.clone())
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    .map(|d| d.revoked)
+                                    .unwrap_or(true);
+                                if revoked {
+                                    let _ = sender
+                                        .send(WsMessage::Text(
+                                            json!({
+                                                "type": "rpc.error",
+                                                "id": req_id,
+                                                "code": "device_revoked",
+                                                "message": "paired device has been revoked"
+                                            })
+                                            .to_string()
+                                            .into(),
+                                        ))
+                                        .await;
+                                    break;
+                                }
                                 let method = val.get("method").and_then(|v| v.as_str()).unwrap_or("");
                                 let params = val.get("params").cloned().unwrap_or_else(|| json!({}));
                                 let reply = match dispatch_rpc(&state, method, params).await {
@@ -2862,11 +3033,20 @@ async fn handle_ws_connection(state: Arc<AppState>, socket: WebSocket) {
                 }
             }
             ev = event_rx.recv(), if subscribed => {
-                if let Ok(record) = ev {
-                    let frame = json!({ "type": "event", "event": EventWireDto::from(record) });
-                    if sender.send(WsMessage::Text(frame.to_string().into())).await.is_err() {
-                        break;
+                match ev {
+                    Ok(record) => {
+                        let frame = json!({ "type": "event", "event": EventWireDto::from(record) });
+                        if sender.send(WsMessage::Text(frame.to_string().into())).await.is_err() {
+                            break;
+                        }
                     }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        let lag_frame = json!({ "type": "events.lagged", "skipped": skipped });
+                        if sender.send(WsMessage::Text(lag_frame.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
         }
@@ -3482,5 +3662,246 @@ mod tests {
         let r0 = listed["routines"].as_array().unwrap().iter().find(|r| r["routine_id"] == "sched_btc").unwrap();
         assert_eq!(r0["enabled"], json!(false));
         assert_eq!(r0["notify_policy"], json!("action_or_error"));
+    }
+
+    #[tokio::test]
+    async fn pairing_claim_deletes_bootstrap_nonce_approval_pushes_on_succeeded_and_fs_blocks_sensitive_paths() {
+        use base64::Engine as _;
+
+        let state = test_state();
+        let app = build_router(state.clone());
+
+        // 1. Persisted bootstrap_pairing_nonce in SQLite must be deleted when claimed.
+        let minted = state
+            .pairing_nonces
+            .mint(now_unix_secs(), PAIRING_NONCE_TTL_SECS);
+        state
+            .db
+            .upsert_meta(
+                "bootstrap_pairing_nonce".into(),
+                json!({ "nonce": minted.nonce, "expires_at_secs": minted.expires_at_secs }).to_string(),
+            )
+            .await
+            .unwrap();
+        let dev_key = SigningKey::from_bytes(&[55u8; 32]);
+        let dev_pk_hex = hex::encode(dev_key.verifying_key().to_bytes());
+        let proof_msg = pairing_proof_message(&state.identity.node_id, &minted.nonce, "dev-audit-1");
+        let proof_sig = hex::encode(dev_key.sign(&proof_msg).to_bytes());
+        let claim_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/pairing/claim")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "pairingNonce": minted.nonce,
+                            "deviceId": "dev-audit-1",
+                            "deviceLabel": "AuditPhone",
+                            "devicePubkeyHex": dev_pk_hex,
+                            "proofSignatureHex": proof_sig,
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(claim_resp.status(), StatusCode::OK);
+        assert!(
+            state
+                .db
+                .get_meta("bootstrap_pairing_nonce".into())
+                .await
+                .unwrap()
+                .is_none(),
+            "bootstrap_pairing_nonce must be deleted from SQLite upon consumption"
+        );
+
+        // 2. Approved effect settling to "succeeded" fires a completion push; skewed timestamp is rejected.
+        let push_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&push_hits);
+        let push_app = Router::new().route(
+            "/v1/push",
+            post(move || {
+                let h = Arc::clone(&hits_srv);
+                async move {
+                    h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let push_addr = listener.local_addr().unwrap();
+        let push_srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, push_app).await;
+        });
+
+        let key_b64 = base64::engine::general_purpose::STANDARD.encode([0x77u8; 32]);
+        state
+            .scheduler
+            .register_push_subscription(
+                "dev-audit-1".into(),
+                format!("http://{push_addr}"),
+                "handle-approval-push".into(),
+                "k1".into(),
+                key_b64,
+                1,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let now_ms = now_unix_millis();
+        state
+            .db
+            .create_effect(crate::db::DaemonEffectRow {
+                effect_id: "eff_push_1".into(),
+                occurrence_id: None,
+                kind: "webhook".into(),
+                target: "notify_user".into(),
+                payload_json: "{}".into(),
+                expected_tool_digest: None,
+                status: "pending_approval".into(),
+                decision_by: None,
+                decision_sig_hex: None,
+                result_json: None,
+                last_error: None,
+                created_at: now_ms,
+                updated_at: now_ms,
+            })
+            .await
+            .unwrap();
+
+        // Skewed decision timestamp -> 401
+        let stale_ts = now_unix_secs() - 3600;
+        let stale_sig = hex::encode(
+            dev_key
+                .sign(&approval_decision_message(
+                    &state.identity.node_id,
+                    "eff_push_1",
+                    "approve",
+                    stale_ts,
+                ))
+                .to_bytes(),
+        );
+        let stale_body = json!({
+            "decision": "approve",
+            "timestampSecs": stale_ts,
+            "decisionSignatureHex": stale_sig,
+        })
+        .to_string();
+        let ts_req = now_unix_secs();
+        let n_stale = "nonce-approval-stale-01";
+        let req_sig_stale = hex::encode(
+            dev_key
+                .sign(&canonical_http_signing_input(
+                    "POST",
+                    "/v1/approvals/eff_push_1/decision",
+                    ts_req,
+                    n_stale,
+                    stale_body.as_bytes(),
+                ))
+                .to_bytes(),
+        );
+        let stale_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals/eff_push_1/decision")
+                    .header("content-type", "application/json")
+                    .header("x-kira-device-id", "dev-audit-1")
+                    .header("x-kira-timestamp", ts_req.to_string())
+                    .header("x-kira-nonce", n_stale)
+                    .header("x-kira-signature", req_sig_stale)
+                    .body(Body::from(stale_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Fresh decision timestamp -> 200 OK, effect settles to "succeeded", push fires!
+        let fresh_ts = now_unix_secs();
+        let fresh_sig = hex::encode(
+            dev_key
+                .sign(&approval_decision_message(
+                    &state.identity.node_id,
+                    "eff_push_1",
+                    "approve",
+                    fresh_ts,
+                ))
+                .to_bytes(),
+        );
+        let fresh_body = json!({
+            "decision": "approve",
+            "timestampSecs": fresh_ts,
+            "decisionSignatureHex": fresh_sig,
+        })
+        .to_string();
+        let n_fresh = "nonce-approval-fresh-01";
+        let req_sig_fresh = hex::encode(
+            dev_key
+                .sign(&canonical_http_signing_input(
+                    "POST",
+                    "/v1/approvals/eff_push_1/decision",
+                    fresh_ts,
+                    n_fresh,
+                    fresh_body.as_bytes(),
+                ))
+                .to_bytes(),
+        );
+        let ok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/approvals/eff_push_1/decision")
+                    .header("content-type", "application/json")
+                    .header("x-kira-device-id", "dev-audit-1")
+                    .header("x-kira-timestamp", fresh_ts.to_string())
+                    .header("x-kira-nonce", n_fresh)
+                    .header("x-kira-signature", req_sig_fresh)
+                    .body(Body::from(fresh_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        assert_eq!(
+            push_hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "approved effect settling to succeeded must fire completion push"
+        );
+        push_srv.abort();
+
+        // 3. Sensitive daemon paths are blocked in both fs.list and fs.read
+        assert!(is_sensitive_daemon_file(
+            &state.config.data_dir.join("vault.json"),
+            &state.config.data_dir
+        ));
+        assert!(is_sensitive_daemon_file(
+            std::path::Path::new("/tmp/project/.env.production"),
+            &state.config.data_dir
+        ));
+        assert!(is_sensitive_daemon_file(
+            std::path::Path::new("/home/u/.aws/credentials"),
+            &state.config.data_dir
+        ));
+        assert!(is_sensitive_daemon_file(
+            std::path::Path::new("/home/u/.kube/config"),
+            &state.config.data_dir
+        ));
+        assert!(is_sensitive_daemon_file(
+            std::path::Path::new("/home/u/.netrc"),
+            &state.config.data_dir
+        ));
+        assert!(is_sensitive_daemon_file(
+            std::path::Path::new("/home/u/.git-credentials"),
+            &state.config.data_dir
+        ));
     }
 }

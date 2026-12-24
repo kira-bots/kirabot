@@ -187,6 +187,7 @@ impl ScreencastController {
     }
 
     /// Starts `Page.startScreencast` over CDP and begins human takeover (LLM blinded).
+    /// Rolls back takeover state if `Page.startScreencast` fails so the LLM is never permanently blinded.
     pub async fn start_cdp_screencast(
         &self,
         cdp: &Arc<CdpClient>,
@@ -194,15 +195,20 @@ impl ScreencastController {
         config_override: Option<ScreencastConfig>,
     ) -> Result<ScreencastConfig, CdpError> {
         let cfg = self.begin_takeover(config_override);
-        cdp.page_start_screencast(
-            "jpeg",
-            cfg.quality,
-            cfg.max_width,
-            cfg.max_height,
-            cfg.every_nth_frame,
-            cdp_session_id,
-        )
-        .await?;
+        if let Err(err) = cdp
+            .page_start_screencast(
+                "jpeg",
+                cfg.quality,
+                cfg.max_width,
+                cfg.max_height,
+                cfg.every_nth_frame,
+                cdp_session_id,
+            )
+            .await
+        {
+            self.end_takeover();
+            return Err(err);
+        }
         Ok(cfg)
     }
 

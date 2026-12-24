@@ -119,11 +119,22 @@ pub fn ed25519_pk_to_x25519(pubkey_bytes: &[u8; 32]) -> Result<[u8; 32], CryptoE
     Ok(vk.to_montgomery().to_bytes())
 }
 
-/// Computes RFC 7748 X25519 shared secret `sk * pk` (matching libsodium `crypto_scalarmult`).
-pub fn x25519_shared_secret(sk: &[u8; 32], pk: &[u8; 32]) -> [u8; 32] {
-    curve25519_dalek::montgomery::MontgomeryPoint(*pk)
+/// Computes RFC 7748 X25519 shared secret `sk * pk` (matching libsodium `crypto_scalarmult`),
+/// rejecting low-order public keys that yield the all-zero shared secret.
+pub fn x25519_shared_secret(sk: &[u8; 32], pk: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
+    let shared = curve25519_dalek::montgomery::MontgomeryPoint(*pk)
         .mul_clamped(*sk)
-        .to_bytes()
+        .to_bytes();
+    let mut acc = 0u8;
+    for &b in &shared {
+        acc |= b;
+    }
+    if acc == 0 {
+        return Err(CryptoError::InvalidKey(
+            "low-order X25519 public key produced all-zero shared secret".into(),
+        ));
+    }
+    Ok(shared)
 }
 
 /// Computes X25519 public key `sk * basepoint` (matching libsodium `crypto_scalarmult_base`).
@@ -685,6 +696,8 @@ pub struct RequestReplayGuard {
     seen: Mutex<HashMap<String, i64>>,
 }
 
+const MAX_REPLAY_CACHE_ENTRIES: usize = 16_384;
+
 impl Default for RequestReplayGuard {
     fn default() -> Self {
         Self::new()
@@ -711,14 +724,20 @@ impl RequestReplayGuard {
         if nonce.trim().len() < 8 {
             return Err(CryptoError::InvalidSignature("nonce too short".into()));
         }
-        let mut map = self.seen.lock().unwrap();
+        let mut map = self.seen.lock().unwrap_or_else(|e| e.into_inner());
         let cutoff = now_secs - NONCE_REPLAY_WINDOW_SECS;
-        if map.len() > 4096 {
+        if map.len() >= 4096 {
             map.retain(|_, ts| *ts >= cutoff);
         }
         let key = format!("{device_id}:{nonce}");
         if map.contains_key(&key) {
             return Err(CryptoError::ReplayDetected);
+        }
+        if map.len() >= MAX_REPLAY_CACHE_ENTRIES {
+            map.retain(|_, ts| *ts >= cutoff);
+            if map.len() >= MAX_REPLAY_CACHE_ENTRIES {
+                return Err(CryptoError::ReplayDetected);
+            }
         }
         map.insert(key, now_secs);
         Ok(())
@@ -936,5 +955,30 @@ mod tests {
             .expect("regen");
         assert_ne!(first.spki_sha256, regen.spki_sha256);
         assert!(cert_covers_sans(&regen.cert_der, &updated_sans).unwrap());
+    }
+
+    #[test]
+    fn x25519_shared_secret_rejects_low_order_points() {
+        let sk = [0x42u8; 32];
+        let zero_point = [0u8; 32];
+        let mut one_point = [0u8; 32];
+        one_point[0] = 1;
+
+        assert!(matches!(
+            x25519_shared_secret(&sk, &zero_point),
+            Err(CryptoError::InvalidKey(_))
+        ));
+        assert!(matches!(
+            x25519_shared_secret(&sk, &one_point),
+            Err(CryptoError::InvalidKey(_))
+        ));
+
+        // Valid X25519 keypair succeeds and matches symmetrically.
+        let sk_b = [0x24u8; 32];
+        let pk_a = x25519_public_key(&sk);
+        let pk_b = x25519_public_key(&sk_b);
+        let s1 = x25519_shared_secret(&sk, &pk_b).expect("valid shared secret A->B");
+        let s2 = x25519_shared_secret(&sk_b, &pk_a).expect("valid shared secret B->A");
+        assert_eq!(s1, s2);
     }
 }

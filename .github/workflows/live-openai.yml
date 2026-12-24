@@ -71,7 +71,7 @@ concurrency:
 env:
   DARWINKIT_SDK_OCI_REF: ghcr.io/kira-bots/darwinkit-apple-sdk:xcode-26
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: 96e02df01030533adb06d64368ab1a5dbdc2b405 # ui-test-actions v5.7.3
+  UI_HARNESS_REF: 9e494aa5b9c696e839c8f62d8c190d3be9f16efd # ui-test-actions v5.7.4
   DARWINKIT_REF: 17d4155f1be9043c0e4f6b07ebeb45ac95ad543d # ios-linux/darwinkit v1.1.11
 
 jobs:
@@ -575,7 +575,7 @@ jobs:
         id: android_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/android/live.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@96e02df01030533adb06d64368ab1a5dbdc2b405 # v5.7.3
+        uses: ui-test-actions/ui-test-actions@9e494aa5b9c696e839c8f62d8c190d3be9f16efd # v5.7.4
         with:
           target: android
           device: emulator-5554
@@ -733,7 +733,7 @@ jobs:
         id: ios_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/live.yaml
       - name: ui-test-actions session (Linux x86sim)
-        uses: ui-test-actions/ui-test-actions@96e02df01030533adb06d64368ab1a5dbdc2b405 # v5.7.3
+        uses: ui-test-actions/ui-test-actions@9e494aa5b9c696e839c8f62d8c190d3be9f16efd # v5.7.4
         with:
           target: ios
           ios-backend: x86sim

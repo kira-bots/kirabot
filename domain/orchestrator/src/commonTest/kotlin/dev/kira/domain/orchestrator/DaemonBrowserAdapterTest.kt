@@ -427,12 +427,13 @@ class DaemonBrowserAdapterTest {
         }
         val daemon = DaemonBrowserAdapter(
             daemonBridge = bridge,
-            daemonIdProvider = { "node_oblien" },
+            daemonIdProvider = { "node_other_primary" },
             spaceIdProvider = { "01SPACE_ACTIVE" },
         )
         val composite = CompositeBrowserSessionPort(phoneBrowser = phone, daemonBrowser = daemon)
 
-        // Even if phone browser was previously used, adopting a daemon browser turn switches active target to DAEMON.
+        // Even if phone browser was previously used, adopting a daemon browser turn switches active target to DAEMON
+        // and routes Take Control / Stop strictly to the adopted session's daemonId (`node_oblien`), not `node_other_primary`.
         assertIs<Outcome.Success<BrowserPageSnapshot>>(composite.open("https://x.com/home", target = BrowserTarget.PHONE))
         assertEquals(BrowserTarget.PHONE, composite.activeTarget)
         composite.adoptDaemonSession("node_oblien", "https://x.com/notifications", "Notifications / X", "chat_1")
@@ -453,6 +454,10 @@ class DaemonBrowserAdapterTest {
         }
         assertEquals(5, startCount)
         assertEquals(5, stopCount)
+        assertTrue(
+            bridge.calls.filter { it.second.startsWith("browser.takeover.") }.all { it.first == "node_oblien" },
+            "multi-daemon Take Control must route strictly to adopted session daemonId",
+        )
 
         // Syncing cookies passes the explicit active spaceId (never mismatched "default") and decodes safe diagnostics.
         val synced = assertIs<Outcome.Success<BrowserSessionSyncResult>>(

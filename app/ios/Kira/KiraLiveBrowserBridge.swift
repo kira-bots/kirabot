@@ -492,9 +492,29 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
             return
         }
         // Clear any stale presentedNav reference if UIKit already dismissed the sheet (e.g. interactive swipe-down
-        // or modal teardown) so subsequent Take Control taps never hang or no-op.
+        // or modal teardown) so subsequent Take Control taps never hang or no-op. If the sheet is still
+        // animating out (interactive swipe-down or programmatic dismiss), queue the re-open until dismissal finishes.
         if let existingNav = presentedNav {
-            if existingNav.presentingViewController != nil && !existingNav.isBeingDismissed {
+            if existingNav.isBeingDismissed {
+                pendingPresentAfterDismiss = (userTakeControl, fallbackUrl)
+                if retryCount < 6 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(220)) { [weak self] in
+                        MainActor.assumeIsolated {
+                            guard let self, let pending = self.pendingPresentAfterDismiss else { return }
+                            if self.presentedNav?.isBeingDismissed != true {
+                                self.pendingPresentAfterDismiss = nil
+                                self.presentSheet(
+                                    userTakeControl: pending.userTakeControl,
+                                    fallbackUrl: pending.fallbackUrl,
+                                    retryCount: retryCount + 1
+                                )
+                            }
+                        }
+                    }
+                }
+                return
+            }
+            if existingNav.presentingViewController != nil {
                 self.userHasControl = userTakeControl
                 self.syncKeyboardInputPolicy()
                 sheetController?.updateChrome()
@@ -504,18 +524,23 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
             self.presentedNav = nil
             self.sheetController = nil
         }
-        var presenter = topViewController()
-        if let p = presenter, p.isBeingDismissed {
-            if let parent = p.presentingViewController, !parent.isBeingDismissed {
-                presenter = parent
-            } else if retryCount < 2 {
+        let presenter = topViewController()
+        if let p = presenter, p.isBeingDismissed || p.presentedViewController != nil {
+            pendingPresentAfterDismiss = (userTakeControl, fallbackUrl)
+            if retryCount < 6 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(220)) { [weak self] in
                     MainActor.assumeIsolated {
-                        self?.presentSheet(userTakeControl: userTakeControl, fallbackUrl: fallbackUrl, retryCount: retryCount + 1)
+                        guard let self, let pending = self.pendingPresentAfterDismiss else { return }
+                        self.pendingPresentAfterDismiss = nil
+                        self.presentSheet(
+                            userTakeControl: pending.userTakeControl,
+                            fallbackUrl: pending.fallbackUrl,
+                            retryCount: retryCount + 1
+                        )
                     }
                 }
-                return
             }
+            return
         }
         guard let activePresenter = presenter, !activePresenter.isBeingDismissed else {
             self.userHasControl = false
@@ -589,7 +614,23 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         }
         if let nav, nav.presentingViewController != nil {
             isDismissingSheet = true
-            nav.dismiss(animated: true, completion: finish)
+            var didFinish = false
+            let completeOnce: () -> Void = {
+                guard !didFinish else { return }
+                didFinish = true
+                finish()
+            }
+            nav.dismiss(animated: true, completion: completeOnce)
+            // Safety valve: if UIKit skips the dismiss completion (e.g. dismiss called while
+            // nav.isBeingPresented == true), ensure `isDismissingSheet` never wedges permanently.
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(1200)) { [weak self, weak nav] in
+                MainActor.assumeIsolated {
+                    guard let self, self.isDismissingSheet else { return }
+                    if nav?.presentingViewController == nil || nav?.isBeingDismissed == false {
+                        completeOnce()
+                    }
+                }
+            }
         } else {
             isDismissingSheet = false
             finish()
@@ -662,6 +703,9 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         idleHibernateWork?.cancel()
         idleHibernateWork = nil
         lastUrlString = nil
+        pendingPresentAfterDismiss = nil
+        isDismissingSheet = false
+        currentIncognito = false
         failPendingNavigation(error: "browser closed")
         dismissSheet(emitUserReturned: false)
         destroyWebView()
@@ -802,10 +846,10 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
 
         let targetRoot = Self.registrableDomain(targetDomain)
         let allowedRoots = Self.relatedRegistrableDomains(for: targetRoot)
-        // Always read directly from the exact WKWebsiteDataStore backing the live WKWebView (MainActor)
-        // so HttpOnly auth cookies (e.g. X's auth_token, ct0, twid) are exported losslessly.
-        let dataStore = webView?.configuration.websiteDataStore
-            ?? (currentIncognito ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore.default())
+        // Always read directly from the exact WKWebsiteDataStore backing the live WKWebView (MainActor),
+        // falling back to `.default()` when the WebView is closed/hibernated (a newly created
+        // nonPersistent() store is always empty).
+        let dataStore = webView?.configuration.websiteDataStore ?? WKWebsiteDataStore.default()
         dataStore.httpCookieStore.getAllCookies { [weak self] allCookies in
             let matchingCookies: [[String: Any]] = allCookies.compactMap { cookie in
                 let cDom = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()

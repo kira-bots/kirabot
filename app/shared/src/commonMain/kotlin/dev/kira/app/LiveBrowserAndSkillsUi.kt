@@ -17,6 +17,8 @@ internal fun BrowserSessionState.toLiveBrowserBarUi(
     canSyncToWorkspace: Boolean = false,
     syncingToWorkspace: Boolean = false,
     syncStatusMessage: String? = null,
+    takeoverConnecting: Boolean = false,
+    takeoverUnavailable: Boolean = false,
 ): LiveBrowserBarUi {
     val waitingApproval = pendingApprovals.any { it.kind == KIND_BROWSER_OPEN || it.kind == KIND_BROWSER_COMMIT }
     val mappedStatus = when {
@@ -39,6 +41,8 @@ internal fun BrowserSessionState.toLiveBrowserBarUi(
         canSyncToWorkspace = canSyncToWorkspace && !incognito,
         syncingToWorkspace = syncingToWorkspace,
         syncStatusMessage = syncStatusMessage,
+        takeoverConnecting = takeoverConnecting,
+        takeoverUnavailable = takeoverUnavailable,
     )
 }
 

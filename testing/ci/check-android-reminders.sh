@@ -117,23 +117,25 @@ if grep -qE 'mKeyguardShowing=true|isKeyguardShowing=true' <<<"$(sh 'dumpsys win
 fi
 sh cmd statusbar expand-notifications
 sleep 2
-# uiautomator cannot dump while the shade is still animating ("could not get idle state") and then writes no
-# file. Capture until one dump parses; whether the reminder is in it is still checked once, below.
+# uiautomator cannot dump while the shade is still animating ("could not get idle state") or right after
+# unlocking keyguard when it returns an empty hierarchy. Re-expand the shade and retry until the reminder
+# notification appears in a valid parsed hierarchy.
 dumped=""
-for attempt in 1 2 3 4 5; do
+bounds=""
+for attempt in 1 2 3 4 5 6; do
+  if [[ "$attempt" -gt 1 ]]; then
+    sh input keyevent KEYCODE_WAKEUP
+    sh wm dismiss-keyguard || true
+    sh cmd statusbar expand-notifications
+    sleep 2
+  fi
   rm -f "$out/android-shade.xml"
   sh rm -f /sdcard/kira-shade.xml
   why=$(sh uiautomator dump /sdcard/kira-shade.xml 2>&1 || true)
   if adb -s "$DEV" pull /sdcard/kira-shade.xml "$out/android-shade.xml" >/dev/null 2>&1 &&
     python3 -c 'import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1])' "$out/android-shade.xml" 2>/dev/null; then
     dumped=1
-    break
-  fi
-  say "shade capture $attempt produced no hierarchy: ${why//$'\n'/ }"
-  sleep 2
-done
-[[ -n "$dumped" ]] || fail "could not capture the notification shade's UI hierarchy"
-bounds=$(python3 - "$out/android-shade.xml" <<'PY'
+    bounds=$(python3 - "$out/android-shade.xml" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 root = ET.parse(sys.argv[1]).getroot()
 for node in root.iter("node"):
@@ -144,6 +146,16 @@ for node in root.iter("node"):
         break
 PY
 )
+    if [[ -n "$bounds" ]]; then
+      break
+    fi
+    say "shade capture $attempt parsed but did not contain the reminder notification yet"
+  else
+    say "shade capture $attempt produced no hierarchy: ${why//$'\n'/ }"
+  fi
+  sleep 2
+done
+[[ -n "$dumped" ]] || fail "could not capture the notification shade's UI hierarchy"
 [[ -n "$bounds" ]] || fail "no 'Kira reminder' notification in the shade"
 say "tapping the notification at $bounds"
 # shellcheck disable=SC2086

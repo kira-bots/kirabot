@@ -479,7 +479,13 @@ impl RunningBrowser {
             Ok(child) => child,
             Err(err) => {
                 proxy.shutdown().await;
-                let _ = vault.seal_profile(&mounted);
+                if let Some(mut x) = xvfb {
+                    x.shutdown().await;
+                }
+                let vault_seal = Arc::clone(vault);
+                let mounted_seal = mounted.clone();
+                let _ = tokio::task::spawn_blocking(move || vault_seal.seal_profile(&mounted_seal))
+                    .await;
                 return Err(LauncherError::Io(err));
             }
         };

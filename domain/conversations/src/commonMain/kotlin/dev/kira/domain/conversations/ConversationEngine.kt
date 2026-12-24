@@ -977,6 +977,7 @@ class ConversationEngine(
         userMessageId: MessageId,
         approvedResultsBlock: String,
         explicitRouteId: RouteId? = null,
+        resumeAssistantMessageId: MessageId? = null,
     ): Outcome<Message> = withContext(io) {
         if (approvedResultsBlock.isBlank()) {
             return@withContext Outcome.Failure(KiraError.InvalidRequest("approved results block is blank"))
@@ -1014,9 +1015,11 @@ class ConversationEngine(
         if (budgetGuard.evaluate(resolved.account.id, estimatedMicros) is BudgetCheck.Blocked) {
             return@withContext Outcome.Failure(KiraError.Policy("spending budget limit exceeded"))
         }
-        val previousReplyId = store.messages.list(chatId.value)
-            .lastOrNull { it.role == MessageRole.ASSISTANT.wire && it.parent_id == userMsg.id.value }
-            ?.id
+        val targetResumeId = resumeAssistantMessageId
+            ?: store.messages.list(chatId.value)
+                .lastOrNull { it.role == MessageRole.ASSISTANT.wire && it.parent_id == userMsg.id.value }
+                ?.id
+                ?.let(::MessageId)
         // Continue in-place on the existing assistant message (preserving pre-pause text, tool worklog,
         // and cost) instead of forking a spurious `< 1/2 >` version branch.
         val assistant = startAssistantStream(
@@ -1031,7 +1034,7 @@ class ConversationEngine(
             isHomeChat = false,
             assistantClientMsgId = "approved-continue:${userMsg.id.value}:${store.newId()}",
             versionOf = null,
-            resumeAssistantMessageId = previousReplyId?.let(::MessageId),
+            resumeAssistantMessageId = targetResumeId,
             isThreadChat = chat.is_home == 0L,
             trailingVolatileBlock = approvedResultsBlock,
         )
@@ -1080,6 +1083,7 @@ class ConversationEngine(
             userMessageId = userMsgId,
             approvedResultsBlock = continuationBlock,
             explicitRouteId = explicitRouteId,
+            resumeAssistantMessageId = pausedAssistantMessageId,
         )
     }
 
@@ -2203,8 +2207,8 @@ class ConversationEngine(
                         }
                         val err = failedError
                         val canFailover = err != null &&
-                            textBuf.isEmpty() &&
-                            reasoningBuf.isEmpty() &&
+                            textBuf.length == priorText.length &&
+                            reasoningBuf.length == priorReasoning.length &&
                             (err is KiraError.RateLimit || err is KiraError.ProviderUnavailable || err is KiraError.Network) &&
                             attemptIdx < candidates.lastIndex
                         if (!canFailover) break
@@ -2220,8 +2224,13 @@ class ConversationEngine(
                     }
                 }
                 // A reply that says it remembers something without citing a memory is marked, never passed off as recall.
-                if (terminalState == MessageState.COMPLETE && GroundingChecker.hasUngroundedRecallClaim(textBuf.toString())) {
-                    textBuf.append(GroundingChecker.ungroundedRecallNotice(textBuf.toString()))
+                val newTextOnly = if (priorText.isEmpty()) {
+                    textBuf.toString()
+                } else {
+                    textBuf.substring(priorText.length.coerceAtMost(textBuf.length))
+                }
+                if (terminalState == MessageState.COMPLETE && GroundingChecker.hasUngroundedRecallClaim(newTextOnly)) {
+                    textBuf.append(GroundingChecker.ungroundedRecallNotice(newTextOnly))
                 }
                 flushParts()
                 if (servedRoute.route.id != initialPrimary.route.id) {

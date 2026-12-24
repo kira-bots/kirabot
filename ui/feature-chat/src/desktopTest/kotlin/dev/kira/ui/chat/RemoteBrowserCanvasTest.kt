@@ -83,7 +83,7 @@ class RemoteBrowserCanvasTest {
         assertTrue(doneClicked)
     }
 
-    @Test fun liveBrowserBarRendersPhoneAndDaemonTargetBadges() = runDesktopComposeUiTest(width = 430, height = 220) {
+    @Test fun liveBrowserBarRendersPhoneAndDaemonTargetBadges() = runDesktopComposeUiTest(width = 375, height = 260) {
         setContent {
             ProvideKiraLocale(KiraLanguage.EN) {
                 KiraTheme(dark = true) {
@@ -106,10 +106,12 @@ class RemoteBrowserCanvasTest {
                                 domain = "x.com",
                                 title = "Home / X",
                                 isDaemonTarget = false,
+                                canSyncToWorkspace = true,
                             ),
                             onTakeControl = {},
                             onReturnControl = {},
                             onClose = {},
+                            onSyncToWorkspace = {},
                         )
                     }
                 }
@@ -117,6 +119,7 @@ class RemoteBrowserCanvasTest {
         }
         onNodeWithText("Daemon · oblien").assertIsDisplayed()
         onNodeWithText("Phone Browser").assertIsDisplayed()
+        onNodeWithTag("chat.browser.sync-workspace").assertIsDisplayed()
     }
 
     @Test fun remoteBrowserEnAndArResourcesStayCompleteAndMatched() {

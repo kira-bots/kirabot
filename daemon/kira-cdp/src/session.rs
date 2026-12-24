@@ -154,18 +154,57 @@ impl BrowserService {
         let key = extract_profile_key(&params)?;
         let first = self.dispatch_method(method, key.clone(), params.clone()).await;
         match first {
-            Err(err) if is_retryable_cdp_transport_error(&err) && can_respawn_method(method) => {
+            Err(err) if can_respawn_method(method) => {
+                let is_hard_transport = is_retryable_cdp_transport_error(&err);
+                let is_timeout = is_cdp_timeout_error(&err);
+                let should_respawn = if is_hard_transport {
+                    true
+                } else if is_timeout {
+                    // Only respawn on Timeout for idempotent navigation/sync methods or when the
+                    // Chrome process actually died — never wipe a live SPA tab back to `about:blank`
+                    // over a transient slow CDP call.
+                    matches!(method, "browser.open" | "browser.sync_session") || {
+                        let mut guard = self.sessions.lock().await;
+                        guard
+                            .get_mut(&key)
+                            .map(|s| !s.browser.is_alive())
+                            .unwrap_or(true)
+                    }
+                } else {
+                    false
+                };
+                if !should_respawn {
+                    return Err(err);
+                }
                 tracing::warn!(
                     method = %method,
                     error = %err,
                     "CDP transport closed/dead; tearing down stale Chrome session and respawning once"
                 );
-                if let Some(dead) = self.sessions.lock().await.remove(&key) {
+                let previous_url = if let Some(dead) = self.sessions.lock().await.remove(&key) {
+                    let prev = dead.current_url.clone();
                     if let Some(h) = dead.screencast_listener {
                         h.abort();
                     }
                     dead.screencast.end_takeover();
                     let _ = dead.browser.hibernate(&self.vault).await;
+                    prev
+                } else {
+                    String::new()
+                };
+                if method == "browser.takeover.start"
+                    && (previous_url.starts_with("https://") || previous_url.starts_with("http://"))
+                {
+                    let _ = self
+                        .rpc_open(
+                            key.clone(),
+                            json!({
+                                "spaceId": key.space_id(),
+                                "profileId": key.profile_id(),
+                                "url": previous_url,
+                            }),
+                        )
+                        .await;
                 }
                 self.dispatch_method(method, key, params).await
             }
@@ -1215,18 +1254,21 @@ impl BrowserService {
             Ok(v) => Ok(v),
             Err(_) => session.browser.cdp.network_get_all_cookies(sid).await,
         };
-        let verified_meta: Vec<Value> = jar_raw
+        let (jar_verified, verified_meta): (bool, Vec<Value>) = match jar_raw
             .ok()
             .and_then(|v| v.get("cookies").and_then(Value::as_array).cloned())
-            .map(|jar| extract_safe_cookie_diagnostics(&jar, &target_root))
-            .unwrap_or_else(|| extract_safe_cookie_diagnostics(&sanitized_cookies, &target_root));
+        {
+            Some(jar) => (true, extract_safe_cookie_diagnostics(&jar, &target_root)),
+            None => (false, Vec::new()),
+        };
         let verified_in_cdp_jar = verified_meta.len();
-        let has_auth_cookies = verified_meta.iter().any(|c| {
-            matches!(
-                c.get("name").and_then(Value::as_str).unwrap_or(""),
-                "auth_token" | "ct0" | "twid" | "kdt" | "session" | "sessionid"
-            )
-        });
+        let has_auth_cookies = jar_verified
+            && verified_meta.iter().any(|c| {
+                matches!(
+                    c.get("name").and_then(Value::as_str).unwrap_or(""),
+                    "auth_token" | "ct0" | "twid" | "kdt" | "session" | "sessionid"
+                )
+            });
 
         let mut local_storage_applied = 0usize;
         if !local_storage_entries.is_empty() {
@@ -1273,10 +1315,15 @@ impl BrowserService {
             "synced encrypted browser session into persistent kira-cdp profile"
         );
 
+        let synced = cookies_applied > 0
+            || local_storage_applied > 0
+            || (sanitized_cookies.is_empty() && local_storage_entries.is_empty());
+
         Ok(json!({
-            "synced": true,
+            "synced": synced,
             "domain": pinned.host,
             "cookiesApplied": cookies_applied,
+            "jarVerified": jar_verified,
             "verifiedInCdpJar": verified_in_cdp_jar,
             "hasAuthCookies": has_auth_cookies,
             "cookieNamesApplied": verified_meta,
@@ -1388,7 +1435,10 @@ pub(crate) fn sanitize_cookies_for_cdp(
     target_root: &str,
 ) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::with_capacity(raw_cookies.len().min(200));
-    for c in raw_cookies.iter().take(200) {
+    for c in raw_cookies.iter() {
+        if out.len() >= 200 {
+            break;
+        }
         let Some(obj) = c.as_object() else { continue };
         let name = obj.get("name").and_then(Value::as_str).unwrap_or("").trim();
         let value = obj.get("value").and_then(Value::as_str).unwrap_or("");
@@ -1513,11 +1563,18 @@ pub(crate) fn extract_safe_cookie_diagnostics(cookies: &[Value], target_root: &s
 fn is_retryable_cdp_transport_error(err: &BrowserServiceError) -> bool {
     matches!(
         err,
-        BrowserServiceError::Cdp(
-            CdpError::Closed | CdpError::Io(_) | CdpError::WebSocket(_) | CdpError::Timeout(_)
-        ) | BrowserServiceError::Launcher(LauncherError::Cdp(
-            CdpError::Closed | CdpError::Io(_) | CdpError::WebSocket(_) | CdpError::Timeout(_)
-        ))
+        BrowserServiceError::Cdp(CdpError::Closed | CdpError::Io(_) | CdpError::WebSocket(_))
+            | BrowserServiceError::Launcher(LauncherError::Cdp(
+                CdpError::Closed | CdpError::Io(_) | CdpError::WebSocket(_)
+            ))
+    )
+}
+
+fn is_cdp_timeout_error(err: &BrowserServiceError) -> bool {
+    matches!(
+        err,
+        BrowserServiceError::Cdp(CdpError::Timeout(_))
+            | BrowserServiceError::Launcher(LauncherError::Cdp(CdpError::Timeout(_)))
     )
 }
 
@@ -1635,16 +1692,38 @@ async fn capture_compiled_snapshot_with_options(
     let metrics_val = session.browser.cdp.page_get_layout_metrics(sid).await.unwrap_or(Value::Null);
     let viewport = parse_viewport_metrics(&metrics_val, session.viewport_width, session.viewport_height);
 
-    let ax_val = session
+    let ax_val = match session
         .browser
         .cdp
         .accessibility_get_full_ax_tree(None, sid)
-        .await?;
-    let dom_val = session
+        .await
+    {
+        Ok(v) => v,
+        Err(CdpError::Timeout(_)) => {
+            tracing::warn!("Accessibility.getFullAXTree timed out; retrying with bounded depth=8");
+            match session
+                .browser
+                .cdp
+                .accessibility_get_full_ax_tree(Some(8), sid)
+                .await
+            {
+                Ok(v) => v,
+                Err(CdpError::Timeout(_)) => Value::Null,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let dom_val = match session
         .browser
         .cdp
         .dom_snapshot_capture_snapshot(&[], true, sid)
-        .await?;
+        .await
+    {
+        Ok(v) => v,
+        Err(CdpError::Timeout(_)) if !ax_val.is_null() => Value::Null,
+        Err(e) => return Err(e.into()),
+    };
 
     let mut ax_nodes = parse_cdp_ax_tree(&ax_val);
     let mut dom_meta = parse_cdp_dom_snapshot(&dom_val);

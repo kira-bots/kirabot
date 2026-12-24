@@ -580,16 +580,25 @@ class AndroidLiveBrowser(
         val targetDomain = domainOverride?.trim()?.trimStart('.')?.lowercase()?.takeIf { it.isNotEmpty() }
             ?: current?.domain?.takeIf { it.isNotBlank() }
             ?: return Outcome.Failure(KiraError.InvalidRequest("No active browser domain to export"))
-        val targetUrl = current?.url?.takeIf { it.startsWith("https://", ignoreCase = true) && targetDomain in it }
-            ?: "https://$targetDomain/"
+        val currentUrlMatchesDomain = current?.url?.takeIf { raw ->
+            if (!raw.startsWith("https://", ignoreCase = true)) return@takeIf false
+            val host = runCatching { android.net.Uri.parse(raw).host?.lowercase() }.getOrNull().orEmpty()
+            host == targetDomain || host.endsWith(".$targetDomain")
+        }
+        val targetUrl = currentUrlMatchesDomain ?: "https://$targetDomain/"
         when (val chk = BrowserUrlGuard.validate(targetUrl)) {
             is BrowserUrlCheck.Blocked -> return Outcome.Failure(KiraError.Policy(chk.reason))
             is BrowserUrlCheck.Allowed -> Unit
         }
-        val relatedDomains = when {
-            targetDomain == "x.com" || targetDomain.endsWith(".x.com") ||
-                targetDomain == "twitter.com" || targetDomain.endsWith(".twitter.com") -> listOf("x.com", "twitter.com")
-            else -> listOf(targetDomain)
+        val rootDomain = registrableDomain(targetDomain)
+        val relatedDomains = buildList {
+            if (rootDomain == "x.com" || rootDomain == "twitter.com") {
+                add("x.com")
+                add("twitter.com")
+            } else {
+                add(rootDomain)
+            }
+            if (targetDomain !in this) add(targetDomain)
         }
         val cookies = runOnMain {
             val cm = CookieManager.getInstance()
@@ -599,6 +608,7 @@ class AndroidLiveBrowser(
             for (dom in relatedDomains) {
                 val urlForDom = if (dom == targetDomain) targetUrl else "https://$dom/"
                 val header = cm.getCookie(urlForDom).orEmpty()
+                val cookieDomain = if (dom == rootDomain || dom == "x.com" || dom == "twitter.com") ".$dom" else dom
                 header.split(';')
                     .map { it.trim() }
                     .filter { '=' in it }
@@ -606,14 +616,20 @@ class AndroidLiveBrowser(
                         val idx = pair.indexOf('=')
                         val name = pair.substring(0, idx).trim()
                         val value = pair.substring(idx + 1).trim()
-                        if (name.isNotEmpty() && seen.add("$dom:$name")) {
+                        if (name.isNotEmpty() && seen.add("$cookieDomain:$name")) {
+                            val likelyHttpOnly = name == "auth_token" ||
+                                name == "kdt" ||
+                                name == "sessionid" ||
+                                name == "session" ||
+                                name.startsWith("__Host-") ||
+                                name.startsWith("__Secure-")
                             out += ExportedBrowserCookie(
                                 name = name,
                                 value = value,
-                                domain = ".$dom",
+                                domain = cookieDomain,
                                 path = "/",
                                 secure = true,
-                                httpOnly = false,
+                                httpOnly = likelyHttpOnly,
                             )
                         }
                     }
@@ -718,6 +734,21 @@ class AndroidLiveBrowser(
     private fun nextSnapshotId(): String = seqLock.withLock {
         snapSeq += 1L
         "snap-$snapSeq"
+    }
+
+    private fun registrableDomain(host: String): String {
+        val clean = host.trim().trimStart('.').lowercase()
+        val parts = clean.split('.').filter { it.isNotEmpty() }
+        if (parts.size <= 2) return clean
+        val last = parts[parts.size - 1]
+        val secondLast = parts[parts.size - 2]
+        val multiPartTld = secondLast in setOf("co", "com", "org", "net", "gov", "edu", "ac") &&
+            last in setOf("uk", "au", "jp", "nz", "br", "eg", "in", "za")
+        return if (multiPartTld && parts.size >= 3) {
+            "${parts[parts.size - 3]}.$secondLast.$last"
+        } else {
+            "$secondLast.$last"
+        }
     }
 
     private companion object {

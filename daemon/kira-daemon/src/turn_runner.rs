@@ -13,6 +13,7 @@ use crate::scheduler::{DaemonPushEvent, RoutineScheduler};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{oneshot, watch, Mutex, RwLock};
@@ -136,6 +137,21 @@ pub struct PhoneBridgeResult {
     pub is_error: bool,
 }
 
+struct ActivePollerGuard(Arc<AtomicUsize>);
+
+impl ActivePollerGuard {
+    fn enter(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(counter)
+    }
+}
+
+impl Drop for ActivePollerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 struct LiveTurnState {
     status: String,
     model_id: String,
@@ -147,6 +163,7 @@ struct LiveTurnState {
     started_at: i64,
     finished_at: Option<i64>,
     last_phone_poll_at: i64,
+    active_pollers: Arc<AtomicUsize>,
     next_delta_seq: u64,
     deltas: Vec<TurnDeltaItem>,
     tool_events: Vec<Value>,
@@ -257,6 +274,7 @@ impl TurnRunner {
             started_at: now,
             finished_at: None,
             last_phone_poll_at: if req.phone_connected { now } else { 0 },
+            active_pollers: Arc::new(AtomicUsize::new(0)),
             next_delta_seq: 0,
             deltas: Vec::new(),
             tool_events: Vec::new(),
@@ -303,6 +321,11 @@ impl TurnRunner {
     ) -> Result<Value, (axum::http::StatusCode, &'static str, String)> {
         let maybe_live = self.turns.read().await.get(turn_id).cloned();
         if let Some(live_arc) = maybe_live {
+            let active_pollers = {
+                let st = live_arc.lock().await;
+                Arc::clone(&st.active_pollers)
+            };
+            let _poller_guard = ActivePollerGuard::enter(active_pollers);
             let clamped_wait = wait_ms.min(15_000);
             if clamped_wait > 0 {
                 let maybe_rx = {
@@ -321,20 +344,46 @@ impl TurnRunner {
                     )
                     .await;
                 }
-                // Brief 110ms coalescing window ONLY for subsequent pure text/thinking deltas so
-                // streaming stays fast (~16-24ms client frame reveal) without exhausting relay rate limits;
-                // return in 0ms for first token, tool events, phone bridge requests, and completion.
-                let should_coalesce = {
+                // Coalesce subsequent pure text/thinking deltas up to 420ms so continuous streaming stays
+                // comfortably below the Cloudflare Relay 120 req/min limit (while client revealJob smooths
+                // character reveal at 32ms), waking immediately in 0ms if any tool, phone bridge, or
+                // terminal completion delta arrives during the window.
+                let coalesce_rx = {
                     let st = live_arc.lock().await;
-                    st.status == "running"
+                    let pure_text = st.status == "running"
                         && after_delta_seq > 0
                         && st.next_delta_seq > after_delta_seq
                         && st.deltas.iter().filter(|d| d.seq > after_delta_seq).all(|d| {
                             d.kind == "text" || d.kind == "thinking"
-                        })
+                        });
+                    if pure_text {
+                        Some(st.seq_tx.subscribe())
+                    } else {
+                        None
+                    }
                 };
-                if should_coalesce {
-                    tokio::time::sleep(Duration::from_millis(110)).await;
+                if let Some(mut rx) = coalesce_rx {
+                    let deadline = tokio::time::Instant::now() + Duration::from_millis(420);
+                    loop {
+                        let now_inst = tokio::time::Instant::now();
+                        if now_inst >= deadline {
+                            break;
+                        }
+                        let rem = deadline - now_inst;
+                        if tokio::time::timeout(rem, rx.changed()).await.is_err() {
+                            break;
+                        }
+                        let urgent = {
+                            let st = live_arc.lock().await;
+                            st.status != "running"
+                                || st.deltas.iter().filter(|d| d.seq > after_delta_seq).any(|d| {
+                                    d.kind != "text" && d.kind != "thinking"
+                                })
+                        };
+                        if urgent {
+                            break;
+                        }
+                    }
                 }
             }
 
@@ -405,28 +454,54 @@ impl TurnRunner {
     pub async fn cancel_turn(&self, turn_id: &str) -> Result<Value, (axum::http::StatusCode, &'static str, String)> {
         let maybe_live = self.turns.read().await.get(turn_id).cloned();
         if let Some(live_arc) = maybe_live {
-            let mut st = live_arc.lock().await;
-            if let Some(handle) = st.handle.take() {
-                handle.abort();
-            }
-            if st.status == "running" {
-                st.status = "cancelled".to_string();
-                st.finished_at = Some(now_unix_millis());
-                st.pending_bridge.clear();
-                st.push_delta(TurnDeltaItem {
-                    seq: 0,
-                    kind: "failed".to_string(),
-                    text: Some("cancelled".to_string()),
-                    tool_name: None,
-                    call_id: None,
-                    args_json: None,
-                    ok: Some(false),
-                    summary: None,
-                    duration_ms: None,
-                    browser_url: None,
-                    browser_title: None,
-                    browser_closed: None,
-                });
+            let persist_snapshot = {
+                let mut st = live_arc.lock().await;
+                if let Some(handle) = st.handle.take() {
+                    handle.abort();
+                }
+                if st.status == "running" {
+                    let cancelled_at = now_unix_millis();
+                    st.status = "cancelled".to_string();
+                    st.finished_at = Some(cancelled_at);
+                    st.pending_bridge.clear();
+                    st.push_delta(TurnDeltaItem {
+                        seq: 0,
+                        kind: "failed".to_string(),
+                        text: Some("cancelled".to_string()),
+                        tool_name: None,
+                        call_id: None,
+                        args_json: None,
+                        ok: Some(false),
+                        summary: None,
+                        duration_ms: None,
+                        browser_url: None,
+                        browser_title: None,
+                        browser_closed: None,
+                    });
+                    Some((
+                        cancelled_at,
+                        st.reply_text.clone(),
+                        st.thinking_text.clone(),
+                        serde_json::to_string(&st.tool_events).unwrap_or_else(|_| "[]".to_string()),
+                        serde_json::to_string(&st.usage).unwrap_or_else(|_| "{}".to_string()),
+                        st.steps.max(1) as i64,
+                    ))
+                } else {
+                    None
+                }
+            };
+            if let Some((cancelled_at, reply_text, thinking_text, tool_events_json, usage_json, steps)) = persist_snapshot {
+                if let Ok(Some(mut row)) = self.db.get_daemon_turn(turn_id.to_string()).await {
+                    row.status = "cancelled".to_string();
+                    row.finished_at = Some(cancelled_at);
+                    row.reply_text = reply_text;
+                    row.thinking_text = thinking_text;
+                    row.tool_events_json = tool_events_json;
+                    row.usage_json = usage_json;
+                    row.steps = steps;
+                    row.error_text = Some("cancelled".to_string());
+                    let _ = self.db.upsert_daemon_turn(row).await;
+                }
             }
             return Ok(json!({ "turnId": turn_id, "cancelled": true }));
         }
@@ -637,7 +712,7 @@ impl TurnRunner {
         let failed = final_error.is_some();
         let status = if failed { "failed" } else { "completed" }.to_string();
 
-        let (started_at, last_phone_poll_at, tool_events_json, usage_json, final_steps) = {
+        let (started_at, last_phone_poll_at, active_pollers_count, tool_events_json, usage_json, final_steps) = {
             let mut st = live.lock().await;
             // Conservative fallback token estimate if upstream omitted usageMetadata on a completed turn.
             if st.usage.input_tokens == 0
@@ -675,6 +750,7 @@ impl TurnRunner {
             (
                 st.started_at,
                 st.last_phone_poll_at,
+                st.active_pollers.load(Ordering::Acquire),
                 serde_json::to_string(&st.tool_events).unwrap_or_else(|_| "[]".to_string()),
                 serde_json::to_string(&st.usage).unwrap_or_else(|_| "{}".to_string()),
                 st.steps.max(1) as i64,
@@ -737,8 +813,8 @@ impl TurnRunner {
         }
 
         // Emit canonical daemon event & conditionally dispatch closed-app push (`kira-push-v1`).
-        let phone_recently_attached =
-            last_phone_poll_at > 0 && finished_at.saturating_sub(last_phone_poll_at) < 4_500;
+        let phone_recently_attached = active_pollers_count > 0
+            || (last_phone_poll_at > 0 && finished_at.saturating_sub(last_phone_poll_at) < 4_500);
         let policy_allows_push = match req.notify_policy.trim().to_ascii_lowercase().as_str() {
             "approvals_errors_only" => failed,
             "longer_than_n" => failed || elapsed_secs >= req.notify_threshold_secs.max(1),
@@ -886,10 +962,12 @@ impl TurnRunner {
             };
         }
 
-        // 4. Bridge phone-local tools over Kira Link if phone recently polled (`< 12s`).
+        // 4. Bridge phone-local tools over Kira Link if phone is actively long-polling or recently polled (`< 12s`).
         let phone_attached = {
             let st = live.lock().await;
-            st.last_phone_poll_at > 0 && now_unix_millis().saturating_sub(st.last_phone_poll_at) < 12_000
+            st.active_pollers.load(Ordering::Acquire) > 0
+                || (st.last_phone_poll_at > 0
+                    && now_unix_millis().saturating_sub(st.last_phone_poll_at) < 12_000)
         };
         if !phone_attached {
             return (

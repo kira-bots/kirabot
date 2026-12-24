@@ -102,7 +102,7 @@ class DaemonBrowserAdapter(
         incognito: Boolean,
         target: BrowserTarget,
     ): Outcome<BrowserPageSnapshot> {
-        val daemonId = resolveDaemonId() ?: return noDaemonFailure()
+        val daemonId = resolveDaemonId(preferActiveSession = false) ?: return noDaemonFailure()
         val effectiveProfile = if (incognito) "incognito" else profileIdProvider()
         updateState(
             url = url,
@@ -630,8 +630,13 @@ class DaemonBrowserAdapter(
         block()
     }
 
-    private fun resolveDaemonId(): String? =
-        if (!daemonBridge.supported) null else daemonIdProvider()?.takeIf { it.isNotBlank() }
+    private fun resolveDaemonId(preferActiveSession: Boolean = true): String? {
+        if (!daemonBridge.supported) return null
+        if (preferActiveSession) {
+            _session.value?.daemonId?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return daemonIdProvider()?.takeIf { it.isNotBlank() }
+    }
 
     private fun isHumanTakeoverActive(): Boolean = _session.value?.userHasControl == true
 

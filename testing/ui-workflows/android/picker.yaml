@@ -590,6 +590,25 @@
       }
     },
     {
+      "summary": "Dismiss the keyboard so the bottom tab bar is visible.",
+      "action": {
+        "selector": {
+          "resource_id": "chat.composer.dismiss-keyboard",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.settings",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Settings.",
       "action": {
         "selector": {

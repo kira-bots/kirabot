@@ -76,7 +76,7 @@ class IosAudioIO : AudioIOPort {
     private var routeObserver: NSObjectProtocol? = null
     private var configChangeObserver: NSObjectProtocol? = null
 
-    private val lifecycle = AudioSessionLifecycle(
+    private val lifecycle: AudioSessionLifecycle = AudioSessionLifecycle(
         stateLock = lock,
         sessionLock = sessionLock,
         onActivate = {
@@ -127,7 +127,7 @@ class IosAudioIO : AudioIOPort {
                 runTeardown()
                 // After teardown check, complete any orphaned deferred if playback was invalidated.
                 lock.withLock {
-                    if (lifecycle.isIdle && !tapInstalled && playbackTracker.isIdle) {
+                    if (lifecycle.isIdleLocked && !tapInstalled && playbackTracker.isIdle) {
                         deferredToComplete = playbackIdleDeferred
                         playbackIdleDeferred = null
                     }

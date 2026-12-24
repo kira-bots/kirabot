@@ -161,13 +161,17 @@ class StreamableHttpMcpClient(
                     }
                 }
             } catch (e: CancellationException) {
-                lock.withLock { inFlightInit.remove(server.serverId, flight) }
+                lock.withLock {
+                    if (inFlightInit[server.serverId] === flight) inFlightInit.remove(server.serverId)
+                }
                 flight.complete(InitFlightOutcome.LeaderCancelled)
                 throw e
             } catch (t: Throwable) {
                 Outcome.Failure(t.toKiraError())
             }
-            lock.withLock { inFlightInit.remove(server.serverId, flight) }
+            lock.withLock {
+                if (inFlightInit[server.serverId] === flight) inFlightInit.remove(server.serverId)
+            }
             flight.complete(InitFlightOutcome.Done(result))
             return result
         }

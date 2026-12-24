@@ -377,6 +377,7 @@ class KiraDaemonClientTest {
                 lastSeenAt = 1_750_000_000_000L,
                 enabled = true,
             )
+            client.syncDestinations()
             val badEffect = client.submitApprovalDecision("node_existing1234", "../evil\ninject", true)
             assertIs<Outcome.Failure>(badEffect)
             assertIs<KiraError.InvalidRequest>(badEffect.error)

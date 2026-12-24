@@ -82,7 +82,7 @@ private fun attachSinkLocked() {
 /**
  * iOS Tier 1 on-device live browser backed by Swift `WKWebView` + `UISheetPresentationController`.
  */
-class IosLiveBrowser : BrowserSessionPort, AutoCloseable {
+class IosLiveBrowser : BrowserSessionPort {
     private val json = Json { ignoreUnknownKeys = true }
     private val _session = MutableStateFlow<BrowserSessionState?>(null)
     override val session: StateFlow<BrowserSessionState?> = _session.asStateFlow()
@@ -98,7 +98,7 @@ class IosLiveBrowser : BrowserSessionPort, AutoCloseable {
         }
     }
 
-    override fun close() {
+    fun dispose() {
         bridgeLock.withLock {
             eventListeners.remove(eventListener)
         }

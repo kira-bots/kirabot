@@ -30,6 +30,7 @@ internal class AudioSessionLifecycle(
 
     val isSessionActive: Boolean get() = stateLock.withLock { sessionActive }
     val isIdle: Boolean get() = stateLock.withLock { owners.isIdle }
+    val isIdleLocked: Boolean get() = owners.isIdle
 
     /**
      * Ensures the audio session is active, serialized under [sessionLock]. Returns `true` if active.

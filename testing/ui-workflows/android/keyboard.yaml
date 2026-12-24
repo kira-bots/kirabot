@@ -107,6 +107,26 @@
       }
     },
     {
+      "summary": "Clear the multiline draft so subsequent workflows start with an empty composer.",
+      "action": {
+        "command": "text.clear",
+        "params": {
+          "selector": {
+            "resource_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.composer.send"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Close the keyboard with Back, as a user does, and verify that the navigation returns. (keyboard.dismiss in ui-test-actions v4.5.1 can time out reading the IME state and press nothing.)",
       "action": {
         "command": "keyboard.press",

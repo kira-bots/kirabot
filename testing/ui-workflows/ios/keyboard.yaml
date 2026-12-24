@@ -95,6 +95,26 @@
       }
     },
     {
+      "summary": "Clear the multiline draft so subsequent workflows start with an empty composer.",
+      "action": {
+        "command": "text.clear",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "chat.composer.send"
+          },
+          "state": "absent"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Close the keyboard and verify that the navigation returns.",
       "action": {
         "command": "keyboard.dismiss",

@@ -196,6 +196,11 @@ impl ProfileVault {
         })
     }
 
+    /// Returns the runtime root directory (on the daemon's own data filesystem) for ephemeral browser scratch/tmp.
+    pub fn runtime_root(&self) -> &Path {
+        &self.tmpfs_root
+    }
+
     pub fn effective_backend(&self) -> VaultBackend {
         match self.backend {
             VaultBackend::Auto => {

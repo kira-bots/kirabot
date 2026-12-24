@@ -3,6 +3,12 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-env-changed=KIRA_DAEMON_BUILD_ID");
     println!("cargo:rerun-if-changed=../../.git/HEAD");
+    println!("cargo:rerun-if-changed=../../.git/packed-refs");
+    if let Ok(head) = std::fs::read_to_string("../../.git/HEAD") {
+        if let Some(ref_path) = head.trim().strip_prefix("ref: ") {
+            println!("cargo:rerun-if-changed=../../.git/{}", ref_path.trim());
+        }
+    }
 
     let build_id = std::env::var("KIRA_DAEMON_BUILD_ID")
         .ok()

@@ -251,6 +251,24 @@ fn display_lock_path(display: &str) -> PathBuf {
     PathBuf::from(format!("/tmp/.X{num}-lock"))
 }
 
+/// Resolves a short, writable temp directory for Chromium's `--disable-dev-shm-usage` IPC/SHM
+/// files so a full host `/tmp` tmpfs never breaks Chromium Zygote forks.
+fn resolve_chrome_tmpdir(runtime_root: &Path) -> Option<PathBuf> {
+    let preferred = runtime_root.join("tmp");
+    let preferred_len = preferred.as_os_str().len();
+    if preferred_len <= 76 && std::fs::create_dir_all(&preferred).is_ok() {
+        return Some(preferred);
+    }
+    let var_tmp = PathBuf::from("/var/tmp/kira-cdp-tmp");
+    if std::fs::create_dir_all(&var_tmp).is_ok() {
+        return Some(var_tmp);
+    }
+    if std::fs::create_dir_all(&preferred).is_ok() {
+        return Some(preferred);
+    }
+    None
+}
+
 /// Manages a lazily spawned `Xvfb` process if the configured X11 display is not already active.
 pub struct XvfbGuard {
     display: String,
@@ -434,6 +452,15 @@ impl RunningBrowser {
         if let Some(ref x) = xvfb {
             cmd.env("DISPLAY", x.display());
         }
+        // Keep Chrome's `--disable-dev-shm-usage` shared-memory & IPC temp files off host `/tmp`
+        // (which can fill up to 100% on shared VPS hosts and crash Chromium's Zygote with ENOSPC).
+        // Use a short directory under the daemon's own `runtime_root` (keeping Unix socket paths
+        // well below Linux's 108-byte `sun_path` limit), falling back to `/var/tmp` if deeply nested.
+        if let Some(chrome_tmp) = resolve_chrome_tmpdir(vault.runtime_root()) {
+            cmd.env("TMPDIR", &chrome_tmp);
+            cmd.env("TEMP", &chrome_tmp);
+            cmd.env("TMP", &chrome_tmp);
+        }
 
         // SAFETY: Only async-signal-safe syscalls (`dup`, `dup2`, `fcntl`, `close`) are called
         // inside `pre_exec` to bind the child pipe ends strictly to FD 3 and FD 4.
@@ -497,7 +524,14 @@ impl RunningBrowser {
                 let mut lines = BufReader::new(stderr).lines();
                 let mut logged = 0usize;
                 while let Ok(Some(line)) = lines.next_line().await {
-                    if logged < 12 && (line.contains("FATAL") || line.contains("sandbox") || line.contains("crash") || line.contains("ERROR:content")) {
+                    if logged < 12
+                        && (line.contains("FATAL")
+                            || line.contains("sandbox")
+                            || line.contains("crash")
+                            || line.contains("ERROR:content")
+                            || line.contains("Zygote")
+                            || line.contains("No space"))
+                    {
                         warn!(target: "kira_cdp::chrome", "{line}");
                         logged += 1;
                     }

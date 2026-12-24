@@ -6,6 +6,7 @@ import dev.kira.app.di.SEVEN_DAY_TRASH_MILLIS
 import dev.kira.app.di.isCleartextAllowedForSearchOrigin
 import dev.kira.core.net.Origin
 import kotlinx.coroutines.awaitAll
+import dev.kira.core.common.SimpleLock
 import dev.kira.core.crypto.Sha256
 import dev.kira.core.database.AttachmentStore
 import dev.kira.core.database.SearchQuery

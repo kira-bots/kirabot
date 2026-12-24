@@ -62,15 +62,17 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 concurrency:
   group: live-openai
   cancel-in-progress: false
 
 env:
+  DARWINKIT_SDK_OCI_REF: ghcr.io/kira-bots/darwinkit-apple-sdk:xcode-26
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # ui-test-actions v5.4.3
-  DARWINKIT_REF: cfa7e602f811fa6ac20380a2e46a3b4559918b57 # ios-linux/darwinkit v1.1.5
+  UI_HARNESS_REF: 96e02df01030533adb06d64368ab1a5dbdc2b405 # ui-test-actions v5.7.3
+  DARWINKIT_REF: 17d4155f1be9043c0e4f6b07ebeb45ac95ad543d # ios-linux/darwinkit v1.1.11
 
 jobs:
   gemini:
@@ -573,7 +575,7 @@ jobs:
         id: android_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/android/live.yaml
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
+        uses: ui-test-actions/ui-test-actions@96e02df01030533adb06d64368ab1a5dbdc2b405 # v5.7.3
         with:
           target: android
           device: emulator-5554
@@ -629,22 +631,22 @@ jobs:
       X86SIM_DATA: /mnt/x86sim/data
       X86SIM_CACHE: /mnt/x86sim/cache
       X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_OCR: "0"
       X86SIM_NO_AUTO_AOT: "1"
       X86SIM_APP_AOT: "0"
       A64_BOOTWATCH: "0"
       A64_DROP: com.apple.PosterBoard
+      UI_TEST_IOS_X86SIM_TEXT_MODE: software-targeted
       IOS_BUILD: "24B8117"
       UI_DEVICE: kira-ios-live
     steps:
-      - name: Require API key and Apple SDK secrets
+      - name: Require OPENCODE_API_KEY and GEMINI_API_KEY secrets
         env:
           OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
           GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
-          SDK_URL: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
-          SYSRES_URL: ${{ secrets.XCODE_SYSTEM_RESOURCES_PKG_URL }}
         run: |
-          if [ -z "$OPENCODE_KEY" ] || [ -z "$GEMINI_KEY" ] || [ -z "$SDK_URL" ] || [ -z "$SYSRES_URL" ]; then
-            echo "::error::ui-live-ios on Linux requires OPENCODE_API_KEY, GEMINI_API_KEY, XCODE_SDK_TAR_ZST_URL, and XCODE_SYSTEM_RESOURCES_PKG_URL."
+          if [ -z "$OPENCODE_KEY" ] || [ -z "$GEMINI_KEY" ]; then
+            echo "::error::ui-live-ios on Linux requires OPENCODE_API_KEY and GEMINI_API_KEY repository secrets. No API call was made."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -672,37 +674,51 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: true
-      - uses: ios-linux/darwinkit/actions/setup-toolchain@cfa7e602f811fa6ac20380a2e46a3b4559918b57 # v1.1.5
+      - name: Prepare Ubuntu host for darwinkit and x86sim (Lavapipe, sysctl, LLVM 20)
+        run: |
+          set -euo pipefail
+          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit /mnt/x86sim "$X86SIM_DATA" "$X86SIM_CACHE" "$X86SIM_APPLESIM"
+          sudo sysctl -w vm.max_map_count=1048576
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && \
+             [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == "1" ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            echo "X86SIM_RESTORE_USERNS=1" >> "$GITHUB_ENV"
+          fi
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip mesa-vulkan-drivers >/dev/null
+          if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
+            so="$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 \( -name 'libclang-20.so*' -o -name 'libclang.so*' \) | head -1)"
+            test -n "$so"
+            sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
+          fi
+      - name: Setup darwinkit toolchain (xtool + x86sim + rcodesign)
+        uses: ios-linux/darwinkit/actions/setup-toolchain@17d4155f1be9043c0e4f6b07ebeb45ac95ad543d # v1.1.11
         with:
           install_xtool: "true"
           install_x86sim: "true"
           install_rcodesign: "true"
-      - uses: ios-linux/darwinkit/actions/setup-apple-sdk@cfa7e602f811fa6ac20380a2e46a3b4559918b57 # v1.1.5
-        with:
-          platform: ios-simulator
-          sdk_mode: xcode-archive
-          xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
-      - name: Prepare Ubuntu host for x86sim
-        run: |
-          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim /mnt/x86sim/data /mnt/x86sim/cache
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers >/dev/null
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Pull strictly private GHCR Apple SDK package (zero skip)
+        env:
+          GHCR_TOKEN: ${{ secrets.DARWINKIT_GHCR_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP_SYSTEM_RESOURCES: "true"
+        run: bash testing/ci/darwinkit-pull-private-sdk.sh "$DARWINKIT_SDK_OCI_REF" /mnt/darwinkit
       - name: Build Kira.app on Linux
+        env:
+          IOS_UITEST_SEED: "false"
         run: bash testing/ci/build-ios-linux.sh
       - name: Stage Apple simulator resources and boot x86sim
-        env:
-          SYSRES_URL: ${{ secrets.XCODE_SYSTEM_RESOURCES_PKG_URL }}
         run: |
           set -euo pipefail
-          umask 077
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/XcodeSystemResources.pkg" "$SYSRES_URL"
-          x86sim ctl xip applesim "$RUNNER_TEMP/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
-          rm -f "$RUNNER_TEMP/XcodeSystemResources.pkg"
+          test -f "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg"
+          x86sim ctl xip applesim "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
+          rm -f "$DARWINKIT_INPUTS_DIR/XcodeSystemResources.pkg"
           x86sim runtime fetch "$IOS_BUILD"
           x86sim device create --model "iPhone 17 Pro" --ios "$IOS_BUILD" "$UI_DEVICE"
-          x86sim --phone "$UI_DEVICE" fidelity 1x
-          x86sim start "$UI_DEVICE" > "$RUNNER_TEMP/x86sim-boot.log" 2>&1
-          x86sim --phone "$UI_DEVICE" wait home 600
+          x86sim fidelity "$UI_DEVICE" fast
+          timeout 300 x86sim start "$UI_DEVICE" --wait 120 > "$RUNNER_TEMP/x86sim-boot.log" 2>&1
+          timeout 620 x86sim --phone "$UI_DEVICE" wait home 600
       - name: Start the key-injecting relay to OpenCode Go and Gemini
         env:
           KIRA_RELAY_OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
@@ -717,7 +733,7 @@ jobs:
         id: ios_observer
         run: testing/ci/ui-session.sh observe testing/ui-workflows/ios/live.yaml
       - name: ui-test-actions session (Linux x86sim)
-        uses: ui-test-actions/ui-test-actions@dd95dbc3753afdef667c9d6ca12ef0b45ba66c88 # v5.4.3
+        uses: ui-test-actions/ui-test-actions@96e02df01030533adb06d64368ab1a5dbdc2b405 # v5.7.3
         with:
           target: ios
           ios-backend: x86sim
@@ -725,15 +741,16 @@ jobs:
           transport: local
           token-sha256: ${{ steps.session.outputs.digest }}
           duration-minutes: "25"
+          startup-timeout-seconds: "600"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APP }}"}'
           launch: |
             x86sim --phone "$UI_DEVICE" install "$KIRA_APP"
-            x86sim --phone "$UI_DEVICE" launch dev.kira.app.uitest > "$RUNNER_TEMP/kira-ios-console.log" 2>&1 &
-            sleep 4
-          ready: x86sim --phone "$UI_DEVICE" ps | grep -F dev.kira.app.uitest
+            x86sim --phone "$UI_DEVICE" launch dev.kira.app.uitest
+          ready: |
+            x86sim --phone "$UI_DEVICE" app-state dev.kira.app.uitest --json | grep -Eq '"running" *: *true'
       - name: Check the observer result
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
         run: testing/ci/ui-session.sh verify
       - name: Check which real model answered each prompt
         if: ${{ !cancelled() && steps.ios_observer.outcome == 'success' }}
@@ -746,9 +763,11 @@ jobs:
       - name: Stop x86sim and scrub temporary Apple inputs
         if: always()
         run: |
-          x86sim stop "$UI_DEVICE" >/dev/null 2>&1 || true
-          rm -rf /mnt/x86sim/data/applesim "$RUNNER_TEMP/XcodeSystemResources.pkg" || true
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
+          timeout 30 x86sim stop "$UI_DEVICE" >/dev/null 2>&1 || true
+          rm -rf /mnt/darwinkit /mnt/x86sim "$RUNNER_TEMP/kira-ios-linux" || true
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == "1" ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
+          fi
           testing/ci/ui-session.sh cleanup || true
       - name: Upload evidence
         if: always()
@@ -758,7 +777,6 @@ jobs:
           path: |
             ${{ runner.temp }}/kira-ui/evidence/
             ${{ runner.temp }}/kira-ui/observer.log
-            ${{ runner.temp }}/kira-ios-console.log
             ${{ runner.temp }}/x86sim-boot.log
             ${{ runner.temp }}/kira-relay.jsonl
             ${{ runner.temp }}/kira-relay.log

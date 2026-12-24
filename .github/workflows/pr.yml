@@ -34,6 +34,10 @@ jobs:
         run: python3 testing/ci/check_workflows.py --self-test && python3 testing/ci/check_workflows.py
       - name: UI flow schema (ui-test-actions v4.4.4 replay rules)
         run: python3 testing/ci/check-ui-flows.py --self-test && python3 testing/ci/check-ui-flows.py
+      - name: CI helper self-tests (relay log & iOS signing)
+        run: |
+          python3 testing/ci/check-relay-log.py --self-test
+          python3 -m unittest testing/ci/test_sign_and_install_ios.py
       - name: Unified local simulator backend self-test
         run: python3 testing/sim/test_sim_backend.py
       - name: actionlint
@@ -45,6 +49,24 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
+
+  relay:
+    name: Cloudflare Worker relay unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Run daemon-relay and push-worker tests
+        run: |
+          set -euo pipefail
+          node --version
+          (cd relay/daemon-relay && node --test test/relay.test.ts)
+          (cd relay/push-worker && node --test test/worker.test.ts)
 
   compile:
     name: Fast compile and rules (Android, desktop, JVM)

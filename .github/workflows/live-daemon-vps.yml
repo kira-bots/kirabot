@@ -163,7 +163,9 @@ jobs:
           KIRA_BIN_DIR="$RUNNER_TEMP/install-sh-test-bin" \
             sh "$RUNNER_TEMP/release-mirror/install.sh" | tee "$RUNNER_TEMP/install-sh-upgrade.log"
           "$RUNNER_TEMP/install-sh-test-bin/kira-daemon" --self-check
-          "$RUNNER_TEMP/install-sh-test-bin/kira-daemon" --version | grep -q "0.1.0"
+          EXPECTED_DAEMON_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("daemon/Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          test -n "$EXPECTED_DAEMON_VERSION"
+          "$RUNNER_TEMP/install-sh-test-bin/kira-daemon" --version | grep -Fq "$EXPECTED_DAEMON_VERSION"
           systemctl --user disable --now kira-daemon.service >/dev/null 2>&1 || true
 
       - name: Provision stdio MCP fixture, ephemeral kiraci SSH user, hardened systemd --user, and sshd

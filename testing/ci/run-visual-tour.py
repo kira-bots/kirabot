@@ -650,7 +650,7 @@ def main() -> int:
     parser.add_argument("--target", choices=["android", "ios"], required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", default=None)
-    parser.add_argument("--locale", choices=["en", "ar"], default="en")
+    parser.add_argument("--locale", choices=["en", "ar", "both"], default="en")
     parser.add_argument("--wait-seconds", type=int, default=900)
     args = parser.parse_args()
 
@@ -666,7 +666,11 @@ def main() -> int:
     exit_code = 0
     error_text = None
     try:
-        if args.locale == "ar":
+        if args.locale == "both":
+            run_tour(tour)
+            run_arabic_rtl_tour(tour)
+            min_shots = 28
+        elif args.locale == "ar":
             run_arabic_rtl_tour(tour)
             min_shots = 10
         else:

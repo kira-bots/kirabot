@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sign a Linux-built arm64-apple-ios Kira.app with an Apple Development certificate + profile,
 package it as an .ipa, and install (+ launch) it on a physical iPhone over Tailscale via
-ui-test-actions v5.5.0's RemotePhysicalIosDriver (backend_mode="native", wan_tuning=True).
+ui-test-actions v5.7.3's RemotePhysicalIosDriver (backend_mode="native", wan_tuning=True).
 """
 from __future__ import annotations
 
@@ -456,6 +456,7 @@ async def _async_terminate_installed_bundle(rsd: Any, bundle_id: str, executable
 
 
 def main() -> int:
+    os.umask(0o077)
     raw_ip = os.environ.get("IOS_DEVICE_IP", "").strip().strip("[]")
     if not raw_ip:
         raise SystemExit("IOS_DEVICE_IP is required.")

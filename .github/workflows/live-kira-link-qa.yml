@@ -1,4 +1,4 @@
-# Live 2-Job Interactive Hands-On QA & Telemetry Audit (GEMINI_API_KEY only — zero OPENCODE/OpenAI keys).
+# Live 2-Job Interactive Hands-On QA & Telemetry Audit (GEMINI_API_KEY required + optional OPENCODE_API_KEY — zero OpenAI keys).
 # Job 1: Builds static musl kira-daemon (with built-in `kira-daemon relay` + `scripts.*` RPCs).
 # Job 2: Boots an iptables-firewalled NAT VPS (198.51.100.10:8443 blocked!) connected ONLY via Option A
 # (`kira-link-v1` E2EE relay) + sshd (rotated & stopped mid-run!) + Chrome (kira-cdp) + hosted stdio MCP,
@@ -25,6 +25,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Require GEMINI_API_KEY secret
+        env:
+          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_KEY" ]; then
+            echo "::error::GEMINI_API_KEY repository secret is required. No build or API call was started."
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -98,13 +107,30 @@ jobs:
           sudo ip link set kira-qa0 up
           sudo iptables -I INPUT -d "${VPS_IP}" -p tcp --dport 8443 -j DROP
 
-          # 2. Install & start sshd with a temporary password (will be rotated & stopped mid-run!).
+          # 2. Install & start sshd bound strictly to 198.51.100.10 with a random masked password (rotated & stopped mid-run!).
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends openssh-server xvfb sqlite3 >/dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          SSH_INIT_PASSWORD="$(openssl rand -hex 16)"
+          echo "::add-mask::${SSH_INIT_PASSWORD}"
           sudo useradd -m -s /bin/bash kiraqa || true
-          echo "kiraqa:InitialPass123!" | sudo chpasswd
-          sudo service ssh start || sudo /usr/sbin/sshd
+          printf 'kiraqa:%s\n' "$SSH_INIT_PASSWORD" | sudo chpasswd
+          umask 077
+          ssh-keygen -q -t ed25519 -N "" -f "$RUNNER_TEMP/sshd_host_ed25519"
+          sudo mkdir -p /run/sshd
+          sudo chmod 755 /run/sshd
+          cat > "$RUNNER_TEMP/sshd_config" <<EOF
+          Port 2222
+          ListenAddress ${VPS_IP}
+          HostKey ${RUNNER_TEMP}/sshd_host_ed25519
+          PidFile ${RUNNER_TEMP}/sshd.pid
+          PasswordAuthentication yes
+          PermitRootLogin no
+          AllowUsers kiraqa
+          UsePAM yes
+          Subsystem sftp internal-sftp
+          EOF
+          sudo sh -c 'exec nohup /usr/sbin/sshd -D -e -f "$1" > "$2" 2>&1 < /dev/null' _ "$RUNNER_TEMP/sshd_config" "$RUNNER_TEMP/sshd.log" &
 
           # 3. Start built-in self-hosted zero-knowledge Kira Link Relay (`kira-daemon relay`).
           nohup "$RUNNER_TEMP/qa-bin/kira-daemon" relay --bind 127.0.0.1:18787 > "$RUNNER_TEMP/relay.log" 2>&1 < /dev/null &
@@ -120,6 +146,7 @@ jobs:
             --public-host "${VPS_IP}" \
             --relay-url "${RELAY_URL}")"
           PAIRING_URL="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["pairingUrl"])' <<< "$BUNDLE")"
+          echo "::add-mask::${PAIRING_URL}"
           NODE_ID="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["nodeId"])' <<< "$BUNDLE")"
           echo "Initialized NAT VPS daemon node=${NODE_ID}"
 
@@ -180,7 +207,7 @@ jobs:
           KIRA_LIVE_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
           KIRA_LIVE_OPENCODE_KEY: ${{ secrets.OPENCODE_API_KEY }}
           KIRA_LIVE_QA: "1"
-          KIRA_QA_ROTATE_STOP_SSH: "echo 'kiraqa:RotatedPass999!' | sudo chpasswd && (sudo service ssh stop || sudo pkill -x sshd || true) && echo SSH_ROTATED_AND_STOPPED"
+          KIRA_QA_ROTATE_STOP_SSH: "pw=$(openssl rand -hex 16) && printf 'kiraqa:%s\\n' \"$pw\" | sudo chpasswd && (if [ -f \"${{ runner.temp }}/sshd.pid\" ]; then sudo kill \"$(cat \"${{ runner.temp }}/sshd.pid\")\" || true; fi; sudo pkill -x sshd || true) && echo SSH_ROTATED_AND_STOPPED"
           KIRA_QA_REPORT_PATH: ${{ runner.temp }}/live-kira-link-qa-report.md
           KIRA_QA_DEBUG_LOG_PATH: ${{ runner.temp }}/live-kira-link-qa-debug.jsonl
         run: |

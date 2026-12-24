@@ -1017,21 +1017,52 @@ class BrowserSyncSessionTool internal constructor(
         val composite = browserPort as? CompositeBrowserSessionPort
             ?: return ToolOutcome.Error("browser_sync_unsupported", "Session sync requires both phone and paired workspace daemon browsers.")
         val domainOverride = args["domain"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-        return when (val res = composite.syncPhoneSessionToDaemon(domainOverride)) {
+        return when (val res = composite.syncPhoneSessionToDaemon(domainOverride, spaceIdOverride = ctx.spaceId.value)) {
             is Outcome.Failure -> ToolOutcome.Error(
                 "browser_sync_failed",
                 res.error.detail ?: res.error.messageKey,
             )
             is Outcome.Success -> {
                 val r = res.value
+                val safeCookieMeta = buildJsonArray {
+                    r.cookieNamesApplied.forEach { c ->
+                        add(
+                            buildJsonObject {
+                                put("name", c.name)
+                                put("domain", c.domain)
+                                put("httpOnly", c.httpOnly)
+                                put("secure", c.secure)
+                                c.sameSite?.let { put("sameSite", it) }
+                            },
+                        )
+                    }
+                }
+                val namesPreview = r.cookieNamesApplied
+                    .take(12)
+                    .joinToString(", ") { c ->
+                        buildString {
+                            append(c.name)
+                            if (c.httpOnly) append("[HttpOnly]")
+                        }
+                    }
                 ToolOutcome.Result(
                     data = buildJsonObject {
                         put("synced", r.synced)
                         put("domain", r.domain)
                         put("cookies_applied", r.cookiesApplied)
+                        put("verified_in_cdp_jar", r.verifiedInCdpJar)
+                        put("has_auth_cookies", r.hasAuthCookies)
+                        put("cookie_names_applied", safeCookieMeta)
                         put("local_storage_applied", r.localStorageApplied)
                     },
-                    displayText = "Synced ${r.cookiesApplied} cookies and ${r.localStorageApplied} storage entries for ${r.domain} to the paired workspace daemon (values redacted).",
+                    displayText = buildString {
+                        append("Synced ${r.cookiesApplied} cookies (verified ${r.verifiedInCdpJar} in daemon CDP jar")
+                        if (r.hasAuthCookies) append(", auth cookies present")
+                        append(") and ${r.localStorageApplied} storage entries for ${r.domain} to the paired workspace daemon (values redacted).")
+                        if (namesPreview.isNotEmpty()) {
+                            append(" Cookie names: $namesPreview.")
+                        }
+                    },
                 )
             }
         }

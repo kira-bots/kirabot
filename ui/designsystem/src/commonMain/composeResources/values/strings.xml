@@ -711,6 +711,10 @@
     <string name="browser_sync_syncing">Syncing…</string>
     <string name="browser_sync_done_fmt">Synced %1$d cookies for %2$s</string>
     <string name="browser_sync_failed">Could not sync browser session</string>
+    <string name="browser_target_phone">Phone Browser</string>
+    <string name="browser_target_daemon">Daemon</string>
+    <string name="browser_target_daemon_fmt">Daemon · %1$s</string>
+    <string name="browser_takeover_unavailable">Could not connect to daemon browser. Try again.</string>
     <string name="settings_clear_browser_data_title">Clear browser session data</string>
     <string name="settings_clear_browser_data_subtitle">Remove saved cookies, logins, and site storage from Kira's live browser.</string>
     <string name="settings_clear_browser_data_confirm_title">Clear browser session data?</string>

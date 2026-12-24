@@ -3,6 +3,7 @@ package dev.kira.ui.chat
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
@@ -37,6 +38,7 @@ class RemoteBrowserCanvasTest {
 
         val state = RemoteBrowserCanvasUiState(
             url = "https://accounts.example.com/webauthn",
+            daemonLabel = "oblien",
             viewportMode = RemoteViewportMode.MOBILE,
             passwordFieldFocused = true,
             passkeyDetected = true,
@@ -51,6 +53,7 @@ class RemoteBrowserCanvasTest {
             }
         }
 
+        onNodeWithTag("remote_browser_target_badge").assertIsDisplayed()
         onNodeWithTag("remote_browser_blind_badge").assertIsDisplayed()
         onNodeWithTag("remote_browser_passkey_banner").assertIsDisplayed()
         onNodeWithTag("remote_browser_reason_hint").assertIsDisplayed()
@@ -78,6 +81,42 @@ class RemoteBrowserCanvasTest {
         // Done — Hand Back to Kira
         onNodeWithTag("remote_browser_done_btn").performClick()
         assertTrue(doneClicked)
+    }
+
+    @Test fun liveBrowserBarRendersPhoneAndDaemonTargetBadges() = runDesktopComposeUiTest(width = 430, height = 220) {
+        setContent {
+            ProvideKiraLocale(KiraLanguage.EN) {
+                KiraTheme(dark = true) {
+                    androidx.compose.foundation.layout.Column {
+                        KiraLiveBrowserBar(
+                            session = LiveBrowserBarUi(
+                                url = "https://x.com/notifications",
+                                domain = "x.com",
+                                title = "Notifications / X",
+                                isDaemonTarget = true,
+                                daemonLabel = "oblien",
+                            ),
+                            onTakeControl = {},
+                            onReturnControl = {},
+                            onClose = {},
+                        )
+                        KiraLiveBrowserBar(
+                            session = LiveBrowserBarUi(
+                                url = "https://x.com/home",
+                                domain = "x.com",
+                                title = "Home / X",
+                                isDaemonTarget = false,
+                            ),
+                            onTakeControl = {},
+                            onReturnControl = {},
+                            onClose = {},
+                        )
+                    }
+                }
+            }
+        }
+        onNodeWithText("Daemon · oblien").assertIsDisplayed()
+        onNodeWithText("Phone Browser").assertIsDisplayed()
     }
 
     @Test fun remoteBrowserEnAndArResourcesStayCompleteAndMatched() {

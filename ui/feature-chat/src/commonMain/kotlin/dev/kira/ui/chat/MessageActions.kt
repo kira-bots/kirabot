@@ -227,7 +227,8 @@ internal fun MessageActionHost(
                         modifier = Modifier
                             .clip(versionShape)
                             .background(Kira.colors.surfaceVariant.copy(alpha = 0.72f))
-                            .padding(horizontal = 2.dp),
+                            .border(0.75.dp, Kira.colors.borderSubtle, versionShape)
+                            .padding(horizontal = 1.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val prevEnabled = enabled && previous != null
@@ -235,31 +236,31 @@ internal fun MessageActionHost(
                             contentDescription = previousLabel,
                             onClick = { previous?.let(selectVersion) },
                             enabled = prevEnabled,
-                            modifier = Modifier.width(34.dp).height(30.dp).testTag(prevTag),
+                            modifier = Modifier.width(26.dp).height(26.dp).testTag(prevTag),
                         ) {
                             KiraVectorIcon(
                                 kind = KiraIconKind.BACK,
-                                tint = if (prevEnabled) Kira.colors.onSurfaceVariant else Kira.colors.onSurfaceVariant.copy(alpha = 0.38f),
-                                size = 14.dp,
+                                tint = if (prevEnabled) Kira.colors.onSurfaceVariant else Kira.colors.onSurfaceVariant.copy(alpha = 0.35f),
+                                size = 12.dp,
                             )
                         }
                         Text(
                             text = stringResource(Res.string.chat_version_count, index + 1, message.versions.size),
                             style = Kira.typography.caption,
                             color = Kira.colors.onSurfaceVariant,
-                            modifier = Modifier.testTag(versionTag),
+                            modifier = Modifier.padding(horizontal = 2.dp).testTag(versionTag),
                         )
                         val nextEnabled = enabled && next != null
                         KiraPlainIconButton(
                             contentDescription = nextLabel,
                             onClick = { next?.let(selectVersion) },
                             enabled = nextEnabled,
-                            modifier = Modifier.width(34.dp).height(30.dp).testTag(nextTag),
+                            modifier = Modifier.width(26.dp).height(26.dp).testTag(nextTag),
                         ) {
                             KiraVectorIcon(
                                 kind = KiraIconKind.CHEVRON_RIGHT,
-                                tint = if (nextEnabled) Kira.colors.onSurfaceVariant else Kira.colors.onSurfaceVariant.copy(alpha = 0.38f),
-                                size = 14.dp,
+                                tint = if (nextEnabled) Kira.colors.onSurfaceVariant else Kira.colors.onSurfaceVariant.copy(alpha = 0.35f),
+                                size = 12.dp,
                             )
                         }
                     }

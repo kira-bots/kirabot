@@ -988,11 +988,64 @@ class ConversationEngineTest {
                 engine.continueAfterStepLimit(spaceId, chatId, pausedId),
             )
             engine.awaitTurn(chatId)
+            assertEquals(pausedId, continued.value.id, "continuation must reuse the same assistant message in-place")
             val finalMsg = store.messages.get(continued.value.id.value)!!
             assertEquals("complete", finalMsg.state)
             assertEquals(null, finalMsg.error_code)
+            val allAssistantMsgs = store.messages.list(chatId.value).filter { it.role == "assistant" }
+            assertEquals(1, allAssistantMsgs.size, "continuation must not fork a < 1/2 > sibling version branch")
+            val combinedText = store.messages.parts(finalMsg.id).filter { it.kind == "text" }.joinToString("") { it.body }
+            assertTrue("Completed steps 1-5 so far." in combinedText, "pre-pause text must be preserved: $combinedText")
+            assertTrue("Finished remaining steps 6-8!" in combinedText, "continuation text must be appended: $combinedText")
             assertTrue("Step-Budget Continuation" in captured.last().systemPrompt.orEmpty())
             assertTrue("Completed steps 1-5 so far." in captured.last().systemPrompt.orEmpty())
+        }
+    }
+
+    @Test fun continueAfterEffectsPreservesSingleAssistantTurnWithAccumulatedUsageAndZeroVersionSplit() = runTest {
+        var turnNum = 0
+        withEnv(
+            onStream = {
+                turnNum++
+                flow {
+                    if (turnNum == 1) {
+                        emit(InferenceEvent.TextDelta("Paused to request encrypted X PIN."))
+                        emit(InferenceEvent.Usage(TokenUsage(inputTokens = 200, outputTokens = 20)))
+                        emit(InferenceEvent.Completed(StopReason.END_TURN))
+                    } else {
+                        emit(InferenceEvent.TextDelta("PIN filled and notifications checked!"))
+                        emit(InferenceEvent.Usage(TokenUsage(inputTokens = 300, outputTokens = 35)))
+                        emit(InferenceEvent.Completed(StopReason.END_TURN))
+                    }
+                }
+            },
+        ) { store, spaceId, chatId, engine, _ ->
+            val sent = assertIs<Outcome.Success<SendResult>>(engine.send(spaceId, chatId, "Check my X DMs"))
+            engine.awaitTurn(chatId)
+            val userMsgId = sent.value.userMessage.id
+            val firstAssistantId = sent.value.assistantMessage!!.id
+
+            val resumed = assertIs<Outcome.Success<dev.kira.core.model.Message>>(
+                engine.continueAfterEffects(
+                    spaceId = spaceId,
+                    chatId = chatId,
+                    userMessageId = userMsgId,
+                    approvedResultsBlock = "## Encrypted Browser Secret Saved\nThe user saved secret 'x_pin'.",
+                ),
+            )
+            engine.awaitTurn(chatId)
+
+            assertEquals(firstAssistantId, resumed.value.id, "secret continuation must stay in the exact same assistant message")
+            val assistantRows = store.messages.list(chatId.value).filter { it.role == "assistant" }
+            assertEquals(1, assistantRows.size, "must not fork a second assistant version branch (< 1/2 >)")
+            assertEquals(null, assistantRows.single().version_of)
+            val combinedText = store.messages.parts(firstAssistantId.value).filter { it.kind == "text" }.joinToString("") { it.body }
+            assertTrue("Paused to request encrypted X PIN." in combinedText)
+            assertTrue("PIN filled and notifications checked!" in combinedText)
+
+            val allMsgs = store.messages.list(chatId.value).map { it.toModel(store.messages.parts(it.id)) }
+            val versions = ActiveBranchResolver.versions(allMsgs)
+            assertTrue((versions[firstAssistantId]?.size ?: 0) <= 1, "no < 1/2 > version switcher should appear on continuation")
         }
     }
 

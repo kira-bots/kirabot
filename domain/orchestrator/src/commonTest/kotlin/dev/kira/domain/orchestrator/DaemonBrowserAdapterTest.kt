@@ -359,6 +359,112 @@ class DaemonBrowserAdapterTest {
         assertEquals(1, synced.localStorageApplied)
     }
 
+    @Test fun adoptDaemonSessionTracksActiveTargetFiveTakeoverCyclesSucceedAndSyncUsesExactSpaceId() = runTest {
+        val phone = FakePhoneBrowser(supported = true)
+        var lastSyncSpaceId: String? = null
+        var startCount = 0
+        var stopCount = 0
+        val bridge = FakeDaemonBridge(supported = true) { _, method, params ->
+            when (method) {
+                "browser.takeover.start" -> {
+                    startCount++
+                    Outcome.Success(
+                        buildJsonObject {
+                            put("active", true)
+                            put("viewportWidth", 390)
+                            put("viewportHeight", 844)
+                            put("mobile", true)
+                            put("url", "https://x.com/notifications")
+                            put("title", "Notifications / X")
+                            put("frameBase64", "AQID")
+                        },
+                    )
+                }
+                "browser.takeover.frame" -> Outcome.Success(
+                    buildJsonObject {
+                        put("active", true)
+                        put("width", 390)
+                        put("height", 844)
+                        put("url", "https://x.com/notifications")
+                        put("title", "Notifications / X")
+                        put("frameBase64", "AQID")
+                        put("sessionId", startCount.toLong())
+                    },
+                )
+                "browser.takeover.stop" -> {
+                    stopCount++
+                    Outcome.Success(buildJsonObject { put("active", false) })
+                }
+                "browser.sync_session" -> {
+                    lastSyncSpaceId = params["spaceId"]?.toString()?.trim('"')
+                    Outcome.Success(
+                        buildJsonObject {
+                            put("synced", true)
+                            put("domain", "x.com")
+                            put("cookiesApplied", 3)
+                            put("verifiedInCdpJar", 3)
+                            put("hasAuthCookies", true)
+                            put("localStorageApplied", 2)
+                            put(
+                                "cookieNamesApplied",
+                                kotlinx.serialization.json.buildJsonArray {
+                                    add(
+                                        buildJsonObject {
+                                            put("name", "auth_token")
+                                            put("domain", ".x.com")
+                                            put("httpOnly", true)
+                                            put("secure", true)
+                                            put("sameSite", "None")
+                                        },
+                                    )
+                                },
+                            )
+                        },
+                    )
+                }
+                else -> Outcome.Success(buildJsonObject { put("ok", true) })
+            }
+        }
+        val daemon = DaemonBrowserAdapter(
+            daemonBridge = bridge,
+            daemonIdProvider = { "node_oblien" },
+            spaceIdProvider = { "01SPACE_ACTIVE" },
+        )
+        val composite = CompositeBrowserSessionPort(phoneBrowser = phone, daemonBrowser = daemon)
+
+        // Even if phone browser was previously used, adopting a daemon browser turn switches active target to DAEMON.
+        assertIs<Outcome.Success<BrowserPageSnapshot>>(composite.open("https://x.com/home", target = BrowserTarget.PHONE))
+        assertEquals(BrowserTarget.PHONE, composite.activeTarget)
+        composite.adoptDaemonSession("node_oblien", "https://x.com/notifications", "Notifications / X", "chat_1")
+        assertEquals(BrowserTarget.DAEMON, composite.activeTarget)
+        assertEquals(BrowserTarget.DAEMON, composite.session.value?.target)
+        assertEquals("node_oblien", composite.session.value?.daemonId)
+
+        // 5 consecutive Take Control -> Frame -> Hand Back cycles succeed cleanly without hanging.
+        repeat(5) { cycle ->
+            val started = assertIs<Outcome.Success<RemoteTakeoverFrame>>(daemon.startTakeover()).value
+            assertTrue(started.active, "cycle $cycle active")
+            assertTrue(started.jpegBytes != null && started.jpegBytes!!.isNotEmpty(), "cycle $cycle immediate frame")
+            assertTrue(daemon.session.value?.userHasControl == true, "cycle $cycle userHasControl")
+            val frame = assertIs<Outcome.Success<RemoteTakeoverFrame>>(daemon.pollTakeoverFrame()).value
+            assertTrue(frame.active, "cycle $cycle poll frame")
+            assertIs<Outcome.Success<Unit>>(daemon.stopTakeover())
+            assertFalse(daemon.session.value?.userHasControl ?: true, "cycle $cycle released")
+        }
+        assertEquals(5, startCount)
+        assertEquals(5, stopCount)
+
+        // Syncing cookies passes the explicit active spaceId (never mismatched "default") and decodes safe diagnostics.
+        val synced = assertIs<Outcome.Success<BrowserSessionSyncResult>>(
+            composite.syncPhoneSessionToDaemon("x.com", spaceIdOverride = "01MA4H29XZ9FC3XH442NPYEGKJ"),
+        ).value
+        assertEquals("01MA4H29XZ9FC3XH442NPYEGKJ", lastSyncSpaceId)
+        assertEquals(3, synced.verifiedInCdpJar)
+        assertTrue(synced.hasAuthCookies)
+        assertEquals("auth_token", synced.cookieNamesApplied.single().name)
+        assertTrue(synced.cookieNamesApplied.single().httpOnly)
+    }
+
     companion object {
         private fun sampleSnapshot(url: String) = BrowserPageSnapshot(
             snapshotId = "phone_1",

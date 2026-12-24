@@ -39,6 +39,9 @@ import dev.kira.ui.designsystem.resources.browser_status_waiting_approval
 import dev.kira.ui.designsystem.resources.browser_sync_syncing
 import dev.kira.ui.designsystem.resources.browser_sync_to_workspace
 import dev.kira.ui.designsystem.resources.browser_sync_to_workspace_cd
+import dev.kira.ui.designsystem.resources.browser_target_daemon
+import dev.kira.ui.designsystem.resources.browser_target_daemon_fmt
+import dev.kira.ui.designsystem.resources.browser_target_phone
 import dev.kira.ui.designsystem.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
@@ -59,6 +62,8 @@ data class LiveBrowserBarUi(
     val userHasControl: Boolean = false,
     val sheetOpen: Boolean = false,
     val incognito: Boolean = false,
+    val isDaemonTarget: Boolean = false,
+    val daemonLabel: String? = null,
     val canSyncToWorkspace: Boolean = false,
     val syncingToWorkspace: Boolean = false,
     val syncStatusMessage: String? = null,
@@ -104,6 +109,17 @@ fun KiraLiveBrowserBar(
             }
         }
     }
+    val targetBadgeText = when {
+        session.isDaemonTarget && !session.daemonLabel.isNullOrBlank() ->
+            stringResource(Res.string.browser_target_daemon_fmt, session.daemonLabel)
+        session.isDaemonTarget ->
+            stringResource(Res.string.browser_target_daemon)
+        else ->
+            stringResource(Res.string.browser_target_phone)
+    }
+    val targetBadgeShape = RoundedCornerShape(999.dp)
+    val targetBadgeBg = if (session.isDaemonTarget) colors.primary.copy(alpha = 0.16f) else colors.surfaceVariant
+    val targetBadgeFg = if (session.isDaemonTarget) colors.primary else colors.onSurfaceVariant
     val controlLabel = if (session.userHasControl) strings.browserReturnToKira else strings.browserTakeControl
     val controlShape = RoundedCornerShape(999.dp)
     val controlBg = if (session.userHasControl) colors.surfaceVariant else colors.primary
@@ -118,7 +134,7 @@ fun KiraLiveBrowserBar(
             .padding(horizontal = 10.dp, vertical = 6.dp)
             .testTag("chat.browser.bar"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
             modifier = Modifier
@@ -128,10 +144,27 @@ fun KiraLiveBrowserBar(
                 .semantics { contentDescription = statusText }
                 .testTag("chat.browser.status"),
         )
+        Box(
+            modifier = Modifier
+                .clip(targetBadgeShape)
+                .background(targetBadgeBg)
+                .border(1.dp, targetBadgeFg.copy(alpha = 0.28f), targetBadgeShape)
+                .padding(horizontal = 7.dp, vertical = 2.dp)
+                .testTag("chat.browser.target-badge"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = targetBadgeText,
+                style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                color = targetBadgeFg,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
         KiraVectorIcon(
             kind = if (session.incognito) KiraIconKind.SHIELD else KiraIconKind.GLOBE,
             tint = dotColor,
-            size = 15.dp,
+            size = 14.dp,
         )
         Text(
             text = headline,

@@ -57,6 +57,8 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
     private var parkedContainer: UIView?
     private var presentedNav: UINavigationController?
     private weak var sheetController: LiveBrowserSheetViewController?
+    private var isDismissingSheet: Bool = false
+    private var pendingPresentAfterDismiss: (userTakeControl: Bool, fallbackUrl: String?)?
     private var currentIncognito: Bool = false
     private var userHasControl: Bool = false
     private var eventSink: (@Sendable (String) -> Void)?
@@ -466,7 +468,11 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         }
     }
 
-    private func presentSheet(userTakeControl: Bool, fallbackUrl: String? = nil) {
+    private func presentSheet(userTakeControl: Bool, fallbackUrl: String? = nil, retryCount: Int = 0) {
+        if isDismissingSheet {
+            pendingPresentAfterDismiss = (userTakeControl, fallbackUrl)
+            return
+        }
         var activeWebView = webView
         if activeWebView == nil {
             // Recreate hibernated WKWebView lazily from lastUrlString or fallbackUrl so tapping Take Control
@@ -485,14 +491,33 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
             self.emitStateEvent()
             return
         }
-        if presentedNav != nil {
-            self.userHasControl = userTakeControl
-            self.syncKeyboardInputPolicy()
-            sheetController?.updateChrome()
-            emitStateEvent()
-            return
+        // Clear any stale presentedNav reference if UIKit already dismissed the sheet (e.g. interactive swipe-down
+        // or modal teardown) so subsequent Take Control taps never hang or no-op.
+        if let existingNav = presentedNav {
+            if existingNav.presentingViewController != nil && !existingNav.isBeingDismissed {
+                self.userHasControl = userTakeControl
+                self.syncKeyboardInputPolicy()
+                sheetController?.updateChrome()
+                emitStateEvent()
+                return
+            }
+            self.presentedNav = nil
+            self.sheetController = nil
         }
-        guard let presenter = topViewController(), !presenter.isBeingDismissed else {
+        var presenter = topViewController()
+        if let p = presenter, p.isBeingDismissed {
+            if let parent = p.presentingViewController, !parent.isBeingDismissed {
+                presenter = parent
+            } else if retryCount < 2 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(220)) { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.presentSheet(userTakeControl: userTakeControl, fallbackUrl: fallbackUrl, retryCount: retryCount + 1)
+                    }
+                }
+                return
+            }
+        }
+        guard let activePresenter = presenter, !activePresenter.isBeingDismissed else {
             self.userHasControl = false
             self.syncKeyboardInputPolicy()
             self.emitStateEvent()
@@ -516,7 +541,7 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         self.presentedNav = nav
         self.userHasControl = userTakeControl
         self.syncKeyboardInputPolicy()
-        presenter.present(nav, animated: true) { [weak self] in
+        activePresenter.present(nav, animated: true) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 // Guard against UIKit rejecting presentation (e.g. concurrent modal transition):
@@ -546,6 +571,12 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         let finish: () -> Void = { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.isDismissingSheet = false
+                if let pending = self.pendingPresentAfterDismiss {
+                    self.pendingPresentAfterDismiss = nil
+                    self.presentSheet(userTakeControl: pending.userTakeControl, fallbackUrl: pending.fallbackUrl)
+                    return
+                }
                 if let wv = self.webView {
                     self.parkWebViewIfNeeded(wv)
                 }
@@ -557,8 +588,10 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
             }
         }
         if let nav, nav.presentingViewController != nil {
+            isDismissingSheet = true
             nav.dismiss(animated: true, completion: finish)
         } else {
+            isDismissingSheet = false
             finish()
         }
     }
@@ -677,12 +710,18 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
     // MARK: - UIAdaptivePresentationControllerDelegate
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        isDismissingSheet = false
         presentedNav = nil
         sheetController = nil
         userHasControl = false
         webView?.allowKeyboardInput = false
         webView?.isUserInteractionEnabled = false
         webView?.endEditing(true)
+        if let pending = pendingPresentAfterDismiss {
+            pendingPresentAfterDismiss = nil
+            presentSheet(userTakeControl: pending.userTakeControl, fallbackUrl: pending.fallbackUrl)
+            return
+        }
         if let wv = webView {
             parkWebViewIfNeeded(wv)
         }
@@ -762,11 +801,18 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         }
 
         let targetRoot = Self.registrableDomain(targetDomain)
-        let dataStore = currentIncognito ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore.default()
+        let allowedRoots = Self.relatedRegistrableDomains(for: targetRoot)
+        // Always read directly from the exact WKWebsiteDataStore backing the live WKWebView (MainActor)
+        // so HttpOnly auth cookies (e.g. X's auth_token, ct0, twid) are exported losslessly.
+        let dataStore = webView?.configuration.websiteDataStore
+            ?? (currentIncognito ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore.default())
         dataStore.httpCookieStore.getAllCookies { [weak self] allCookies in
             let matchingCookies: [[String: Any]] = allCookies.compactMap { cookie in
                 let cDom = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-                guard cDom == targetRoot || cDom.hasSuffix(".\(targetRoot)") else { return nil }
+                let matchesDomain = allowedRoots.contains { root in
+                    cDom == root || cDom.hasSuffix(".\(root)")
+                }
+                guard matchesDomain else { return nil }
                 var dict: [String: Any] = [
                     "name": cookie.name,
                     "value": cookie.value,
@@ -776,9 +822,20 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
                     "httpOnly": cookie.isHTTPOnly,
                 ]
                 if let ss = cookie.sameSitePolicy {
-                    dict["sameSite"] = ss.rawValue
+                    let norm: String?
+                    switch ss {
+                    case .sameSiteStrict: norm = "Strict"
+                    case .sameSiteLax: norm = "Lax"
+                    default:
+                        let lower = ss.rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        if lower == "none" { norm = "None" }
+                        else if lower == "lax" { norm = "Lax" }
+                        else if lower == "strict" { norm = "Strict" }
+                        else { norm = nil }
+                    }
+                    if let norm { dict["sameSite"] = norm }
                 }
-                if let exp = cookie.expiresDate {
+                if !cookie.isSessionOnly, let exp = cookie.expiresDate {
                     let secs = exp.timeIntervalSince1970
                     if secs > 0 { dict["expires"] = secs }
                 }
@@ -834,6 +891,13 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
             } else {
                 finishWithStorage([:])
             }
+        }
+    }
+
+    nonisolated private static func relatedRegistrableDomains(for root: String) -> [String] {
+        switch root {
+        case "x.com", "twitter.com": return ["x.com", "twitter.com"]
+        default: return [root]
         }
     }
 
@@ -1035,7 +1099,10 @@ private final class LiveBrowserSheetViewController: UIViewController {
     }
 
     func updateChrome() {
-        title = webView.url?.host ?? webView.title ?? "Browser"
+        let isAr = Locale.preferredLanguages.first?.hasPrefix("ar") == true
+        let badge = isAr ? "متصفح الهاتف" : "Phone Browser"
+        let host = webView.url?.host ?? webView.title ?? (isAr ? "المتصفح" : "Browser")
+        title = "\(badge) · \(host)"
         backItem?.isEnabled = webView.canGoBack
         forwardItem?.isEnabled = webView.canGoForward
     }

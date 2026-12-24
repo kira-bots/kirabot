@@ -27,8 +27,10 @@ import dev.kira.domain.tools.daemon.DaemonBridgePort
 import dev.kira.domain.tools.daemon.DaemonEventRecord
 import dev.kira.domain.tools.daemon.DaemonHostInfo
 import dev.kira.domain.tools.daemon.DaemonOtaRequest
+import dev.kira.domain.tools.daemon.DaemonToolEventDto
 import dev.kira.domain.tools.daemon.DaemonTurnDeltaDto
 import dev.kira.domain.tools.daemon.DaemonTurnPollDto
+import dev.kira.domain.tools.daemon.DaemonTurnUsageDto
 import dev.kira.domain.tools.daemon.ProvisionedDaemonProviderDto
 import dev.kira.domain.tools.daemon.SyncedChatMessageDto
 import io.ktor.client.HttpClient
@@ -1071,13 +1073,19 @@ class KiraDaemonClient(
         callRpc(daemonId = daemonId, method = "turn.start", params = params)
 
     /** Polls incremental streaming deltas (tokens, thinking, tool progress, phone-tool bridge requests) for [turnId]. */
-    suspend fun pollDaemonTurn(daemonId: String, turnId: String, afterDeltaSeq: Long): Outcome<DaemonTurnPollDto> = when (
+    suspend fun pollDaemonTurn(
+        daemonId: String,
+        turnId: String,
+        afterDeltaSeq: Long,
+        waitMs: Long = 0L,
+    ): Outcome<DaemonTurnPollDto> = when (
         val res = callRpc(
             daemonId = daemonId,
             method = "turn.poll",
             params = buildJsonObject {
                 put("turnId", turnId)
                 put("afterDeltaSeq", afterDeltaSeq)
+                if (waitMs > 0L) put("waitMs", waitMs.coerceAtMost(15_000L))
             },
         )
     ) {
@@ -1088,15 +1096,26 @@ class KiraDaemonClient(
             val deltas = deltasArr.mapNotNull { el ->
                 runCatching { json.decodeFromJsonElement(DaemonTurnDeltaDto.serializer(), el) }.getOrNull()
             }
+            val usage = obj["usage"]?.let { el ->
+                runCatching { json.decodeFromJsonElement(DaemonTurnUsageDto.serializer(), el) }.getOrNull()
+            }
+            val toolEventsArr = obj["toolEvents"] as? JsonArray ?: JsonArray(emptyList())
+            val toolEvents = toolEventsArr.mapNotNull { el ->
+                runCatching { json.decodeFromJsonElement(DaemonToolEventDto.serializer(), el) }.getOrNull()
+            }
             Outcome.Success(
                 DaemonTurnPollDto(
                     turnId = obj["turnId"]?.jsonPrimitive?.contentOrNull ?: turnId,
                     status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "running",
                     finished = obj["finished"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    modelId = obj["modelId"]?.jsonPrimitive?.contentOrNull,
+                    steps = obj["steps"]?.jsonPrimitive?.intOrNull ?: 1,
                     lastDeltaSeq = obj["lastDeltaSeq"]?.jsonPrimitive?.longOrNull ?: afterDeltaSeq,
                     deltas = deltas,
                     replyText = obj["replyText"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     thinkingText = obj["thinkingText"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    usage = usage,
+                    toolEvents = toolEvents,
                     error = obj["error"]?.jsonPrimitive?.contentOrNull,
                     elapsedMs = obj["elapsedMs"]?.jsonPrimitive?.longOrNull ?: 0L,
                 ),

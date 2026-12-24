@@ -1434,7 +1434,13 @@ async fn dispatch_rpc(
                 .or_else(|| params.get("after_delta_seq"))
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
-            state.turn_runner.poll_turn(turn_id, after_seq).await
+            let wait_ms = params
+                .get("waitMs")
+                .or_else(|| params.get("wait_ms"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(15_000);
+            state.turn_runner.poll_turn(turn_id, after_seq, wait_ms).await
         }
         "turn.cancel" => {
             let turn_id = required_str(&params, "turn_id", "turnId")?;

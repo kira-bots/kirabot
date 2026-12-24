@@ -774,6 +774,21 @@ impl BrowserService {
         let mut sessions = self.sessions.lock().await;
         let session = self.ensure_session(&mut sessions, &key).await?;
 
+        // Cleanly tear down any prior screencast listener / compositor stream BEFORE starting a new
+        // takeover so 2nd/3rd/5th+ re-opens never hang on stale Chrome screencast frames.
+        if let Some(old) = session.screencast_listener.take() {
+            old.abort();
+        }
+        let sid_owned = session.page_session_id.clone();
+        let sid = sid_owned.as_deref();
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            session.browser.cdp.page_stop_screencast(sid),
+        )
+        .await;
+        session.screencast.end_takeover();
+        refresh_page_location(session).await;
+
         // Default to mobile viewport (390x844 @2x) so phone takeover fills portrait screens cleanly
         // without desktop landscape letterboxing.
         let mobile = params.get("mobile").and_then(Value::as_bool).unwrap_or(true);
@@ -816,9 +831,6 @@ impl BrowserService {
         // Invalidate any stale LLM snapshot while human is entering secrets.
         session.compiler.invalidate();
 
-        if let Some(old) = session.screencast_listener.take() {
-            old.abort();
-        }
         let cdp = Arc::clone(&session.browser.cdp);
         let sc = Arc::clone(&session.screencast);
         let page_sid = session.page_session_id.clone();
@@ -871,6 +883,27 @@ impl BrowserService {
             }
         }));
 
+        // Deliver an immediate initial frame (waiting briefly for a compositor frame, or capturing
+        // a fast JPEG fallback) so static pages & 2nd+ re-opens render on frame 1 without hanging.
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        let initial_frame = session.screencast.take_next_frame().ok().flatten();
+        let (frame_b64, frame_sid) = if let Some(f) = initial_frame {
+            session.last_frame_bytes = f.encoded_bytes;
+            (Some(f.jpeg_base64), Some(f.cdp_frame_session_id))
+        } else {
+            let fallback = tokio::time::timeout(
+                Duration::from_secs(3),
+                session
+                    .browser
+                    .cdp
+                    .page_capture_screenshot("jpeg", Some(cfg.quality), None, session.page_session_id.as_deref()),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok);
+            (fallback, None)
+        };
+
         let passkey_hint = detect_passkey_hint(&session.current_url, &session.current_title, "", &[], false);
 
         Ok(json!({
@@ -880,6 +913,10 @@ impl BrowserService {
             "viewportWidth": session.viewport_width,
             "viewportHeight": session.viewport_height,
             "mobile": session.mobile_viewport,
+            "url": session.current_url,
+            "title": session.current_title,
+            "frameBase64": frame_b64,
+            "sessionId": frame_sid,
             "passkeyHint": passkey_hint,
         }))
     }
@@ -890,10 +927,15 @@ impl BrowserService {
             if let Some(h) = session.screencast_listener.take() {
                 h.abort();
             }
-            let _ = session
-                .screencast
-                .stop_cdp_screencast(&session.browser.cdp, session.page_session_id.as_deref())
-                .await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                session
+                    .screencast
+                    .stop_cdp_screencast(&session.browser.cdp, session.page_session_id.as_deref()),
+            )
+            .await;
+            // Guarantee takeover state is unconditionally cleared even if stop_cdp_screencast timed out.
+            session.screencast.end_takeover();
             session.password_focused = false;
         }
         Ok(json!({ "active": false }))
@@ -1105,56 +1147,7 @@ impl BrowserService {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let mut sanitized_cookies: Vec<Value> = Vec::with_capacity(raw_cookies.len().min(200));
-        for c in raw_cookies.iter().take(200) {
-            let Some(obj) = c.as_object() else { continue };
-            let name = obj.get("name").and_then(Value::as_str).unwrap_or("").trim();
-            let value = obj.get("value").and_then(Value::as_str).unwrap_or("");
-            if name.is_empty() || name.len() > 256 || value.len() > 16_384 {
-                continue;
-            }
-            let cookie_domain = obj
-                .get("domain")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&pinned.host);
-            if !cookie_domain_matches_root(cookie_domain, &target_root) {
-                continue;
-            }
-            let path = obj
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|s| s.starts_with('/'))
-                .unwrap_or("/");
-            let secure = obj.get("secure").and_then(Value::as_bool).unwrap_or(true);
-            let http_only = obj.get("httpOnly").and_then(Value::as_bool).unwrap_or(false);
-            let mut cdp_cookie = json!({
-                "name": name,
-                "value": value,
-                "domain": cookie_domain,
-                "path": path,
-                "secure": secure,
-                "httpOnly": http_only,
-            });
-            if let Some(ss) = obj.get("sameSite").and_then(Value::as_str) {
-                let norm = match ss.to_ascii_lowercase().as_str() {
-                    "strict" => Some("Strict"),
-                    "lax" => Some("Lax"),
-                    "none" => Some("None"),
-                    _ => None,
-                };
-                if let Some(n) = norm {
-                    cdp_cookie["sameSite"] = json!(n);
-                }
-            }
-            if let Some(exp) = obj.get("expires").and_then(Value::as_f64) {
-                if exp > 0.0 {
-                    cdp_cookie["expires"] = json!(exp);
-                }
-            }
-            sanitized_cookies.push(cdp_cookie);
-        }
+        let sanitized_cookies = sanitize_cookies_for_cdp(&raw_cookies, &pinned.host, &target_root);
 
         let local_storage_entries: Vec<(String, String)> = params
             .get("localStorage")
@@ -1184,16 +1177,56 @@ impl BrowserService {
             .send_with_session("Network.enable", json!({}), sid)
             .await;
 
-        let cookies_applied = if !sanitized_cookies.is_empty() {
-            session
+        let mut cookies_applied = 0usize;
+        if !sanitized_cookies.is_empty() {
+            // Write directly into the persistent BrowserContext cookie store (`Storage.setCookies`)
+            // so cross-domain auth cookies (`.x.com` + `.twitter.com`) are immediately available to
+            // all future requests and persist across navigations/hibernation.
+            if session
                 .browser
                 .cdp
-                .network_set_cookies(&sanitized_cookies, sid)
-                .await?;
-            sanitized_cookies.len()
-        } else {
-            0
+                .storage_set_cookies(&sanitized_cookies, sid)
+                .await
+                .is_ok()
+                || session
+                    .browser
+                    .cdp
+                    .network_set_cookies(&sanitized_cookies, sid)
+                    .await
+                    .is_ok()
+            {
+                cookies_applied = sanitized_cookies.len();
+            } else {
+                // Per-cookie fallback so a single rejected cookie never aborts valid auth cookies.
+                for single in &sanitized_cookies {
+                    let batch = std::slice::from_ref(single);
+                    if session.browser.cdp.storage_set_cookies(batch, sid).await.is_ok()
+                        || session.browser.cdp.network_set_cookies(batch, sid).await.is_ok()
+                    {
+                        cookies_applied += 1;
+                    }
+                }
+            }
+        }
+
+        // Read back from Chrome's actual cookie jar (`Storage.getCookies` -> `Network.getAllCookies`)
+        // to verify persistence and surface safe diagnostics (names/domains/flags ONLY — NEVER values).
+        let jar_raw = match session.browser.cdp.storage_get_cookies(sid).await {
+            Ok(v) => Ok(v),
+            Err(_) => session.browser.cdp.network_get_all_cookies(sid).await,
         };
+        let verified_meta: Vec<Value> = jar_raw
+            .ok()
+            .and_then(|v| v.get("cookies").and_then(Value::as_array).cloned())
+            .map(|jar| extract_safe_cookie_diagnostics(&jar, &target_root))
+            .unwrap_or_else(|| extract_safe_cookie_diagnostics(&sanitized_cookies, &target_root));
+        let verified_in_cdp_jar = verified_meta.len();
+        let has_auth_cookies = verified_meta.iter().any(|c| {
+            matches!(
+                c.get("name").and_then(Value::as_str).unwrap_or(""),
+                "auth_token" | "ct0" | "twid" | "kdt" | "session" | "sessionid"
+            )
+        });
 
         let mut local_storage_applied = 0usize;
         if !local_storage_entries.is_empty() {
@@ -1230,8 +1263,12 @@ impl BrowserService {
         }
 
         info!(
+            space_id = %key.space_id(),
+            profile_id = %key.profile_id(),
             domain = %pinned.host,
             cookies_applied,
+            verified_in_cdp_jar,
+            has_auth_cookies,
             local_storage_applied,
             "synced encrypted browser session into persistent kira-cdp profile"
         );
@@ -1240,6 +1277,9 @@ impl BrowserService {
             "synced": true,
             "domain": pinned.host,
             "cookiesApplied": cookies_applied,
+            "verifiedInCdpJar": verified_in_cdp_jar,
+            "hasAuthCookies": has_auth_cookies,
+            "cookieNamesApplied": verified_meta,
             "localStorageApplied": local_storage_applied,
         }))
     }
@@ -1322,21 +1362,162 @@ fn registrable_domain(host: &str) -> String {
     }
 }
 
+fn related_registrable_domains(target_root: &str) -> Vec<&str> {
+    match target_root {
+        "x.com" | "twitter.com" => vec!["x.com", "twitter.com"],
+        other => vec![other],
+    }
+}
+
 fn cookie_domain_matches_root(cookie_domain: &str, target_root: &str) -> bool {
     let cd = cookie_domain.trim().trim_start_matches('.').to_ascii_lowercase();
     if cd.is_empty() || target_root.is_empty() {
         return false;
     }
-    cd == target_root || cd.ends_with(&format!(".{target_root}"))
+    related_registrable_domains(target_root)
+        .into_iter()
+        .any(|root| cd == root || cd.ends_with(&format!(".{root}")))
+}
+
+/// Converts raw exported mobile cookies into Chrome CDP `Storage.setCookies` / `Network.setCookies`
+/// payloads while preserving `HttpOnly`, leading-dot domain scope, RFC 6265bis `__Host-` / `__Secure-`
+/// constraints, `SameSite=None => Secure=true`, and Unix-second `expires` normalization.
+pub(crate) fn sanitize_cookies_for_cdp(
+    raw_cookies: &[Value],
+    fallback_host: &str,
+    target_root: &str,
+) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(raw_cookies.len().min(200));
+    for c in raw_cookies.iter().take(200) {
+        let Some(obj) = c.as_object() else { continue };
+        let name = obj.get("name").and_then(Value::as_str).unwrap_or("").trim();
+        let value = obj.get("value").and_then(Value::as_str).unwrap_or("");
+        if name.is_empty() || name.len() > 256 || value.len() > 16_384 {
+            continue;
+        }
+        let cookie_domain = obj
+            .get("domain")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_host);
+        if !cookie_domain_matches_root(cookie_domain, target_root) {
+            continue;
+        }
+        let is_host_prefix = name.starts_with("__Host-");
+        let is_secure_prefix = name.starts_with("__Secure-");
+        let path = if is_host_prefix {
+            "/"
+        } else {
+            obj.get("path")
+                .and_then(Value::as_str)
+                .filter(|s| s.starts_with('/'))
+                .unwrap_or("/")
+        };
+        let norm_same_site = obj.get("sameSite").and_then(Value::as_str).and_then(|ss| {
+            match ss.trim().to_ascii_lowercase().as_str() {
+                "strict" => Some("Strict"),
+                "lax" => Some("Lax"),
+                "none" | "no_restriction" => Some("None"),
+                _ => None,
+            }
+        });
+        let mut secure = obj.get("secure").and_then(Value::as_bool).unwrap_or(true);
+        if is_host_prefix || is_secure_prefix || norm_same_site == Some("None") {
+            secure = true;
+        }
+        let http_only = obj.get("httpOnly").and_then(Value::as_bool).unwrap_or(false);
+
+        let mut cdp_cookie = json!({
+            "name": name,
+            "value": value,
+            "path": path,
+            "secure": secure,
+            "httpOnly": http_only,
+        });
+        if is_host_prefix {
+            let clean_host = cookie_domain.trim_start_matches('.');
+            cdp_cookie["url"] = json!(format!("https://{clean_host}/"));
+        } else {
+            // Preserve exact leading dot (e.g. `.x.com`, `.twitter.com`) for domain-wide cookies.
+            cdp_cookie["domain"] = json!(cookie_domain);
+        }
+        if let Some(n) = norm_same_site {
+            cdp_cookie["sameSite"] = json!(n);
+        }
+        if let Some(raw_exp) = obj.get("expires").and_then(Value::as_f64) {
+            if raw_exp.is_finite() && raw_exp > 0.0 {
+                // Convert accidental Unix milliseconds into Unix seconds required by CDP.
+                let exp_secs = if raw_exp > 1_000_000_000_000.0 {
+                    raw_exp / 1000.0
+                } else {
+                    raw_exp
+                };
+                cdp_cookie["expires"] = json!(exp_secs);
+            }
+        }
+        out.push(cdp_cookie);
+    }
+    out
+}
+
+/// Extracts non-sensitive cookie metadata (name, domain, httpOnly, secure, sameSite ONLY — NEVER values).
+pub(crate) fn extract_safe_cookie_diagnostics(cookies: &[Value], target_root: &str) -> Vec<Value> {
+    cookies
+        .iter()
+        .filter_map(|c| {
+            let obj = c.as_object()?;
+            let name = obj.get("name").and_then(Value::as_str)?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let domain = obj
+                .get("domain")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    obj.get("url")
+                        .and_then(Value::as_str)
+                        .and_then(|u| url::Url::parse(u).ok())
+                        .and_then(|u| u.host_str().map(ToString::to_string))
+                        .map(|_| "")
+                })
+                .unwrap_or(target_root);
+            let resolved_domain = if domain.is_empty() {
+                obj.get("url")
+                    .and_then(Value::as_str)
+                    .and_then(|u| url::Url::parse(u).ok())
+                    .and_then(|u| u.host_str().map(ToString::to_string))
+                    .unwrap_or_else(|| target_root.to_string())
+            } else {
+                domain.to_string()
+            };
+            if !cookie_domain_matches_root(&resolved_domain, target_root) {
+                return None;
+            }
+            let mut meta = json!({
+                "name": name,
+                "domain": resolved_domain,
+                "httpOnly": obj.get("httpOnly").and_then(Value::as_bool).unwrap_or(false),
+                "secure": obj.get("secure").and_then(Value::as_bool).unwrap_or(false),
+            });
+            if let Some(ss) = obj.get("sameSite").and_then(Value::as_str) {
+                meta["sameSite"] = json!(ss);
+            }
+            Some(meta)
+        })
+        .collect()
 }
 
 fn is_retryable_cdp_transport_error(err: &BrowserServiceError) -> bool {
     matches!(
         err,
-        BrowserServiceError::Cdp(CdpError::Closed | CdpError::Io(_) | CdpError::WebSocket(_))
-            | BrowserServiceError::Launcher(LauncherError::Cdp(
-                CdpError::Closed | CdpError::Io(_) | CdpError::WebSocket(_)
-            ))
+        BrowserServiceError::Cdp(
+            CdpError::Closed | CdpError::Io(_) | CdpError::WebSocket(_) | CdpError::Timeout(_)
+        ) | BrowserServiceError::Launcher(LauncherError::Cdp(
+            CdpError::Closed | CdpError::Io(_) | CdpError::WebSocket(_) | CdpError::Timeout(_)
+        ))
     )
 }
 
@@ -1922,27 +2103,106 @@ mod live_tests {
         assert_eq!(unmatched["snapshot"]["selectorMatched"], json!(false));
         assert_eq!(unmatched["snapshot"]["elements"].as_array().map(|a| a.len()), Some(0));
 
-        // 4. Takeover start defaults to mobile 390x844 viewport (no landscape desktop letterboxing).
-        let takeover = svc
-            .handle_rpc(
-                "browser.takeover.start",
-                json!({ "spaceId": "live-test", "profileId": "smoke" }),
-            )
-            .await
-            .expect("takeover start");
-        assert_eq!(takeover["active"], json!(true));
-        assert_eq!(takeover["mobile"], json!(true));
-        assert_eq!(takeover["viewportWidth"], json!(390));
-        assert_eq!(takeover["viewportHeight"], json!(844));
-        let _ = svc
-            .handle_rpc(
-                "browser.takeover.stop",
-                json!({ "spaceId": "live-test", "profileId": "smoke" }),
-            )
-            .await
-            .expect("takeover stop");
+        // 4. 5 consecutive Take Control -> Frame -> Hand Back cycles on real Chrome without hanging
+        //    and with immediate frame delivery on every single open.
+        for cycle in 1..=5 {
+            let takeover = svc
+                .handle_rpc(
+                    "browser.takeover.start",
+                    json!({ "spaceId": "live-test", "profileId": "smoke" }),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("takeover start cycle {cycle} failed: {e}"));
+            assert_eq!(takeover["active"], json!(true), "cycle {cycle}");
+            assert_eq!(takeover["mobile"], json!(true), "cycle {cycle}");
+            assert_eq!(takeover["viewportWidth"], json!(390), "cycle {cycle}");
+            assert_eq!(takeover["viewportHeight"], json!(844), "cycle {cycle}");
+            assert!(
+                takeover["frameBase64"]
+                    .as_str()
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false),
+                "cycle {cycle} must deliver an immediate initial JPEG frame"
+            );
+            let _frame = svc
+                .handle_rpc(
+                    "browser.takeover.frame",
+                    json!({ "spaceId": "live-test", "profileId": "smoke" }),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("takeover frame cycle {cycle} failed: {e}"));
+            let stopped = svc
+                .handle_rpc(
+                    "browser.takeover.stop",
+                    json!({ "spaceId": "live-test", "profileId": "smoke" }),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("takeover stop cycle {cycle} failed: {e}"));
+            assert_eq!(stopped["active"], json!(false), "cycle {cycle}");
+        }
 
-        // 5. Clean close & seal.
+        // 5. Real Chrome CDP Storage.setCookies + Storage.getCookies read-back for HttpOnly .x.com/.twitter.com cookies
+        //    (synthetic dummy values only; never log or leak values in response).
+        let sync_res = svc
+            .handle_rpc(
+                "browser.sync_session",
+                json!({
+                    "spaceId": "live-test",
+                    "profileId": "smoke",
+                    "url": "https://x.com/notifications",
+                    "domain": "x.com",
+                    "cookies": [
+                        {
+                            "name": "auth_token",
+                            "value": "dummy_test_val_1",
+                            "domain": ".x.com",
+                            "path": "/",
+                            "secure": true,
+                            "httpOnly": true,
+                            "sameSite": "None",
+                            "expires": 1_893_456_000.0
+                        },
+                        {
+                            "name": "ct0",
+                            "value": "dummy_test_val_2",
+                            "domain": ".x.com",
+                            "path": "/",
+                            "secure": true,
+                            "httpOnly": false,
+                            "sameSite": "Lax",
+                            "expires": 1_893_456_000.0
+                        },
+                        {
+                            "name": "twid",
+                            "value": "dummy_test_val_3",
+                            "domain": ".twitter.com",
+                            "path": "/",
+                            "secure": true,
+                            "httpOnly": false,
+                            "sameSite": "None",
+                            "expires": 1_893_456_000.0
+                        }
+                    ]
+                }),
+            )
+            .await
+            .expect("browser.sync_session on real Chrome");
+        let sync_str = sync_res.to_string();
+        assert_eq!(sync_res["synced"], json!(true));
+        assert_eq!(sync_res["hasAuthCookies"], json!(true));
+        assert!(sync_res["verifiedInCdpJar"].as_u64().unwrap_or(0) >= 3, "sync_res={sync_res}");
+        assert!(!sync_str.contains("dummy_test_val_"), "sync response must NEVER contain cookie values");
+        let names: Vec<&str> = sync_res["cookieNamesApplied"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["name"].as_str())
+            .collect();
+        assert!(names.contains(&"auth_token"), "missing auth_token in CDP jar: {names:?}");
+        assert!(names.contains(&"ct0"), "missing ct0 in CDP jar: {names:?}");
+        assert!(names.contains(&"twid"), "missing twid in CDP jar: {names:?}");
+
+        // 6. Clean close & seal — verify archive size stays slim (transient Chrome bloat excluded).
         let _ = svc
             .handle_rpc(
                 "browser.close",
@@ -1950,6 +2210,10 @@ mod live_tests {
             )
             .await
             .expect("close session");
+        let archive_path = base.join("vault/archives/live-test/smoke.kira-profile.enc");
+        let archive_bytes = std::fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(0);
+        println!("[LIVE CDP] sealed encrypted profile archive size = {archive_bytes} bytes");
+        assert!(archive_bytes > 0 && archive_bytes < 25 * 1024 * 1024, "archive unexpectedly bloated: {archive_bytes} bytes");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1961,7 +2225,90 @@ mod live_tests {
         assert!(cookie_domain_matches_root(".x.com", "x.com"));
         assert!(cookie_domain_matches_root("x.com", "x.com"));
         assert!(cookie_domain_matches_root("api.x.com", "x.com"));
+        // X <-> Twitter auth cookie cross-domain coverage
+        assert!(cookie_domain_matches_root(".twitter.com", "x.com"));
+        assert!(cookie_domain_matches_root("twitter.com", "x.com"));
+        assert!(cookie_domain_matches_root(".x.com", "twitter.com"));
         assert!(!cookie_domain_matches_root("evilx.com", "x.com"));
         assert!(!cookie_domain_matches_root("google.com", "x.com"));
+    }
+
+    #[test]
+    fn sanitize_cookies_preserves_httponly_x_twitter_attrs_normalizes_ms_and_never_exposes_values_in_diagnostics() {
+        let raw = vec![
+            json!({
+                "name": "auth_token",
+                "value": "SUPER_SECRET_AUTH_TOKEN_VALUE",
+                "domain": ".x.com",
+                "path": "/",
+                "secure": false,
+                "httpOnly": true,
+                "sameSite": "none",
+                "expires": 1_893_456_000_000.0
+            }),
+            json!({
+                "name": "ct0",
+                "value": "SUPER_SECRET_CT0",
+                "domain": ".x.com",
+                "path": "/",
+                "secure": true,
+                "httpOnly": false,
+                "sameSite": "Lax",
+                "expires": 1_893_456_000.0
+            }),
+            json!({
+                "name": "twid",
+                "value": "SUPER_SECRET_TWID",
+                "domain": ".twitter.com",
+                "path": "/",
+                "secure": true,
+                "httpOnly": false,
+                "sameSite": "None",
+                "expires": 0.0
+            }),
+            json!({
+                "name": "__Host-csrf",
+                "value": "SECRET_HOST_COOKIE",
+                "domain": "x.com",
+                "path": "/sub",
+                "secure": false,
+                "httpOnly": true
+            }),
+            json!({
+                "name": "unrelated",
+                "value": "DROP_ME",
+                "domain": ".google.com",
+                "path": "/"
+            }),
+        ];
+
+        let sanitized = sanitize_cookies_for_cdp(&raw, "x.com", "x.com");
+        assert_eq!(sanitized.len(), 4, "google.com must be dropped while .x.com and .twitter.com pass");
+
+        let auth = &sanitized[0];
+        assert_eq!(auth["name"], json!("auth_token"));
+        assert_eq!(auth["domain"], json!(".x.com"));
+        assert_eq!(auth["httpOnly"], json!(true));
+        assert_eq!(auth["secure"], json!(true), "SameSite=None must force secure=true");
+        assert_eq!(auth["sameSite"], json!("None"));
+        assert_eq!(auth["expires"], json!(1_893_456_000.0), "ms expires must normalize to Unix seconds");
+
+        let twid = &sanitized[2];
+        assert_eq!(twid["domain"], json!(".twitter.com"));
+        assert!(twid.get("expires").is_none(), "session cookie (expires=0) must omit expires");
+
+        let host_c = &sanitized[3];
+        assert!(host_c.get("domain").is_none(), "__Host- cookie must omit domain");
+        assert_eq!(host_c["url"], json!("https://x.com/"));
+        assert_eq!(host_c["path"], json!("/"));
+        assert_eq!(host_c["secure"], json!(true));
+
+        let diag = extract_safe_cookie_diagnostics(&sanitized, "x.com");
+        let diag_str = serde_json::to_string(&diag).unwrap();
+        assert_eq!(diag.len(), 4);
+        assert!(!diag_str.contains("SUPER_SECRET"), "cookie values must NEVER appear in diagnostics");
+        assert!(!diag_str.contains("SECRET_HOST_COOKIE"));
+        assert!(diag_str.contains("auth_token"));
+        assert!(diag_str.contains("twid"));
     }
 }

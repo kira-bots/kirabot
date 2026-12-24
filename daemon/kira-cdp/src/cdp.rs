@@ -332,12 +332,24 @@ impl CdpClient {
         self.send_with_session(method, params, None).await
     }
 
-    /// Sends a CDP command targeting an optional flattened target `sessionId`.
+    /// Sends a CDP command targeting an optional flattened target `sessionId` with the default timeout.
     pub async fn send_with_session(
         &self,
         method: &str,
         params: Value,
         session_id: Option<&str>,
+    ) -> Result<Value, CdpError> {
+        self.send_with_session_timeout(method, params, session_id, self.command_timeout)
+            .await
+    }
+
+    /// Sends a CDP command targeting an optional flattened target `sessionId` with an explicit timeout.
+    pub async fn send_with_session_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+        timeout: Duration,
     ) -> Result<Value, CdpError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let mut payload = json!({
@@ -362,7 +374,7 @@ impl CdpClient {
             return Err(CdpError::Closed);
         }
 
-        match tokio::time::timeout(self.command_timeout, rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => Err(CdpError::Closed),
             Err(_) => {
@@ -590,7 +602,7 @@ impl CdpClient {
         every_nth_frame: u32,
         session_id: Option<&str>,
     ) -> Result<Value, CdpError> {
-        self.send_with_session(
+        self.send_with_session_timeout(
             "Page.startScreencast",
             json!({
                 "format": format,
@@ -600,13 +612,19 @@ impl CdpClient {
                 "everyNthFrame": every_nth_frame,
             }),
             session_id,
+            Duration::from_secs(8),
         )
         .await
     }
 
     pub async fn page_stop_screencast(&self, session_id: Option<&str>) -> Result<Value, CdpError> {
-        self.send_with_session("Page.stopScreencast", json!({}), session_id)
-            .await
+        self.send_with_session_timeout(
+            "Page.stopScreencast",
+            json!({}),
+            session_id,
+            Duration::from_secs(3),
+        )
+        .await
     }
 
     pub async fn page_screencast_frame_ack(
@@ -614,10 +632,11 @@ impl CdpClient {
         frame_session_id: i64,
         cdp_session_id: Option<&str>,
     ) -> Result<Value, CdpError> {
-        self.send_with_session(
+        self.send_with_session_timeout(
             "Page.screencastFrameAck",
             json!({ "sessionId": frame_session_id }),
             cdp_session_id,
+            Duration::from_secs(3),
         )
         .await
     }
@@ -630,7 +649,7 @@ impl CdpClient {
         mobile: bool,
         session_id: Option<&str>,
     ) -> Result<Value, CdpError> {
-        self.send_with_session(
+        self.send_with_session_timeout(
             "Emulation.setDeviceMetricsOverride",
             json!({
                 "width": width,
@@ -639,6 +658,7 @@ impl CdpClient {
                 "mobile": mobile,
             }),
             session_id,
+            Duration::from_secs(8),
         )
         .await
     }
@@ -659,6 +679,25 @@ impl CdpClient {
         session_id: Option<&str>,
     ) -> Result<Value, CdpError> {
         self.send_with_session("Network.setCookies", json!({ "cookies": cookies }), session_id)
+            .await
+    }
+
+    pub async fn storage_set_cookies(
+        &self,
+        cookies: &[Value],
+        session_id: Option<&str>,
+    ) -> Result<Value, CdpError> {
+        self.send_with_session("Storage.setCookies", json!({ "cookies": cookies }), session_id)
+            .await
+    }
+
+    pub async fn storage_get_cookies(&self, session_id: Option<&str>) -> Result<Value, CdpError> {
+        self.send_with_session("Storage.getCookies", json!({}), session_id)
+            .await
+    }
+
+    pub async fn network_get_all_cookies(&self, session_id: Option<&str>) -> Result<Value, CdpError> {
+        self.send_with_session("Network.getAllCookies", json!({}), session_id)
             .await
     }
 

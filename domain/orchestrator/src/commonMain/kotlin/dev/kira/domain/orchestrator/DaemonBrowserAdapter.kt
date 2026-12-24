@@ -321,21 +321,30 @@ class DaemonBrowserAdapter(
             is Outcome.Success -> {
                 val obj = res.value
                 val isActive = obj["active"]?.jsonPrimitive?.booleanOrNull ?: true
+                val liveUrl = obj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: _session.value?.url.orEmpty()
+                val liveTitle = obj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: _session.value?.title.orEmpty()
+                if (liveUrl.isNotBlank()) {
+                    adoptExternalSession(daemonId = daemonId, url = liveUrl, title = liveTitle)
+                }
                 if (isActive) {
                     presentInteractive(userTakeControl = true)
                 } else {
                     setUserControl(false)
                     dismissInteractive()
                 }
+                val frameB64 = obj["frameBase64"]?.jsonPrimitive?.contentOrNull
+                val frameBytes = frameB64?.let { runCatching { Base64.decode(it) }.getOrNull() }
                 Outcome.Success(
                     RemoteTakeoverFrame(
                         active = isActive,
-                        jpegBytes = null,
-                        frameSessionId = null,
+                        jpegBytes = frameBytes,
+                        frameSessionId = obj["sessionId"]?.jsonPrimitive?.longOrNull,
                         width = obj["viewportWidth"]?.jsonPrimitive?.intOrNull ?: if (mobile) 390 else 1280,
                         height = obj["viewportHeight"]?.jsonPrimitive?.intOrNull ?: if (mobile) 844 else 800,
-                        url = _session.value?.url.orEmpty(),
-                        title = _session.value?.title.orEmpty(),
+                        url = liveUrl,
+                        title = liveTitle,
                         passwordFocused = false,
                         passkeyHint = decodePasskeyHint(obj),
                     ),
@@ -356,10 +365,32 @@ class DaemonBrowserAdapter(
         }
     }
 
+    /** Reflects a daemon browser session opened directly by `turn_runner.rs` into local client state. */
+    fun adoptExternalSession(daemonId: String, url: String, title: String) {
+        updateState(
+            url = url,
+            title = title,
+            loading = false,
+            status = _session.value?.status?.takeIf { it == BrowserAgentStatus.USER_CONTROL } ?: BrowserAgentStatus.BROWSING,
+            incognito = false,
+            daemonId = daemonId,
+            lastStepLabel = null,
+        )
+    }
+
+    /** Clears local daemon session state when the daemon turn executed `browser_close`. */
+    fun clearExternalSession() {
+        _pendingHitl.value = null
+        _session.value = null
+    }
+
     /** Injects exported domain cookies and localStorage into the paired daemon's persistent Chrome profile over E2EE Kira Link. */
-    suspend fun syncSession(session: ExportedBrowserSession): Outcome<BrowserSessionSyncResult> {
+    suspend fun syncSession(
+        session: ExportedBrowserSession,
+        spaceIdOverride: String? = null,
+    ): Outcome<BrowserSessionSyncResult> {
         val daemonId = resolveDaemonId() ?: return noDaemonFailure()
-        val params = baseParams {
+        val params = baseParams(spaceOverride = spaceIdOverride) {
             put("url", session.url)
             put("domain", session.domain)
             put(
@@ -394,12 +425,20 @@ class DaemonBrowserAdapter(
             is Outcome.Failure -> res
             is Outcome.Success -> {
                 val obj = res.value
+                val diagList = (obj["cookieNamesApplied"] as? kotlinx.serialization.json.JsonArray)
+                    .orEmpty()
+                    .mapNotNull { el ->
+                        runCatching { json.decodeFromJsonElement<SyncedCookieDiagnostic>(el) }.getOrNull()
+                    }
                 Outcome.Success(
                     BrowserSessionSyncResult(
                         synced = obj["synced"]?.jsonPrimitive?.booleanOrNull ?: true,
                         domain = obj["domain"]?.jsonPrimitive?.contentOrNull ?: session.domain,
                         cookiesApplied = obj["cookiesApplied"]?.jsonPrimitive?.intOrNull ?: 0,
                         localStorageApplied = obj["localStorageApplied"]?.jsonPrimitive?.intOrNull ?: 0,
+                        verifiedInCdpJar = obj["verifiedInCdpJar"]?.jsonPrimitive?.intOrNull ?: diagList.size,
+                        hasAuthCookies = obj["hasAuthCookies"]?.jsonPrimitive?.booleanOrNull ?: false,
+                        cookieNamesApplied = diagList,
                     ),
                 )
             }
@@ -583,9 +622,10 @@ class DaemonBrowserAdapter(
 
     private fun baseParams(
         profileOverride: String? = null,
+        spaceOverride: String? = null,
         block: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {},
     ): JsonObject = buildJsonObject {
-        put("spaceId", spaceIdProvider())
+        put("spaceId", spaceOverride?.takeIf { it.isNotBlank() } ?: spaceIdProvider())
         put("profileId", profileOverride ?: profileIdProvider())
         block()
     }
@@ -833,8 +873,33 @@ class CompositeBrowserSessionPort(
     override suspend fun exportSessionForSync(domainOverride: String?): Outcome<ExportedBrowserSession> =
         phoneBrowser.exportSessionForSync(domainOverride)
 
+    /**
+     * Switches the active browser target to [BrowserTarget.DAEMON] when a daemon-offloaded turn
+     * opened or interacted with a page directly inside `kira-daemon`.
+     */
+    fun adoptDaemonSession(daemonId: String, url: String, title: String, ownerChatId: String?) {
+        val adapter = daemonBrowser as? DaemonBrowserAdapter ?: return
+        activePort = daemonBrowser
+        if (!ownerChatId.isNullOrBlank()) _ownerChatId.value = ownerChatId
+        adapter.adoptExternalSession(daemonId = daemonId, url = url, title = title)
+        mirrorActiveSession()
+    }
+
+    /** Clears local daemon browser session state when a daemon-offloaded turn closed Chrome. */
+    fun clearDaemonSession() {
+        val adapter = daemonBrowser as? DaemonBrowserAdapter ?: return
+        adapter.clearExternalSession()
+        if (activePort === daemonBrowser) {
+            _ownerChatId.value = null
+            mirrorActiveSession()
+        }
+    }
+
     /** Exports the active domain's cookies + localStorage from the phone browser and injects them into the paired daemon over E2EE Kira Link. */
-    suspend fun syncPhoneSessionToDaemon(domainOverride: String? = null): Outcome<BrowserSessionSyncResult> {
+    suspend fun syncPhoneSessionToDaemon(
+        domainOverride: String? = null,
+        spaceIdOverride: String? = null,
+    ): Outcome<BrowserSessionSyncResult> {
         if (!phoneBrowser.supported) {
             return Outcome.Failure(KiraError.Policy("Phone live browser is not available on this platform"))
         }
@@ -846,7 +911,7 @@ class CompositeBrowserSessionPort(
             is Outcome.Failure -> return exp
             is Outcome.Success -> exp.value
         }
-        return adapter.syncSession(exported)
+        return adapter.syncSession(exported, spaceIdOverride = spaceIdOverride)
     }
 
     override suspend fun clearPersistentSessionData(): Outcome<Unit> {

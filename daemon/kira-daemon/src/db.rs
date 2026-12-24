@@ -172,6 +172,12 @@ pub struct ChatSyncEventRow {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+    #[serde(default)]
+    pub usage_json: Option<String>,
+    #[serde(default)]
+    pub steps: Option<i64>,
+    #[serde(default)]
+    pub tool_events_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,6 +200,14 @@ pub struct DaemonTurnRow {
     pub ephemeral: bool,
     pub notify_policy: String,
     pub notify_threshold_secs: i64,
+    #[serde(default)]
+    pub usage_json: String,
+    #[serde(default = "default_turn_steps")]
+    pub steps: i64,
+}
+
+fn default_turn_steps() -> i64 {
+    1
 }
 
 enum DbCommand {
@@ -1062,12 +1076,17 @@ fn configure_and_migrate(
         );
         CREATE INDEX IF NOT EXISTS idx_daemon_turns_chat ON daemon_turns(chat_id, started_at DESC);",
     )?;
-    // Additive migration for pre-0.2.0 / pre-0.2.1 daemon databases that lack routine status or origin_chat_id columns.
+    // Additive migration for pre-0.2.0 / pre-0.2.1 / pre-0.2.3 daemon databases.
     for alter in [
         "ALTER TABLE routines ADD COLUMN last_run_at INTEGER",
         "ALTER TABLE routines ADD COLUMN last_status TEXT",
         "ALTER TABLE routines ADD COLUMN last_error TEXT",
         "ALTER TABLE routines ADD COLUMN origin_chat_id TEXT",
+        "ALTER TABLE chat_sync_events ADD COLUMN usage_json TEXT",
+        "ALTER TABLE chat_sync_events ADD COLUMN steps INTEGER",
+        "ALTER TABLE chat_sync_events ADD COLUMN tool_events_json TEXT",
+        "ALTER TABLE daemon_turns ADD COLUMN usage_json TEXT NOT NULL DEFAULT '{}'",
+        "ALTER TABLE daemon_turns ADD COLUMN steps INTEGER NOT NULL DEFAULT 1",
     ] {
         let _ = conn.execute(alter, []);
     }
@@ -1927,8 +1946,9 @@ fn handle_command(
                 conn.execute(
                     "INSERT INTO chat_sync_events(
                         space_id, chat_id, message_id, client_msg_id, role, text, state,
-                        parent_id, model_id, provider_label, turn_id, created_at, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                        parent_id, model_id, provider_label, turn_id, created_at, updated_at,
+                        usage_json, steps, tool_events_json
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                     params![
                         event.space_id,
                         event.chat_id,
@@ -1943,6 +1963,9 @@ fn handle_command(
                         event.turn_id,
                         created_at,
                         updated_at,
+                        event.usage_json,
+                        event.steps,
+                        event.tool_events_json,
                     ],
                 )?;
                 Ok(conn.last_insert_rowid())
@@ -1973,13 +1996,17 @@ fn handle_command(
                         turn_id: r.get(11)?,
                         created_at: r.get(12)?,
                         updated_at: r.get(13)?,
+                        usage_json: r.get(14)?,
+                        steps: r.get(15)?,
+                        tool_events_json: r.get(16)?,
                     })
                 };
                 let mut out = Vec::new();
                 if let Some(cid) = chat_id.filter(|s| !s.trim().is_empty()) {
                     let mut stmt = conn.prepare(
                         "SELECT cursor, space_id, chat_id, message_id, client_msg_id, role, text, state,
-                                parent_id, model_id, provider_label, turn_id, created_at, updated_at
+                                parent_id, model_id, provider_label, turn_id, created_at, updated_at,
+                                usage_json, steps, tool_events_json
                          FROM chat_sync_events
                          WHERE cursor > ?1 AND chat_id = ?2
                          ORDER BY cursor ASC LIMIT ?3",
@@ -1991,7 +2018,8 @@ fn handle_command(
                 } else {
                     let mut stmt = conn.prepare(
                         "SELECT cursor, space_id, chat_id, message_id, client_msg_id, role, text, state,
-                                parent_id, model_id, provider_label, turn_id, created_at, updated_at
+                                parent_id, model_id, provider_label, turn_id, created_at, updated_at,
+                                usage_json, steps, tool_events_json
                          FROM chat_sync_events
                          WHERE cursor > ?1
                          ORDER BY cursor ASC LIMIT ?2",
@@ -2033,20 +2061,29 @@ fn handle_command(
             let _ = reply.send(res);
         }
         DbCommand::UpsertDaemonTurn { turn, reply } => {
+            let usage_json = if turn.usage_json.trim().is_empty() {
+                "{}".to_string()
+            } else {
+                turn.usage_json
+            };
+            let steps = turn.steps.max(1);
             let res = conn
                 .execute(
                     "INSERT INTO daemon_turns(
                         turn_id, space_id, chat_id, trigger_msg_id, assistant_msg_id, status,
                         model_id, dialect, started_at, finished_at, reply_text, thinking_text,
-                        tool_events_json, error_text, ephemeral, notify_policy, notify_threshold_secs
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                        tool_events_json, error_text, ephemeral, notify_policy, notify_threshold_secs,
+                        usage_json, steps
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
                     ON CONFLICT(turn_id) DO UPDATE SET
                         status = excluded.status,
                         finished_at = excluded.finished_at,
                         reply_text = excluded.reply_text,
                         thinking_text = excluded.thinking_text,
                         tool_events_json = excluded.tool_events_json,
-                        error_text = excluded.error_text",
+                        error_text = excluded.error_text,
+                        usage_json = excluded.usage_json,
+                        steps = excluded.steps",
                     params![
                         turn.turn_id,
                         turn.space_id,
@@ -2065,6 +2102,8 @@ fn handle_command(
                         if turn.ephemeral { 1i64 } else { 0i64 },
                         turn.notify_policy,
                         turn.notify_threshold_secs,
+                        usage_json,
+                        steps,
                     ],
                 )
                 .map(|_| ())
@@ -2076,7 +2115,8 @@ fn handle_command(
                 .query_row(
                     "SELECT turn_id, space_id, chat_id, trigger_msg_id, assistant_msg_id, status,
                             model_id, dialect, started_at, finished_at, reply_text, thinking_text,
-                            tool_events_json, error_text, ephemeral, notify_policy, notify_threshold_secs
+                            tool_events_json, error_text, ephemeral, notify_policy, notify_threshold_secs,
+                            usage_json, steps
                      FROM daemon_turns WHERE turn_id = ?1",
                     params![turn_id],
                     |r| {
@@ -2098,6 +2138,8 @@ fn handle_command(
                             ephemeral: r.get::<_, i64>(14)? != 0,
                             notify_policy: r.get(15)?,
                             notify_threshold_secs: r.get(16)?,
+                            usage_json: r.get::<_, Option<String>>(17)?.unwrap_or_else(|| "{}".to_string()),
+                            steps: r.get::<_, Option<i64>>(18)?.unwrap_or(1),
                         })
                     },
                 )

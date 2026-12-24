@@ -218,6 +218,25 @@ object ExecutionPlacementResolver {
 }
 
 @Serializable
+data class DaemonTurnUsageDto(
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val cachedTokens: Long = 0L,
+    val reasoningTokens: Long = 0L,
+)
+
+@Serializable
+data class DaemonToolEventDto(
+    val step: Int = 1,
+    val tool: String = "",
+    val callId: String = "",
+    val ok: Boolean = true,
+    val durationMs: Long = 0L,
+    val argsPreview: String = "",
+    val summary: String = "",
+)
+
+@Serializable
 data class SyncedChatMessageDto(
     val cursor: Long = 0L,
     val spaceId: String,
@@ -233,6 +252,9 @@ data class SyncedChatMessageDto(
     val turnId: String? = null,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
+    val usageJson: String? = null,
+    val steps: Int? = null,
+    val toolEventsJson: String? = null,
 )
 
 @Serializable
@@ -245,6 +267,10 @@ data class DaemonTurnDeltaDto(
     val argsJson: String? = null,
     val ok: Boolean? = null,
     val summary: String? = null,
+    val durationMs: Long? = null,
+    val browserUrl: String? = null,
+    val browserTitle: String? = null,
+    val browserClosed: Boolean? = null,
 )
 
 @Serializable
@@ -252,10 +278,14 @@ data class DaemonTurnPollDto(
     val turnId: String = "",
     val status: String = "running",
     val finished: Boolean = false,
+    val modelId: String? = null,
+    val steps: Int = 1,
     val lastDeltaSeq: Long = 0L,
     val deltas: List<DaemonTurnDeltaDto> = emptyList(),
     val replyText: String = "",
     val thinkingText: String = "",
+    val usage: DaemonTurnUsageDto? = null,
+    val toolEvents: List<DaemonToolEventDto> = emptyList(),
     val error: String? = null,
     val elapsedMs: Long = 0L,
 )

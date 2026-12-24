@@ -471,6 +471,10 @@ class KiraRuntime(
         }
     }
 
+    /** Currently selected space ID mirrored for daemon browser profile parity (`spaceId`). */
+    @kotlin.concurrent.Volatile
+    var activeSpaceId: String = store.spaces.list().firstOrNull()?.id ?: "default"
+
     /** Optional dynamic lookup populated by ModelPickerService for discovered decision API base URLs. */
     var decisionBaseUrlLookup: (dev.kira.core.model.ProviderAccountId, String) -> String? = { _, _ -> null }
 
@@ -693,11 +697,16 @@ class KiraRuntime(
             val sshTransport = PlatformSshTransport.defaultTransport()
             val daemonClient = KiraDaemonClient(store, secrets, broker, policy, clock, sshTransport = sshTransport)
             val daemonSshBootstrap = SshBootstrapOrchestrator(sshTransport, daemonClient)
+            lateinit var runtimeRef: KiraRuntime
+            val initialSpaceId = store.spaces.list().firstOrNull()?.id ?: "default"
             val daemonBrowser = DaemonBrowserAdapter(
                 daemonBridge = daemonClient,
                 daemonIdProvider = {
                     val activeDaemons = store.daemons.list().filter { it.enabled != 0L && it.status != "offline" }
                     activeDaemons.firstOrNull { it.capabilities_json.contains("browser.cdp") }?.id
+                },
+                spaceIdProvider = {
+                    runCatching { runtimeRef.activeSpaceId }.getOrNull()?.takeIf { it.isNotBlank() } ?: initialSpaceId
                 },
             )
             val compositeBrowser = CompositeBrowserSessionPort(
@@ -1199,7 +1208,6 @@ class KiraRuntime(
             })
             effectDispatcher.registerExecutor(KIND_BROWSER_OPEN, browserOpenEffectExecutor(compositeBrowser, browserSnapshotCache))
             effectDispatcher.registerExecutor(KIND_BROWSER_COMMIT, browserCommitEffectExecutor(compositeBrowser, browserSnapshotCache))
-            lateinit var runtimeRef: KiraRuntime
             val scheduleLocalDaemonWake: suspend (String, String, Long) -> Unit = { _, _, triggerAtMs ->
                 // Trigger an on-time daemon event check when a short one-shot schedule matures (without
                 // clobbering existing reminder slots managed by NotificationReconciler).

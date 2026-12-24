@@ -586,27 +586,40 @@ class AndroidLiveBrowser(
             is BrowserUrlCheck.Blocked -> return Outcome.Failure(KiraError.Policy(chk.reason))
             is BrowserUrlCheck.Allowed -> Unit
         }
-        val cookieHeader = runOnMain {
-            CookieManager.getInstance().flush()
-            CookieManager.getInstance().getCookie(targetUrl).orEmpty()
+        val relatedDomains = when {
+            targetDomain == "x.com" || targetDomain.endsWith(".x.com") ||
+                targetDomain == "twitter.com" || targetDomain.endsWith(".twitter.com") -> listOf("x.com", "twitter.com")
+            else -> listOf(targetDomain)
         }
-        val cookies = cookieHeader.split(';')
-            .map { it.trim() }
-            .filter { '=' in it }
-            .mapNotNull { pair ->
-                val idx = pair.indexOf('=')
-                val name = pair.substring(0, idx).trim()
-                val value = pair.substring(idx + 1).trim()
-                if (name.isEmpty()) null
-                else ExportedBrowserCookie(
-                    name = name,
-                    value = value,
-                    domain = ".$targetDomain",
-                    path = "/",
-                    secure = true,
-                    httpOnly = false,
-                )
+        val cookies = runOnMain {
+            val cm = CookieManager.getInstance()
+            cm.flush()
+            val out = mutableListOf<ExportedBrowserCookie>()
+            val seen = mutableSetOf<String>()
+            for (dom in relatedDomains) {
+                val urlForDom = if (dom == targetDomain) targetUrl else "https://$dom/"
+                val header = cm.getCookie(urlForDom).orEmpty()
+                header.split(';')
+                    .map { it.trim() }
+                    .filter { '=' in it }
+                    .forEach { pair ->
+                        val idx = pair.indexOf('=')
+                        val name = pair.substring(0, idx).trim()
+                        val value = pair.substring(idx + 1).trim()
+                        if (name.isNotEmpty() && seen.add("$dom:$name")) {
+                            out += ExportedBrowserCookie(
+                                name = name,
+                                value = value,
+                                domain = ".$dom",
+                                path = "/",
+                                secure = true,
+                                httpOnly = false,
+                            )
+                        }
+                    }
             }
+            out
+        }
         val storageRaw = if (current?.domain?.equals(targetDomain, ignoreCase = true) == true) {
             evaluateJs(
                 """

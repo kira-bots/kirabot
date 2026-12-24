@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{oneshot, Mutex, RwLock};
+use tokio::sync::{oneshot, watch, Mutex, RwLock};
 use tokio::task::JoinHandle;
 use tracing::info;
 
@@ -110,6 +110,14 @@ pub struct TurnDeltaItem {
     pub ok: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_closed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -118,6 +126,8 @@ pub struct TurnUsageDto {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cached_tokens: u64,
+    #[serde(default)]
+    pub reasoning_tokens: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -128,10 +138,12 @@ pub struct PhoneBridgeResult {
 
 struct LiveTurnState {
     status: String,
+    model_id: String,
     reply_text: String,
     thinking_text: String,
     error_text: Option<String>,
     usage: TurnUsageDto,
+    steps: u32,
     started_at: i64,
     finished_at: Option<i64>,
     last_phone_poll_at: i64,
@@ -139,6 +151,7 @@ struct LiveTurnState {
     deltas: Vec<TurnDeltaItem>,
     tool_events: Vec<Value>,
     pending_bridge: HashMap<String, oneshot::Sender<PhoneBridgeResult>>,
+    seq_tx: watch::Sender<u64>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -151,6 +164,7 @@ impl LiveTurnState {
             let excess = self.deltas.len() - MAX_DELTAS_PER_TURN;
             self.deltas.drain(0..excess);
         }
+        let _ = self.seq_tx.send(self.next_delta_seq);
     }
 }
 
@@ -226,15 +240,20 @@ impl TurnRunner {
             ephemeral: req.ephemeral,
             notify_policy: req.notify_policy.clone(),
             notify_threshold_secs: req.notify_threshold_secs,
+            usage_json: "{}".to_string(),
+            steps: 1,
         };
         let _ = self.db.upsert_daemon_turn(initial_row).await;
 
+        let (seq_tx, _seq_rx) = watch::channel(0u64);
         let state_arc = Arc::new(Mutex::new(LiveTurnState {
             status: "running".to_string(),
+            model_id: req.model_id.clone(),
             reply_text: String::new(),
             thinking_text: String::new(),
             error_text: None,
             usage: TurnUsageDto::default(),
+            steps: 1,
             started_at: now,
             finished_at: None,
             last_phone_poll_at: if req.phone_connected { now } else { 0 },
@@ -242,6 +261,7 @@ impl TurnRunner {
             deltas: Vec::new(),
             tool_events: Vec::new(),
             pending_bridge: HashMap::new(),
+            seq_tx,
             handle: None,
         }));
 
@@ -279,9 +299,45 @@ impl TurnRunner {
         &self,
         turn_id: &str,
         after_delta_seq: u64,
+        wait_ms: u64,
     ) -> Result<Value, (axum::http::StatusCode, &'static str, String)> {
         let maybe_live = self.turns.read().await.get(turn_id).cloned();
         if let Some(live_arc) = maybe_live {
+            let clamped_wait = wait_ms.min(15_000);
+            if clamped_wait > 0 {
+                let maybe_rx = {
+                    let mut st = live_arc.lock().await;
+                    st.last_phone_poll_at = now_unix_millis();
+                    if st.status == "running" && st.next_delta_seq <= after_delta_seq {
+                        Some(st.seq_tx.subscribe())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(mut rx) = maybe_rx {
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(clamped_wait),
+                        rx.wait_for(|&seq| seq > after_delta_seq),
+                    )
+                    .await;
+                }
+                // Brief 110ms coalescing window ONLY for subsequent pure text/thinking deltas so
+                // streaming stays fast (~16-24ms client frame reveal) without exhausting relay rate limits;
+                // return in 0ms for first token, tool events, phone bridge requests, and completion.
+                let should_coalesce = {
+                    let st = live_arc.lock().await;
+                    st.status == "running"
+                        && after_delta_seq > 0
+                        && st.next_delta_seq > after_delta_seq
+                        && st.deltas.iter().filter(|d| d.seq > after_delta_seq).all(|d| {
+                            d.kind == "text" || d.kind == "thinking"
+                        })
+                };
+                if should_coalesce {
+                    tokio::time::sleep(Duration::from_millis(110)).await;
+                }
+            }
+
             let mut st = live_arc.lock().await;
             st.last_phone_poll_at = now_unix_millis();
             let deltas: Vec<TurnDeltaItem> = st
@@ -296,6 +352,8 @@ impl TurnRunner {
                 "turnId": turn_id,
                 "status": st.status,
                 "finished": finished,
+                "modelId": st.model_id,
+                "steps": st.steps,
                 "lastDeltaSeq": st.next_delta_seq,
                 "deltas": deltas,
                 "replyText": st.reply_text,
@@ -313,14 +371,19 @@ impl TurnRunner {
                 let elapsed_ms = (row.finished_at.unwrap_or_else(now_unix_millis) - row.started_at).max(0);
                 let tool_events: Value =
                     serde_json::from_str(&row.tool_events_json).unwrap_or_else(|_| json!([]));
+                let usage: TurnUsageDto =
+                    serde_json::from_str(&row.usage_json).unwrap_or_default();
                 Ok(json!({
                     "turnId": row.turn_id,
                     "status": row.status,
                     "finished": row.status != "running",
+                    "modelId": row.model_id,
+                    "steps": row.steps.max(1),
                     "lastDeltaSeq": 0,
                     "deltas": [],
                     "replyText": row.reply_text,
                     "thinkingText": row.thinking_text,
+                    "usage": usage,
                     "error": row.error_text,
                     "elapsedMs": elapsed_ms,
                     "toolEvents": tool_events,
@@ -350,6 +413,20 @@ impl TurnRunner {
                 st.status = "cancelled".to_string();
                 st.finished_at = Some(now_unix_millis());
                 st.pending_bridge.clear();
+                st.push_delta(TurnDeltaItem {
+                    seq: 0,
+                    kind: "failed".to_string(),
+                    text: Some("cancelled".to_string()),
+                    tool_name: None,
+                    call_id: None,
+                    args_json: None,
+                    ok: Some(false),
+                    summary: None,
+                    duration_ms: None,
+                    browser_url: None,
+                    browser_title: None,
+                    browser_closed: None,
+                });
             }
             return Ok(json!({ "turnId": turn_id, "cancelled": true }));
         }
@@ -466,9 +543,11 @@ impl TurnRunner {
                     }
                     {
                         let mut st = live.lock().await;
+                        st.steps = (step + 1) as u32;
                         st.usage.input_tokens += out.usage.input_tokens;
                         st.usage.output_tokens += out.usage.output_tokens;
                         st.usage.cached_tokens += out.usage.cached_tokens;
+                        st.usage.reasoning_tokens += out.usage.reasoning_tokens;
                     }
 
                     if out.tool_calls.is_empty() {
@@ -480,6 +559,7 @@ impl TurnRunner {
                     // and feed tool outputs back for the next reasoning step.
                     let mut tool_results_for_step = Vec::new();
                     for tc in out.tool_calls {
+                        let tool_started = now_unix_millis();
                         {
                             let mut st = live.lock().await;
                             st.push_delta(TurnDeltaItem {
@@ -491,12 +571,17 @@ impl TurnRunner {
                                 args_json: Some(tc.args.to_string()),
                                 ok: None,
                                 summary: None,
+                                duration_ms: None,
+                                browser_url: None,
+                                browser_title: None,
+                                browser_closed: None,
                             });
                         }
 
-                        let (res_json, is_err) = self
+                        let (res_json, is_err, browser_meta) = self
                             .execute_tool(&req, &tc.call_id, &tc.name, &tc.args, &live)
                             .await;
+                        let duration_ms = (now_unix_millis() - tool_started).max(0) as u64;
                         let summary_preview: String = res_json.chars().take(240).collect();
 
                         {
@@ -506,6 +591,8 @@ impl TurnRunner {
                                 "tool": tc.name,
                                 "callId": tc.call_id,
                                 "ok": !is_err,
+                                "durationMs": duration_ms,
+                                "argsPreview": tc.args.to_string().chars().take(120).collect::<String>(),
                                 "summary": summary_preview,
                             }));
                             st.push_delta(TurnDeltaItem {
@@ -517,6 +604,10 @@ impl TurnRunner {
                                 args_json: None,
                                 ok: Some(!is_err),
                                 summary: Some(summary_preview),
+                                duration_ms: Some(duration_ms),
+                                browser_url: browser_meta.as_ref().and_then(|m| m.url.clone()),
+                                browser_title: browser_meta.as_ref().and_then(|m| m.title.clone()),
+                                browser_closed: browser_meta.as_ref().and_then(|m| m.closed),
                             });
                         }
 
@@ -546,8 +637,21 @@ impl TurnRunner {
         let failed = final_error.is_some();
         let status = if failed { "failed" } else { "completed" }.to_string();
 
-        let (started_at, last_phone_poll_at, tool_events_json) = {
+        let (started_at, last_phone_poll_at, tool_events_json, usage_json, final_steps) = {
             let mut st = live.lock().await;
+            // Conservative fallback token estimate if upstream omitted usageMetadata on a completed turn.
+            if st.usage.input_tokens == 0
+                && st.usage.output_tokens == 0
+                && (!final_reply.is_empty() || !final_thinking.is_empty())
+            {
+                let input_chars: usize = req.system_prompt.len()
+                    + history
+                        .iter()
+                        .map(|m| m["text"].as_str().map(str::len).unwrap_or(0))
+                        .sum::<usize>();
+                st.usage.input_tokens = ((input_chars / 4) as u64).max(16);
+                st.usage.output_tokens = (((final_reply.len() + final_thinking.len()) / 4) as u64).max(1);
+            }
             st.status = status.clone();
             st.finished_at = Some(finished_at);
             st.reply_text = final_reply.clone();
@@ -563,11 +667,17 @@ impl TurnRunner {
                 args_json: None,
                 ok: Some(!failed),
                 summary: None,
+                duration_ms: None,
+                browser_url: None,
+                browser_title: None,
+                browser_closed: None,
             });
             (
                 st.started_at,
                 st.last_phone_poll_at,
                 serde_json::to_string(&st.tool_events).unwrap_or_else(|_| "[]".to_string()),
+                serde_json::to_string(&st.usage).unwrap_or_else(|_| "{}".to_string()),
+                st.steps.max(1) as i64,
             )
         };
 
@@ -589,11 +699,13 @@ impl TurnRunner {
                 finished_at: Some(finished_at),
                 reply_text: final_reply.clone(),
                 thinking_text: final_thinking.clone(),
-                tool_events_json,
+                tool_events_json: tool_events_json.clone(),
                 error_text: final_error.clone(),
                 ephemeral: req.ephemeral,
                 notify_policy: req.notify_policy.clone(),
                 notify_threshold_secs: req.notify_threshold_secs,
+                usage_json: usage_json.clone(),
+                steps: final_steps,
             })
             .await;
 
@@ -617,6 +729,9 @@ impl TurnRunner {
                     turn_id: Some(req.turn_id.clone()),
                     created_at: finished_at,
                     updated_at: finished_at,
+                    usage_json: Some(usage_json),
+                    steps: Some(final_steps),
+                    tool_events_json: Some(tool_events_json),
                 })
                 .await;
         }
@@ -705,7 +820,7 @@ impl TurnRunner {
         tool_name: &str,
         args: &Value,
         live: &Arc<Mutex<LiveTurnState>>,
-    ) -> (String, bool) {
+    ) -> (String, bool, Option<DaemonBrowserToolMeta>) {
         // 1. Daemon-native browser CDP tools (unless caller explicitly requested target="phone").
         let explicit_phone_browser = args
             .get("target")
@@ -726,8 +841,8 @@ impl TurnRunner {
                     .call_tool(server_id, remote_tool, args.clone(), None)
                     .await
                 {
-                    Ok(v) => return (serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_string()), false),
-                    Err(e) => return (json!({ "error": e.to_string() }).to_string(), true),
+                    Ok(v) => return (serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_string()), false, None),
+                    Err(e) => return (json!({ "error": e.to_string() }).to_string(), true, None),
                 }
             }
         }
@@ -740,7 +855,7 @@ impl TurnRunner {
                 .unwrap_or("")
                 .trim();
             if cmd.is_empty() {
-                return (json!({ "error": "missing command" }).to_string(), true);
+                return (json!({ "error": "missing command" }).to_string(), true, None);
             }
             let out = tokio::time::timeout(
                 Duration::from_secs(30),
@@ -763,10 +878,11 @@ impl TurnRunner {
                         })
                         .to_string(),
                         code != 0,
+                        None,
                     )
                 }
-                Ok(Err(e)) => (json!({ "error": e.to_string() }).to_string(), true),
-                Err(_) => (json!({ "error": "command timed out" }).to_string(), true),
+                Ok(Err(e)) => (json!({ "error": e.to_string() }).to_string(), true, None),
+                Err(_) => (json!({ "error": "command timed out" }).to_string(), true, None),
             };
         }
 
@@ -784,6 +900,7 @@ impl TurnRunner {
                 })
                 .to_string(),
                 false,
+                None,
             );
         }
 
@@ -800,11 +917,15 @@ impl TurnRunner {
                 args_json: Some(args.to_string()),
                 ok: None,
                 summary: None,
+                duration_ms: None,
+                browser_url: None,
+                browser_title: None,
+                browser_closed: None,
             });
         }
 
         match tokio::time::timeout(Duration::from_secs(PHONE_BRIDGE_TIMEOUT_SECS), rx).await {
-            Ok(Ok(res)) => (res.result_json, res.is_error),
+            Ok(Ok(res)) => (res.result_json, res.is_error, None),
             _ => {
                 live.lock().await.pending_bridge.remove(call_id);
                 (
@@ -815,6 +936,7 @@ impl TurnRunner {
                     })
                     .to_string(),
                     false,
+                    None,
                 )
             }
         }
@@ -825,7 +947,7 @@ impl TurnRunner {
         req: &TurnStartRequest,
         tool_name: &str,
         args: &Value,
-    ) -> Option<(String, bool)> {
+    ) -> Option<(String, bool, Option<DaemonBrowserToolMeta>)> {
         let mut params = match args {
             Value::Object(m) => m.clone(),
             _ => serde_json::Map::new(),
@@ -851,15 +973,43 @@ impl TurnRunner {
         }
         match self.browser.handle_rpc(rpc_method, Value::Object(params)).await {
             Ok(mut val) => {
+                let meta = if rpc_method == "browser.close" {
+                    Some(DaemonBrowserToolMeta {
+                        url: None,
+                        title: None,
+                        closed: Some(true),
+                    })
+                } else {
+                    let snap = val.get("snapshot").unwrap_or(&val);
+                    let url = snap
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let title = snap
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string);
+                    if url.is_some() {
+                        Some(DaemonBrowserToolMeta {
+                            url,
+                            title,
+                            closed: Some(false),
+                        })
+                    } else {
+                        None
+                    }
+                };
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("target".to_string(), json!("daemon"));
                     obj.insert("session_health".to_string(), json!("healthy"));
                 }
-                Some((val.to_string(), false))
+                Some((val.to_string(), false, meta))
             }
             Err(e) => Some((
                 json!({ "error": e.to_string(), "target": "daemon", "retryable": true }).to_string(),
                 true,
+                None,
             )),
         }
     }
@@ -1008,6 +1158,7 @@ impl TurnRunner {
                     out.usage.input_tokens = u.get("promptTokenCount").and_then(Value::as_u64).unwrap_or(out.usage.input_tokens);
                     out.usage.output_tokens = u.get("candidatesTokenCount").and_then(Value::as_u64).unwrap_or(out.usage.output_tokens);
                     out.usage.cached_tokens = u.get("cachedContentTokenCount").and_then(Value::as_u64).unwrap_or(out.usage.cached_tokens);
+                    out.usage.reasoning_tokens = u.get("thoughtsTokenCount").and_then(Value::as_u64).unwrap_or(out.usage.reasoning_tokens);
                 }
                 if let Some(parts) = v
                     .get("candidates")
@@ -1054,6 +1205,10 @@ impl TurnRunner {
                                     args_json: None,
                                     ok: None,
                                     summary: None,
+                                    duration_ms: None,
+                                    browser_url: None,
+                                    browser_title: None,
+                                    browser_closed: None,
                                 });
                             } else {
                                 out.text.push_str(text);
@@ -1068,6 +1223,10 @@ impl TurnRunner {
                                     args_json: None,
                                     ok: None,
                                     summary: None,
+                                    duration_ms: None,
+                                    browser_url: None,
+                                    browser_title: None,
+                                    browser_closed: None,
                                 });
                             }
                         }
@@ -1168,6 +1327,11 @@ impl TurnRunner {
                         .and_then(|d| d.get("cached_tokens"))
                         .and_then(Value::as_u64)
                         .unwrap_or(out.usage.cached_tokens);
+                    out.usage.reasoning_tokens = u
+                        .get("completion_tokens_details")
+                        .and_then(|d| d.get("reasoning_tokens"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(out.usage.reasoning_tokens);
                 }
                 if let Some(delta) = v
                     .get("choices")
@@ -1193,6 +1357,10 @@ impl TurnRunner {
                             args_json: None,
                             ok: None,
                             summary: None,
+                            duration_ms: None,
+                            browser_url: None,
+                            browser_title: None,
+                            browser_closed: None,
                         });
                     }
                     if let Some(content) = delta.get("content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
@@ -1208,6 +1376,10 @@ impl TurnRunner {
                             args_json: None,
                             ok: None,
                             summary: None,
+                            duration_ms: None,
+                            browser_url: None,
+                            browser_title: None,
+                            browser_closed: None,
                         });
                     }
                     if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
@@ -1335,6 +1507,10 @@ impl TurnRunner {
                                 args_json: None,
                                 ok: None,
                                 summary: None,
+                                duration_ms: None,
+                                browser_url: None,
+                                browser_title: None,
+                                browser_closed: None,
                             });
                         }
                     }
@@ -1356,6 +1532,12 @@ impl TurnRunner {
         }
         Ok(out)
     }
+}
+
+struct DaemonBrowserToolMeta {
+    url: Option<String>,
+    title: Option<String>,
+    closed: Option<bool>,
 }
 
 #[derive(Default)]
@@ -1503,23 +1685,36 @@ mod tests {
             .unwrap();
         assert_eq!(start["status"], json!("running"));
 
-        // Wait for completion.
-        let mut final_poll = json!({});
+        // Wait for background completion WITHOUT polling while running (simulating a closed/offline phone).
         for _ in 0..40 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            final_poll = runner.poll_turn("turn_e2e_1", 0).await.unwrap();
-            if final_poll["finished"] == json!(true) {
+            if let Ok(Some(row)) = db.get_daemon_turn("turn_e2e_1".into()).await {
+                if row.status != "running" {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        // Give the post-completion push dispatch a brief moment to complete.
+        for _ in 0..20 {
+            if push_hits.load(std::sync::atomic::Ordering::SeqCst) >= 1 {
                 break;
             }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        let final_poll = runner.poll_turn("turn_e2e_1", 0, 0).await.unwrap();
         assert_eq!(final_poll["status"], json!("completed"));
         assert_eq!(final_poll["replyText"], json!("Hello from oblien VPS!"));
+        assert_eq!(final_poll["usage"]["inputTokens"], json!(42));
+        assert_eq!(final_poll["usage"]["outputTokens"], json!(8));
         assert_eq!(push_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
 
-        // Delta sync contains the completed reply; ephemeral purge removes it cleanly.
+        // Delta sync contains the completed reply + usage JSON; ephemeral purge removes it cleanly.
         let synced = db.pull_chat_sync_events(0, Some("chat_1".into()), 20).await.unwrap();
         assert_eq!(synced.len(), 1);
         assert_eq!(synced[0].text, "Hello from oblien VPS!");
+        let synced_usage: TurnUsageDto = serde_json::from_str(synced[0].usage_json.as_deref().unwrap_or("{}")).unwrap();
+        assert_eq!(synced_usage.input_tokens, 42);
+        assert_eq!(synced_usage.output_tokens, 8);
 
         let purged = db
             .purge_chat_sync_data(Some("turn_e2e_1".into()), None, None)
@@ -1684,15 +1879,169 @@ mod tests {
             .unwrap();
 
         let mut poll = json!({});
-        for _ in 0..40 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            poll = runner.poll_turn("turn_gem_404_fix", 0).await.unwrap();
+        for _ in 0..20 {
+            poll = runner.poll_turn("turn_gem_404_fix", 0, 2_000).await.unwrap();
             if poll["finished"] == json!(true) {
                 break;
             }
         }
         assert_eq!(poll["status"], json!("completed"), "poll={poll}");
         assert_eq!(poll["replyText"], json!("Hello Gemini v1beta!"));
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn long_poll_wakes_immediately_with_tool_deltas_duration_and_browser_metadata() {
+        use crate::browser_hook::{BrowserHookError, DaemonBrowserHandler};
+        use async_trait::async_trait;
+        use axum::{routing::post, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct MockBrowser;
+        #[async_trait]
+        impl DaemonBrowserHandler for MockBrowser {
+            fn capabilities(&self) -> Vec<String> {
+                vec!["browser.cdp".to_string()]
+            }
+            fn handles_rpc_method(&self, method: &str) -> bool {
+                method.starts_with("browser.")
+            }
+            async fn handle_rpc(&self, _method: &str, _params: Value) -> Result<Value, BrowserHookError> {
+                Ok(json!({
+                    "status": "ok",
+                    "snapshot": {
+                        "snapshotId": "snap_1",
+                        "url": "https://x.com/notifications",
+                        "title": "Notifications / X",
+                        "domain": "x.com",
+                        "elements": [],
+                        "visibleTextExcerpt": "All caught up"
+                    }
+                }))
+            }
+            async fn handle_ws_binary(
+                &self,
+                _session_id: &str,
+                _frame: Vec<u8>,
+            ) -> Result<Option<Vec<u8>>, BrowserHookError> {
+                Ok(None)
+            }
+        }
+
+        let call_n = Arc::new(AtomicUsize::new(0));
+        let call_n_srv = Arc::clone(&call_n);
+        let mock_app = Router::new().route(
+            "/v1beta/models/gemini-4-helium:streamGenerateContent",
+            post(move || {
+                let n = call_n_srv.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let sse = if n == 0 {
+                        concat!(
+                            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"browser_open\",\"args\":{\"url\":\"https://x.com/notifications\"}}}]}}],\"usageMetadata\":{\"promptTokenCount\":120,\"cachedContentTokenCount\":60,\"candidatesTokenCount\":14,\"thoughtsTokenCount\":25}}\n\n"
+                        )
+                    } else {
+                        concat!(
+                            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Notifications checked.\"}]}}],\"usageMetadata\":{\"promptTokenCount\":220,\"cachedContentTokenCount\":100,\"candidatesTokenCount\":18}}\n\n"
+                        )
+                    };
+                    (
+                        axum::http::StatusCode::OK,
+                        [("content-type", "text/event-stream")],
+                        sse,
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let db = DaemonDb::open_in_memory().unwrap();
+        let id = HostIdentity::from_seed([9u8; 32]);
+        let vault = Arc::new(DaemonVault::new_unlocked(id.node_id.clone(), [10u8; 32]));
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let sched = Arc::new(
+            RoutineScheduler::new(db.clone(), vault.clone(), mcp.clone(), "http://127.0.0.1:11434".into())
+                .with_node_id(id.node_id.clone()),
+        );
+        let runner = TurnRunner::new(db.clone(), vault.clone(), mcp, sched, Arc::new(MockBrowser));
+        let sealed = vault.seal_grant("g_gem_2", LLM_PROVIDER_GRANT_SCOPE, b"fake-key").unwrap();
+        db.upsert_vault_grant(VaultGrantRow {
+            grant_id: "g_gem_2".into(),
+            scope: LLM_PROVIDER_GRANT_SCOPE.into(),
+            label: "Gemini".into(),
+            provider_or_server: "acct_gem2".into(),
+            nonce_hex: sealed.nonce_hex,
+            ciphertext_b64: sealed.ciphertext_b64,
+            expires_at: None,
+            created_at: now_unix_millis(),
+            revoked: false,
+        })
+        .await
+        .unwrap();
+
+        runner
+            .start_turn(TurnStartRequest {
+                turn_id: "turn_tool_stream_1".into(),
+                space_id: "space_1".into(),
+                chat_id: "chat_1".into(),
+                trigger_msg_id: Some("u1".into()),
+                assistant_msg_id: "a1".into(),
+                chat_title: None,
+                dialect: "gemini".into(),
+                base_url: format!("http://{addr}"),
+                model_id: "gemini-4-helium".into(),
+                provider_label: Some("Gemini".into()),
+                provider_key: "acct_gem2".into(),
+                system_prompt: "You are Kira.".into(),
+                messages: vec![TurnInputMessage {
+                    role: "user".into(),
+                    text: "Check X notifications".into(),
+                }],
+                tools: vec![TurnToolSpec {
+                    name: "browser_open".into(),
+                    description: "Open page".into(),
+                    input_schema: json!({"type": "object", "properties": {"url": {"type": "string"}}}),
+                }],
+                max_steps: 4,
+                thinking_effort: None,
+                ephemeral: false,
+                notify_policy: "approvals_errors_only".into(),
+                notify_threshold_secs: 15,
+                phone_connected: true,
+            })
+            .await
+            .unwrap();
+
+        let mut all_deltas: Vec<Value> = Vec::new();
+        let mut cursor = 0u64;
+        let mut final_poll = json!({});
+        for _ in 0..10 {
+            final_poll = runner.poll_turn("turn_tool_stream_1", cursor, 3_000).await.unwrap();
+            cursor = final_poll["lastDeltaSeq"].as_u64().unwrap_or(cursor);
+            if let Some(arr) = final_poll["deltas"].as_array() {
+                all_deltas.extend(arr.iter().cloned());
+            }
+            if final_poll["finished"] == json!(true) {
+                break;
+            }
+        }
+        assert_eq!(final_poll["status"], json!("completed"));
+        assert_eq!(final_poll["steps"], json!(2));
+        assert_eq!(final_poll["usage"]["inputTokens"], json!(340));
+        assert_eq!(final_poll["usage"]["cachedTokens"], json!(160));
+        assert_eq!(final_poll["usage"]["outputTokens"], json!(32));
+        assert_eq!(final_poll["usage"]["reasoningTokens"], json!(25));
+        assert!(all_deltas.iter().any(|d| d["kind"] == "tool_start" && d["toolName"] == "browser_open"));
+        let tool_end = all_deltas
+            .iter()
+            .find(|d| d["kind"] == "tool_end" && d["toolName"] == "browser_open")
+            .expect("tool_end delta for browser_open");
+        assert_eq!(tool_end["browserUrl"], json!("https://x.com/notifications"));
+        assert_eq!(tool_end["browserTitle"], json!("Notifications / X"));
+        assert!(tool_end["durationMs"].as_u64().is_some());
         server_task.abort();
     }
 }

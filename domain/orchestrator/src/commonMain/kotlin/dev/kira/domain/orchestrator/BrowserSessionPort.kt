@@ -150,11 +150,23 @@ data class ExportedBrowserSession(
 )
 
 @Serializable
+data class SyncedCookieDiagnostic(
+    val name: String,
+    val domain: String,
+    val httpOnly: Boolean = false,
+    val secure: Boolean = false,
+    val sameSite: String? = null,
+)
+
+@Serializable
 data class BrowserSessionSyncResult(
     val synced: Boolean,
     val domain: String,
     val cookiesApplied: Int,
     val localStorageApplied: Int,
+    val verifiedInCdpJar: Int = 0,
+    val hasAuthCookies: Boolean = false,
+    val cookieNamesApplied: List<SyncedCookieDiagnostic> = emptyList(),
 )
 
 /**

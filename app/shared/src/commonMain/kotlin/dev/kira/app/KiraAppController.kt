@@ -62,6 +62,8 @@ import dev.kira.domain.tools.daemon.ExecutionDaemonCandidate
 import dev.kira.domain.tools.daemon.ExecutionPlacementResolver
 import dev.kira.domain.tools.daemon.ExecutionSyncSettings
 import dev.kira.domain.tools.daemon.OfflineFallbackPolicy
+import dev.kira.domain.tools.daemon.DaemonToolEventDto
+import dev.kira.domain.tools.daemon.DaemonTurnUsageDto
 import dev.kira.domain.tools.daemon.SyncedChatMessageDto
 import dev.kira.domain.tools.daemon.TurnExecutionMode
 import dev.kira.domain.tools.daemon.TurnPlacementDecision
@@ -345,6 +347,8 @@ class KiraAppController(
     private val chatSyncMutex = Mutex()
     private val activeDaemonTurns = mutableMapOf<String, Pair<String, String>>()
     private val daemonTurnLiveReplies = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val daemonTurnLiveTools = MutableStateFlow<Map<String, List<WorkLogToolItem>>>(emptyMap())
+    private val daemonTurnLiveThinking = MutableStateFlow<Map<String, String>>(emptyMap())
     private val provisionedDaemonAuthFingerprints = mutableMapOf<String, String>()
     private data class PendingDaemonWaitTurn(
         val spaceId: SpaceId,
@@ -452,6 +456,8 @@ class KiraAppController(
     /** The model picker for the active chat; null until the store is open. */
     var modelPicker: ChatModelPicker? = null
     private var remoteTakeoverPollJob: Job? = null
+    private var remoteTakeoverStopJob: Job? = null
+    private var remoteTakeoverGeneration: Long = 0L
     private var memoryExtraction: PostTurnMemoryExtraction? = null
         private set
 
@@ -873,12 +879,24 @@ class KiraAppController(
             }
         }
         scope.launch {
-            daemonTurnLiveReplies.collect { live ->
-                if (live.isEmpty()) return@collect
+            kotlinx.coroutines.flow.combine(
+                daemonTurnLiveReplies,
+                daemonTurnLiveTools,
+                daemonTurnLiveThinking,
+            ) { liveText, liveTools, liveThinking ->
+                Triple(liveText, liveTools, liveThinking)
+            }.collect { (liveText, liveTools, liveThinking) ->
+                if (liveText.isEmpty() && liveTools.isEmpty() && liveThinking.isEmpty()) return@collect
                 val activeDaemonChatIds = draftLock.withLock { activeDaemonTurns.keys.toSet() }
                 _ui.update { ui ->
                     val activeStreaming = ui.chat.activeChatId in activeDaemonChatIds
-                    val messages = withLiveText(ui.chat.messages, live, allowSyntheticStreaming = activeStreaming)
+                    val messages = withLiveTurnOverlay(
+                        messages = ui.chat.messages,
+                        liveText = liveText,
+                        liveTools = liveTools,
+                        liveThinking = liveThinking,
+                        allowSyntheticStreaming = activeStreaming,
+                    )
                     val streaming = ui.chat.streaming || activeStreaming
                     if (messages == ui.chat.messages && streaming == ui.chat.streaming) {
                         ui
@@ -895,8 +913,12 @@ class KiraAppController(
                     val owned = browserSession?.takeIf { it.ownerChatId == null || it.ownerChatId == activeId }
                     val canSync = owned?.target == BrowserTarget.PHONE &&
                         ui.machines.daemons.any { it.status.equals("online", ignoreCase = true) }
+                    val daemonLabel = owned?.daemonId?.let { id ->
+                        ui.machines.daemons.firstOrNull { it.id == id }?.label
+                    }
                     val mapped = owned?.toLiveBrowserBarUi(
                         pendingApprovals = ui.chat.pendingApprovals,
+                        daemonLabel = daemonLabel,
                         canSyncToWorkspace = canSync,
                         syncingToWorkspace = browserSyncingToWorkspace,
                         syncStatusMessage = browserSyncStatusMessage,
@@ -4204,6 +4226,9 @@ class KiraAppController(
         }
 
         clearOptimistic()
+        val localRun = withContext(storeDispatcher) {
+            rt.store.runs.start(cid.value, userMsg.id)
+        }
         draftLock.withLock { activeDaemonTurns[cid.value] = placement.daemonId to turnId }
         _ui.update { it.copy(chat = it.chat.copy(issue = null, issueDetail = null)) }
         withContext(storeDispatcher) {
@@ -4219,11 +4244,54 @@ class KiraAppController(
         var consecutivePollFailures = 0
         var sawAnyToolOrText = false
         val bridgedCallIds = mutableSetOf<String>()
+        val dbToolCallIdsByCallId = mutableMapOf<String, String>()
+        val liveToolItems = mutableListOf<WorkLogToolItem>()
+
+        // Smooth ~24ms UI frame-paced reveal so chunks arriving over a 150-300ms relay RTT stream
+        // word-by-word just like on-device inference instead of abrupt multi-sentence dumps.
+        val revealLock = dev.kira.core.common.SimpleLock()
+        var targetReplyText = ""
+        var revealedChars = 0
+        var revealFinished = false
+        val revealJob = scope.launch {
+            while (true) {
+                val (target, current, done) = revealLock.withLock { Triple(targetReplyText, revealedChars, revealFinished) }
+                if (current < target.length) {
+                    val remaining = target.length - current
+                    val nextLen = when {
+                        done || remaining > 600 -> target.length
+                        else -> {
+                            val step = when {
+                                remaining > 160 -> 22
+                                remaining > 64 -> 12
+                                remaining > 24 -> 6
+                                else -> 3
+                            }
+                            var end = (current + step).coerceAtMost(target.length)
+                            // Avoid splitting inside a UTF-16 surrogate pair (emoji/Arabic presentation forms).
+                            if (end < target.length && target[end - 1].isHighSurrogate()) end++
+                            end
+                        }
+                    }
+                    revealLock.withLock { revealedChars = nextLen }
+                    daemonTurnLiveReplies.update { it + (assistantMsg.id to target.substring(0, nextLen)) }
+                } else if (done) {
+                    break
+                }
+                delay(24L)
+            }
+        }
 
         try {
             while (true) {
-                delay(250L)
-                val pollRes = rt.daemonClient.pollDaemonTurn(placement.daemonId, turnId, afterDeltaSeq)
+                // Adaptive long-poll (`waitMs = 8000`): wakes in <1ms on daemon when any token/tool delta arrives
+                // instead of burning artificial 250ms client sleeps and empty relay polls.
+                val pollRes = rt.daemonClient.pollDaemonTurn(
+                    daemonId = placement.daemonId,
+                    turnId = turnId,
+                    afterDeltaSeq = afterDeltaSeq,
+                    waitMs = 8_000L,
+                )
                 when (pollRes) {
                     is Outcome.Failure -> {
                         consecutivePollFailures++
@@ -4237,7 +4305,7 @@ class KiraAppController(
                             )
                             break
                         }
-                        delay(400L)
+                        delay((350L * consecutivePollFailures.coerceAtMost(4)))
                         continue
                     }
                     is Outcome.Success -> {
@@ -4246,43 +4314,129 @@ class KiraAppController(
                         if (dto.lastDeltaSeq > afterDeltaSeq) {
                             afterDeltaSeq = dto.lastDeltaSeq
                         }
+                        var toolsMutated = false
                         for (delta in dto.deltas) {
                             if (delta.kind == "tool_start" || delta.kind == "tool_end" || delta.kind == "phone_tool_request" || delta.kind == "text") {
                                 sawAnyToolOrText = true
                             }
-                            if (delta.kind == "phone_tool_request") {
-                                val callId = delta.callId?.takeIf { it.isNotBlank() } ?: continue
-                                val toolName = delta.toolName?.takeIf { it.isNotBlank() } ?: continue
-                                if (bridgedCallIds.add(callId)) {
-                                    val argsObj = delta.argsJson?.let { raw ->
-                                        runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
-                                    } ?: JsonObject(emptyMap())
-                                    scope.launch {
-                                        val (resultJson, isErr) = executeBridgedPhoneTool(
-                                            rt = rt,
-                                            sid = sid,
-                                            cid = cid,
-                                            turnId = turnId,
-                                            userMsgId = userMsg.id,
-                                            userText = text,
-                                            assistantMsgId = assistantMsg.id,
-                                            toolName = toolName,
-                                            args = argsObj,
+                            when (delta.kind) {
+                                "tool_start" -> {
+                                    val callId = delta.callId?.takeIf { it.isNotBlank() } ?: "call_${delta.seq}"
+                                    val toolName = delta.toolName?.takeIf { it.isNotBlank() } ?: "tool"
+                                    val argsPreview = delta.argsJson?.take(120)?.takeIf { it != "{}" }.orEmpty()
+                                    if (liveToolItems.none { it.id == callId }) {
+                                        liveToolItems += WorkLogToolItem(
+                                            id = callId,
+                                            tool = toolName,
+                                            status = "running",
+                                            durationMs = null,
+                                            tainted = toolName.startsWith("browser_") || toolName.startsWith("mcp__"),
+                                            argsPreview = argsPreview,
                                         )
-                                        rt.daemonClient.submitDaemonTurnBridgeResult(
+                                        toolsMutated = true
+                                    }
+                                    if (callId !in dbToolCallIdsByCallId) {
+                                        val row = withContext(storeDispatcher) {
+                                            rt.store.runs.startToolCall(
+                                                runId = localRun.id,
+                                                tool = toolName,
+                                                argsJson = delta.argsJson ?: "{}",
+                                                tainted = toolName.startsWith("browser_") || toolName.startsWith("mcp__"),
+                                            )
+                                        }
+                                        dbToolCallIdsByCallId[callId] = row.id
+                                    }
+                                }
+                                "tool_end" -> {
+                                    val callId = delta.callId?.takeIf { it.isNotBlank() } ?: "call_${delta.seq}"
+                                    val toolName = delta.toolName?.takeIf { it.isNotBlank() } ?: "tool"
+                                    val status = if (delta.ok != false) "succeeded" else "failed"
+                                    val idx = liveToolItems.indexOfFirst { it.id == callId }
+                                    if (idx >= 0) {
+                                        liveToolItems[idx] = liveToolItems[idx].copy(
+                                            status = status,
+                                            durationMs = delta.durationMs,
+                                        )
+                                    } else {
+                                        liveToolItems += WorkLogToolItem(
+                                            id = callId,
+                                            tool = toolName,
+                                            status = status,
+                                            durationMs = delta.durationMs,
+                                            tainted = toolName.startsWith("browser_") || toolName.startsWith("mcp__"),
+                                        )
+                                    }
+                                    toolsMutated = true
+                                    val dbId = dbToolCallIdsByCallId[callId] ?: withContext(storeDispatcher) {
+                                        rt.store.runs.startToolCall(
+                                            runId = localRun.id,
+                                            tool = toolName,
+                                            argsJson = "{}",
+                                            tainted = toolName.startsWith("browser_") || toolName.startsWith("mcp__"),
+                                        ).id.also { dbToolCallIdsByCallId[callId] = it }
+                                    }
+                                    withContext(storeDispatcher) {
+                                        rt.store.runs.finishToolCall(
+                                            id = dbId,
+                                            spaceId = sid.value,
+                                            status = status,
+                                            resultPartRef = null,
+                                            durationMs = delta.durationMs,
+                                        )
+                                    }
+                                    val adoptedUrl = delta.browserUrl
+                                    if (delta.browserClosed == true) {
+                                        rt.compositeBrowser.clearDaemonSession()
+                                    } else if (!adoptedUrl.isNullOrBlank()) {
+                                        rt.compositeBrowser.adoptDaemonSession(
                                             daemonId = placement.daemonId,
-                                            turnId = turnId,
-                                            callId = callId,
-                                            resultJson = resultJson,
-                                            isError = isErr,
+                                            url = adoptedUrl,
+                                            title = delta.browserTitle.orEmpty(),
+                                            ownerChatId = cid.value,
                                         )
+                                    }
+                                }
+                                "phone_tool_request" -> {
+                                    val callId = delta.callId?.takeIf { it.isNotBlank() } ?: continue
+                                    val toolName = delta.toolName?.takeIf { it.isNotBlank() } ?: continue
+                                    if (bridgedCallIds.add(callId)) {
+                                        val argsObj = delta.argsJson?.let { raw ->
+                                            runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                                        } ?: JsonObject(emptyMap())
+                                        scope.launch {
+                                            val (resultJson, isErr) = executeBridgedPhoneTool(
+                                                rt = rt,
+                                                sid = sid,
+                                                cid = cid,
+                                                turnId = turnId,
+                                                userMsgId = userMsg.id,
+                                                userText = text,
+                                                assistantMsgId = assistantMsg.id,
+                                                toolName = toolName,
+                                                args = argsObj,
+                                            )
+                                            rt.daemonClient.submitDaemonTurnBridgeResult(
+                                                daemonId = placement.daemonId,
+                                                turnId = turnId,
+                                                callId = callId,
+                                                resultJson = resultJson,
+                                                isError = isErr,
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
 
+                        if (toolsMutated) {
+                            val snapshotList = liveToolItems.toList()
+                            daemonTurnLiveTools.update { it + (assistantMsg.id to snapshotList) }
+                        }
+                        if (dto.thinkingText.isNotEmpty()) {
+                            daemonTurnLiveThinking.update { it + (assistantMsg.id to dto.thinkingText) }
+                        }
                         if (dto.replyText.isNotEmpty()) {
-                            daemonTurnLiveReplies.update { it + (assistantMsg.id to dto.replyText) }
+                            revealLock.withLock { targetReplyText = dto.replyText }
                         }
                         val nowMs = rt.clock.nowMillis()
                         if (!dto.finished && nowMs - lastCheckpointMs >= 450L) {
@@ -4320,6 +4474,7 @@ class KiraAppController(
                                     "daemon turn $turnId failed pre-token (${dto.error}); falling back seamlessly on-device",
                                 )
                                 withContext(storeDispatcher) {
+                                    rt.store.runs.transition(localRun.id, "running", "failed")
                                     rt.store.messages.deleteMessage(assistantMsg.id)
                                     rt.store.messages.deleteMessage(userMsg.id)
                                 }
@@ -4330,7 +4485,36 @@ class KiraAppController(
                                 }
                                 return false
                             }
+                            // Catch up final text immediately before transitioning out of streaming.
+                            revealLock.withLock {
+                                targetReplyText = dto.replyText
+                                revealedChars = dto.replyText.length
+                                revealFinished = true
+                            }
+                            if (dto.replyText.isNotEmpty()) {
+                                daemonTurnLiveReplies.update { it + (assistantMsg.id to dto.replyText) }
+                            }
                             withContext(storeDispatcher) {
+                                // Backfill any tool events that finished before we observed their delta.
+                                for (te in dto.toolEvents) {
+                                    val cidKey = te.callId.ifBlank { "te_${te.step}_${te.tool}" }
+                                    if (cidKey !in dbToolCallIdsByCallId) {
+                                        val row = rt.store.runs.startToolCall(
+                                            runId = localRun.id,
+                                            tool = te.tool.ifBlank { "tool" },
+                                            argsJson = te.argsPreview.ifBlank { "{}" },
+                                            tainted = te.tool.startsWith("browser_") || te.tool.startsWith("mcp__"),
+                                        )
+                                        rt.store.runs.finishToolCall(
+                                            id = row.id,
+                                            spaceId = sid.value,
+                                            status = if (te.ok) "succeeded" else "failed",
+                                            resultPartRef = null,
+                                            durationMs = te.durationMs.takeIf { it > 0L },
+                                        )
+                                        dbToolCallIdsByCallId[cidKey] = row.id
+                                    }
+                                }
                                 val current = rt.store.messages.get(assistantMsg.id)
                                 if (current?.state == "streaming") {
                                     if (dto.replyText.isNotEmpty()) {
@@ -4346,6 +4530,26 @@ class KiraAppController(
                                         errorCode = dto.error?.take(120),
                                     )
                                 }
+                                rt.store.runs.transition(
+                                    localRun.id,
+                                    "running",
+                                    if (finalState == "complete") "completed" else "failed",
+                                )
+                                recordDaemonTurnUsageIfAbsent(
+                                    rt = rt,
+                                    turnId = turnId,
+                                    spaceId = sid,
+                                    chatId = cid,
+                                    runId = localRun.id,
+                                    triggerMsgId = userMsg.id,
+                                    account = account,
+                                    route = route,
+                                    usageDto = dto.usage,
+                                    fallbackInputChars = systemPrompt.length + historyMsgs.sumOf { it.second.length },
+                                    fallbackOutputChars = dto.replyText.length + dto.thinkingText.length,
+                                    steps = dto.steps.coerceAtLeast(1),
+                                    latencyMs = dto.elapsedMs.coerceAtLeast(0L),
+                                )
                             }
                             if (placement.ephemeral) {
                                 runCatching {
@@ -4371,15 +4575,82 @@ class KiraAppController(
                 }
             }
         } finally {
+            revealLock.withLock { revealFinished = true }
+            revealJob.cancel()
             draftLock.withLock {
                 if (activeDaemonTurns[cid.value]?.second == turnId) {
                     activeDaemonTurns.remove(cid.value)
                 }
             }
             daemonTurnLiveReplies.update { it - assistantMsg.id }
+            daemonTurnLiveTools.update { it - assistantMsg.id }
+            daemonTurnLiveThinking.update { it - assistantMsg.id }
             refreshAll()
         }
         return true
+    }
+
+    /**
+     * Persists a daemon-executed turn's token usage and calculated USD micro-cost into both
+     * `usage_record` (for `$0.0XX` footer + breakdown sheet + settings meter) and `run` (for worklog),
+     * deduplicated per [turnId] so live polling and background `sync.chat_delta` never double-count.
+     */
+    private fun recordDaemonTurnUsageIfAbsent(
+        rt: KiraRuntime,
+        turnId: String,
+        spaceId: SpaceId,
+        chatId: ChatId,
+        runId: String,
+        triggerMsgId: String?,
+        account: ProviderAccount,
+        route: dev.kira.domain.providers.ProviderRoute,
+        usageDto: DaemonTurnUsageDto?,
+        fallbackInputChars: Int,
+        fallbackOutputChars: Int,
+        steps: Int,
+        latencyMs: Long,
+    ) {
+        val markerKey = "daemon.usage.recorded.$turnId"
+        if (rt.store.settings.get(markerKey) == "1") return
+        val hasRealTokens = usageDto != null && (usageDto.inputTokens > 0L || usageDto.outputTokens > 0L)
+        val tokensIn = if (hasRealTokens) usageDto.inputTokens else (fallbackInputChars / 4L).coerceAtLeast(16L)
+        val tokensOut = if (hasRealTokens) usageDto.outputTokens else (fallbackOutputChars / 4L).coerceAtLeast(1L)
+        val tokensCached = usageDto?.cachedTokens ?: 0L
+        val tokensReasoning = usageDto?.reasoningTokens ?: 0L
+        if (!hasRealTokens && fallbackOutputChars <= 0) return
+
+        val calc = rt.usageService.recordNow(
+            dev.kira.domain.usage.UsageRecordPayload(
+                spaceId = spaceId.value,
+                chatId = chatId.value,
+                runId = runId,
+                accountId = account.id.value,
+                routeId = route.id.value,
+                dialect = account.dialect.wire,
+                modelId = route.modelId,
+                tokensIn = tokensIn,
+                tokensCached = tokensCached,
+                tokensOut = tokensOut,
+                tokensReasoning = tokensReasoning,
+                usageMissing = false,
+                atMillis = rt.clock.nowMillis(),
+                triggerMessageId = triggerMsgId,
+                purpose = "chat",
+                latencyMs = latencyMs,
+            ),
+        )
+        rt.store.runs.recordUsage(
+            runId = runId,
+            usage = dev.kira.core.database.RunUsage(
+                steps = steps.toLong().coerceAtLeast(1L),
+                tokensIn = tokensIn,
+                tokensCached = tokensCached,
+                tokensOut = tokensOut,
+                costMicros = calc.costMicros,
+                routeIds = listOf(route.id.value),
+            ),
+        )
+        rt.store.settings.putQuiet(markerKey, "1")
     }
 
     private data class DaemonTurnPrep(
@@ -4463,6 +4734,9 @@ class KiraAppController(
             if (events.isEmpty() && nextCursor <= afterCursor) continue
 
             val purgeTurnIds = mutableSetOf<String>()
+            val syncJson = Json { ignoreUnknownKeys = true }
+            val cachedRoutes = rt.routes.listCached()
+            val cachedAccounts = rt.accounts.listCached()
             withContext(storeDispatcher) {
                 rt.store.write {
                     val fallbackSpaceId = rt.store.spaces.list().firstOrNull()?.id
@@ -4474,8 +4748,16 @@ class KiraAppController(
                             ?: rt.store.chats.ensureHomeChat(spaceId)
                         val cleanClientMsgId = ev.clientMsgId?.takeIf { it.isNotBlank() }
                             ?: "daemon-sync:${daemon.id}:${ev.cursor}"
+                        val matchedRoute = ev.modelId?.takeIf { it.isNotBlank() }?.let { mid ->
+                            cachedRoutes.firstOrNull { it.modelId == mid && it.enabled }
+                                ?: cachedRoutes.firstOrNull { it.modelId == mid }
+                        } ?: cachedRoutes.firstOrNull { it.role == ModelRole.MAIN && it.enabled }
+                        val matchedAccount = matchedRoute?.let { r ->
+                            cachedAccounts.firstOrNull { it.id == r.accountId }
+                        } ?: cachedAccounts.firstOrNull { it.enabled }
                         val existing = rt.store.messages.byClientMsgId(cleanClientMsgId)
                             ?: rt.store.messages.get(ev.messageId)
+                        var resolvedParentId: String? = existing?.parent_id
                         if (existing != null) {
                             if (existing.state == "streaming" && ev.text.isNotBlank() && ev.state != "streaming") {
                                 rt.store.messages.checkpoint(existing.id, 0, PartKind.TEXT.wire, ev.text)
@@ -4489,18 +4771,82 @@ class KiraAppController(
                         } else if (ev.text.isNotBlank() && (ev.role == "user" || ev.role == "assistant")) {
                             val parentId = ev.parentId?.takeIf { rt.store.messages.get(it) != null }
                                 ?: rt.store.messages.list(targetChat.id).lastOrNull()?.id
+                            resolvedParentId = parentId
                             rt.store.messages.insertSpokenTurn(
                                 chatId = targetChat.id,
                                 clientMsgId = cleanClientMsgId,
                                 role = ev.role,
                                 text = ev.text,
                                 parentId = parentId,
+                                routeId = if (ev.role == "assistant") matchedRoute?.id?.value else null,
                                 interrupted = ev.state == "interrupted" || ev.state == "failed",
                             )
                             applied++
                         }
+                        // Persist synced usage & tool events for daemon-completed assistant replies
+                        // (e.g. turns that completed while the phone was closed) without double-counting.
+                        val tid = ev.turnId?.takeIf { it.isNotBlank() }
+                        if (ev.role == "assistant" && tid != null && matchedRoute != null && matchedAccount != null) {
+                            val markerKey = "daemon.usage.recorded.$tid"
+                            if (rt.store.settings.get(markerKey) != "1") {
+                                val usageDto = ev.usageJson?.takeIf { it.isNotBlank() }?.let { raw ->
+                                    runCatching { syncJson.decodeFromString(DaemonTurnUsageDto.serializer(), raw) }.getOrNull()
+                                }
+                                val toolEvents = ev.toolEventsJson?.takeIf { it.isNotBlank() }?.let { raw ->
+                                    runCatching {
+                                        syncJson.decodeFromString(
+                                            kotlinx.serialization.builtins.ListSerializer(DaemonToolEventDto.serializer()),
+                                            raw,
+                                        )
+                                    }.getOrNull()
+                                }.orEmpty()
+                                val triggerId = resolvedParentId ?: ev.parentId
+                                if (triggerId != null) {
+                                    val runRow = rt.store.runs.forChat(targetChat.id)
+                                        .lastOrNull { it.trigger_message_id == triggerId }
+                                        ?: rt.store.runs.start(targetChat.id, triggerId)
+                                    if (rt.store.runs.toolCalls(runRow.id).isEmpty()) {
+                                        for (te in toolEvents) {
+                                            val tcRow = rt.store.runs.startToolCall(
+                                                runId = runRow.id,
+                                                tool = te.tool.ifBlank { "tool" },
+                                                argsJson = te.argsPreview.ifBlank { "{}" },
+                                                tainted = te.tool.startsWith("browser_") || te.tool.startsWith("mcp__"),
+                                            )
+                                            rt.store.runs.finishToolCall(
+                                                id = tcRow.id,
+                                                spaceId = spaceId,
+                                                status = if (te.ok) "succeeded" else "failed",
+                                                resultPartRef = null,
+                                                durationMs = te.durationMs.takeIf { it > 0L },
+                                            )
+                                        }
+                                    }
+                                    rt.store.runs.transition(
+                                        runRow.id,
+                                        "running",
+                                        if (ev.state == "interrupted" || ev.state == "failed") "failed" else "completed",
+                                    )
+                                    recordDaemonTurnUsageIfAbsent(
+                                        rt = rt,
+                                        turnId = tid,
+                                        spaceId = SpaceId(spaceId),
+                                        chatId = ChatId(targetChat.id),
+                                        runId = runRow.id,
+                                        triggerMsgId = triggerId,
+                                        account = matchedAccount,
+                                        route = matchedRoute,
+                                        usageDto = usageDto,
+                                        fallbackInputChars = ev.text.length,
+                                        fallbackOutputChars = ev.text.length,
+                                        steps = (ev.steps ?: 1).coerceAtLeast(1),
+                                        latencyMs = (ev.updatedAt - ev.createdAt).coerceAtLeast(0L),
+                                    )
+                                }
+                            }
+                        }
                         if (ephemeralPolicy) {
-                            ev.turnId?.takeIf { it.isNotBlank() }?.let { purgeTurnIds += it }
+                            tid?.let { purgeTurnIds += it }
                         }
                     }
                     if (nextCursor > afterCursor) {
@@ -5088,28 +5434,14 @@ class KiraAppController(
     fun takeBrowserControl() {
         val rt = runtime ?: return
         val session = rt.browser.session.value ?: return
+        // Always route Take Control strictly to the active browser session target:
+        // DAEMON -> interactive remote CDP canvas (`RemoteBrowserCanvas`), PHONE -> native WebView sheet.
+        // Never silently hijack a daemon session onto the phone WebView.
         if (session.target == BrowserTarget.DAEMON) {
-            // If the daemon browser session is already dead/errored and phone browser is available,
-            // recover cleanly onto the phone WebView instead of bouncing the Take control sheet.
-            if (session.status == dev.kira.domain.orchestrator.BrowserAgentStatus.ERROR &&
-                session.url.startsWith("https://", ignoreCase = true)
-            ) {
-                scope.launch {
-                    val composite = rt.browser as? dev.kira.domain.orchestrator.CompositeBrowserSessionPort
-                    if (composite != null) {
-                        val moved = composite.continueOnPhone(session.url)
-                        if (moved is Outcome.Failure) {
-                            rt.browser.setUserControl(false)
-                            rt.browser.dismissInteractive()
-                        }
-                    } else {
-                        rt.browser.setUserControl(false)
-                        rt.browser.dismissInteractive()
-                    }
-                }
-                return
+            val daemonLabel = session.daemonId?.let { id ->
+                _ui.value.machines.daemons.firstOrNull { it.id == id }?.label
             }
-            startRemoteBrowserTakeover(rt, session.url, session.title)
+            startRemoteBrowserTakeover(rt, session.url, session.title, daemonLabel)
         } else {
             rt.browser.presentInteractive(userTakeControl = true)
         }
@@ -5127,21 +5459,45 @@ class KiraAppController(
 
     fun closeLiveBrowser() {
         val rt = runtime ?: return
+        draftLock.withLock { remoteTakeoverGeneration++ }
         remoteTakeoverPollJob?.cancel()
         remoteTakeoverPollJob = null
+        remoteTakeoverStopJob?.cancel()
+        remoteTakeoverStopJob = null
         _ui.update { it.copy(remoteBrowserCanvas = null) }
         scope.launch { rt.browser.close() }
     }
 
-    private fun startRemoteBrowserTakeover(rt: KiraRuntime, initialUrl: String, initialTitle: String) {
+    private fun startRemoteBrowserTakeover(
+        rt: KiraRuntime,
+        initialUrl: String,
+        initialTitle: String,
+        daemonLabel: String? = null,
+    ) {
+        val gen = draftLock.withLock { ++remoteTakeoverGeneration }
         remoteTakeoverPollJob?.cancel()
         remoteTakeoverPollJob = scope.launch {
+            // Wait briefly for any prior stopTakeover() RPC to settle so rapid Hand Back -> Take Control
+            // cycles never race on kira-cdp's screencast controller.
+            val prevStop = remoteTakeoverStopJob
+            if (prevStop != null && prevStop.isActive) {
+                kotlinx.coroutines.withTimeoutOrNull(1_500L) { runCatching { prevStop.join() } }
+            }
+            if (draftLock.withLock { remoteTakeoverGeneration != gen }) return@launch
+
+            val resolvedDaemonLabel = daemonLabel?.takeIf { it.isNotBlank() }
+                ?: rt.browser.session.value?.daemonId?.let { id ->
+                    _ui.value.machines.daemons.firstOrNull { it.id == id }?.label
+                        ?: withContext(storeDispatcher) { rt.store.daemons.list().firstOrNull { it.id == id }?.label }
+                }
+
             var seq = 0L
             var lastAck: Long? = null
             // Verify daemon screencast takeover actually starts BEFORE opening the sheet or flipping to
             // "Return to Kira", eliminating split-second bounce and stuck paused_user_control states.
             when (val started = rt.remoteTakeover.startTakeover(quality = 55, maxWidth = 640, mobile = true)) {
                 is Outcome.Success -> {
+                    if (draftLock.withLock { remoteTakeoverGeneration != gen }) return@launch
                     val f = started.value
                     if (!f.active) {
                         rt.browser.setUserControl(false)
@@ -5156,6 +5512,7 @@ class KiraAppController(
                             remoteBrowserCanvas = RemoteBrowserCanvasUiState(
                                 url = f.url.ifBlank { initialUrl },
                                 title = f.title.ifBlank { initialTitle },
+                                daemonLabel = resolvedDaemonLabel,
                                 frameSeq = seq,
                                 jpegBytes = f.jpegBytes,
                                 viewportWidthCss = f.width.coerceAtLeast(1),
@@ -5168,28 +5525,33 @@ class KiraAppController(
                     }
                 }
                 is Outcome.Failure -> {
+                    if (draftLock.withLock { remoteTakeoverGeneration != gen }) return@launch
                     rt.browser.setUserControl(false)
                     rt.browser.dismissInteractive()
                     _ui.update { it.copy(remoteBrowserCanvas = null) }
+                    val detail = started.error.detail ?: started.error.messageKey
                     KiraLog.w(
                         LogCategory.BROWSER,
                         "Browser",
-                        "remote takeover failed; attempting clean phone fallback: ${started.error.detail ?: started.error.messageKey}",
+                        "remote takeover failed for daemon session ($detail); staying on daemon target without silent phone switch",
                     )
-                    // If daemon CDP is unreachable/dead and the URL is public HTTPS, hand off cleanly to phone browser.
-                    val composite = rt.browser as? dev.kira.domain.orchestrator.CompositeBrowserSessionPort
-                    if (composite != null && initialUrl.startsWith("https://", ignoreCase = true)) {
-                        runCatching { composite.continueOnPhone(initialUrl) }
+                    browserSyncStatusMessage = "Daemon browser busy — tap Take Control again"
+                    updateLiveBrowserBarSyncState(rt)
+                    delay(4_000L)
+                    if (browserSyncStatusMessage?.startsWith("Daemon browser busy") == true) {
+                        browserSyncStatusMessage = null
+                        updateLiveBrowserBarSyncState(rt)
                     }
                     return@launch
                 }
             }
             var consecutiveErrors = 0
-            while (_ui.value.remoteBrowserCanvas != null) {
+            while (_ui.value.remoteBrowserCanvas != null && draftLock.withLock { remoteTakeoverGeneration == gen }) {
                 delay(380L)
-                if (_ui.value.remoteBrowserCanvas == null) break
+                if (_ui.value.remoteBrowserCanvas == null || draftLock.withLock { remoteTakeoverGeneration != gen }) break
                 when (val polled = rt.remoteTakeover.pollTakeoverFrame(ackSessionId = lastAck)) {
                     is Outcome.Success -> {
+                        if (draftLock.withLock { remoteTakeoverGeneration != gen }) break
                         consecutiveErrors = 0
                         val f = polled.value
                         if (!f.active) {
@@ -5231,7 +5593,9 @@ class KiraAppController(
 
     private fun stopRemoteBrowserTakeover(rt: KiraRuntime) {
         // Optimistically dismiss and release paused_user_control immediately so the UI NEVER hangs
-        // waiting for a slow/rate-limited relay RPC.
+        // waiting for a slow/rate-limited relay RPC, while tracking the stop job so a rapid re-open
+        // awaits/serializes cleanly without racing.
+        draftLock.withLock { remoteTakeoverGeneration++ }
         remoteTakeoverPollJob?.cancel()
         remoteTakeoverPollJob = null
         remoteScrollJob?.cancel()
@@ -5240,8 +5604,9 @@ class KiraAppController(
         _ui.update { it.copy(remoteBrowserCanvas = null) }
         rt.browser.setUserControl(false)
         rt.browser.dismissInteractive()
-        scope.launch {
-            kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+        remoteTakeoverStopJob?.cancel()
+        remoteTakeoverStopJob = scope.launch {
+            kotlinx.coroutines.withTimeoutOrNull(2_500L) {
                 runCatching { rt.remoteTakeover.stopTakeover() }
             }
         }
@@ -5294,13 +5659,15 @@ class KiraAppController(
         browserSyncStatusMessage = null
         updateLiveBrowserBarSyncState(rt)
         scope.launch {
-            val outcome = runCatching { rt.compositeBrowser.syncPhoneSessionToDaemon() }
+            val activeSpace = conversationSelection.value.spaceId?.value ?: rt.activeSpaceId
+            val outcome = runCatching { rt.compositeBrowser.syncPhoneSessionToDaemon(spaceIdOverride = activeSpace) }
                 .getOrElse { Outcome.Failure(KiraError.Unknown(it.message ?: "sync failed")) }
             browserSyncingToWorkspace = false
             browserSyncStatusMessage = when (outcome) {
                 is Outcome.Success -> {
                     val r = outcome.value
-                    "Synced ${r.cookiesApplied} cookies for ${r.domain}"
+                    val verified = if (r.verifiedInCdpJar > 0) r.verifiedInCdpJar else r.cookiesApplied
+                    "Synced $verified cookies for ${r.domain}"
                 }
                 is Outcome.Failure -> {
                     KiraLog.w(
@@ -5325,8 +5692,12 @@ class KiraAppController(
             val owned = browserSession?.takeIf { it.ownerChatId == null || it.ownerChatId == activeId }
             val canSync = owned?.target == BrowserTarget.PHONE &&
                 ui.machines.daemons.any { it.status.equals("online", ignoreCase = true) }
+            val daemonLabel = owned?.daemonId?.let { id ->
+                ui.machines.daemons.firstOrNull { it.id == id }?.label
+            }
             val mapped = owned?.toLiveBrowserBarUi(
                 pendingApprovals = ui.chat.pendingApprovals,
+                daemonLabel = daemonLabel,
                 canSyncToWorkspace = canSync,
                 syncingToWorkspace = browserSyncingToWorkspace,
                 syncStatusMessage = browserSyncStatusMessage,
@@ -7564,6 +7935,7 @@ class KiraAppController(
         val requested = conversationSelection.value
         val spaces = rt.store.spaces.list()
         val sid = requested.spaceId ?: spaces.firstOrNull()?.let { SpaceId(it.id) } ?: return
+        rt.activeSpaceId = sid.value
         val activeSpaceName = spaces.firstOrNull { it.id == sid.value }?.name ?: "Personal"
         val chats = rt.store.chats.list(sid.value, state = "active", limit = 100)
         val activeChat = requested.chatId?.let { rt.store.chats.get(it.value) }
@@ -7602,9 +7974,9 @@ class KiraAppController(
                 val m = rt.store.messages.list(cid.value).map { it.toModel(p[it.id].orEmpty()) }
                 val runs = rt.store.runs.forChat(cid.value)
                 val usageRows = rt.store.usage.forChat(cid.value)
-                // Pair each assistant reply 1-to-1 with its own Run so Retry/Regenerate siblings never
-                // mix or double-count costs or tool calls across attempts sharing the same parent user message.
-                val runByAssistantMsgId = mapAssistantMessagesToRuns(m, runs)
+                // Pair each assistant reply with all Runs belonging to its turn (combining in-place
+                // secret/HITL continuations while isolating genuine Retry/Regenerate `< 1/2 >` siblings).
+                val runIdsByAssistantMsgId = mapAssistantMessagesToRunIds(m, runs)
                 // Single batched join for all tool calls in this chat (eliminates N+1 per-run SQLite queries).
                 val toolsByRunId = rt.store.runs.toolCallsForChat(cid.value).groupBy { it.run_id }.mapValues { (_, list) ->
                     list.map { tc ->
@@ -7619,8 +7991,8 @@ class KiraAppController(
                     }
                 }
                 val toolsByMsgId = buildMap<String, List<WorkLogToolItem>> {
-                    runByAssistantMsgId.forEach { (msgId, runId) ->
-                        val items = toolsByRunId[runId].orEmpty()
+                    runIdsByAssistantMsgId.forEach { (msgId, runIds) ->
+                        val items = runIds.flatMap { rid -> toolsByRunId[rid].orEmpty() }
                         if (items.isNotEmpty()) put(msgId, items)
                     }
                 }
@@ -7656,17 +8028,17 @@ class KiraAppController(
                         )
                     }
                 }
-                Triple(Triple(a to attGenModelBySha, m, toolsByMsgId), Triple(runs, runByAssistantMsgId, usageRows), spawned to surfacedByTrigger)
+                Triple(Triple(a to attGenModelBySha, m, toolsByMsgId), Triple(runs, runIdsByAssistantMsgId, usageRows), spawned to surfacedByTrigger)
             }
             val (attachmentMetaPair, messages, toolCallsByMsgId) = msgSnapshot
             val (attachmentMetaBySha, attGenModelBySha) = attachmentMetaPair
-            val (runsForCost, runByAssistantMsgId, usageRowsForCost) = costInputs
+            val (runsForCost, runIdsByAssistantMsgId, usageRowsForCost) = costInputs
             // Compute turn cost map outside `rt.store.read` so `routes/accounts.listCached()` never runs inside a WAL-pinned read snapshot.
             val (costByMsgId, breakdownByMsgId) = buildTurnCostMapByMessage(
                 rt,
                 messages,
                 runsForCost,
-                runByAssistantMsgId,
+                runIdsByAssistantMsgId,
                 usageRowsForCost,
             )
             val (spawnedBySourceMsg, surfacedByTriggerMsg) = spawnedBySourceMsgPair
@@ -8115,8 +8487,12 @@ class KiraAppController(
         val liveBrowserUi = rt.browser.session.value
             ?.takeIf { it.ownerChatId == null || it.ownerChatId == cid?.value }
             ?.let { owned ->
+                val daemonLabel = owned.daemonId?.let { id ->
+                    daemonRows.firstOrNull { it.id == id }?.label
+                }
                 owned.toLiveBrowserBarUi(
                     pendingApprovals = chatApprovals,
+                    daemonLabel = daemonLabel,
                     canSyncToWorkspace = owned.target == BrowserTarget.PHONE && hasOnlineDaemon,
                     syncingToWorkspace = browserSyncingToWorkspace,
                     syncStatusMessage = browserSyncStatusMessage,
@@ -8140,7 +8516,12 @@ class KiraAppController(
         val hasActiveDaemonTurn = cid?.value?.let { id -> draftLock.withLock { id in activeDaemonTurns } } == true
         val mergedLiveReplies = rt.conversationEngine.liveReplies.value + daemonTurnLiveReplies.value
         val projectedMsgs = run {
-            val liveSynced = withLiveText(msgUis, mergedLiveReplies)
+            val liveSynced = withLiveTurnOverlay(
+                messages = msgUis,
+                liveText = mergedLiveReplies,
+                liveTools = daemonTurnLiveTools.value,
+                liveThinking = daemonTurnLiveThinking.value,
+            )
             if (pendingOptimistic == null) {
                 liveSynced
             } else {
@@ -8372,39 +8753,70 @@ private fun RemoteSignInFailure.toMcpProblem(): McpConnectProblem = when (this) 
     RemoteSignInFailure.FAILED -> McpConnectProblem.FAILED
 }
 
+/** Streaming replies show their newest live text, tool worklog, and reasoning; the store holds them only at checkpoints. */
+private fun withLiveTurnOverlay(
+    messages: List<ChatMessageUi>,
+    liveText: Map<String, String>,
+    liveTools: Map<String, List<WorkLogToolItem>> = emptyMap(),
+    liveThinking: Map<String, String> = emptyMap(),
+    allowSyntheticStreaming: Boolean = false,
+): List<ChatMessageUi> {
+    if (liveText.isEmpty() && liveTools.isEmpty() && liveThinking.isEmpty()) return messages
+    var matchedAny = false
+    val updated = messages.map { m ->
+        if (m.stateLabel != MessageState.STREAMING.wire) return@map m
+        val text = liveText[m.id]
+        val tools = liveTools[m.id]
+        val thinking = liveThinking[m.id]
+        if (text != null || tools != null || thinking != null) {
+            matchedAny = true
+            m.copy(
+                text = text ?: m.text,
+                toolCalls = tools?.takeIf { it.isNotEmpty() } ?: m.toolCalls,
+                reasoningSummary = thinking?.takeIf { it.isNotBlank() } ?: m.reasoningSummary,
+            )
+        } else {
+            m
+        }
+    }
+    if (matchedAny || !allowSyntheticStreaming) return updated
+    val candidateId = (liveText.keys + liveTools.keys + liveThinking.keys).singleOrNull() ?: return updated
+    if (updated.any { it.id == candidateId }) return updated
+    val text = liveText[candidateId].orEmpty()
+    val tools = liveTools[candidateId].orEmpty()
+    val thinking = liveThinking[candidateId]?.takeIf { it.isNotBlank() }
+    val optIdx = updated.indexOfLast { it.id.startsWith("optimistic-assistant-") }
+    if (optIdx >= 0) {
+        return updated.toMutableList().apply {
+            this[optIdx] = this[optIdx].copy(
+                id = candidateId,
+                text = text,
+                toolCalls = tools,
+                reasoningSummary = thinking,
+                stateLabel = MessageState.STREAMING.wire,
+            )
+        }
+    }
+    return updated + ChatMessageUi(
+        id = candidateId,
+        isUser = false,
+        text = text,
+        toolCalls = tools,
+        reasoningSummary = thinking,
+        stateLabel = MessageState.STREAMING.wire,
+    )
+}
+
 /** Streaming replies show their newest live text; the store holds it only from the engine's checkpoints. */
 private fun withLiveText(
     messages: List<ChatMessageUi>,
     live: Map<String, String>,
     allowSyntheticStreaming: Boolean = false,
-): List<ChatMessageUi> {
-    if (live.isEmpty()) return messages
-    var matchedAny = false
-    val updated = messages.map { m ->
-        val text = live[m.id]
-        if (text != null && m.stateLabel == MessageState.STREAMING.wire) {
-            matchedAny = true
-            if (text != m.text) m.copy(text = text) else m
-        } else {
-            m
-        }
-    }
-    if (matchedAny || !allowSyntheticStreaming || live.size != 1) return updated
-    val (msgId, text) = live.entries.first()
-    if (updated.any { it.id == msgId }) return updated
-    val optIdx = updated.indexOfLast { it.id.startsWith("optimistic-assistant-") }
-    if (optIdx >= 0) {
-        return updated.toMutableList().apply {
-            this[optIdx] = this[optIdx].copy(id = msgId, text = text, stateLabel = MessageState.STREAMING.wire)
-        }
-    }
-    return updated + ChatMessageUi(
-        id = msgId,
-        isUser = false,
-        text = text,
-        stateLabel = MessageState.STREAMING.wire,
-    )
-}
+): List<ChatMessageUi> = withLiveTurnOverlay(
+    messages = messages,
+    liveText = live,
+    allowSyntheticStreaming = allowSyntheticStreaming,
+)
 
 /** The embedding model Kira uses for memory search on each provider that offers one (T-R1-MEM-04, catalog). */
 internal fun embeddingModelFor(dialect: Dialect): String? = when (dialect) {
@@ -8651,10 +9063,10 @@ private suspend fun buildTrashedItemsUi(
     return out.sortedByDescending { it.deletedAt }.map { it.ui }
 }
 
-private fun mapAssistantMessagesToRuns(
+private fun mapAssistantMessagesToRunIds(
     messages: List<dev.kira.core.model.Message>,
     runs: List<dev.kira.core.database.db.Run>,
-): Map<String, String> {
+): Map<String, List<String>> {
     val runsByTrigger = runs.groupBy { it.trigger_message_id }
         .mapValues { (_, list) -> list.sortedWith(compareBy({ it.created_at }, { it.id })) }
     val repliesByTrigger = messages
@@ -8662,17 +9074,45 @@ private fun mapAssistantMessagesToRuns(
         .groupBy { it.parentId!!.value }
         .mapValues { (_, list) -> list.sortedWith(compareBy({ it.createdAt }, { it.id.value })) }
 
-    val result = mutableMapOf<String, String>()
+    val result = mutableMapOf<String, List<String>>()
     for ((triggerId, replies) in repliesByTrigger) {
         val trigRuns = runsByTrigger[triggerId].orEmpty()
         if (trigRuns.isEmpty()) continue
-        // Align chronologically from the tail so the latest reply always binds to the latest run even if
-        // an earlier pre-stream failure created a run without an assistant row.
-        val count = minOf(replies.size, trigRuns.size)
-        val replyStart = replies.size - count
-        val runStart = trigRuns.size - count
-        for (i in 0 until count) {
-            result[replies[replyStart + i].id.value] = trigRuns[runStart + i].id
+        if (replies.size == 1) {
+            // Single assistant reply (including in-place continuations after inline secrets or HITL approvals):
+            // accumulate all runs for this turn into this single assistant message.
+            result[replies.first().id.value] = trigRuns.map { it.id }
+            continue
+        }
+        // Genuine Retry / Regenerate `< 1/2 >` sibling replies: partition runs chronologically by each
+        // reply's creation window so sibling versions keep distinct costs & tool logs.
+        val buckets = Array(replies.size) { mutableListOf<String>() }
+        for (run in trigRuns) {
+            var targetIdx = 0
+            for (i in replies.indices) {
+                if (run.created_at >= replies[i].createdAt - 1_500L) {
+                    targetIdx = i
+                } else {
+                    break
+                }
+            }
+            buckets[targetIdx] += run.id
+        }
+        // Fallback tail alignment if timestamps collided identically (e.g. virtual-clock tests).
+        val anyEmpty = buckets.any { it.isEmpty() }
+        if (anyEmpty && trigRuns.size >= replies.size) {
+            val count = minOf(replies.size, trigRuns.size)
+            val replyStart = replies.size - count
+            val runStart = trigRuns.size - count
+            for (i in 0 until count) {
+                result[replies[replyStart + i].id.value] = listOf(trigRuns[runStart + i].id)
+            }
+        } else {
+            for (i in replies.indices) {
+                if (buckets[i].isNotEmpty()) {
+                    result[replies[i].id.value] = buckets[i]
+                }
+            }
         }
     }
     return result
@@ -8682,7 +9122,7 @@ private fun buildTurnCostMapByMessage(
     rt: KiraRuntime,
     messages: List<dev.kira.core.model.Message>,
     runs: List<dev.kira.core.database.db.Run>,
-    runByAssistantMsgId: Map<String, String>,
+    runIdsByAssistantMsgId: Map<String, List<String>>,
     usageRows: List<dev.kira.core.database.db.Usage_record>,
 ): Pair<Map<String, Long>, Map<String, List<TurnCostItemUi>>> {
     val runsById = runs.associateBy { it.id }
@@ -8725,11 +9165,12 @@ private fun buildTurnCostMapByMessage(
     val totals = mutableMapOf<String, Long>()
     val breakdowns = mutableMapOf<String, List<TurnCostItemUi>>()
 
-    for ((msgId, runId) in runByAssistantMsgId) {
-        val run = runsById[runId]
-        val rows = rowsByRunId[runId].orEmpty()
+    for ((msgId, runIds) in runIdsByAssistantMsgId) {
+        val matchedRuns = runIds.mapNotNull { runsById[it] }
+        val rows = runIds.flatMap { rid -> rowsByRunId[rid].orEmpty() }
         if (rows.isNotEmpty()) {
             val grouped = rows.groupBy { row -> roleKeyFor(row.purpose) to row.model_id }
+            val totalRunSteps = matchedRuns.sumOf { it.steps.toInt().coerceAtLeast(1) }
             val entries = grouped.entries.map { (key, list) ->
                 val (roleKey, modelId) = key
                 val first = list.first()
@@ -8739,8 +9180,7 @@ private fun buildTurnCostMapByMessage(
                 val baseModelName = routeDisplay ?: catalogDisplay ?: modelId
                 val modelLabel = if (accLabel != null && !baseModelName.startsWith(accLabel)) "$accLabel · $baseModelName" else baseModelName
                 val rawCalls = list.size
-                val runSteps = run?.steps?.toInt()?.coerceAtLeast(1) ?: rawCalls
-                val callCount = if (roleKey == "main") maxOf(rawCalls, runSteps) else rawCalls
+                val callCount = if (roleKey == "main") maxOf(rawCalls, totalRunSteps) else rawCalls
                 TurnCostItemUi(
                     modelId = modelId,
                     modelLabel = modelLabel,
@@ -8757,15 +9197,16 @@ private fun buildTurnCostMapByMessage(
             }.sortedWith(compareBy<TurnCostItemUi> { roleOrder(it.roleKey) }.thenByDescending { it.costMicros })
             breakdowns[msgId] = entries
             totals[msgId] = entries.sumOf { it.costMicros }
-        } else if (run != null && run.cost_micros > 0L) {
-            totals[msgId] = run.cost_micros
+        } else {
+            val sumCost = matchedRuns.sumOf { it.cost_micros }
+            if (sumCost > 0L) totals[msgId] = sumCost
         }
     }
 
     // Legacy fallback if an assistant reply has no matching run row at all.
     messages.filter { it.role.wire == "assistant" && it.id.value !in totals }.forEach { m ->
         val trig = m.parentId?.value ?: return@forEach
-        val legacyCost = runsByTrigger[trig]?.lastOrNull()?.cost_micros ?: 0L
+        val legacyCost = runsByTrigger[trig]?.sumOf { it.cost_micros } ?: 0L
         if (legacyCost > 0L) totals[m.id.value] = legacyCost
     }
 

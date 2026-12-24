@@ -358,7 +358,7 @@ impl XvfbGuard {
 pub struct RunningBrowser {
     pub cdp: Arc<CdpClient>,
     pub mounted: MountedProfile,
-    pub proxy: SsrfProxyServer,
+    pub proxy: Option<SsrfProxyServer>,
     pub xvfb: Option<XvfbGuard>,
     chrome_child: Child,
     last_activity: Mutex<Instant>,
@@ -368,7 +368,7 @@ impl RunningBrowser {
     /// Launches Chrome wired to a freshly started loopback [`SsrfProxyServer`] and `\0`-framed
     /// `--remote-debugging-pipe` (`fd 3`/`fd 4`).
     pub async fn launch(
-        vault: &ProfileVault,
+        vault: &Arc<ProfileVault>,
         profile_key: &ProfileKey,
         config: &LauncherConfig,
         resolver: Option<Arc<dyn HostResolver>>,
@@ -376,13 +376,19 @@ impl RunningBrowser {
         let chrome_bin = discover_chrome_binary(config.chrome_binary.as_deref())
             .ok_or(LauncherError::ChromeNotFound)?;
 
-        let mounted = vault.open_profile(profile_key)?;
+        let vault_open = Arc::clone(vault);
+        let key_open = profile_key.clone();
+        let mounted = tokio::task::spawn_blocking(move || vault_open.open_profile(&key_open))
+            .await
+            .map_err(|e| LauncherError::Pipe(format!("profile open task failed: {e}")))??;
         cleanup_stale_profile_locks(&mounted.user_data_dir);
         let resolver = resolver.unwrap_or_else(|| Arc::new(TokioHostResolver));
         let proxy = match SsrfProxyServer::start(resolver, config.ssrf_policy.clone()).await {
             Ok(p) => p,
             Err(err) => {
-                let _ = vault.seal_profile(&mounted);
+                let vault_seal = Arc::clone(vault);
+                let mounted_seal = mounted.clone();
+                let _ = tokio::task::spawn_blocking(move || vault_seal.seal_profile(&mounted_seal)).await;
                 return Err(LauncherError::Io(err));
             }
         };
@@ -502,7 +508,7 @@ impl RunningBrowser {
         Ok(Self {
             cdp,
             mounted,
-            proxy,
+            proxy: Some(proxy),
             xvfb,
             chrome_child,
             last_activity: Mutex::new(Instant::now()),
@@ -527,7 +533,7 @@ impl RunningBrowser {
 
     /// Gracefully closes Chrome, seals the encrypted profile back to disk, shuts down the
     /// loopback SSRF proxy and optional Xvfb, returning runtime RAM usage to 0 MB.
-    pub async fn hibernate(mut self, vault: &ProfileVault) -> Result<(), LauncherError> {
+    pub async fn hibernate(mut self, vault: &Arc<ProfileVault>) -> Result<(), LauncherError> {
         let _ = tokio::time::timeout(
             Duration::from_secs(3),
             self.cdp.send("Browser.close", serde_json::json!({})),
@@ -541,15 +547,28 @@ impl RunningBrowser {
         {
             warn!("Chrome did not exit cleanly within 5s; forcing kill before profile seal");
             let _ = self.chrome_child.start_kill();
-            let _ = self.chrome_child.wait().await;
+            let _ = tokio::time::timeout(Duration::from_secs(3), self.chrome_child.wait()).await;
         }
 
-        self.proxy.shutdown().await;
+        if let Some(proxy) = self.proxy.take() {
+            proxy.shutdown().await;
+        }
         if let Some(mut xvfb) = self.xvfb.take() {
             xvfb.shutdown().await;
         }
-        vault.seal_profile(&self.mounted)?;
+        let vault_seal = Arc::clone(vault);
+        let mounted_seal = self.mounted.clone();
+        tokio::task::spawn_blocking(move || vault_seal.seal_profile(&mounted_seal))
+            .await
+            .map_err(|e| LauncherError::Pipe(format!("profile seal task failed: {e}")))??;
         Ok(())
+    }
+}
+
+impl Drop for RunningBrowser {
+    fn drop(&mut self) {
+        let _ = self.chrome_child.start_kill();
+        let _ = self.chrome_child.try_wait();
     }
 }
 

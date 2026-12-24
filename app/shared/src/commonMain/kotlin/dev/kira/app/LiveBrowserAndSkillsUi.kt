@@ -2,6 +2,7 @@ package dev.kira.app
 
 import dev.kira.domain.orchestrator.BrowserAgentStatus
 import dev.kira.domain.orchestrator.BrowserSessionState
+import dev.kira.domain.orchestrator.BrowserTarget
 import dev.kira.domain.orchestrator.KIND_BROWSER_COMMIT
 import dev.kira.domain.orchestrator.KIND_BROWSER_OPEN
 import dev.kira.domain.orchestrator.SpaceSkill
@@ -12,6 +13,7 @@ import dev.kira.ui.memory.SkillItemUi
 
 internal fun BrowserSessionState.toLiveBrowserBarUi(
     pendingApprovals: List<ChatApprovalUi> = emptyList(),
+    daemonLabel: String? = null,
     canSyncToWorkspace: Boolean = false,
     syncingToWorkspace: Boolean = false,
     syncStatusMessage: String? = null,
@@ -32,6 +34,8 @@ internal fun BrowserSessionState.toLiveBrowserBarUi(
         userHasControl = userHasControl,
         sheetOpen = sheetOpen,
         incognito = incognito,
+        isDaemonTarget = target == BrowserTarget.DAEMON,
+        daemonLabel = daemonLabel?.takeIf { it.isNotBlank() },
         canSyncToWorkspace = canSyncToWorkspace && !incognito,
         syncingToWorkspace = syncingToWorkspace,
         syncStatusMessage = syncStatusMessage,

@@ -69,6 +69,8 @@ import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.browser_target_daemon
+import dev.kira.ui.designsystem.resources.browser_target_daemon_fmt
 import dev.kira.ui.designsystem.resources.remote_browser_canvas_cd
 import dev.kira.ui.designsystem.resources.remote_browser_continue_on_phone
 import dev.kira.ui.designsystem.resources.remote_browser_done_hand_back
@@ -116,6 +118,7 @@ data class CssScrollDelta(val deltaX: Double, val deltaY: Double)
 data class RemoteBrowserCanvasUiState(
     val url: String,
     val title: String = "",
+    val daemonLabel: String? = null,
     val frameSeq: Long = 0L,
     val jpegBytes: ByteArray? = null,
     val viewportWidthCss: Int = RemoteViewportMode.MOBILE.cssWidth,
@@ -129,6 +132,7 @@ data class RemoteBrowserCanvasUiState(
         other is RemoteBrowserCanvasUiState &&
             url == other.url &&
             title == other.title &&
+            daemonLabel == other.daemonLabel &&
             frameSeq == other.frameSeq &&
             viewportWidthCss == other.viewportWidthCss &&
             viewportHeightCss == other.viewportHeightCss &&
@@ -139,7 +143,7 @@ data class RemoteBrowserCanvasUiState(
             (jpegBytes === other.jpegBytes || (jpegBytes != null && other.jpegBytes != null && jpegBytes.contentEquals(other.jpegBytes)))
 
     override fun hashCode(): Int =
-        listOf(url, title, frameSeq, viewportWidthCss, viewportHeightCss, viewportMode, passwordFieldFocused, passkeyDetected, takeoverReason).hashCode()
+        listOf(url, title, daemonLabel, frameSeq, viewportWidthCss, viewportHeightCss, viewportMode, passwordFieldFocused, passkeyDetected, takeoverReason).hashCode()
 }
 
 interface RemoteBrowserCallbacks {
@@ -245,12 +249,21 @@ fun RemoteBrowserCanvas(
             .padding(KiraSpacing.m),
         verticalArrangement = Arrangement.spacedBy(KiraSpacing.s),
     ) {
-        // Header: Human Control / Kira Blind badge + URL + Viewport toggle + Done button
+        // Header: Target badge (Daemon · <label>) + Human Control / Kira Blind badge + Viewport toggle
+        val targetBadgeText = state.daemonLabel?.takeIf { it.isNotBlank() }?.let { label ->
+            stringResource(Res.string.browser_target_daemon_fmt, label)
+        } ?: stringResource(Res.string.browser_target_daemon)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s),
+            horizontalArrangement = Arrangement.spacedBy(KiraSpacing.xs),
         ) {
+            KiraStatusPill(
+                text = targetBadgeText,
+                tone = KiraPillTone.ACCENT,
+                showDot = false,
+                modifier = Modifier.testTag("remote_browser_target_badge"),
+            )
             KiraStatusPill(
                 text = stringResource(Res.string.remote_browser_human_control_badge),
                 tone = KiraPillTone.WARNING,

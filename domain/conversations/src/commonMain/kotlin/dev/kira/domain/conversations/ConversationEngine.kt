@@ -1017,6 +1017,8 @@ class ConversationEngine(
         val previousReplyId = store.messages.list(chatId.value)
             .lastOrNull { it.role == MessageRole.ASSISTANT.wire && it.parent_id == userMsg.id.value }
             ?.id
+        // Continue in-place on the existing assistant message (preserving pre-pause text, tool worklog,
+        // and cost) instead of forking a spurious `< 1/2 >` version branch.
         val assistant = startAssistantStream(
             spaceId = spaceId,
             chatId = chatId,
@@ -1028,7 +1030,8 @@ class ConversationEngine(
             incognito = incognito,
             isHomeChat = false,
             assistantClientMsgId = "approved-continue:${userMsg.id.value}:${store.newId()}",
-            versionOf = previousReplyId,
+            versionOf = null,
+            resumeAssistantMessageId = previousReplyId?.let(::MessageId),
             isThreadChat = chat.is_home == 0L,
             trailingVolatileBlock = approvedResultsBlock,
         )
@@ -1871,15 +1874,29 @@ class ConversationEngine(
         precomputedDecision: RetrievalDecision? = null,
         prefetchedEmbedding: Deferred<Pair<String, FloatArray>?>? = null,
         trailingVolatileBlock: String? = null,
+        resumeAssistantMessageId: MessageId? = null,
     ): Message {
         val initialPrimary = preliminaryCandidates.first()
-        val assistantRow = store.messages.startAssistant(
+        val reopenedRow = resumeAssistantMessageId?.let { id ->
+            store.messages.reopenForContinuation(id.value)
+        }
+        val isContinuation = reopenedRow != null
+        val assistantRow = reopenedRow ?: store.messages.startAssistant(
             chatId = chatId.value,
             parentId = userMessage.id.value,
             routeId = initialPrimary.route.id.value,
             clientMsgId = assistantClientMsgId,
             versionOf = versionOf,
         )
+        val priorParts = if (isContinuation) store.messages.parts(assistantRow.id) else emptyList()
+        val priorText = priorParts
+            .filter { it.kind == PartKind.TEXT.wire }
+            .joinToString("\n") { it.body }
+            .trimEnd()
+        val priorReasoning = priorParts
+            .filter { it.kind == PartKind.REASONING_SUMMARY.wire }
+            .joinToString("\n\n") { it.body }
+            .trimEnd()
         if (isThreadChat) {
             runCatching { store.chats.updateThreadMeta(chatId.value, ThreadStatus.RUNNING.wire) }
         }
@@ -1888,17 +1905,22 @@ class ConversationEngine(
         // Start LAZY so the job is ALWAYS registered in activeTurns before running (fixes stuck-streaming race, Issue #25).
         val job = scope.launch(context = io, start = CoroutineStart.LAZY) {
             val turnStartMark = kotlin.time.TimeSource.Monotonic.markNow()
-            val textBuf = StringBuilder()
-            val reasoningBuf = StringBuilder()
+            val textBuf = StringBuilder(priorText)
+            var needsContinuationTextBreak = isContinuation && priorText.isNotEmpty()
+            val reasoningBuf = StringBuilder(priorReasoning)
+            var needsContinuationReasoningBreak = isContinuation && priorReasoning.isNotEmpty()
             var lastCheckpoint = clock.nowMillis()
             var finalUsage: TokenUsage? = null
             var failedError: KiraError? = null
             var terminalState = MessageState.COMPLETE
             var stepLimitContinue = false
-            var nextExtraPartIdx = 2L
+            var nextExtraPartIdx = maxOf(2L, store.messages.nextPartIdx(assistantId.value))
             var generatedImagesInTurn = 0
             var servedRoute = initialPrimary
             var estimatedInputTokens = ((userMessage.text.length + (spaceInstructions?.length ?: 0)) / 4L).coerceAtLeast(100L)
+            if (isContinuation && priorText.isNotEmpty()) {
+                _liveReplies.update { it + (assistantId.value to priorText) }
+            }
 
             fun flushParts() {
                 if (textBuf.isNotEmpty()) {
@@ -1929,10 +1951,12 @@ class ConversationEngine(
 
             suspend fun recordTerminalUsage() {
                 // On cancelled/interrupted turns without a provider usage event, record a conservative estimate (Issue #21).
-                val baseUsage = finalUsage ?: if (textBuf.isNotEmpty() || reasoningBuf.isNotEmpty() || generatedImagesInTurn > 0) {
+                val newTextLen = (textBuf.length - priorText.length).coerceAtLeast(0)
+                val newReasoningLen = (reasoningBuf.length - priorReasoning.length).coerceAtLeast(0)
+                val baseUsage = finalUsage ?: if (newTextLen > 0 || newReasoningLen > 0 || generatedImagesInTurn > 0) {
                     TokenUsage(
                         inputTokens = estimatedInputTokens,
-                        outputTokens = ((textBuf.length + reasoningBuf.length) / 4L).coerceAtLeast(1L),
+                        outputTokens = ((newTextLen + newReasoningLen) / 4L).coerceAtLeast(1L),
                         generatedImageCount = generatedImagesInTurn,
                     )
                 } else {
@@ -1945,8 +1969,13 @@ class ConversationEngine(
                 val linkedRunId = runCatching {
                     store.runs.forChat(chatId.value).lastOrNull { it.trigger_message_id == userMessage.id.value }?.id
                 }.getOrNull()?.let { dev.kira.core.model.RunId(it) }
+                val usageDedupeKey = if (isContinuation) {
+                    "${assistantId.value}:cont:${linkedRunId?.value ?: store.newId()}"
+                } else {
+                    assistantId.value
+                }
                 usageService.enqueueRecord(
-                    dedupeKey = assistantId.value,
+                    dedupeKey = usageDedupeKey,
                     spaceId = spaceId,
                     chatId = chatId,
                     runId = linkedRunId,
@@ -2093,6 +2122,10 @@ class ConversationEngine(
                         ).collect { event ->
                             when (event) {
                                 is InferenceEvent.TextDelta -> {
+                                    if (needsContinuationTextBreak && event.text.isNotEmpty()) {
+                                        textBuf.append("\n\n")
+                                        needsContinuationTextBreak = false
+                                    }
                                     textBuf.append(event.text)
                                     val live = textBuf.toString()
                                     _liveReplies.update { it + (assistantId.value to live) }
@@ -2101,6 +2134,10 @@ class ConversationEngine(
                                     }
                                 }
                                 is InferenceEvent.ReasoningSummaryDelta -> {
+                                    if (needsContinuationReasoningBreak && event.text.isNotEmpty()) {
+                                        reasoningBuf.append("\n\n")
+                                        needsContinuationReasoningBreak = false
+                                    }
                                     reasoningBuf.append(event.text)
                                     if (clock.nowMillis() - lastCheckpoint >= checkpointIntervalMillis) {
                                         flushParts()

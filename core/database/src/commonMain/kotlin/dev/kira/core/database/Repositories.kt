@@ -475,6 +475,31 @@ class MessageRepository internal constructor(private val store: KiraStore) {
     }
 
     /**
+     * Reopens an existing assistant message in-place as `streaming` so HITL approvals, inline secrets,
+     * and step-limit continuations extend the same turn instead of forking a `< 1/2 >` version branch.
+     */
+    fun reopenForContinuation(messageId: String): Message? = store.write {
+        val message = db.messageQueries.getMessage(messageId).executeAsOneOrNull() ?: return@write null
+        if (message.role != "assistant") return@write null
+        if (message.state != "streaming") {
+            db.messageQueries.setMessageStateIf(
+                state = "streaming",
+                error_code = null,
+                now = now,
+                id = messageId,
+                expected = message.state,
+            )
+            event(message.space_id, "message", messageId, "state", buildJsonObject {
+                put("from", message.state)
+                put("to", "streaming")
+                put("continuation", true)
+            })
+        }
+        db.chatQueries.touchChat(now = now, id = message.chat_id)
+        db.messageQueries.getMessage(messageId).executeAsOneOrNull()
+    }
+
+    /**
      * Checkpoints a part of a streaming message: appends at [idx] or replaces it (the last text part grows
      * while streaming). The event records the size only; the full text is logged when the message ends.
      */

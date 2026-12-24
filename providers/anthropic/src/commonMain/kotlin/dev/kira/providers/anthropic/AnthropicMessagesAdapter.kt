@@ -322,7 +322,7 @@ class AnthropicMessagesAdapter(
             request.toolChoice is ToolChoice.Specific
         val requestedThinkingBudget = request.options["thinking_budget_tokens"]?.jsonPrimitive?.intOrNull
         val requestedMaxTokens = request.maxOutputTokens ?: DEFAULT_MAX_TOKENS
-        val modelCap = request.route.capabilities.maxOutputTokens.takeIf { it > 0 } ?: Int.MAX_VALUE
+        val modelCap = request.route.capabilityOverrides.maxOutputTokens?.takeIf { it > 0 } ?: 64_000
         // Anthropic rejects extended thinking when tool_choice forces tool use (any/tool/structured schema)
         // and strictly requires max_tokens > thinking.budget_tokens.
         val effectiveThinkingBudget = if (!forcedToolChoice && requestedThinkingBudget != null && requestedThinkingBudget >= 1024) {

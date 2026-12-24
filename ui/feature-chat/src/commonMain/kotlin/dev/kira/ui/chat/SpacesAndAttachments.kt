@@ -632,8 +632,9 @@ internal fun FullscreenImageViewerSheet(
                     modifier = Modifier.testTag("chat.image.viewer.close"),
                 )
             }
-            if (bitmap != null) {
-                val ratio = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()).coerceIn(0.5f, 2.0f)
+            val currentBitmap = bitmap
+            if (currentBitmap != null) {
+                val ratio = (currentBitmap.width.toFloat() / currentBitmap.height.coerceAtLeast(1).toFloat()).coerceIn(0.5f, 2.0f)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -643,7 +644,7 @@ internal fun FullscreenImageViewerSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
-                        bitmap = bitmap,
+                        bitmap = currentBitmap,
                         contentDescription = attachment.name,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxWidth().aspectRatio(ratio),

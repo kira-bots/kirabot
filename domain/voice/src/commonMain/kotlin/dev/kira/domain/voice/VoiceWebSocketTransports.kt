@@ -298,7 +298,6 @@ class OpenAiRealtimeTransport(
             closedByCaller = true
             session.also { session = null }
         }
-        pendingCallLock.withLock { pendingCallNames.clear() }
         ws?.close()
     }
 }

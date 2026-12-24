@@ -1,5 +1,6 @@
 package dev.kira.integrations.mcp
 
+import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.net.AllowedDestination
 import dev.kira.core.net.DestinationPolicy

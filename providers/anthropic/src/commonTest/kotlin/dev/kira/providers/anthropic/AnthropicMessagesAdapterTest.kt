@@ -283,11 +283,10 @@ class AnthropicMessagesAdapterTest {
         broker.close()
     }
 
-    @Test fun extendedThinkingEnsuresMaxTokensHeadroomAndOmitsOnForcedToolChoice() {
-        val broker = EgressBroker(DestinationPolicy(), InMemoryEgressLog(), engines = EngineFactory { MockEngine { respondOk() } })
-        val adapter = AnthropicMessagesAdapter(broker, CredentialResolver(InMemorySecretStore()))
-        val account = ProviderAccount(AccountId("a-think"), "Anthropic", Dialect.ANTHROPIC, AuthKind.API_KEY, "https://api.anthropic.com", null, true)
-        val route = ModelRoute(RouteId("r-think"), account.id, "claude-sonnet-4-5", "Claude Sonnet", ModelRole.MAIN, 0, true, ModelCapabilities(maxOutputTokens = 32_768))
+    @Test fun extendedThinkingEnsuresMaxTokensHeadroomAndOmitsOnForcedToolChoice() = runTest {
+        val engine = MockEngine { respond("", HttpStatusCode.OK) }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = AnthropicMessagesAdapter(broker, creds)
 
         val highThinking = adapter.buildMessagesRequestBody(
             InferenceRequest(

@@ -48,20 +48,6 @@ impl VaultGrantRow {
             nonce_hex: self.nonce_hex.clone(),
             ciphertext_b64: self.ciphertext_b64.clone(),
         }
-        DbCommand::FailOrphanedRunningTurns { reply } => {
-            let now = now_unix_millis();
-            let res = conn
-                .execute(
-                    "UPDATE daemon_turns
-                     SET status = 'failed',
-                         finished_at = COALESCE(finished_at, ?1),
-                         error_text = COALESCE(error_text, 'daemon restarted while turn was running')
-                     WHERE status = 'running'",
-                    params![now],
-                )
-                .map_err(DbError::from);
-            let _ = reply.send(res);
-        }
     }
 }
 
@@ -1018,20 +1004,6 @@ impl DaemonDb {
     pub async fn get_daemon_turn(&self, turn_id: String) -> Result<Option<DaemonTurnRow>, DbError> {
         self.call(|reply| DbCommand::GetDaemonTurn { turn_id, reply })
             .await
-        DbCommand::FailOrphanedRunningTurns { reply } => {
-            let now = now_unix_millis();
-            let res = conn
-                .execute(
-                    "UPDATE daemon_turns
-                     SET status = 'failed',
-                         finished_at = COALESCE(finished_at, ?1),
-                         error_text = COALESCE(error_text, 'daemon restarted while turn was running')
-                     WHERE status = 'running'",
-                    params![now],
-                )
-                .map_err(DbError::from);
-            let _ = reply.send(res);
-        }
     }
 }
 
@@ -2654,19 +2626,5 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, "effect.outcome_unknown");
         assert_eq!(events[0].seq, 1);
-        DbCommand::FailOrphanedRunningTurns { reply } => {
-            let now = now_unix_millis();
-            let res = conn
-                .execute(
-                    "UPDATE daemon_turns
-                     SET status = 'failed',
-                         finished_at = COALESCE(finished_at, ?1),
-                         error_text = COALESCE(error_text, 'daemon restarted while turn was running')
-                     WHERE status = 'running'",
-                    params![now],
-                )
-                .map_err(DbError::from);
-            let _ = reply.send(res);
-        }
     }
 }

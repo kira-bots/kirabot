@@ -27,6 +27,7 @@ import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.ToolChoice
 import dev.kira.domain.providers.ToolDefinition
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond

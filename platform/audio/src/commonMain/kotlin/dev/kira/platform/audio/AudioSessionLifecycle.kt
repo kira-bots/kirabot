@@ -78,9 +78,8 @@ internal class AudioSessionLifecycle(
      */
     fun rollbackIfIdle(extraBeforeDeactivateLocked: () -> Unit = {}) {
         val releaseEpoch = stateLock.withLock {
-            if (!sessionActive || !owners.isIdle) return
-            sessionEpoch
-        }
+            if (!sessionActive || !owners.isIdle) null else sessionEpoch
+        } ?: return
         onScheduleTeardown(releaseEpoch) {
             performTeardownIfIdle(releaseEpoch, extraBeforeDeactivateLocked)
         }

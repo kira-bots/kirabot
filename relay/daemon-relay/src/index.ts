@@ -6,7 +6,8 @@
  * - Zero plaintext visibility: only forwards opaque E2EE X25519 + XChaCha20-Poly1305 envelopes.
  * - Anti-hijack node binding: daemon must sign a fresh 32-byte challenge with its Ed25519 key whose
  *   SHA-256 prefix matches `node_<16 hex>` before its WebSocket is accepted as the active node tunnel.
- * - Bounded RAM & rate limiting: rejects oversized frames (>4 MiB) and caps per-(node, device) request rate.
+ * - Bounded RAM & rate limiting: rejects oversized frames (>4 MiB UTF-8) and caps per-device, per-node,
+ *   per-IP request rates, pending unverified sockets, and concurrent in-flight requests.
  */
 
 export interface DaemonRelayEnv {
@@ -23,12 +24,14 @@ export interface DurableObjectNamespaceLike {
 export interface DurableObjectStateLike {
   acceptWebSocket?(ws: WebSocket, tags?: string[]): void;
   getWebSockets?(tag?: string): WebSocket[];
+  setWebSocketAutoResponse?(pair: unknown): void;
 }
 
 interface DaemonSocketAttachment {
   verified: boolean;
   nodeId: string;
   nonce?: string;
+  issuedAt?: number;
 }
 
 type HibernatableWebSocket = WebSocket & {
@@ -68,14 +71,58 @@ export interface RelayDaemonResponseFrame {
 const NODE_ID_RE = /^node_[0-9a-f]{16}$/;
 const HEX_64_RE = /^[0-9a-f]{64}$/;
 const HEX_128_RE = /^[0-9a-f]{128}$/;
+const HEX_RE = /^[0-9a-f]*$/i;
 const MAX_ENVELOPE_BYTES = 4 * 1024 * 1024;
 const MAX_CLOCK_SKEW_SECS = 120;
+const CHALLENGE_TTL_MS = 15_000;
+const MAX_PENDING_SOCKETS = 4;
+const MAX_PENDING_REQUESTS = 64;
 const DEFAULT_RATE_LIMIT_PER_MIN = 120;
 const DEFAULT_RELAY_TIMEOUT_MS = 35_000;
 
+const UTF8_ENCODER = new TextEncoder();
+
+function logEvent(
+  level: "warn" | "error",
+  event: string,
+  details: Record<string, string | number | boolean>,
+): void {
+  const entry = JSON.stringify({
+    ts: new Date().toISOString(),
+    component: "daemon-relay",
+    level,
+    event,
+    ...details,
+  });
+  if (level === "error") {
+    console.error(entry);
+  } else {
+    console.warn(entry);
+  }
+}
+
+function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  const floored = Math.floor(n);
+  return floored > 0 ? floored : fallback;
+}
+
+function utf8ByteLength(text: string): number {
+  return UTF8_ENCODER.encode(text).byteLength;
+}
+
+function getClientIp(request: Request): string | null {
+  const ip = request.headers.get("cf-connecting-ip")?.trim();
+  return ip ? ip : null;
+}
+
 export function hexToBytes(hex: string): Uint8Array {
+  if (typeof hex !== "string") throw new Error("invalid hex input");
   const clean = hex.trim().toLowerCase();
   if (clean.length % 2 !== 0) throw new Error("odd hex length");
+  if (!HEX_RE.test(clean)) throw new Error("invalid hex characters");
   const out = new Uint8Array(clean.length / 2);
   for (let i = 0; i < out.length; i++) {
     out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
@@ -111,26 +158,39 @@ export async function verifyDaemonRegisterProof(
   expectedNonce: string,
   nowSecs: number = Math.floor(Date.now() / 1000),
 ): Promise<{ ok: boolean; reason?: string }> {
-  if (!NODE_ID_RE.test(expectedNodeId) || frame.nodeId !== expectedNodeId) {
+  if (!frame || typeof frame !== "object") {
+    return { ok: false, reason: "invalid_frame" };
+  }
+  if (
+    typeof expectedNodeId !== "string" ||
+    !NODE_ID_RE.test(expectedNodeId) ||
+    typeof frame.nodeId !== "string" ||
+    frame.nodeId !== expectedNodeId
+  ) {
     return { ok: false, reason: "node_id_mismatch" };
   }
-  if (!HEX_64_RE.test(frame.hostPubkeyHex.toLowerCase())) {
+  if (typeof frame.hostPubkeyHex !== "string" || !HEX_64_RE.test(frame.hostPubkeyHex.toLowerCase())) {
     return { ok: false, reason: "invalid_pubkey" };
   }
-  if (!HEX_128_RE.test(frame.signatureHex.toLowerCase())) {
+  if (typeof frame.signatureHex !== "string" || !HEX_128_RE.test(frame.signatureHex.toLowerCase())) {
     return { ok: false, reason: "invalid_signature_format" };
   }
-  if (frame.nonce !== expectedNonce) {
+  if (typeof frame.nonce !== "string" || frame.nonce !== expectedNonce) {
     return { ok: false, reason: "nonce_mismatch" };
   }
-  if (Math.abs(nowSecs - frame.timestampSecs) > MAX_CLOCK_SKEW_SECS) {
+  if (
+    typeof frame.timestampSecs !== "number" ||
+    !Number.isSafeInteger(frame.timestampSecs) ||
+    !Number.isFinite(nowSecs) ||
+    Math.abs(nowSecs - frame.timestampSecs) > MAX_CLOCK_SKEW_SECS
+  ) {
     return { ok: false, reason: "timestamp_skew" };
   }
   const derived = await deriveNodeIdFromPubkey(frame.hostPubkeyHex);
   if (derived !== expectedNodeId) {
     return { ok: false, reason: "pubkey_node_id_mismatch" };
   }
-  const canonical = new TextEncoder().encode(
+  const canonical = UTF8_ENCODER.encode(
     `kira-relay-bind-v1\n${frame.nodeId}\n${frame.nonce}\n${frame.timestampSecs}`,
   );
   try {
@@ -148,8 +208,8 @@ export async function verifyDaemonRegisterProof(
       canonical,
     );
     return valid ? { ok: true } : { ok: false, reason: "invalid_signature" };
-  } catch (err) {
-    return { ok: false, reason: `verify_error:${String(err)}` };
+  } catch {
+    return { ok: false, reason: "verify_error" };
   }
 }
 
@@ -157,9 +217,10 @@ export class SlidingWindowLimiter {
   private readonly buckets = new Map<string, number[]>();
 
   allow(key: string, nowSec: number, limitPerMin: number): boolean {
+    const effectiveLimit = Number.isFinite(limitPerMin) && limitPerMin > 0 ? Math.floor(limitPerMin) : 1;
     const cutoff = nowSec - 60;
     const recent = (this.buckets.get(key) ?? []).filter((t) => t > cutoff);
-    if (recent.length >= limitPerMin) {
+    if (recent.length >= effectiveLimit) {
       this.buckets.set(key, recent);
       return false;
     }
@@ -184,7 +245,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 export function validateClientEnvelope(raw: unknown, expectedNodeId: string): RelayClientEnvelope | null {
-  if (!raw || typeof raw !== "object") return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const reqId = typeof obj.reqId === "string" ? obj.reqId.trim() : "";
   const nodeId = typeof obj.nodeId === "string" ? obj.nodeId.trim() : "";
@@ -201,7 +262,7 @@ export function validateClientEnvelope(raw: unknown, expectedNodeId: string): Re
     !deviceId ||
     deviceId.length > 96 ||
     !HEX_64_RE.test(devicePubkeyHex) ||
-    !Number.isFinite(timestampSecs) ||
+    !Number.isSafeInteger(timestampSecs) ||
     !HEX_64_RE.test(ephPubHex) ||
     !sealedB64 ||
     !HEX_128_RE.test(signatureHex)
@@ -221,6 +282,7 @@ export function validateClientEnvelope(raw: unknown, expectedNodeId: string): Re
 }
 
 interface PendingRelayRequest {
+  daemonWs: WebSocket;
   resolve: (resp: RelayDaemonResponseFrame) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -231,8 +293,9 @@ interface PendingRelayRequest {
  * and forwarding opaque E2EE client envelopes with zero plaintext access.
  */
 export class DaemonRelayRoom {
-  private readonly pendingChallenges = new Map<WebSocket, { nodeId: string; nonce: string }>();
+  private readonly pendingChallenges = new Map<WebSocket, { nodeId: string; nonce: string; issuedAt: number }>();
   private readonly verifiedSockets = new Set<WebSocket>();
+  private readonly verifiedNodeIds = new Map<WebSocket, string>();
   private readonly pendingRequests = new Map<string, PendingRelayRequest>();
   private readonly limiter = new SlidingWindowLimiter();
   private readonly state: DurableObjectStateLike;
@@ -241,6 +304,23 @@ export class DaemonRelayRoom {
   constructor(state: DurableObjectStateLike, env: Partial<DaemonRelayEnv>) {
     this.state = state;
     this.env = env;
+
+    if (typeof this.state.setWebSocketAutoResponse === "function") {
+      const PairCtor = (
+        globalThis as unknown as {
+          WebSocketRequestResponsePair?: new (req: string, resp: string) => unknown;
+        }
+      ).WebSocketRequestResponsePair;
+      if (typeof PairCtor === "function") {
+        try {
+          this.state.setWebSocketAutoResponse(
+            new PairCtor(JSON.stringify({ type: "ping" }), JSON.stringify({ type: "pong" })),
+          );
+        } catch {
+          // Graceful fallback for mock states or non-Cloudflare runtimes.
+        }
+      }
+    }
   }
 
   private readAttachment(ws: WebSocket): DaemonSocketAttachment | null {
@@ -253,6 +333,7 @@ export class DaemonRelayRoom {
         verified: Boolean(att.verified),
         nodeId: att.nodeId,
         nonce: typeof att.nonce === "string" ? att.nonce : undefined,
+        issuedAt: typeof att.issuedAt === "number" && Number.isFinite(att.issuedAt) ? att.issuedAt : undefined,
       };
     } catch {
       return null;
@@ -283,6 +364,41 @@ export class DaemonRelayRoom {
     return last;
   }
 
+  private rejectPendingForSocket(ws: WebSocket, reason = "daemon_disconnected"): void {
+    for (const [reqId, pending] of this.pendingRequests) {
+      if (pending.daemonWs === ws) {
+        clearTimeout(pending.timer);
+        this.pendingRequests.delete(reqId);
+        pending.reject(new Error(reason));
+      }
+    }
+  }
+
+  private evictExcessPendingSockets(nodeId: string): void {
+    const pendingList: WebSocket[] = [];
+    const seen = new Set<WebSocket>();
+    for (const ws of this.pendingChallenges.keys()) {
+      pendingList.push(ws);
+      seen.add(ws);
+    }
+    for (const ws of this.state.getWebSockets?.() ?? []) {
+      if (!seen.has(ws) && !this.isVerifiedSocket(ws)) {
+        pendingList.push(ws);
+        seen.add(ws);
+      }
+    }
+    while (pendingList.length >= MAX_PENDING_SOCKETS) {
+      const oldest = pendingList.shift();
+      if (!oldest) break;
+      this.pendingChallenges.delete(oldest);
+      this.writeAttachment(oldest, { verified: false, nodeId });
+      try {
+        oldest.close(1008, "too_many_pending_connections");
+      } catch {}
+      logEvent("warn", "evicted_pending_socket", { nodeId });
+    }
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const parts = url.pathname.split("/").filter(Boolean);
@@ -299,7 +415,23 @@ export class DaemonRelayRoom {
       return jsonResponse({ nodeId, online: this.activeDaemonSocket() !== null });
     }
 
-    if (kind === "node" && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+    if (kind === "node") {
+      if (request.headers.has("origin")) {
+        logEvent("warn", "origin_rejected", { nodeId });
+        return jsonResponse({ error: "origin_not_allowed" }, 403);
+      }
+      if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+        return jsonResponse({ error: "method_not_allowed" }, 405);
+      }
+      const clientIp = getClientIp(request);
+      if (clientIp) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const limit = parsePositiveIntEnv(this.env.RATE_LIMIT_MAX_PER_MIN, DEFAULT_RATE_LIMIT_PER_MIN);
+        if (!this.limiter.allow(`ws_ip:${clientIp}`, nowSec, limit)) {
+          return jsonResponse({ error: "rate_limited" }, 429);
+        }
+      }
+      this.evictExcessPendingSockets(nodeId);
       const pair = new (globalThis as unknown as { WebSocketPair: new () => { 0: WebSocket; 1: WebSocket } }).WebSocketPair();
       const clientWs = pair[0];
       const serverWs = pair[1];
@@ -309,19 +441,36 @@ export class DaemonRelayRoom {
         (serverWs as unknown as { accept?: () => void }).accept?.();
       }
       const nonce = randomHex(32);
-      this.pendingChallenges.set(serverWs, { nodeId, nonce });
-      this.writeAttachment(serverWs, { verified: false, nodeId, nonce });
+      const issuedAt = Date.now();
+      this.pendingChallenges.set(serverWs, { nodeId, nonce, issuedAt });
+      this.writeAttachment(serverWs, { verified: false, nodeId, nonce, issuedAt });
       serverWs.send(JSON.stringify({ type: "challenge", nodeId, nonce }));
       return new Response(null, { status: 101, webSocket: clientWs } as ResponseInit & { webSocket: WebSocket });
     }
 
     if (kind === "relay" && request.method === "POST") {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const limit = parsePositiveIntEnv(this.env.RATE_LIMIT_MAX_PER_MIN, DEFAULT_RATE_LIMIT_PER_MIN);
+      const aggregateLimit = limit * 2;
+      const clientIp = getClientIp(request);
+      if (clientIp && !this.limiter.allow(`ip:${clientIp}`, nowSec, aggregateLimit)) {
+        return jsonResponse({ error: "rate_limited" }, 429);
+      }
+
       const daemonWs = this.activeDaemonSocket();
       if (!daemonWs) {
         return jsonResponse({ error: "daemon_offline", nodeId }, 503);
       }
+
+      const contentLengthHeader = request.headers.get("content-length");
+      if (contentLengthHeader !== null) {
+        const declaredBytes = Number(contentLengthHeader);
+        if (Number.isFinite(declaredBytes) && declaredBytes > MAX_ENVELOPE_BYTES) {
+          return jsonResponse({ error: "payload_too_large" }, 413);
+        }
+      }
       const rawText = await request.text();
-      if (rawText.length > MAX_ENVELOPE_BYTES) {
+      if (utf8ByteLength(rawText) > MAX_ENVELOPE_BYTES) {
         return jsonResponse({ error: "payload_too_large" }, 413);
       }
       let parsed: unknown;
@@ -334,18 +483,41 @@ export class DaemonRelayRoom {
       if (!envPayload) {
         return jsonResponse({ error: "invalid_envelope" }, 400);
       }
-      const nowSec = Math.floor(Date.now() / 1000);
-      const limit = Number(this.env.RATE_LIMIT_MAX_PER_MIN ?? DEFAULT_RATE_LIMIT_PER_MIN);
-      if (!this.limiter.allow(`${nodeId}:${envPayload.deviceId}`, nowSec, limit)) {
+      if (Math.abs(nowSec - envPayload.timestampSecs) > MAX_CLOCK_SKEW_SECS) {
+        return jsonResponse({ error: "timestamp_skew" }, 400);
+      }
+
+      if (!this.limiter.allow(`node:${nodeId}`, nowSec, aggregateLimit)) {
         return jsonResponse({ error: "rate_limited" }, 429);
       }
-      const timeoutMs = Number(this.env.RELAY_TIMEOUT_MS ?? DEFAULT_RELAY_TIMEOUT_MS);
+      if (!this.limiter.allow(`dev:${nodeId}:${envPayload.deviceId}`, nowSec, limit)) {
+        return jsonResponse({ error: "rate_limited" }, 429);
+      }
+
+      if (this.pendingRequests.has(envPayload.reqId)) {
+        logEvent("warn", "duplicate_req_id", { nodeId });
+        return jsonResponse({ error: "duplicate_req_id", nodeId }, 409);
+      }
+      if (this.pendingRequests.size >= MAX_PENDING_REQUESTS) {
+        logEvent("warn", "pending_limit_exceeded", { nodeId, pendingCount: this.pendingRequests.size });
+        return jsonResponse({ error: "too_many_pending_requests", nodeId }, 503);
+      }
+
+      const timeoutMs = parsePositiveIntEnv(this.env.RELAY_TIMEOUT_MS, DEFAULT_RELAY_TIMEOUT_MS);
       try {
         const resp = await this.forwardToDaemon(daemonWs, envPayload, timeoutMs);
         return jsonResponse(resp, 200);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const status = msg === "relay_timeout" ? 504 : 502;
+        const msg = err instanceof Error ? err.message : "relay_error";
+        const status =
+          msg === "duplicate_req_id"
+            ? 409
+            : msg === "too_many_pending_requests"
+              ? 503
+              : msg === "relay_timeout"
+                ? 504
+                : 502;
+        logEvent("warn", "relay_forward_failed", { nodeId, reason: msg, status });
         return jsonResponse({ error: msg, nodeId }, status);
       }
     }
@@ -358,37 +530,57 @@ export class DaemonRelayRoom {
     envelope: RelayClientEnvelope,
     timeoutMs: number,
   ): Promise<RelayDaemonResponseFrame> {
+    if (this.pendingRequests.has(envelope.reqId)) {
+      return Promise.reject(new Error("duplicate_req_id"));
+    }
+    if (this.pendingRequests.size >= MAX_PENDING_REQUESTS) {
+      return Promise.reject(new Error("too_many_pending_requests"));
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(envelope.reqId);
         reject(new Error("relay_timeout"));
       }, timeoutMs);
-      this.pendingRequests.set(envelope.reqId, { resolve, reject, timer });
+      this.pendingRequests.set(envelope.reqId, { daemonWs, resolve, reject, timer });
       try {
         daemonWs.send(JSON.stringify({ type: "relay_req", ...envelope }));
-      } catch (err) {
+      } catch {
         clearTimeout(timer);
         this.pendingRequests.delete(envelope.reqId);
-        reject(new Error(`daemon_send_failed:${String(err)}`));
+        reject(new Error("daemon_send_failed"));
       }
     });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (typeof message !== "string") {
+      if (message.byteLength > MAX_ENVELOPE_BYTES) {
+        ws.close(1009, "frame too large");
+        return;
+      }
+    }
     const text = typeof message === "string" ? message : new TextDecoder().decode(message);
-    if (text.length > MAX_ENVELOPE_BYTES) {
+    if (typeof message === "string" && utf8ByteLength(text) > MAX_ENVELOPE_BYTES) {
       ws.close(1009, "frame too large");
       return;
     }
-    let msg: Record<string, unknown>;
+    let parsed: unknown;
     try {
-      msg = JSON.parse(text) as Record<string, unknown>;
+      parsed = JSON.parse(text);
     } catch {
       ws.send(JSON.stringify({ type: "error", code: "invalid_json" }));
       return;
     }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      ws.send(JSON.stringify({ type: "error", code: "invalid_frame" }));
+      return;
+    }
+    const msg = parsed as Record<string, unknown>;
     const kind = msg.type;
     if (kind === "ping") {
+      if (!this.isVerifiedSocket(ws)) {
+        return;
+      }
       ws.send(JSON.stringify({ type: "pong", ts: Date.now() }));
       return;
     }
@@ -396,9 +588,19 @@ export class DaemonRelayRoom {
       const att = this.readAttachment(ws);
       const challenge =
         this.pendingChallenges.get(ws) ??
-        (att && !att.verified && att.nonce ? { nodeId: att.nodeId, nonce: att.nonce } : undefined);
+        (att && !att.verified && att.nonce
+          ? { nodeId: att.nodeId, nonce: att.nonce, issuedAt: att.issuedAt }
+          : undefined);
       if (!challenge) {
         ws.close(1008, "unexpected_register");
+        return;
+      }
+      if (challenge.issuedAt !== undefined && Math.abs(Date.now() - challenge.issuedAt) > CHALLENGE_TTL_MS) {
+        logEvent("warn", "challenge_expired", { nodeId: challenge.nodeId });
+        ws.send(JSON.stringify({ type: "error", code: "challenge_expired" }));
+        ws.close(1008, "challenge_expired");
+        this.pendingChallenges.delete(ws);
+        this.writeAttachment(ws, { verified: false, nodeId: challenge.nodeId });
         return;
       }
       const check = await verifyDaemonRegisterProof(
@@ -407,9 +609,12 @@ export class DaemonRelayRoom {
         challenge.nonce,
       );
       if (!check.ok) {
-        ws.send(JSON.stringify({ type: "error", code: check.reason ?? "auth_failed" }));
-        ws.close(1008, check.reason ?? "auth_failed");
+        const reason = check.reason ?? "auth_failed";
+        logEvent("warn", "register_rejected", { nodeId: challenge.nodeId, reason });
+        ws.send(JSON.stringify({ type: "error", code: reason }));
+        ws.close(1008, reason);
         this.pendingChallenges.delete(ws);
+        this.writeAttachment(ws, { verified: false, nodeId: challenge.nodeId });
         return;
       }
       this.pendingChallenges.delete(ws);
@@ -420,6 +625,8 @@ export class DaemonRelayRoom {
       }
       for (const old of existing) {
         if (old !== ws) {
+          this.rejectPendingForSocket(old, "daemon_disconnected");
+          this.verifiedNodeIds.delete(old);
           this.writeAttachment(old, { verified: false, nodeId: challenge.nodeId });
           try {
             old.close(1000, "replaced_by_new_connection");
@@ -428,18 +635,39 @@ export class DaemonRelayRoom {
       }
       this.verifiedSockets.clear();
       this.verifiedSockets.add(ws);
+      this.verifiedNodeIds.set(ws, challenge.nodeId);
       this.writeAttachment(ws, { verified: true, nodeId: challenge.nodeId });
       ws.send(JSON.stringify({ type: "registered", nodeId: challenge.nodeId, protocol: "kira-link-v1" }));
       return;
     }
 
     if (kind === "relay_resp" && this.isVerifiedSocket(ws)) {
+      const att = this.readAttachment(ws);
+      const expectedNodeId = att?.nodeId ?? this.verifiedNodeIds.get(ws);
+      if (!expectedNodeId) {
+        return;
+      }
       const reqId = typeof msg.reqId === "string" ? msg.reqId : "";
+      const respNodeId = typeof msg.nodeId === "string" ? msg.nodeId : "";
+      const hasSealed = typeof msg.sealedB64 === "string" && msg.sealedB64.length > 0;
+      const hasError = typeof msg.error === "string" && msg.error.length > 0;
+      if (!reqId || reqId.length > 96 || respNodeId !== expectedNodeId || (!hasSealed && !hasError)) {
+        logEvent("warn", "invalid_relay_resp", { nodeId: expectedNodeId });
+        return;
+      }
       const pending = this.pendingRequests.get(reqId);
-      if (pending) {
+      if (pending && pending.daemonWs === ws) {
         clearTimeout(pending.timer);
         this.pendingRequests.delete(reqId);
-        pending.resolve(msg as unknown as RelayDaemonResponseFrame);
+        const sanitized: RelayDaemonResponseFrame = {
+          type: "relay_resp",
+          reqId,
+          nodeId: expectedNodeId,
+          sealedB64: typeof msg.sealedB64 === "string" ? msg.sealedB64 : "",
+          signatureHex: typeof msg.signatureHex === "string" ? msg.signatureHex : "",
+          ...(hasError ? { error: (msg.error as string).slice(0, 256) } : {}),
+        };
+        pending.resolve(sanitized);
       }
     }
   }
@@ -447,10 +675,12 @@ export class DaemonRelayRoom {
   webSocketClose(ws: WebSocket): void {
     this.pendingChallenges.delete(ws);
     this.verifiedSockets.delete(ws);
+    this.verifiedNodeIds.delete(ws);
     const att = this.readAttachment(ws);
     if (att) {
       this.writeAttachment(ws, { verified: false, nodeId: att.nodeId });
     }
+    this.rejectPendingForSocket(ws, "daemon_disconnected");
     if (this.activeDaemonSocket() === null) {
       for (const [reqId, p] of this.pendingRequests) {
         clearTimeout(p.timer);
@@ -476,6 +706,9 @@ export default {
       const nodeId = parts[2];
       if (!NODE_ID_RE.test(nodeId)) {
         return jsonResponse({ error: "invalid_node_id" }, 400);
+      }
+      if (parts[1] === "node" && request.headers.has("origin")) {
+        return jsonResponse({ error: "origin_not_allowed" }, 403);
       }
       const roomId = env.DAEMON_RELAY_ROOM.idFromName(nodeId);
       return env.DAEMON_RELAY_ROOM.get(roomId).fetch(request);

@@ -153,6 +153,7 @@ fun KiraStatusPill(
     text: String,
     tone: KiraPillTone = KiraPillTone.NEUTRAL,
     showDot: Boolean = false,
+    maxLines: Int = Int.MAX_VALUE,
     modifier: Modifier = Modifier,
 ) {
     val fg = when (tone) {
@@ -180,8 +181,8 @@ fun KiraStatusPill(
             text = text,
             style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
             color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            maxLines = maxLines,
+            overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
         )
     }
 }

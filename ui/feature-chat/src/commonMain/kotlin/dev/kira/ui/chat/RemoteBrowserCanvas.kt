@@ -262,12 +262,14 @@ fun RemoteBrowserCanvas(
                 text = targetBadgeText,
                 tone = KiraPillTone.ACCENT,
                 showDot = false,
+                maxLines = 1,
                 modifier = Modifier.testTag("remote_browser_target_badge"),
             )
             KiraStatusPill(
                 text = stringResource(Res.string.remote_browser_human_control_badge),
                 tone = KiraPillTone.WARNING,
                 showDot = true,
+                maxLines = 1,
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .testTag("remote_browser_blind_badge"),

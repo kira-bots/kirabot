@@ -67,8 +67,8 @@ import kotlinx.serialization.json.put
 import kotlin.coroutines.cancellation.CancellationException
 
 data class OrchestratorLimits(
-    val maxSteps: Int = 18,
-    val maxWallClockMillis: Long = 5L * 60 * 1000,
+    val maxSteps: Int = 48,
+    val maxWallClockMillis: Long = 15L * 60 * 1000,
     val maxRetriesPerTool: Int = 2,
     val maxToolResultChars: Int = 4_000,
     /** Compact older tool outputs from 2+ steps ago down to this length to avoid O(N^2) multi-step token growth. */
@@ -239,7 +239,7 @@ class Orchestrator(
         val marathonMode = prepared.systemPrompt?.contains(STEP_LIMIT_MARATHON_MARKER) == true
         val effectiveMaxSteps = when {
             marathonMode -> maxOf(limits.maxSteps, MARATHON_MAX_STEPS)
-            store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true" -> (limits.maxSteps + 10).coerceAtMost(28)
+            store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true" -> maxOf(limits.maxSteps, 64)
             else -> limits.maxSteps
         }
         val effectiveMaxWallClockMillis = if (marathonMode) {
@@ -1028,8 +1028,8 @@ class Orchestrator(
         const val THINKING_EFFORT_SETTING: String = "chat.thinking_effort"
         const val DEFAULT_THINKING_EFFORT: String = "low"
         const val MAX_PRE_TOKEN_RETRIES: Int = 3
-        const val MARATHON_MAX_STEPS: Int = 64
-        const val MARATHON_MAX_WALL_CLOCK_MILLIS: Long = 15L * 60 * 1000
+        const val MARATHON_MAX_STEPS: Int = 100
+        const val MARATHON_MAX_WALL_CLOCK_MILLIS: Long = 20L * 60 * 1000
         const val STEP_LIMIT_MARATHON_MARKER: String = "[MARATHON_CONTINUE_UNTIL_FINISHED]"
         const val PARTIAL_TOOLS_RECEIPT_PREFIX: String = "run.partial_tools."
         const val RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY_MARKER: String = "[RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY]"

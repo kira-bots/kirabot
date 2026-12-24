@@ -155,6 +155,7 @@ import dev.kira.ui.settings.settingsSectionTitle
 import dev.kira.ui.voice.VoiceScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
@@ -245,7 +246,21 @@ fun KiraApp(
         }
     }
     val ui by (controller?.ui?.collectAsState() ?: remember { mutableStateOf(KiraUiSnapshot()) })
-    var navigation by remember { mutableStateOf(KiraShellNavigation()) }
+    var navigation by remember(controller) {
+        mutableStateOf(
+            if (controller != null && KiraShellNavigationMemory.owner === controller) {
+                KiraShellNavigationMemory.last ?: KiraShellNavigation()
+            } else {
+                KiraShellNavigation()
+            },
+        )
+    }
+    LaunchedEffect(controller, navigation) {
+        if (controller != null) {
+            KiraShellNavigationMemory.owner = controller
+            KiraShellNavigationMemory.last = navigation
+        }
+    }
     val route = navigation.current
     val navigate: (KiraRoute) -> Unit = { target ->
         if (target != navigation.current) {
@@ -300,8 +315,10 @@ fun KiraApp(
         var prevNanos = 0L
         var lastLogNanos = 0L
         var suppressUntilNanos = 0L
+        val isForeground = MutableStateFlow(true)
         val bgJob = launch {
             KiraAppEvents.background.collect {
+                isForeground.value = false
                 prevNanos = 0L
             }
         }
@@ -309,11 +326,16 @@ fun KiraApp(
             KiraAppEvents.foreground.collect {
                 prevNanos = 0L
                 suppressUntilNanos = Long.MAX_VALUE
+                isForeground.value = true
             }
         }
         try {
             while (true) {
+                if (!isForeground.value) {
+                    isForeground.first { it }
+                }
                 withFrameNanos { nowNanos ->
+                    if (!isForeground.value) return@withFrameNanos
                     if (suppressUntilNanos == Long.MAX_VALUE) {
                         suppressUntilNanos = nowNanos + 600_000_000L
                         prevNanos = nowNanos
@@ -462,7 +484,29 @@ fun KiraApp(
                     onSaveRoutine = { n, steps -> controller?.saveRoutine(n, steps) },
                     onRunRoutine = { controller?.runRoutine(it) },
                     onDeleteRoutine = { controller?.deleteRoutine(it) },
+                    onOpenAutomations = { controller?.openAutomationsHub() },
                     onDismiss = { showAssistantsSheet = false },
+                )
+            }
+
+            if (ui.showAutomationsHub && !ui.locked) {
+                ScriptsAutomationsSheet(
+                    state = ui.automations,
+                    onRefresh = { controller?.refreshAutomationsHub() },
+                    onToggleRoutineEnabled = { did, rid, enabled -> controller?.toggleDaemonRoutineEnabled(did, rid, enabled) },
+                    onUpdateNotifyPolicy = { did, rid, policy -> controller?.updateDaemonRoutineNotifyPolicy(did, rid, policy) },
+                    onRunRoutineNow = { did, rid -> controller?.runDaemonRoutineNow(did, rid) },
+                    onDeleteRoutine = { did, rid -> controller?.deleteDaemonRoutine(did, rid) },
+                    onRunScriptNow = { script -> controller?.runReusableScript(script) },
+                    onScheduleScript = { script, daemonId, name, cronExpr, notifyPolicy, argsJson ->
+                        controller?.scheduleReusableScript(script, daemonId, name, cronExpr, notifyPolicy, argsJson)
+                    },
+                    onSaveScript = { id, name, desc, runtime, source, daemonId ->
+                        controller?.saveReusableScript(id, name, desc, runtime, source, daemonId)
+                    },
+                    onDeleteScript = { script -> controller?.deleteReusableScript(script) },
+                    onClearPrefillDraft = { controller?.clearAutomationsPrefillDraft() },
+                    onDismiss = { controller?.dismissAutomationsHub() },
                 )
             }
 
@@ -708,6 +752,9 @@ fun KiraApp(
                                         onDismissBrowserSecret = { controller?.dismissInlineBrowserSecret() },
                                         onContinueMessage = { controller?.continueStepLimitMessage(it, marathon = false) },
                                         onContinueUntilFinished = { controller?.continueStepLimitMessage(it, marathon = true) },
+                                        onOpenAutomations = { controller?.openAutomationsHub() },
+                                        onStopChatAutomation = { did, rid -> controller?.toggleDaemonRoutineEnabled(did, rid, false) },
+                                        onSaveMessageAsScript = { msg -> controller?.openSaveScriptFromMessage(msg) },
                                         loadAttachmentBytes = remember(controller) {
                                             { sha: String -> controller?.loadAttachmentBytes(sha) }
                                         },
@@ -850,6 +897,7 @@ fun KiraApp(
                                                         onRemoveDaemon = { controller?.removeDaemon(it) },
                                                         onUnquarantineMachine = { controller?.unquarantineMachine(it) },
                                                         onSetModeLimit = { mid, mode -> controller?.setMachineModeLimit(mid, mode) },
+                                                        onOpenAutomations = { controller?.openAutomationsHub() },
                                                         modifier = Modifier.weight(1f),
                                                     )
                                                 } else {
@@ -1704,4 +1752,13 @@ private fun DesktopContextInspector(
             color = Kira.colors.onSurfaceVariant.copy(alpha = 0.75f),
         )
     }
+}
+
+/**
+ * Retains the active shell route across iOS `ComposeUIViewController` surface rebuilds triggered on
+ * background memory warnings so recreating Skia's Metal context never drops the user back to Home.
+ */
+private object KiraShellNavigationMemory {
+    var owner: KiraAppController? = null
+    var last: KiraShellNavigation? = null
 }

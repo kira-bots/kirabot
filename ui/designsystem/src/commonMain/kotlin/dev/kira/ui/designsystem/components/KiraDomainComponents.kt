@@ -93,6 +93,8 @@ import dev.kira.ui.designsystem.resources.artifact_preview_title
 import dev.kira.ui.designsystem.resources.chat_handoff_from_fmt
 import dev.kira.ui.designsystem.resources.chat_schedule_badge
 import dev.kira.ui.designsystem.resources.chat_schedule_failed_badge
+import dev.kira.ui.designsystem.resources.chat_schedule_hide_raw
+import dev.kira.ui.designsystem.resources.chat_schedule_show_raw
 import dev.kira.ui.designsystem.resources.code_copied
 import dev.kira.ui.designsystem.resources.code_copy
 import dev.kira.ui.designsystem.resources.code_preview
@@ -1489,6 +1491,7 @@ private data class ScheduledDeliveryMeta(
     val title: String,
     val failed: Boolean,
     val body: String,
+    val rawDetails: String? = null,
 )
 
 private data class AgentHandoffMeta(
@@ -1509,13 +1512,38 @@ private fun parseStructuredMarker(raw: String, prefix: String): Pair<Map<String,
     return fields to body
 }
 
+private const val SCHEDULE_RAW_DELIMITER = "\n---kira-raw---\n"
+
+private fun summarizeLegacyScheduleJson(rawBody: String): Pair<String, String?> {
+    val trimmed = rawBody.trim()
+    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return rawBody to null
+    val statusMatch = Regex(""""status"\s*:\s*"([^"]+)"""").find(trimmed)?.groupValues?.getOrNull(1)
+    val repliedMatch = Regex(""""to_user"\s*:\s*"([^"]+)"""").findAll(trimmed).map { "@${it.groupValues[1]}" }.distinct().toList()
+    val hasErrors = Regex(""""errors"\s*:\s*\[\s*\{""").containsMatchIn(trimmed)
+    val summary = when {
+        repliedMatch.isNotEmpty() -> "Replied to ${repliedMatch.take(3).joinToString(", ")}"
+        hasErrors -> "Completed with errors — expand raw output for details."
+        statusMatch == "no_new_replies" -> "Checked — no new replies."
+        !statusMatch.isNullOrBlank() -> statusMatch.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        else -> return rawBody to null
+    }
+    return summary to trimmed
+}
+
 private fun parseScheduledDelivery(raw: String): ScheduledDeliveryMeta? {
     val (fields, body) = parseStructuredMarker(raw, "[[kira-schedule|") ?: return null
+    val delimIdx = body.indexOf(SCHEDULE_RAW_DELIMITER)
+    val (displayBody, rawDetails) = if (delimIdx >= 0) {
+        body.substring(0, delimIdx).trim() to body.substring(delimIdx + SCHEDULE_RAW_DELIMITER.length).trim().takeIf { it.isNotEmpty() }
+    } else {
+        summarizeLegacyScheduleJson(body)
+    }
     return ScheduledDeliveryMeta(
         daemon = fields["daemon"].orEmpty(),
         title = fields["title"].orEmpty().ifBlank { "Scheduled Task" },
         failed = fields["status"].equals("failed", ignoreCase = true),
-        body = body,
+        body = displayBody,
+        rawDetails = rawDetails,
     )
 }
 
@@ -1724,6 +1752,36 @@ fun KiraMessageBubble(
                                         color = colors.onSurface,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
+                                }
+                            }
+                        }
+                        if (!scheduled.rawDetails.isNullOrBlank()) {
+                            var showRaw by remember(messageId, scheduled.rawDetails) { mutableStateOf(false) }
+                            Text(
+                                text = stringResource(if (showRaw) Res.string.chat_schedule_hide_raw else Res.string.chat_schedule_show_raw),
+                                style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                                color = colors.primary,
+                                modifier = Modifier
+                                    .kiraClickable(shape = RoundedCornerShape(6.dp)) { showRaw = !showRaw }
+                                    .padding(vertical = 2.dp)
+                                    .testTag("chat.msg.$messageId.schedule-raw-toggle"),
+                            )
+                            if (showRaw) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(KiraRadius.m))
+                                        .background(colors.surface)
+                                        .border(0.5.dp, colors.borderSubtle, RoundedCornerShape(KiraRadius.m))
+                                        .padding(8.dp),
+                                ) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = scheduled.rawDetails,
+                                            style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }

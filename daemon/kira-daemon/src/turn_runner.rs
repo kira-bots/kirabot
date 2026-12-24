@@ -23,6 +23,9 @@ use tracing::info;
 pub const LLM_PROVIDER_GRANT_SCOPE: &str = "llm_provider";
 const MAX_DELTAS_PER_TURN: usize = 512;
 const PHONE_BRIDGE_TIMEOUT_SECS: u64 = 25;
+const MAX_TURN_WALL_CLOCK_MS: i64 = 15 * 60 * 1000;
+const HARD_MAX_TURN_STEPS: usize = 120;
+const DEFAULT_MAX_TURN_STEPS: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,7 +68,7 @@ pub struct TurnStartRequest {
 }
 
 fn default_max_steps() -> usize {
-    12
+    DEFAULT_MAX_TURN_STEPS
 }
 fn default_notify_policy() -> String {
     "every_turn".to_string()
@@ -158,6 +161,8 @@ struct LiveTurnState {
     reply_text: String,
     thinking_text: String,
     error_text: Option<String>,
+    paused_reason: Option<String>,
+    can_continue: bool,
     usage: TurnUsageDto,
     steps: u32,
     started_at: i64,
@@ -259,6 +264,8 @@ impl TurnRunner {
             notify_threshold_secs: req.notify_threshold_secs,
             usage_json: "{}".to_string(),
             steps: 1,
+            paused_reason: None,
+            can_continue: false,
         };
         let _ = self.db.upsert_daemon_turn(initial_row).await;
 
@@ -269,6 +276,8 @@ impl TurnRunner {
             reply_text: String::new(),
             thinking_text: String::new(),
             error_text: None,
+            paused_reason: None,
+            can_continue: false,
             usage: TurnUsageDto::default(),
             steps: 1,
             started_at: now,
@@ -409,6 +418,8 @@ impl TurnRunner {
                 "thinkingText": st.thinking_text,
                 "usage": st.usage,
                 "error": st.error_text,
+                "pausedReason": st.paused_reason,
+                "canContinue": st.can_continue,
                 "elapsedMs": elapsed_ms,
                 "toolEvents": st.tool_events,
             }));
@@ -434,6 +445,8 @@ impl TurnRunner {
                     "thinkingText": row.thinking_text,
                     "usage": usage,
                     "error": row.error_text,
+                    "pausedReason": row.paused_reason,
+                    "canContinue": row.can_continue,
                     "elapsedMs": elapsed_ms,
                     "toolEvents": tool_events,
                 }))
@@ -577,7 +590,8 @@ impl TurnRunner {
         api_key: String,
         live: Arc<Mutex<LiveTurnState>>,
     ) {
-        let max_steps = req.max_steps.clamp(1, 20);
+        let max_steps = req.max_steps.clamp(1, HARD_MAX_TURN_STEPS);
+        let turn_started_ms = now_unix_millis();
         let mut history: Vec<Value> = req
             .messages
             .iter()
@@ -587,22 +601,24 @@ impl TurnRunner {
         let mut final_reply = String::new();
         let mut final_thinking = String::new();
         let mut final_error: Option<String> = None;
+        let mut paused_reason: Option<String> = None;
+        let mut completed_normally = false;
+
+        // Progress-aware loop guard: supports long autonomous runs (50-100+ steps) while making forward
+        // progress, intervening only when the exact same (tool, args) fails repeatedly or repeats unchanged.
+        let mut consecutive_error_counts: HashMap<String, usize> = HashMap::new();
+        let mut last_identical_sig: Option<(String, usize)> = None;
+        let mut loop_steered = false;
+        let mut executed_tool_names: Vec<String> = Vec::new();
 
         for step in 0..max_steps {
-            let step_res = match req.dialect.trim().to_ascii_lowercase().as_str() {
-                "gemini" => {
-                    self.call_gemini_step(&req, &api_key, &history, &live)
-                        .await
-                }
-                "anthropic_messages" => {
-                    self.call_anthropic_step(&req, &api_key, &history, &live)
-                        .await
-                }
-                _ => {
-                    self.call_openai_compat_step(&req, &api_key, &history, &live)
-                        .await
-                }
-            };
+            if step > 0 && now_unix_millis().saturating_sub(turn_started_ms) >= MAX_TURN_WALL_CLOCK_MS {
+                paused_reason = Some("wall_clock_limit".to_string());
+                break;
+            }
+            let step_res = self
+                .call_llm_step(&req, &api_key, &history, &live, false)
+                .await;
 
             match step_res {
                 Err(err_msg) => {
@@ -627,14 +643,16 @@ impl TurnRunner {
 
                     if out.tool_calls.is_empty() {
                         final_reply = out.text;
+                        completed_normally = true;
                         break;
                     }
 
-                    // Record assistant turn + tool calls, execute each tool (VPS-native or phone-bridged),
-                    // and feed tool outputs back for the next reasoning step.
                     let mut tool_results_for_step = Vec::new();
+                    let mut step_loop_signatures = Vec::new();
+                    let mut hit_repeated_error = false;
                     for tc in out.tool_calls {
                         let tool_started = now_unix_millis();
+                        executed_tool_names.push(tc.name.clone());
                         {
                             let mut st = live.lock().await;
                             st.push_delta(TurnDeltaItem {
@@ -658,6 +676,18 @@ impl TurnRunner {
                             .await;
                         let duration_ms = (now_unix_millis() - tool_started).max(0) as u64;
                         let summary_preview: String = res_json.chars().take(240).collect();
+
+                        let call_sig = format!("{}:{}", tc.name, tc.args);
+                        if is_err {
+                            let count = consecutive_error_counts.entry(call_sig.clone()).or_insert(0);
+                            *count += 1;
+                            if *count >= 3 {
+                                hit_repeated_error = true;
+                            }
+                        } else {
+                            consecutive_error_counts.remove(&call_sig);
+                        }
+                        step_loop_signatures.push(format!("{call_sig}=>{is_err}:{}", res_json.len()));
 
                         {
                             let mut st = live.lock().await;
@@ -689,8 +719,6 @@ impl TurnRunner {
                         tool_results_for_step.push((tc, res_json, is_err));
                     }
 
-                    // Append synthetic assistant tool-call summary + tool results into canonical history
-                    // so every dialect (Gemini/OpenAI/Anthropic) gets clean structured continuity.
                     if !out.text.trim().is_empty() {
                         history.push(json!({ "role": "assistant", "text": out.text }));
                     }
@@ -703,18 +731,108 @@ impl TurnRunner {
                             tc.name, status_tag, clipped
                         ));
                     }
+
+                    let joined_sig = step_loop_signatures.join("|");
+                    let identical_streak = match &mut last_identical_sig {
+                        Some((prev, streak)) if *prev == joined_sig => {
+                            *streak += 1;
+                            *streak
+                        }
+                        _ => {
+                            last_identical_sig = Some((joined_sig, 1));
+                            1
+                        }
+                    };
+
+                    if hit_repeated_error || identical_streak >= 4 {
+                        if !loop_steered {
+                            loop_steered = true;
+                            tool_summary_block.push_str(
+                                "\n[System Notice: You repeated the same failing or unchanged tool call several times. Switch strategy, inspect what is blocking progress, or summarize your findings directly for the user.]\n",
+                            );
+                        } else if identical_streak >= 6 || consecutive_error_counts.values().any(|&c| c >= 5) {
+                            history.push(json!({ "role": "user", "text": tool_summary_block.trim() }));
+                            paused_reason = Some("loop_guard".to_string());
+                            break;
+                        }
+                    }
+
                     history.push(json!({ "role": "user", "text": tool_summary_block.trim() }));
                 }
             }
         }
 
+        // Never silently finish with a blank reply when step ceiling, wall-clock limit, or loop guard pauses the turn.
+        if final_error.is_none() && !completed_normally {
+            let reason = paused_reason
+                .clone()
+                .unwrap_or_else(|| "step_limit_reached".to_string());
+            paused_reason = Some(reason.clone());
+            let reason_human = match reason.as_str() {
+                "wall_clock_limit" => "reached the 15-minute run safety timer",
+                "loop_guard" => "paused because the same tool call kept failing or returning identical results without progress",
+                _ => "reached the step budget for this turn",
+            };
+            let wrapup_cue = format!(
+                "## Turn Paused ({reason})\nYou {reason_human} after executing {} tool calls across this turn. Do NOT call any tools. Clearly summarize: (1) what you already completed, (2) what remains, and (3) let the user know they can tap Continue to resume from here.",
+                executed_tool_names.len()
+            );
+            history.push(json!({ "role": "user", "text": wrapup_cue }));
+            match self
+                .call_llm_step(&req, &api_key, &history, &live, true)
+                .await
+            {
+                Ok(wrap) => {
+                    if !wrap.thinking.is_empty() {
+                        if !final_thinking.is_empty() {
+                            final_thinking.push('\n');
+                        }
+                        final_thinking.push_str(&wrap.thinking);
+                    }
+                    {
+                        let mut st = live.lock().await;
+                        st.usage.input_tokens += wrap.usage.input_tokens;
+                        st.usage.output_tokens += wrap.usage.output_tokens;
+                        st.usage.cached_tokens += wrap.usage.cached_tokens;
+                        st.usage.reasoning_tokens += wrap.usage.reasoning_tokens;
+                    }
+                    if !wrap.text.trim().is_empty() {
+                        final_reply = wrap.text;
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(turn_id = %req.turn_id, error = %err, "final tool-less wrap-up synthesis failed; using deterministic summary");
+                }
+            }
+            if final_reply.trim().is_empty() {
+                let mut unique_tools = Vec::new();
+                for name in &executed_tool_names {
+                    if !unique_tools.contains(name) {
+                        unique_tools.push(name.clone());
+                    }
+                    if unique_tools.len() >= 6 {
+                        break;
+                    }
+                }
+                let tools_note = if unique_tools.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", unique_tools.join(", "))
+                };
+                final_reply = format!(
+                    "Paused after {} tool calls{tools_note} because this run {reason_human}. Tap **Continue** to pick up right where I left off.",
+                    executed_tool_names.len()
+                );
+            }
+        }
+
         let finished_at = now_unix_millis();
         let failed = final_error.is_some();
+        let can_continue = !failed && paused_reason.is_some();
         let status = if failed { "failed" } else { "completed" }.to_string();
 
         let (started_at, last_phone_poll_at, active_pollers_count, tool_events_json, usage_json, final_steps) = {
             let mut st = live.lock().await;
-            // Conservative fallback token estimate if upstream omitted usageMetadata on a completed turn.
             if st.usage.input_tokens == 0
                 && st.usage.output_tokens == 0
                 && (!final_reply.is_empty() || !final_thinking.is_empty())
@@ -727,26 +845,6 @@ impl TurnRunner {
                 st.usage.input_tokens = ((input_chars / 4) as u64).max(16);
                 st.usage.output_tokens = (((final_reply.len() + final_thinking.len()) / 4) as u64).max(1);
             }
-            st.status = status.clone();
-            st.finished_at = Some(finished_at);
-            st.reply_text = final_reply.clone();
-            st.thinking_text = final_thinking.clone();
-            st.error_text = final_error.clone();
-            st.pending_bridge.clear();
-            st.push_delta(TurnDeltaItem {
-                seq: 0,
-                kind: if failed { "failed" } else { "completed" }.to_string(),
-                text: if failed { final_error.clone() } else { Some(final_reply.clone()) },
-                tool_name: None,
-                call_id: None,
-                args_json: None,
-                ok: Some(!failed),
-                summary: None,
-                duration_ms: None,
-                browser_url: None,
-                browser_title: None,
-                browser_closed: None,
-            });
             (
                 st.started_at,
                 st.last_phone_poll_at,
@@ -759,7 +857,8 @@ impl TurnRunner {
 
         let elapsed_secs = ((finished_at - started_at).max(0)) / 1000;
 
-        // Persist finished turn row in daemon SQLite.
+        // Persist finished turn row and chat sync delta row BEFORE marking live state terminal so
+        // any caller observing `finished: true` immediately sees the durable SQLite sync event.
         let _ = self
             .db
             .upsert_daemon_turn(DaemonTurnRow {
@@ -782,11 +881,11 @@ impl TurnRunner {
                 notify_threshold_secs: req.notify_threshold_secs,
                 usage_json: usage_json.clone(),
                 steps: final_steps,
+                paused_reason: paused_reason.clone(),
+                can_continue,
             })
             .await;
 
-        // Always persist a chat sync delta row so reopening Kira immediately syncs the reply cleanly
-        // (and if `ephemeral == true`, `sync.chat_ack_purge` purges it once synced back to phone).
         if !failed && !final_reply.trim().is_empty() {
             let _ = self
                 .db
@@ -808,17 +907,44 @@ impl TurnRunner {
                     usage_json: Some(usage_json),
                     steps: Some(final_steps),
                     tool_events_json: Some(tool_events_json),
+                    paused_reason: paused_reason.clone(),
+                    can_continue,
                 })
                 .await;
         }
 
-        // Emit canonical daemon event & conditionally dispatch closed-app push (`kira-push-v1`).
+        {
+            let mut st = live.lock().await;
+            st.status = status.clone();
+            st.finished_at = Some(finished_at);
+            st.reply_text = final_reply.clone();
+            st.thinking_text = final_thinking.clone();
+            st.error_text = final_error.clone();
+            st.paused_reason = paused_reason.clone();
+            st.can_continue = can_continue;
+            st.pending_bridge.clear();
+            st.push_delta(TurnDeltaItem {
+                seq: 0,
+                kind: if failed { "failed" } else { "completed" }.to_string(),
+                text: if failed { final_error.clone() } else { Some(final_reply.clone()) },
+                tool_name: None,
+                call_id: None,
+                args_json: None,
+                ok: Some(!failed),
+                summary: paused_reason.clone(),
+                duration_ms: None,
+                browser_url: None,
+                browser_title: None,
+                browser_closed: None,
+            });
+        }
+
         let phone_recently_attached = active_pollers_count > 0
             || (last_phone_poll_at > 0 && finished_at.saturating_sub(last_phone_poll_at) < 4_500);
         let policy_allows_push = match req.notify_policy.trim().to_ascii_lowercase().as_str() {
             "approvals_errors_only" => failed,
             "longer_than_n" => failed || elapsed_secs >= req.notify_threshold_secs.max(1),
-            _ => true, // "every_turn"
+            _ => true,
         };
 
         let event_kind = if failed { "turn.failed" } else { "turn.completed" };
@@ -855,14 +981,14 @@ impl TurnRunner {
                     "ephemeral": req.ephemeral,
                     "deep_link": deep_link,
                     "finished_at": finished_at,
+                    "paused_reason": paused_reason,
+                    "can_continue": can_continue,
                     "notify": !phone_recently_attached && policy_allows_push,
                 })
                 .to_string(),
             )
             .await
         {
-            // Only send closed-app push when the phone is NOT actively streaming this turn in foreground
-            // and the user's configured notification policy permits it.
             if !phone_recently_attached && policy_allows_push {
                 let seq = record.seq.max(0) as u64;
                 let _ = self
@@ -885,6 +1011,30 @@ impl TurnRunner {
                         force_immediate: true,
                     })
                     .await;
+            }
+        }
+    }
+
+    async fn call_llm_step(
+        &self,
+        req: &TurnStartRequest,
+        api_key: &str,
+        history: &[Value],
+        live: &Arc<Mutex<LiveTurnState>>,
+        disable_tools: bool,
+    ) -> Result<LlmStepOutput, String> {
+        match req.dialect.trim().to_ascii_lowercase().as_str() {
+            "gemini" => {
+                self.call_gemini_step(req, api_key, history, live, disable_tools)
+                    .await
+            }
+            "anthropic_messages" => {
+                self.call_anthropic_step(req, api_key, history, live, disable_tools)
+                    .await
+            }
+            _ => {
+                self.call_openai_compat_step(req, api_key, history, live, disable_tools)
+                    .await
             }
         }
     }
@@ -1098,6 +1248,7 @@ impl TurnRunner {
         api_key: &str,
         history: &[Value],
         live: &Arc<Mutex<LiveTurnState>>,
+        disable_tools: bool,
     ) -> Result<LlmStepOutput, String> {
         let base = normalize_gemini_base_url(&req.base_url);
         let model_path = if req.model_id.starts_with("models/") {
@@ -1154,7 +1305,9 @@ impl TurnRunner {
                 })
                 .collect();
             body["tools"] = json!([{ "functionDeclarations": decls }]);
-            body["toolConfig"] = json!({ "functionCallingConfig": { "mode": "AUTO" } });
+            body["toolConfig"] = json!({
+                "functionCallingConfig": { "mode": if disable_tools { "NONE" } else { "AUTO" } }
+            });
         }
         if let Some(ref effort) = req.thinking_effort {
             let lower = effort.trim().to_ascii_lowercase();
@@ -1321,6 +1474,7 @@ impl TurnRunner {
         api_key: &str,
         history: &[Value],
         live: &Arc<Mutex<LiveTurnState>>,
+        disable_tools: bool,
     ) -> Result<LlmStepOutput, String> {
         let base = req.base_url.trim().trim_end_matches('/');
         let url = if base.ends_with("/chat/completions") {
@@ -1360,6 +1514,9 @@ impl TurnRunner {
                 })
                 .collect();
             body["tools"] = Value::Array(tools);
+            if disable_tools {
+                body["tool_choice"] = json!("none");
+            }
         }
 
         let mut http_req = self.http.post(&url).json(&body);
@@ -1505,6 +1662,7 @@ impl TurnRunner {
         api_key: &str,
         history: &[Value],
         live: &Arc<Mutex<LiveTurnState>>,
+        disable_tools: bool,
     ) -> Result<LlmStepOutput, String> {
         let base = req.base_url.trim().trim_end_matches('/');
         let url = if base.ends_with("/messages") {
@@ -1542,6 +1700,9 @@ impl TurnRunner {
                 })
                 .collect();
             body["tools"] = Value::Array(tools);
+            if disable_tools {
+                body["tool_choice"] = json!({ "type": "none" });
+            }
         }
         let resp = self
             .http
@@ -1957,8 +2118,10 @@ mod tests {
             .unwrap();
 
         let mut poll = json!({});
+        let mut cursor = 0u64;
         for _ in 0..20 {
-            poll = runner.poll_turn("turn_gem_404_fix", 0, 2_000).await.unwrap();
+            poll = runner.poll_turn("turn_gem_404_fix", cursor, 2_000).await.unwrap();
+            cursor = poll["lastDeltaSeq"].as_u64().unwrap_or(cursor);
             if poll["finished"] == json!(true) {
                 break;
             }
@@ -2120,6 +2283,297 @@ mod tests {
         assert_eq!(tool_end["browserUrl"], json!("https://x.com/notifications"));
         assert_eq!(tool_end["browserTitle"], json!("Notifications / X"));
         assert!(tool_end["durationMs"].as_u64().is_some());
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn long_horizon_45_step_tool_run_completes_without_premature_cutoff() {
+        use axum::{routing::post, Router};
+        use std::sync::atomic::AtomicUsize;
+
+        let step_counter = Arc::new(AtomicUsize::new(0));
+        let counter_ref = Arc::clone(&step_counter);
+        let app = Router::new().route(
+            "/v1beta/models/gemini-4-helium:streamGenerateContent",
+            post(move || {
+                let c = Arc::clone(&counter_ref);
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n <= 44 {
+                        let ev = json!({
+                            "candidates": [{
+                                "content": {
+                                    "parts": [{
+                                        "functionCall": {
+                                            "id": format!("call_{n}"),
+                                            "name": "browser_open",
+                                            "args": { "url": format!("https://x.com/page/{n}") }
+                                        }
+                                    }]
+                                }
+                            }],
+                            "usageMetadata": { "promptTokenCount": 100, "candidatesTokenCount": 10 }
+                        });
+                        format!("data: {ev}\n\n")
+                    } else {
+                        let ev = json!({
+                            "candidates": [{
+                                "content": {
+                                    "parts": [{ "text": "Completed all 44 multi-step actions cleanly!" }]
+                                }
+                            }],
+                            "usageMetadata": { "promptTokenCount": 200, "candidatesTokenCount": 20 }
+                        });
+                        format!("data: {ev}\n\n")
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let db = DaemonDb::open_in_memory().unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked("node_long45".into(), [0x44u8; 32]));
+        let sealed = vault
+            .seal_grant("grant_g45", LLM_PROVIDER_GRANT_SCOPE, b"test-key")
+            .unwrap();
+        db.upsert_vault_grant(crate::db::VaultGrantRow {
+            grant_id: "grant_g45".into(),
+            scope: LLM_PROVIDER_GRANT_SCOPE.into(),
+            label: "Gemini".into(),
+            provider_or_server: "gemini_long45".into(),
+            nonce_hex: sealed.nonce_hex,
+            ciphertext_b64: sealed.ciphertext_b64,
+            expires_at: None,
+            created_at: now_unix_millis(),
+            revoked: false,
+        })
+        .await
+        .unwrap();
+
+        use crate::browser_hook::BrowserHookError;
+        struct CountingBrowser;
+        #[async_trait::async_trait]
+        impl DaemonBrowserHandler for CountingBrowser {
+            fn capabilities(&self) -> Vec<String> {
+                vec!["browser.cdp".to_string()]
+            }
+            fn handles_rpc_method(&self, method: &str) -> bool {
+                method.starts_with("browser.")
+            }
+            async fn handle_rpc(&self, _method: &str, params: Value) -> Result<Value, BrowserHookError> {
+                let url = params.get("url").and_then(Value::as_str).unwrap_or("https://x.com");
+                Ok(json!({ "ok": true, "snapshot": { "url": url, "title": "X" } }))
+            }
+            async fn handle_ws_binary(&self, _session_id: &str, _frame: Vec<u8>) -> Result<Option<Vec<u8>>, BrowserHookError> {
+                Ok(None)
+            }
+        }
+
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let sched = Arc::new(RoutineScheduler::new(db.clone(), vault.clone(), mcp.clone(), "http://127.0.0.1:11434".into()));
+        let runner = TurnRunner::new(db.clone(), vault, mcp, sched, Arc::new(CountingBrowser));
+
+        runner
+            .start_turn(TurnStartRequest {
+                turn_id: "turn_long_45".into(),
+                space_id: "sp_1".into(),
+                chat_id: "ch_long".into(),
+                trigger_msg_id: Some("u_45".into()),
+                assistant_msg_id: "a_45".into(),
+                chat_title: Some("Long Task".into()),
+                dialect: "gemini".into(),
+                base_url: format!("http://{addr}/v1beta"),
+                model_id: "gemini-4-helium".into(),
+                provider_label: Some("Gemini".into()),
+                provider_key: "gemini_long45".into(),
+                system_prompt: "You are Kira.".into(),
+                messages: vec![TurnInputMessage {
+                    role: "user".into(),
+                    text: "Run 44 steps".into(),
+                }],
+                tools: vec![TurnToolSpec {
+                    name: "browser_open".into(),
+                    description: "Open URL".into(),
+                    input_schema: json!({"type":"object","properties":{"url":{"type":"string"}}}),
+                }],
+                max_steps: 64,
+                thinking_effort: None,
+                ephemeral: false,
+                notify_policy: "every_turn".into(),
+                notify_threshold_secs: 15,
+                phone_connected: true,
+            })
+            .await
+            .unwrap();
+
+        let mut poll = json!({});
+        let mut cursor = 0u64;
+        for _ in 0..200 {
+            poll = runner.poll_turn("turn_long_45", cursor, 2_000).await.unwrap();
+            cursor = poll["lastDeltaSeq"].as_u64().unwrap_or(cursor);
+            if poll["finished"] == json!(true) {
+                break;
+            }
+        }
+        assert_eq!(poll["status"], json!("completed"), "poll={poll}");
+        assert_eq!(poll["steps"], json!(45));
+        assert_eq!(poll["toolEvents"].as_array().unwrap().len(), 44);
+        assert_eq!(poll["canContinue"], json!(false));
+        assert_eq!(poll["replyText"], json!("Completed all 44 multi-step actions cleanly!"));
+        let synced = db.pull_chat_sync_events(0, Some("ch_long".into()), 20).await.unwrap();
+        assert_eq!(synced.len(), 1);
+        assert_eq!(synced[0].text, "Completed all 44 multi-step actions cleanly!");
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn step_limit_runs_toolless_synthesis_and_sets_can_continue_never_blank() {
+        use axum::{extract::Json, routing::post, Router};
+
+        let saw_none_mode = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let none_ref = Arc::clone(&saw_none_mode);
+        let step_counter = Arc::new(AtomicUsize::new(0));
+        let counter_ref = Arc::clone(&step_counter);
+        let app = Router::new().route(
+            "/v1beta/models/gemini-4-helium:streamGenerateContent",
+            post(move |Json(body): Json<Value>| {
+                let c = Arc::clone(&counter_ref);
+                let nm = Arc::clone(&none_ref);
+                async move {
+                    let mode = body["toolConfig"]["functionCallingConfig"]["mode"]
+                        .as_str()
+                        .unwrap_or("AUTO");
+                    let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                    if mode == "NONE" {
+                        nm.store(true, Ordering::SeqCst);
+                        let ev = json!({
+                            "candidates": [{
+                                "content": {
+                                    "parts": [{ "text": "Completed 3 steps so far; tap Continue to finish the rest." }]
+                                }
+                            }],
+                            "usageMetadata": { "promptTokenCount": 150, "candidatesTokenCount": 25 }
+                        });
+                        format!("data: {ev}\n\n")
+                    } else {
+                        let ev = json!({
+                            "candidates": [{
+                                "content": {
+                                    "parts": [{
+                                        "functionCall": {
+                                            "id": format!("call_{n}"),
+                                            "name": "browser_open",
+                                            "args": { "url": format!("https://x.com/s/{n}") }
+                                        }
+                                    }]
+                                }
+                            }],
+                            "usageMetadata": { "promptTokenCount": 100, "candidatesTokenCount": 10 }
+                        });
+                        format!("data: {ev}\n\n")
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let db = DaemonDb::open_in_memory().unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked("node_lim".into(), [0x55u8; 32]));
+        let sealed = vault
+            .seal_grant("grant_lim", LLM_PROVIDER_GRANT_SCOPE, b"test-key")
+            .unwrap();
+        db.upsert_vault_grant(crate::db::VaultGrantRow {
+            grant_id: "grant_lim".into(),
+            scope: LLM_PROVIDER_GRANT_SCOPE.into(),
+            label: "Gemini".into(),
+            provider_or_server: "gemini_lim".into(),
+            nonce_hex: sealed.nonce_hex,
+            ciphertext_b64: sealed.ciphertext_b64,
+            expires_at: None,
+            created_at: now_unix_millis(),
+            revoked: false,
+        })
+        .await
+        .unwrap();
+
+        use crate::browser_hook::BrowserHookError;
+        struct OkBrowser;
+        #[async_trait::async_trait]
+        impl DaemonBrowserHandler for OkBrowser {
+            fn capabilities(&self) -> Vec<String> {
+                vec!["browser.cdp".to_string()]
+            }
+            fn handles_rpc_method(&self, method: &str) -> bool {
+                method.starts_with("browser.")
+            }
+            async fn handle_rpc(&self, _method: &str, params: Value) -> Result<Value, BrowserHookError> {
+                Ok(json!({ "ok": true, "url": params["url"] }))
+            }
+            async fn handle_ws_binary(&self, _session_id: &str, _frame: Vec<u8>) -> Result<Option<Vec<u8>>, BrowserHookError> {
+                Ok(None)
+            }
+        }
+
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let sched = Arc::new(RoutineScheduler::new(db.clone(), vault.clone(), mcp.clone(), "http://127.0.0.1:11434".into()));
+        let runner = TurnRunner::new(db.clone(), vault, mcp, sched, Arc::new(OkBrowser));
+
+        runner
+            .start_turn(TurnStartRequest {
+                turn_id: "turn_step_cap".into(),
+                space_id: "sp_1".into(),
+                chat_id: "ch_cap".into(),
+                trigger_msg_id: Some("u_cap".into()),
+                assistant_msg_id: "a_cap".into(),
+                chat_title: None,
+                dialect: "gemini".into(),
+                base_url: format!("http://{addr}/v1beta"),
+                model_id: "gemini-4-helium".into(),
+                provider_label: Some("Gemini".into()),
+                provider_key: "gemini_lim".into(),
+                system_prompt: "You are Kira.".into(),
+                messages: vec![TurnInputMessage { role: "user".into(), text: "Keep working".into() }],
+                tools: vec![TurnToolSpec {
+                    name: "browser_open".into(),
+                    description: "Open URL".into(),
+                    input_schema: json!({"type":"object","properties":{"url":{"type":"string"}}}),
+                }],
+                max_steps: 3,
+                thinking_effort: None,
+                ephemeral: false,
+                notify_policy: "every_turn".into(),
+                notify_threshold_secs: 15,
+                phone_connected: true,
+            })
+            .await
+            .unwrap();
+
+        let mut poll = json!({});
+        let mut cursor = 0u64;
+        for _ in 0..60 {
+            poll = runner.poll_turn("turn_step_cap", cursor, 2_000).await.unwrap();
+            cursor = poll["lastDeltaSeq"].as_u64().unwrap_or(cursor);
+            if poll["finished"] == json!(true) {
+                break;
+            }
+        }
+        assert!(saw_none_mode.load(Ordering::SeqCst), "must run final tool-less wrap-up with mode=NONE; poll={poll}");
+        assert_eq!(poll["status"], json!("completed"));
+        assert_eq!(poll["pausedReason"], json!("step_limit_reached"));
+        assert_eq!(poll["canContinue"], json!(true));
+        assert!(poll["replyText"].as_str().unwrap().contains("tap Continue"));
+        let synced = db.pull_chat_sync_events(0, Some("ch_cap".into()), 20).await.unwrap();
+        assert_eq!(synced.len(), 1);
+        assert!(synced[0].can_continue);
+        assert_eq!(synced[0].paused_reason.as_deref(), Some("step_limit_reached"));
         server_task.abort();
     }
 }

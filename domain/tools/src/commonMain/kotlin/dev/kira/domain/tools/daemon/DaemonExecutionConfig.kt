@@ -255,6 +255,8 @@ data class SyncedChatMessageDto(
     val usageJson: String? = null,
     val steps: Int? = null,
     val toolEventsJson: String? = null,
+    val pausedReason: String? = null,
+    val canContinue: Boolean = false,
 )
 
 @Serializable
@@ -287,6 +289,8 @@ data class DaemonTurnPollDto(
     val usage: DaemonTurnUsageDto? = null,
     val toolEvents: List<DaemonToolEventDto> = emptyList(),
     val error: String? = null,
+    val pausedReason: String? = null,
+    val canContinue: Boolean = false,
     val elapsedMs: Long = 0L,
 )
 

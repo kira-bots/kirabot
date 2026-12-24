@@ -95,17 +95,28 @@ fun MainViewController(
         val filePicker = remember(host) { IosFilePicker { host } }
         remember(host) { iosOAuthBrowser.host = { host } }
         var foreground by remember { mutableStateOf(true) }
-        DisposableEffect(Unit) {
+        DisposableEffect(host) {
             val center = NSNotificationCenter.defaultCenter
             val backgroundObserver = center.addObserverForName(
                 UIApplicationDidEnterBackgroundNotification, null, NSOperationQueue.mainQueue,
             ) { foreground = false }
             val foregroundObserver = center.addObserverForName(
                 UIApplicationWillEnterForegroundNotification, null, NSOperationQueue.mainQueue,
-            ) { foreground = true }
+            ) {
+                foreground = true
+                // Prompt UIKit & Skiko's CAMetalLayer hierarchy to refresh its drawable on foreground resume.
+                invalidateViewLayersRecursively(host.view)
+            }
+            val activeObserver = center.addObserverForName(
+                UIApplicationDidBecomeActiveNotification, null, NSOperationQueue.mainQueue,
+            ) {
+                foreground = true
+                invalidateViewLayersRecursively(host.view)
+            }
             onDispose {
                 center.removeObserver(backgroundObserver)
                 center.removeObserver(foregroundObserver)
+                center.removeObserver(activeObserver)
             }
         }
         KiraApp(
@@ -216,6 +227,16 @@ private fun requestNotificationPermission() {
 }
 
 private var resumeObserversRegistered = false
+
+private fun invalidateViewLayersRecursively(view: platform.UIKit.UIView?) {
+    if (view == null) return
+    view.setNeedsLayout()
+    view.setNeedsDisplay()
+    view.layer.setNeedsDisplay()
+    view.subviews.forEach { sub ->
+        (sub as? platform.UIKit.UIView)?.let { invalidateViewLayersRecursively(it) }
+    }
+}
 
 /**
  * A launch before the device's first unlock finds the Keychain locked (`errSecInteractionNotAllowed`), so the

@@ -9,6 +9,9 @@ import KiraShared
 @main
 struct KiraIOSApp: App {
     @UIApplicationDelegateAdaptor(KiraPushAppDelegate.self) private var appDelegate
+    @State private var surfaceGeneration: Int = 0
+    @State private var backgroundedAt: Date? = nil
+    @State private var memoryWarningInBackground: Bool = false
 
     init() {
         // Install the Swift NWConnection SSRF-pinned HTTP bridge before Koin constructs EgressBroker,
@@ -22,7 +25,28 @@ struct KiraIOSApp: App {
     var body: some Scene {
         WindowGroup {
             ComposeRoot()
+                .id(surfaceGeneration)
                 .ignoresSafeArea()
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                    backgroundedAt = Date()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    if UIApplication.shared.applicationState != .active {
+                        memoryWarningInBackground = true
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                    // iOS can purge Skia Metal's volatile glyph atlas textures during background memory pressure
+                    // or extended suspension (causing blank Compose text while UIKit chrome stays intact).
+                    // Rebuilding ComposeRoot cleanly recreates GrDirectContext while Koin's KiraAppController
+                    // preserves the exact active chat, route, drafts, and session state.
+                    let bgSeconds = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
+                    if memoryWarningInBackground || bgSeconds >= 15 {
+                        memoryWarningInBackground = false
+                        surfaceGeneration &+= 1
+                    }
+                    backgroundedAt = nil
+                }
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
                     if let url = activity.webpageURL {
                         _ = MainViewControllerKt.handleOAuthCallbackUrl(url: url.absoluteString)

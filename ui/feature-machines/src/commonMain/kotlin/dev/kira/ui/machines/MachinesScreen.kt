@@ -73,6 +73,9 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.kiraClickable
+import dev.kira.ui.designsystem.resources.automations_entry_open
+import dev.kira.ui.designsystem.resources.automations_entry_summary_fmt
+import dev.kira.ui.designsystem.resources.automations_title
 import dev.kira.ui.designsystem.resources.daemon_reconnecting
 import dev.kira.ui.designsystem.resources.daemon_relay_advanced_toggle
 import dev.kira.ui.designsystem.resources.daemon_relay_builtin_active
@@ -205,6 +208,8 @@ data class MachinesScreenState(
     val machines: List<MachineUi> = emptyList(),
     val threads: List<T3ThreadUi> = emptyList(),
     val daemons: List<DaemonServerUi> = emptyList(),
+    val activeAutomationCount: Int = 0,
+    val savedScriptCount: Int = 0,
 )
 
 /** Clean workflow-oriented Coding Workspaces & Active Threads monitor (T-R1-UI-07). */
@@ -225,6 +230,7 @@ fun MachinesScreen(
     onCheckDaemonUpdate: ((String) -> Unit)? = null,
     onUpdateDaemon: ((String) -> Unit)? = null,
     onUpdateDaemonConnection: ((daemonId: String, sshUsername: String?, sshPassword: String?, relayUrl: String?) -> Unit)? = null,
+    onOpenAutomations: (() -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var reading by remember { mutableStateOf<RawSelection?>(null) }
@@ -282,6 +288,51 @@ fun MachinesScreen(
                         },
                         modifier = Modifier.testTag("machines.add"),
                     )
+                }
+            }
+
+            if (onOpenAutomations != null) {
+                item(key = "automations-hub-entry") {
+                    KiraCard(
+                        containerColor = Kira.colors.surfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .kiraClickable(role = Role.Button, onClick = onOpenAutomations)
+                            .testTag("machines.automations-hub"),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            KiraVectorIcon(
+                                kind = KiraIconKind.TERMINAL,
+                                tint = Kira.colors.primary,
+                                size = 20.dp,
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = stringResource(Res.string.automations_title),
+                                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Kira.colors.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(
+                                        Res.string.automations_entry_summary_fmt,
+                                        state.activeAutomationCount,
+                                        state.savedScriptCount,
+                                    ),
+                                    style = Kira.typography.caption,
+                                    color = Kira.colors.onSurfaceVariant,
+                                )
+                            }
+                            KiraStatusPill(
+                                text = stringResource(Res.string.automations_entry_open),
+                                tone = if (state.activeAutomationCount > 0) KiraPillTone.SUCCESS else KiraPillTone.ACCENT,
+                                showDot = state.activeAutomationCount > 0,
+                            )
+                        }
+                    }
                 }
             }
 

@@ -545,6 +545,57 @@ class MessageRepository internal constructor(private val store: KiraStore) {
         true
     }
 
+    /**
+     * Authoritatively reconciles a daemon-completed (or daemon-failed) assistant message over a local
+     * `streaming`, stale `interrupted`, or empty `stopped` placeholder so reopening Kira after backgrounding
+     * mid-turn ALWAYS displays the daemon's finished reply instead of staying stuck on `Interrupted`.
+     */
+    fun reconcileDaemonTurn(
+        messageId: String,
+        text: String,
+        thinking: String? = null,
+        finalState: String = "complete",
+        errorCode: String? = null,
+    ): Boolean = store.write {
+        val message = db.messageQueries.getMessage(messageId).executeAsOneOrNull() ?: return@write false
+        if (message.role != "assistant") return@write false
+        val overwriteAllowed = when (message.state) {
+            "streaming" -> true
+            "interrupted" -> finalState == "complete" && text.isNotBlank()
+            "stopped" -> finalState == "complete" && text.isNotBlank() &&
+                db.messageQueries.partsFor(messageId).executeAsList().none { it.kind == "text" && it.body.isNotBlank() }
+            else -> false
+        }
+        if (!overwriteAllowed) return@write false
+        if (text.isNotBlank()) {
+            putPart(message.space_id, messageId, 0L, "text", text, null)
+        }
+        if (!thinking.isNullOrBlank()) {
+            putPart(message.space_id, messageId, 1L, "reasoning_summary", thinking, null)
+        }
+        db.messageQueries.setMessageStateIf(
+            state = finalState,
+            error_code = errorCode,
+            now = now,
+            id = messageId,
+            expected = message.state,
+        )
+        if (db.metaQueries.rowsChanged().executeAsOne() != 1L) return@write false
+        val updated = db.messageQueries.getMessage(messageId).executeAsOne()
+        SearchIndexer.index(this, updated)
+        val parts = db.messageQueries.partsFor(messageId).executeAsList()
+        event(message.space_id, "message", messageId, "state", buildJsonObject {
+            put("from", message.state)
+            put("to", finalState)
+            put("reconciled_daemon", true)
+            put("error_code", errorCode)
+            put("part_count", parts.size)
+            put("body_bytes", parts.sumOf { it.body.encodeToByteArray().size })
+        })
+        db.chatQueries.touchChat(now = now, id = message.chat_id)
+        true
+    }
+
     /** Updates the attributed serving route on [messageId] (e.g. after transient failover to a backup route). */
     fun setRouteId(messageId: String, routeId: String) = store.write {
         val message = db.messageQueries.getMessage(messageId).executeAsOneOrNull() ?: return@write

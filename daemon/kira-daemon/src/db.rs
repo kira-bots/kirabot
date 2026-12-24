@@ -81,6 +81,29 @@ pub struct RoutineRow {
     pub last_status: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// `"action_or_error"` | `"every_run"` | `"errors_only"`
+    #[serde(default = "default_routine_notify_policy")]
+    pub notify_policy: String,
+    #[serde(default)]
+    pub run_count: i64,
+    #[serde(default)]
+    pub noop_count: i64,
+    #[serde(default)]
+    pub action_count: i64,
+    #[serde(default)]
+    pub last_noop_at: Option<i64>,
+    #[serde(default)]
+    pub last_noop_summary: Option<String>,
+    #[serde(default)]
+    pub last_action_at: Option<i64>,
+    #[serde(default)]
+    pub last_action_summary: Option<String>,
+    #[serde(default)]
+    pub last_output_summary: Option<String>,
+}
+
+pub fn default_routine_notify_policy() -> String {
+    "every_run".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,6 +201,10 @@ pub struct ChatSyncEventRow {
     pub steps: Option<i64>,
     #[serde(default)]
     pub tool_events_json: Option<String>,
+    #[serde(default)]
+    pub paused_reason: Option<String>,
+    #[serde(default)]
+    pub can_continue: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,6 +231,10 @@ pub struct DaemonTurnRow {
     pub usage_json: String,
     #[serde(default = "default_turn_steps")]
     pub steps: i64,
+    #[serde(default)]
+    pub paused_reason: Option<String>,
+    #[serde(default)]
+    pub can_continue: bool,
 }
 
 fn default_turn_steps() -> i64 {
@@ -267,7 +298,22 @@ enum DbCommand {
         last_status: String,
         last_error: Option<String>,
         updated_at: i64,
+        is_noop: bool,
+        is_action: bool,
+        summary: Option<String>,
         reply: oneshot::Sender<Result<(), DbError>>,
+    },
+    SetRoutineEnabled {
+        routine_id: String,
+        enabled: bool,
+        updated_at: i64,
+        reply: oneshot::Sender<Result<bool, DbError>>,
+    },
+    SetRoutineNotifyPolicy {
+        routine_id: String,
+        notify_policy: String,
+        updated_at: i64,
+        reply: oneshot::Sender<Result<bool, DbError>>,
     },
     ListRoutines {
         only_enabled: bool,
@@ -563,11 +609,69 @@ impl DaemonDb {
         last_error: Option<String>,
         updated_at: i64,
     ) -> Result<(), DbError> {
+        self.record_routine_run_detailed(
+            routine_id,
+            last_run_at,
+            last_status,
+            last_error,
+            updated_at,
+            false,
+            false,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_routine_run_detailed(
+        &self,
+        routine_id: String,
+        last_run_at: i64,
+        last_status: String,
+        last_error: Option<String>,
+        updated_at: i64,
+        is_noop: bool,
+        is_action: bool,
+        summary: Option<String>,
+    ) -> Result<(), DbError> {
         self.call(|reply| DbCommand::RecordRoutineRun {
             routine_id,
             last_run_at,
             last_status,
             last_error,
+            updated_at,
+            is_noop,
+            is_action,
+            summary,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn set_routine_enabled(
+        &self,
+        routine_id: String,
+        enabled: bool,
+        updated_at: i64,
+    ) -> Result<bool, DbError> {
+        self.call(|reply| DbCommand::SetRoutineEnabled {
+            routine_id,
+            enabled,
+            updated_at,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn set_routine_notify_policy(
+        &self,
+        routine_id: String,
+        notify_policy: String,
+        updated_at: i64,
+    ) -> Result<bool, DbError> {
+        self.call(|reply| DbCommand::SetRoutineNotifyPolicy {
+            routine_id,
+            notify_policy,
             updated_at,
             reply,
         })
@@ -1076,17 +1180,30 @@ fn configure_and_migrate(
         );
         CREATE INDEX IF NOT EXISTS idx_daemon_turns_chat ON daemon_turns(chat_id, started_at DESC);",
     )?;
-    // Additive migration for pre-0.2.0 / pre-0.2.1 / pre-0.2.3 daemon databases.
+    // Additive migration for pre-0.2.0 / pre-0.2.1 / pre-0.2.3 / pre-0.2.4 daemon databases.
     for alter in [
         "ALTER TABLE routines ADD COLUMN last_run_at INTEGER",
         "ALTER TABLE routines ADD COLUMN last_status TEXT",
         "ALTER TABLE routines ADD COLUMN last_error TEXT",
         "ALTER TABLE routines ADD COLUMN origin_chat_id TEXT",
+        "ALTER TABLE routines ADD COLUMN notify_policy TEXT NOT NULL DEFAULT 'every_run'",
+        "ALTER TABLE routines ADD COLUMN run_count INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE routines ADD COLUMN noop_count INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE routines ADD COLUMN action_count INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE routines ADD COLUMN last_noop_at INTEGER",
+        "ALTER TABLE routines ADD COLUMN last_noop_summary TEXT",
+        "ALTER TABLE routines ADD COLUMN last_action_at INTEGER",
+        "ALTER TABLE routines ADD COLUMN last_action_summary TEXT",
+        "ALTER TABLE routines ADD COLUMN last_output_summary TEXT",
         "ALTER TABLE chat_sync_events ADD COLUMN usage_json TEXT",
         "ALTER TABLE chat_sync_events ADD COLUMN steps INTEGER",
         "ALTER TABLE chat_sync_events ADD COLUMN tool_events_json TEXT",
+        "ALTER TABLE chat_sync_events ADD COLUMN paused_reason TEXT",
+        "ALTER TABLE chat_sync_events ADD COLUMN can_continue INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE daemon_turns ADD COLUMN usage_json TEXT NOT NULL DEFAULT '{}'",
         "ALTER TABLE daemon_turns ADD COLUMN steps INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE daemon_turns ADD COLUMN paused_reason TEXT",
+        "ALTER TABLE daemon_turns ADD COLUMN can_continue INTEGER NOT NULL DEFAULT 0",
     ] {
         let _ = conn.execute(alter, []);
     }
@@ -1300,10 +1417,20 @@ fn handle_command(
             let _ = reply.send(res);
         }
         DbCommand::UpsertRoutine { routine, reply } => {
+            let notify_policy = if routine.notify_policy.trim().is_empty() {
+                default_routine_notify_policy()
+            } else {
+                routine.notify_policy
+            };
             let res = conn
                 .execute(
-                    "INSERT INTO routines(routine_id, space_id, origin_chat_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at, last_run_at, last_status, last_error)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                    "INSERT INTO routines(
+                        routine_id, space_id, origin_chat_id, name, cron_expr, timezone, missed_policy,
+                        steps_json, enabled, updated_at, last_run_at, last_status, last_error,
+                        notify_policy, run_count, noop_count, action_count, last_noop_at,
+                        last_noop_summary, last_action_at, last_action_summary, last_output_summary
+                     )
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
                      ON CONFLICT(routine_id) DO UPDATE SET
                         space_id = excluded.space_id,
                         origin_chat_id = COALESCE(excluded.origin_chat_id, routines.origin_chat_id),
@@ -1316,7 +1443,16 @@ fn handle_command(
                         updated_at = excluded.updated_at,
                         last_run_at = COALESCE(excluded.last_run_at, routines.last_run_at),
                         last_status = COALESCE(excluded.last_status, routines.last_status),
-                        last_error = COALESCE(excluded.last_error, routines.last_error)",
+                        last_error = COALESCE(excluded.last_error, routines.last_error),
+                        notify_policy = excluded.notify_policy,
+                        run_count = MAX(routines.run_count, excluded.run_count),
+                        noop_count = MAX(routines.noop_count, excluded.noop_count),
+                        action_count = MAX(routines.action_count, excluded.action_count),
+                        last_noop_at = COALESCE(excluded.last_noop_at, routines.last_noop_at),
+                        last_noop_summary = COALESCE(excluded.last_noop_summary, routines.last_noop_summary),
+                        last_action_at = COALESCE(excluded.last_action_at, routines.last_action_at),
+                        last_action_summary = COALESCE(excluded.last_action_summary, routines.last_action_summary),
+                        last_output_summary = COALESCE(excluded.last_output_summary, routines.last_output_summary)",
                     params![
                         routine.routine_id,
                         routine.space_id,
@@ -1330,7 +1466,16 @@ fn handle_command(
                         routine.updated_at,
                         routine.last_run_at,
                         routine.last_status,
-                        routine.last_error
+                        routine.last_error,
+                        notify_policy,
+                        routine.run_count,
+                        routine.noop_count,
+                        routine.action_count,
+                        routine.last_noop_at,
+                        routine.last_noop_summary,
+                        routine.last_action_at,
+                        routine.last_action_summary,
+                        routine.last_output_summary,
                     ],
                 )
                 .map(|_| ())
@@ -1343,19 +1488,79 @@ fn handle_command(
             last_status,
             last_error,
             updated_at,
+            is_noop,
+            is_action,
+            summary,
             reply,
         } => {
+            let noop_inc = if is_noop { 1i64 } else { 0i64 };
+            let action_inc = if is_action { 1i64 } else { 0i64 };
+            let noop_at = if is_noop { Some(last_run_at) } else { None };
+            let noop_summary = if is_noop { summary.clone() } else { None };
+            let action_at = if is_action { Some(last_run_at) } else { None };
+            let action_summary = if is_action { summary.clone() } else { None };
             let res = conn
                 .execute(
                     "UPDATE routines
                      SET last_run_at = ?1,
                          last_status = ?2,
                          last_error = ?3,
-                         updated_at = ?4
-                     WHERE routine_id = ?5",
-                    params![last_run_at, last_status, last_error, updated_at, routine_id],
+                         updated_at = ?4,
+                         run_count = COALESCE(run_count, 0) + 1,
+                         noop_count = COALESCE(noop_count, 0) + ?5,
+                         action_count = COALESCE(action_count, 0) + ?6,
+                         last_noop_at = COALESCE(?7, last_noop_at),
+                         last_noop_summary = COALESCE(?8, last_noop_summary),
+                         last_action_at = COALESCE(?9, last_action_at),
+                         last_action_summary = COALESCE(?10, last_action_summary),
+                         last_output_summary = COALESCE(?11, last_output_summary)
+                     WHERE routine_id = ?12",
+                    params![
+                        last_run_at,
+                        last_status,
+                        last_error,
+                        updated_at,
+                        noop_inc,
+                        action_inc,
+                        noop_at,
+                        noop_summary,
+                        action_at,
+                        action_summary,
+                        summary,
+                        routine_id,
+                    ],
                 )
                 .map(|_| ())
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::SetRoutineEnabled {
+            routine_id,
+            enabled,
+            updated_at,
+            reply,
+        } => {
+            let res = conn
+                .execute(
+                    "UPDATE routines SET enabled = ?1, updated_at = ?2 WHERE routine_id = ?3",
+                    params![if enabled { 1i64 } else { 0i64 }, updated_at, routine_id],
+                )
+                .map(|n| n > 0)
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::SetRoutineNotifyPolicy {
+            routine_id,
+            notify_policy,
+            updated_at,
+            reply,
+        } => {
+            let res = conn
+                .execute(
+                    "UPDATE routines SET notify_policy = ?1, updated_at = ?2 WHERE routine_id = ?3",
+                    params![notify_policy, updated_at, routine_id],
+                )
+                .map(|n| n > 0)
                 .map_err(DbError::from);
             let _ = reply.send(res);
         }
@@ -1365,10 +1570,16 @@ fn handle_command(
         } => {
             let res = (|| -> Result<Vec<RoutineRow>, DbError> {
                 let sql = if only_enabled {
-                    "SELECT routine_id, space_id, origin_chat_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at, last_run_at, last_status, last_error
+                    "SELECT routine_id, space_id, origin_chat_id, name, cron_expr, timezone, missed_policy,
+                            steps_json, enabled, updated_at, last_run_at, last_status, last_error,
+                            notify_policy, run_count, noop_count, action_count, last_noop_at,
+                            last_noop_summary, last_action_at, last_action_summary, last_output_summary
                      FROM routines WHERE enabled = 1 ORDER BY updated_at DESC"
                 } else {
-                    "SELECT routine_id, space_id, origin_chat_id, name, cron_expr, timezone, missed_policy, steps_json, enabled, updated_at, last_run_at, last_status, last_error
+                    "SELECT routine_id, space_id, origin_chat_id, name, cron_expr, timezone, missed_policy,
+                            steps_json, enabled, updated_at, last_run_at, last_status, last_error,
+                            notify_policy, run_count, noop_count, action_count, last_noop_at,
+                            last_noop_summary, last_action_at, last_action_summary, last_output_summary
                      FROM routines ORDER BY updated_at DESC"
                 };
                 let mut stmt = conn.prepare(sql)?;
@@ -1387,6 +1598,18 @@ fn handle_command(
                         last_run_at: r.get(10)?,
                         last_status: r.get(11)?,
                         last_error: r.get(12)?,
+                        notify_policy: r
+                            .get::<_, Option<String>>(13)?
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(default_routine_notify_policy),
+                        run_count: r.get::<_, Option<i64>>(14)?.unwrap_or(0),
+                        noop_count: r.get::<_, Option<i64>>(15)?.unwrap_or(0),
+                        action_count: r.get::<_, Option<i64>>(16)?.unwrap_or(0),
+                        last_noop_at: r.get(17)?,
+                        last_noop_summary: r.get(18)?,
+                        last_action_at: r.get(19)?,
+                        last_action_summary: r.get(20)?,
+                        last_output_summary: r.get(21)?,
                     })
                 })?;
                 let mut out = Vec::new();
@@ -1947,8 +2170,8 @@ fn handle_command(
                     "INSERT INTO chat_sync_events(
                         space_id, chat_id, message_id, client_msg_id, role, text, state,
                         parent_id, model_id, provider_label, turn_id, created_at, updated_at,
-                        usage_json, steps, tool_events_json
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                        usage_json, steps, tool_events_json, paused_reason, can_continue
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                     params![
                         event.space_id,
                         event.chat_id,
@@ -1966,6 +2189,8 @@ fn handle_command(
                         event.usage_json,
                         event.steps,
                         event.tool_events_json,
+                        event.paused_reason,
+                        if event.can_continue { 1i64 } else { 0i64 },
                     ],
                 )?;
                 Ok(conn.last_insert_rowid())
@@ -1999,6 +2224,8 @@ fn handle_command(
                         usage_json: r.get(14)?,
                         steps: r.get(15)?,
                         tool_events_json: r.get(16)?,
+                        paused_reason: r.get(17)?,
+                        can_continue: r.get::<_, Option<i64>>(18)?.unwrap_or(0) != 0,
                     })
                 };
                 let mut out = Vec::new();
@@ -2006,7 +2233,7 @@ fn handle_command(
                     let mut stmt = conn.prepare(
                         "SELECT cursor, space_id, chat_id, message_id, client_msg_id, role, text, state,
                                 parent_id, model_id, provider_label, turn_id, created_at, updated_at,
-                                usage_json, steps, tool_events_json
+                                usage_json, steps, tool_events_json, paused_reason, can_continue
                          FROM chat_sync_events
                          WHERE cursor > ?1 AND chat_id = ?2
                          ORDER BY cursor ASC LIMIT ?3",
@@ -2019,7 +2246,7 @@ fn handle_command(
                     let mut stmt = conn.prepare(
                         "SELECT cursor, space_id, chat_id, message_id, client_msg_id, role, text, state,
                                 parent_id, model_id, provider_label, turn_id, created_at, updated_at,
-                                usage_json, steps, tool_events_json
+                                usage_json, steps, tool_events_json, paused_reason, can_continue
                          FROM chat_sync_events
                          WHERE cursor > ?1
                          ORDER BY cursor ASC LIMIT ?2",
@@ -2073,8 +2300,8 @@ fn handle_command(
                         turn_id, space_id, chat_id, trigger_msg_id, assistant_msg_id, status,
                         model_id, dialect, started_at, finished_at, reply_text, thinking_text,
                         tool_events_json, error_text, ephemeral, notify_policy, notify_threshold_secs,
-                        usage_json, steps
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                        usage_json, steps, paused_reason, can_continue
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
                     ON CONFLICT(turn_id) DO UPDATE SET
                         status = excluded.status,
                         finished_at = excluded.finished_at,
@@ -2083,7 +2310,9 @@ fn handle_command(
                         tool_events_json = excluded.tool_events_json,
                         error_text = excluded.error_text,
                         usage_json = excluded.usage_json,
-                        steps = excluded.steps",
+                        steps = excluded.steps,
+                        paused_reason = excluded.paused_reason,
+                        can_continue = excluded.can_continue",
                     params![
                         turn.turn_id,
                         turn.space_id,
@@ -2104,6 +2333,8 @@ fn handle_command(
                         turn.notify_threshold_secs,
                         usage_json,
                         steps,
+                        turn.paused_reason,
+                        if turn.can_continue { 1i64 } else { 0i64 },
                     ],
                 )
                 .map(|_| ())
@@ -2116,7 +2347,7 @@ fn handle_command(
                     "SELECT turn_id, space_id, chat_id, trigger_msg_id, assistant_msg_id, status,
                             model_id, dialect, started_at, finished_at, reply_text, thinking_text,
                             tool_events_json, error_text, ephemeral, notify_policy, notify_threshold_secs,
-                            usage_json, steps
+                            usage_json, steps, paused_reason, can_continue
                      FROM daemon_turns WHERE turn_id = ?1",
                     params![turn_id],
                     |r| {
@@ -2140,6 +2371,8 @@ fn handle_command(
                             notify_threshold_secs: r.get(16)?,
                             usage_json: r.get::<_, Option<String>>(17)?.unwrap_or_else(|| "{}".to_string()),
                             steps: r.get::<_, Option<i64>>(18)?.unwrap_or(1),
+                            paused_reason: r.get(19)?,
+                            can_continue: r.get::<_, Option<i64>>(20)?.unwrap_or(0) != 0,
                         })
                     },
                 )

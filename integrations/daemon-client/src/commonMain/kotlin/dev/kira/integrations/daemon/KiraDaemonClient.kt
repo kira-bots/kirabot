@@ -1117,6 +1117,8 @@ class KiraDaemonClient(
                     usage = usage,
                     toolEvents = toolEvents,
                     error = obj["error"]?.jsonPrimitive?.contentOrNull,
+                    pausedReason = obj["pausedReason"]?.jsonPrimitive?.contentOrNull,
+                    canContinue = obj["canContinue"]?.jsonPrimitive?.booleanOrNull ?: false,
                     elapsedMs = obj["elapsedMs"]?.jsonPrimitive?.longOrNull ?: 0L,
                 ),
             )

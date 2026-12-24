@@ -447,6 +447,7 @@ pub struct RoutineScheduler {
     device_presence: Arc<std::sync::RwLock<std::collections::HashMap<String, DeviceForegroundPresence>>>,
     ollama_base_url: String,
     stale_grace_ms: i64,
+    deferred_grace_ms: u64,
 }
 
 pub const PUSH_SUBSCRIPTIONS_META_KEY: &str = "push_subscriptions_v1";
@@ -495,21 +496,271 @@ pub async fn load_push_subscriptions(
         .get_meta(PUSH_SUBSCRIPTIONS_META_KEY.to_string())
         .await
         .map_err(|e| e.to_string())?;
-    match raw {
+    let parsed: std::collections::BTreeMap<String, PushSubscriptionRecord> = match raw {
         Some(text) if !text.trim().is_empty() => serde_json::from_str(&text)
-            .map_err(|e| format!("corrupt push subscriptions store: {e}")),
-        _ => Ok(std::collections::BTreeMap::new()),
+            .map_err(|e| format!("corrupt push subscriptions store: {e}"))?,
+        _ => return Ok(std::collections::BTreeMap::new()),
+    };
+    Ok(deduplicate_push_subscriptions(parsed))
+}
+
+/// Deduplicates push subscriptions by BOTH `device_id` (map key) AND `push_handle` (keeping the newest
+/// `updated_at` record while preserving merged `delivered_seqs`), preventing back-to-back duplicate APNs/FCM
+/// deliveries when a device re-pairs or rotates its device ID while retaining the same push handle.
+pub fn deduplicate_push_subscriptions(
+    subs: std::collections::BTreeMap<String, PushSubscriptionRecord>,
+) -> std::collections::BTreeMap<String, PushSubscriptionRecord> {
+    let mut by_handle: std::collections::HashMap<String, PushSubscriptionRecord> =
+        std::collections::HashMap::new();
+    for (_, rec) in subs {
+        let handle = rec.push_handle.trim().to_string();
+        if handle.is_empty() {
+            continue;
+        }
+        match by_handle.entry(handle) {
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(rec);
+            }
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                let existing = e.get_mut();
+                let mut merged_seqs = existing.delivered_seqs.clone();
+                for s in &rec.delivered_seqs {
+                    if !merged_seqs.contains(s) {
+                        merged_seqs.push(*s);
+                    }
+                }
+                if merged_seqs.len() > 128 {
+                    let excess = merged_seqs.len() - 128;
+                    merged_seqs.drain(0..excess);
+                }
+                if rec.updated_at >= existing.updated_at {
+                    let mut newer = rec;
+                    newer.delivered_seqs = merged_seqs;
+                    *existing = newer;
+                } else {
+                    existing.delivered_seqs = merged_seqs;
+                }
+            }
+        }
     }
+    by_handle
+        .into_values()
+        .map(|rec| (rec.device_id.clone(), rec))
+        .collect()
 }
 
 pub async fn save_push_subscriptions(
     db: &DaemonDb,
     subs: &std::collections::BTreeMap<String, PushSubscriptionRecord>,
 ) -> Result<(), String> {
-    let json_text = serde_json::to_string(subs).map_err(|e| e.to_string())?;
+    let deduped = deduplicate_push_subscriptions(subs.clone());
+    let json_text = serde_json::to_string(&deduped).map_err(|e| e.to_string())?;
     db.upsert_meta(PUSH_SUBSCRIPTIONS_META_KEY.to_string(), json_text)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoutineOutcomeKind {
+    Noop { summary: String },
+    Action { summary: String },
+    Error { summary: String },
+}
+
+/// Classifies a routine's raw output (structured JSON or plain text) into `Noop`, `Action`, or `Error`,
+/// and formats a concise human-readable summary so chat cards and push notifications stay clean and quiet
+/// during idle polling checks (e.g. `no_new_replies`).
+pub fn classify_routine_outcome(routine_name: &str, raw_output: &str) -> RoutineOutcomeKind {
+    let trimmed = raw_output.trim();
+    if trimmed.is_empty() {
+        return RoutineOutcomeKind::Noop {
+            summary: "Checked — no output.".to_string(),
+        };
+    }
+
+    // Parse full JSON or last JSON object line (in case a script logged diagnostic lines before JSON).
+    let parsed_json: Option<Value> = serde_json::from_str::<Value>(trimmed).ok().or_else(|| {
+        trimmed
+            .lines()
+            .rev()
+            .find_map(|line| {
+                let l = line.trim();
+                if l.starts_with('{') && l.ends_with('}') {
+                    serde_json::from_str::<Value>(l).ok()
+                } else {
+                    None
+                }
+            })
+    });
+
+    if let Some(Value::Object(map)) = parsed_json {
+        let errors_arr = map.get("errors").and_then(Value::as_array);
+        let error_count = errors_arr.map(|a| a.len()).unwrap_or(0);
+        let explicit_error = map.get("error").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+        let ok_flag = map.get("ok").and_then(Value::as_bool);
+
+        if ok_flag == Some(false) || explicit_error.is_some() || error_count > 0 {
+            let detail = explicit_error
+                .map(ToString::to_string)
+                .or_else(|| {
+                    errors_arr
+                        .and_then(|a| a.first())
+                        .map(|first| {
+                            if let Some(s) = first.as_str() {
+                                s.to_string()
+                            } else if let Some(obj) = first.as_object() {
+                                let user = obj.get("user").and_then(Value::as_str).map(|u| format!("@{u}: ")).unwrap_or_default();
+                                let msg = obj
+                                    .get("error")
+                                    .or_else(|| obj.get("gql_error"))
+                                    .or_else(|| obj.get("message"))
+                                    .map(|v| v.as_str().map(ToString::to_string).unwrap_or_else(|| v.to_string()))
+                                    .unwrap_or_else(|| first.to_string());
+                                format!("{user}{msg}")
+                            } else {
+                                first.to_string()
+                            }
+                        })
+                })
+                .unwrap_or_else(|| "Run reported errors.".to_string());
+            let prefix = if error_count > 1 {
+                format!("{error_count} errors: ")
+            } else {
+                "Error: ".to_string()
+            };
+            return RoutineOutcomeKind::Error {
+                summary: format!("{prefix}{}", detail.chars().take(240).collect::<String>()),
+            };
+        }
+
+        // Check explicit action outputs first (e.g. `replied: [...]`, `actions: [...]`, `sent: [...]`).
+        if let Some(replied) = map.get("replied").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+            let targets: Vec<String> = replied
+                .iter()
+                .take(3)
+                .map(|item| {
+                    if let Some(u) = item
+                        .get("to_user")
+                        .or_else(|| item.get("user"))
+                        .or_else(|| item.get("handle"))
+                        .and_then(Value::as_str)
+                    {
+                        format!("@{}", u.trim_start_matches('@'))
+                    } else if let Some(id) = item.get("to_id").and_then(Value::as_str) {
+                        format!("post {id}")
+                    } else {
+                        "reply".to_string()
+                    }
+                })
+                .collect();
+            let extra = if replied.len() > 3 {
+                format!(" +{} more", replied.len() - 3)
+            } else {
+                String::new()
+            };
+            let reply_text_hint = map
+                .get("reply_text")
+                .or_else(|| map.get("summary"))
+                .and_then(Value::as_str)
+                .map(|s| format!(" — {}", s.trim()))
+                .unwrap_or_default();
+            return RoutineOutcomeKind::Action {
+                summary: format!(
+                    "Replied to {}{extra} ({} new {}){reply_text_hint}",
+                    targets.join(", "),
+                    replied.len(),
+                    if replied.len() == 1 { "reply" } else { "replies" }
+                ),
+            };
+        }
+
+        if let Some(actions) = map
+            .get("actions")
+            .or_else(|| map.get("sent"))
+            .or_else(|| map.get("items_processed"))
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+        {
+            let custom = map
+                .get("summary")
+                .or_else(|| map.get("message"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            return RoutineOutcomeKind::Action {
+                summary: custom.unwrap_or_else(|| {
+                    format!(
+                        "{routine_name}: completed {} {}",
+                        actions.len(),
+                        if actions.len() == 1 { "action" } else { "actions" }
+                    )
+                }),
+            };
+        }
+
+        let explicit_noop = map.get("noop").and_then(Value::as_bool) == Some(true)
+            || map.get("notify").and_then(Value::as_bool) == Some(false)
+            || map.get("action_taken").and_then(Value::as_bool) == Some(false);
+        let status_lower = map
+            .get("status")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let idle_status = matches!(
+            status_lower.as_str(),
+            "no_new_replies"
+                | "noop"
+                | "no_op"
+                | "idle"
+                | "unchanged"
+                | "nothing_to_do"
+                | "no_changes"
+                | "up_to_date"
+                | "no_new_items"
+        );
+        let zero_action_signals = {
+            let has_zero_counter = ["new_replies_found", "new_items", "matches", "triggered", "sent_count"]
+                .iter()
+                .any(|k| map.get(*k).and_then(Value::as_u64) == Some(0));
+            let has_empty_list = ["replied", "actions", "sent", "items_processed"]
+                .iter()
+                .any(|k| map.get(*k).and_then(Value::as_array).map(|a| a.is_empty()).unwrap_or(false));
+            has_zero_counter || has_empty_list
+        };
+
+        if explicit_noop || idle_status || zero_action_signals {
+            let summary = map
+                .get("summary")
+                .or_else(|| map.get("message"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| {
+                    if !status_lower.is_empty() {
+                        format!("No action ({})", status_lower.replace('_', " "))
+                    } else {
+                        "No new items".to_string()
+                    }
+                });
+            return RoutineOutcomeKind::Noop { summary };
+        }
+
+        let human = map
+            .get("summary")
+            .or_else(|| map.get("message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| trimmed.chars().take(400).collect());
+        return RoutineOutcomeKind::Action { summary: human };
+    }
+
+    RoutineOutcomeKind::Action {
+        summary: trimmed.chars().take(800).collect(),
+    }
 }
 
 /// Seals a `kira-push-v1` E2EE push notification envelope wire-compatible with KMP `EncryptedPushEnvelope`
@@ -602,7 +853,14 @@ impl RoutineScheduler {
             device_presence: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             ollama_base_url,
             stale_grace_ms: DEFAULT_STALE_GRACE_MS,
+            deferred_grace_ms: 12_000,
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_deferred_grace_ms(mut self, ms: u64) -> Self {
+        self.deferred_grace_ms = ms;
+        self
     }
 
     pub fn with_node_id(mut self, node_id: String) -> Self {
@@ -1122,32 +1380,87 @@ impl RoutineScheduler {
         }
 
         let finished_at = now_unix_millis();
+        let outcome = classify_routine_outcome(&routine.name, &prev_output);
+        let notify_policy = routine.notify_policy.trim().to_ascii_lowercase();
+        let (is_noop, is_action, is_outcome_error, human_summary) = match outcome {
+            RoutineOutcomeKind::Noop { summary } => (true, false, false, summary),
+            RoutineOutcomeKind::Action { summary } => (false, true, false, summary),
+            RoutineOutcomeKind::Error { summary } => (false, false, true, summary),
+        };
+        let should_notify = match notify_policy.as_str() {
+            "errors_only" => is_outcome_error,
+            "action_or_error" => !is_noop,
+            _ => true, // "every_run"
+        };
+
+        let occ_status = if is_outcome_error {
+            "failed"
+        } else if is_noop && !should_notify {
+            "noop"
+        } else {
+            "completed"
+        };
         self.db
             .update_occurrence_status(
                 occurrence_id.to_string(),
-                "completed".to_string(),
+                occ_status.to_string(),
                 None,
                 Some(finished_at),
-                None,
+                if is_outcome_error {
+                    Some(human_summary.clone())
+                } else {
+                    None
+                },
             )
             .await
             .map_err(|e| SchedulerError::Db(e.to_string()))?;
         let _ = self
             .db
-            .record_routine_run(
+            .record_routine_run_detailed(
                 routine.routine_id.clone(),
                 finished_at,
-                "completed".to_string(),
-                None,
+                occ_status.to_string(),
+                if is_outcome_error {
+                    Some(human_summary.clone())
+                } else {
+                    None
+                },
                 finished_at,
+                is_noop,
+                is_action,
+                Some(human_summary.clone()),
             )
             .await;
 
-        let preview: String = prev_output.chars().take(1_500).collect();
+        // Quiet no-op check: dashboard counters & last_noop_summary updated above, ZERO chat cards & ZERO pushes!
+        if !should_notify {
+            tracing::debug!(
+                routine_id = %routine.routine_id,
+                routine_name = %routine.name,
+                notify_policy = %notify_policy,
+                summary = %human_summary,
+                "suppressed no-op routine notification and chat card"
+            );
+            return Ok(StepExecutionOutcome::Completed {
+                final_output: prev_output,
+            });
+        }
+
+        let raw_preview: String = prev_output.chars().take(1_500).collect();
+        let clean_preview = if human_summary.trim().is_empty() {
+            raw_preview.clone()
+        } else {
+            human_summary.clone()
+        };
+        let event_kind = if is_outcome_error {
+            "routine.failed"
+        } else {
+            "routine.completed"
+        };
         let ev_seq = self
             .db
             .append_event(
-                "routine.completed",
+                event_kind,
                 Some(occurrence_id.to_string()),
                 routine.origin_chat_id.clone(),
                 json!({
@@ -1158,7 +1471,10 @@ impl RoutineScheduler {
                     "occurrence_id": occurrence_id,
                     "finished_at": finished_at,
                     "notify": true,
-                    "output_preview": preview,
+                    "outcome_kind": if is_outcome_error { "error" } else if is_noop { "noop" } else { "action" },
+                    "output_preview": clean_preview,
+                    "raw_output": raw_preview,
+                    "error": if is_outcome_error { Some(clean_preview.clone()) } else { None },
                 })
                 .to_string(),
             )
@@ -1170,15 +1486,24 @@ impl RoutineScheduler {
             Some(routine.space_id.as_str()),
             routine.origin_chat_id.as_deref(),
         );
+        let push_title = if is_outcome_error {
+            format!("{} (error)", routine.name)
+        } else {
+            routine.name.clone()
+        };
         let _ = self
             .dispatch_event_push(DaemonPushEvent {
                 seq: ev_seq,
-                kind: "routine".to_string(),
-                title: routine.name.clone(),
-                body: if preview.trim().is_empty() {
+                kind: if is_outcome_error {
+                    "routine_failed".to_string()
+                } else {
+                    "routine".to_string()
+                },
+                title: push_title,
+                body: if clean_preview.trim().is_empty() {
                     "Scheduled task completed.".to_string()
                 } else {
-                    preview.trim().to_string()
+                    clean_preview.trim().to_string()
                 },
                 category: "KIRA_GENERAL".to_string(),
                 thread_id: Some(routine.routine_id.clone()),
@@ -1210,6 +1535,11 @@ impl RoutineScheduler {
             summary.subscriptions = subs.len();
             let mut dirty = false;
             for (device_id, sub) in subs.iter_mut() {
+                // Atomic idempotency guard: never dispatch the same daemon event seq twice to one subscription.
+                if ev.seq > 0 && sub.delivered_seqs.contains(&(ev.seq as i64)) {
+                    summary.skipped_foreground += 1;
+                    continue;
+                }
                 if !ev.force_immediate && ev.seq > 0 {
                     let presence = self
                         .device_presence
@@ -1221,7 +1551,7 @@ impl RoutineScheduler {
                         summary.skipped_foreground += 1;
                         continue;
                     }
-                    if presence.last_seen_at > 0 && now_ms.saturating_sub(presence.last_seen_at) < 15_000 {
+                    if presence.last_seen_at > 0 && now_ms.saturating_sub(presence.last_seen_at) < 20_000 {
                         deferred_devices.push(device_id.clone());
                         summary.deferred_grace += 1;
                         continue;
@@ -1256,8 +1586,8 @@ impl RoutineScheduler {
             "push dispatch completed"
         );
 
-        // For devices that polled very recently (<15s), wait a short grace window to see if the foreground
-        // client polls and acks `ev.seq`; if not (e.g. user just closed/locked the phone), push immediately.
+        // For devices that polled very recently (<20s), wait a grace window covering one foreground
+        // poll cycle (default 12s) so an actively open client acks `ev.seq` without racing an APNs push.
         if !deferred_devices.is_empty() {
             let db = self.db.clone();
             let client = self.http_fetch_client.clone();
@@ -1265,8 +1595,9 @@ impl RoutineScheduler {
             let presence_map = self.device_presence.clone();
             let node_id = self.node_id.clone();
             let deferred_ev = ev.clone();
+            let grace_ms = self.deferred_grace_ms;
             tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(2_500)).await;
+                tokio::time::sleep(Duration::from_millis(grace_ms)).await;
                 let _guard = push_lock.lock().await;
                 let Ok(mut subs) = load_push_subscriptions(&db).await else {
                     return;
@@ -1284,6 +1615,9 @@ impl RoutineScheduler {
                         continue;
                     }
                     if let Some(sub) = subs.get_mut(&device_id) {
+                        if deferred_ev.seq > 0 && sub.delivered_seqs.contains(&(deferred_ev.seq as i64)) {
+                            continue;
+                        }
                         match send_single_push(&client, &node_id, sub, &deferred_ev, send_ms).await {
                             Ok(true) => {
                                 sub.record_delivered_seq(deferred_ev.seq as i64);
@@ -1878,6 +2212,15 @@ mod tests {
             last_run_at: None,
             last_status: None,
             last_error: None,
+            notify_policy: "every_run".into(),
+            run_count: 0,
+            noop_count: 0,
+            action_count: 0,
+            last_noop_at: None,
+            last_noop_summary: None,
+            last_action_at: None,
+            last_action_summary: None,
+            last_output_summary: None,
         };
         db.upsert_routine(routine.clone()).await.unwrap();
         let occ_id = deterministic_occurrence_id("rt_1", now);
@@ -2046,6 +2389,15 @@ mod tests {
             last_run_at: None,
             last_status: None,
             last_error: None,
+            notify_policy: "every_run".into(),
+            run_count: 0,
+            noop_count: 0,
+            action_count: 0,
+            last_noop_at: None,
+            last_noop_summary: None,
+            last_action_at: None,
+            last_action_summary: None,
+            last_output_summary: None,
         })
         .await
         .unwrap();
@@ -2068,6 +2420,15 @@ mod tests {
             last_run_at: None,
             last_status: None,
             last_error: None,
+            notify_policy: "every_run".into(),
+            run_count: 0,
+            noop_count: 0,
+            action_count: 0,
+            last_noop_at: None,
+            last_noop_summary: None,
+            last_action_at: None,
+            last_action_summary: None,
+            last_output_summary: None,
         })
         .await
         .unwrap();
@@ -2337,5 +2698,216 @@ mod tests {
         assert_eq!(suppressed.delivered, 0);
         assert_eq!(suppressed.skipped_foreground, 1);
         assert_eq!(received.lock().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn action_only_gating_suppresses_noop_and_formats_human_summary_on_action() {
+        use axum::{extract::Json, routing::post, Router};
+
+        let received = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+        let rec_clone = Arc::clone(&received);
+        let app = Router::new().route(
+            "/v1/push",
+            post(move |Json(body): Json<Value>| {
+                let r = Arc::clone(&rec_clone);
+                async move {
+                    r.lock().await.push(body);
+                    axum::http::StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let db = DaemonDb::open_in_memory().unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked("node_noop".into(), [6u8; 32]));
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let sched = RoutineScheduler::new(db.clone(), vault, mcp, "http://127.0.0.1:11434".into())
+            .with_node_id("node-noop-test".to_string())
+            .with_deferred_grace_ms(50);
+
+        use base64::Engine as _;
+        let mut subs = std::collections::BTreeMap::new();
+        subs.insert(
+            "iphone-noop".to_string(),
+            PushSubscriptionRecord {
+                device_id: "iphone-noop".to_string(),
+                relay_url: format!("http://{addr}"),
+                push_handle: "handle_noop_1234567890".to_string(),
+                kid: "k1".to_string(),
+                key_b64: base64::engine::general_purpose::STANDARD.encode([0x33u8; 32]),
+                epoch: 1,
+                counter: 0,
+                updated_at: 1,
+                redact_lock_screen: false,
+                sound: Some("kira_chime.caf".to_string()),
+                delivered_seqs: Vec::new(),
+            },
+        );
+        save_push_subscriptions(&db, &subs).await.unwrap();
+
+        let now = now_unix_millis();
+        // 1. No-op run (`no_new_replies`) with `action_or_error` -> 0 events, 0 pushes, noop_count=1.
+        let noop_routine = RoutineRow {
+            routine_id: "rt_x_monitor".into(),
+            space_id: "sp_1".into(),
+            origin_chat_id: Some("chat_x".into()),
+            name: "X Auto Reply".into(),
+            cron_expr: "*/2 * * * *".into(),
+            timezone: "UTC".into(),
+            missed_policy: "coalesce_latest".into(),
+            steps_json: json!([{
+                "kind": "template",
+                "prompt": "{\"ok\": true, \"dry_run\": false, \"mentions_total\": 0, \"new_replies_found\": 0, \"replied\": [], \"errors\": [], \"status\": \"no_new_replies\"}"
+            }]).to_string(),
+            enabled: true,
+            updated_at: now,
+            last_run_at: None,
+            last_status: None,
+            last_error: None,
+            notify_policy: "action_or_error".into(),
+            run_count: 0,
+            noop_count: 0,
+            action_count: 0,
+            last_noop_at: None,
+            last_noop_summary: None,
+            last_action_at: None,
+            last_action_summary: None,
+            last_output_summary: None,
+        };
+        db.upsert_routine(noop_routine.clone()).await.unwrap();
+        let occ1 = deterministic_occurrence_id("rt_x_monitor", now);
+        db.ensure_occurrence(ScheduledOccurrenceRow {
+            occurrence_id: occ1.clone(),
+            routine_id: "rt_x_monitor".into(),
+            scheduled_for_ms: now,
+            status: "pending".into(),
+            started_at: None,
+            finished_at: None,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+        sched.execute_occurrence(&noop_routine, &occ1).await.unwrap();
+        assert_eq!(db.poll_events(0, 50).await.unwrap().len(), 0, "no-op must emit 0 chat/daemon events");
+        assert_eq!(received.lock().await.len(), 0, "no-op must emit 0 push notifications");
+        let after_noop = db.list_routines(false).await.unwrap().remove(0);
+        assert_eq!(after_noop.run_count, 1);
+        assert_eq!(after_noop.noop_count, 1);
+        assert_eq!(after_noop.action_count, 0);
+        assert_eq!(after_noop.last_status.as_deref(), Some("noop"));
+        assert!(after_noop.last_noop_summary.is_some());
+
+        // 2. Action run (`replied` non-empty) -> 1 event with clean human summary + 1 push!
+        let mut action_routine = noop_routine.clone();
+        action_routine.steps_json = json!([{
+            "kind": "template",
+            "prompt": "{\"ok\": true, \"new_replies_found\": 1, \"replied\": [{\"to_id\": \"2136\", \"to_user\": \"l1911l1\", \"reply_id\": \"2137\"}], \"errors\": []}"
+        }]).to_string();
+        db.upsert_routine(action_routine.clone()).await.unwrap();
+        let occ2 = deterministic_occurrence_id("rt_x_monitor", now + 120_000);
+        db.ensure_occurrence(ScheduledOccurrenceRow {
+            occurrence_id: occ2.clone(),
+            routine_id: "rt_x_monitor".into(),
+            scheduled_for_ms: now + 120_000,
+            status: "pending".into(),
+            started_at: None,
+            finished_at: None,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+        sched.execute_occurrence(&action_routine, &occ2).await.unwrap();
+        let events = db.poll_events(0, 50).await.unwrap();
+        assert_eq!(events.len(), 1);
+        let ev_payload: Value = serde_json::from_str(&events[0].payload_json).unwrap();
+        assert_eq!(ev_payload["output_preview"], json!("Replied to @l1911l1 (1 new reply)"));
+        assert!(ev_payload["raw_output"].as_str().unwrap().contains("\"to_user\": \"l1911l1\""));
+        assert_eq!(received.lock().await.len(), 1);
+        assert_eq!(received.lock().await[0]["alert"]["body"], json!("Replied to @l1911l1 (1 new reply)"));
+
+        let after_action = db.list_routines(false).await.unwrap().remove(0);
+        assert_eq!(after_action.run_count, 2);
+        assert_eq!(after_action.noop_count, 1);
+        assert_eq!(after_action.action_count, 1);
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn push_deduplication_collapses_duplicate_handles_and_idempotently_skips_resent_seq() {
+        use axum::{extract::Json, routing::post, Router};
+
+        let received = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+        let rec_clone = Arc::clone(&received);
+        let app = Router::new().route(
+            "/v1/push",
+            post(move |Json(body): Json<Value>| {
+                let r = Arc::clone(&rec_clone);
+                async move {
+                    r.lock().await.push(body);
+                    axum::http::StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let db = DaemonDb::open_in_memory().unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked("node_dup".into(), [7u8; 32]));
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let sched = RoutineScheduler::new(db.clone(), vault, mcp, "http://127.0.0.1:11434".into())
+            .with_node_id("node-dup-test".to_string());
+
+        use base64::Engine as _;
+        let key_b64 = base64::engine::general_purpose::STANDARD.encode([0x44u8; 32]);
+        let mut subs = std::collections::BTreeMap::new();
+        for (dev_id, updated_at) in [("old-dev", 100i64), ("new-dev", 200i64)] {
+            subs.insert(
+                dev_id.to_string(),
+                PushSubscriptionRecord {
+                    device_id: dev_id.to_string(),
+                    relay_url: format!("http://{addr}"),
+                    push_handle: "same_shared_handle_xyz".to_string(),
+                    kid: "k1".to_string(),
+                    key_b64: key_b64.clone(),
+                    epoch: 1,
+                    counter: 0,
+                    updated_at,
+                    redact_lock_screen: false,
+                    sound: Some("kira_chime.caf".to_string()),
+                    delivered_seqs: Vec::new(),
+                },
+            );
+        }
+        save_push_subscriptions(&db, &subs).await.unwrap();
+        let loaded = load_push_subscriptions(&db).await.unwrap();
+        assert_eq!(loaded.len(), 1, "duplicate push_handle rows must coalesce to newest device_id");
+        assert!(loaded.contains_key("new-dev"));
+
+        let ev = DaemonPushEvent {
+            seq: 99,
+            kind: "routine".to_string(),
+            title: "Monitor".to_string(),
+            body: "Replied to @user".to_string(),
+            category: "KIRA_GENERAL".to_string(),
+            thread_id: None,
+            space_id: None,
+            chat_id: None,
+            effect_id: None,
+            deep_link: "kira://home".to_string(),
+            force_immediate: true,
+        };
+        let first = sched.dispatch_event_push(ev.clone()).await;
+        let second = sched.dispatch_event_push(ev).await;
+        assert_eq!(first.delivered, 1);
+        assert_eq!(second.delivered, 0, "second dispatch for same seq must be skipped idempotently");
+        assert_eq!(received.lock().await.len(), 1);
+        server_task.abort();
     }
 }

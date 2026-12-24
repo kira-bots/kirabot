@@ -38,6 +38,8 @@ import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.automations_entry_open
+import dev.kira.ui.designsystem.resources.automations_title
 import dev.kira.ui.designsystem.resources.assistants_add
 import dev.kira.ui.designsystem.resources.assistants_handle_placeholder
 import dev.kira.ui.designsystem.resources.assistants_name_placeholder
@@ -100,6 +102,7 @@ internal fun AssistantsRoutinesSheet(
     onSaveRoutine: (name: String, steps: List<String>) -> Unit,
     onRunRoutine: (String) -> Unit,
     onDeleteRoutine: (String) -> Unit,
+    onOpenAutomations: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -149,6 +152,26 @@ internal fun AssistantsRoutinesSheet(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 optionTagPrefix = "assistants.tab",
             )
+            if (onOpenAutomations != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    KiraButton(
+                        text = stringResource(Res.string.automations_title),
+                        icon = KiraIconKind.TERMINAL,
+                        style = KiraButtonStyle.Secondary,
+                        onClick = {
+                            close()
+                            onOpenAutomations()
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("assistants.open-automations"),
+                    )
+                }
+            }
             KiraDivider(modifier = Modifier.padding(top = 8.dp))
             Column(
                 modifier = Modifier

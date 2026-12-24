@@ -1,0 +1,464 @@
+package dev.kira.app
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.runDesktopComposeUiTest
+import androidx.compose.ui.unit.LayoutDirection
+import dev.kira.app.di.isolatedKira
+import dev.kira.core.testing.InMemorySecretStore
+import dev.kira.ui.chat.ActiveChatAutomationUi
+import dev.kira.ui.chat.ChatMessageUi
+import dev.kira.ui.chat.ChatScreen
+import dev.kira.ui.chat.ChatScreenState
+import dev.kira.ui.designsystem.i18n.LocalAppLocale
+import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.designsystem.theme.KiraTheme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import java.io.File
+import java.nio.file.Files
+import javax.imageio.ImageIO
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * Regression + interactive UI + visual EN/AR verification for:
+ * 1. StartupRecovery preserving daemon-owned `streaming` turns across app kill/relaunch while still interrupting
+ *    regular on-device `streaming` turns.
+ * 2. Authoritative `reconcileDaemonTurn` overwriting both `streaming` AND stale `interrupted` placeholders.
+ * 3. Active-chat foreground banner suppression (while never suppressing reminders or HITL approvals) and
+ *    background `_ui` freeze/resume flushing.
+ * 4. Dedicated **Scripts & Automations Control Center** (`Active`, `Scripts`, `History`, 1-tap Stop/Resume,
+ *    Notify policy chips, Schedule form, New Script editor, Show quiet checks toggle) + Chat header pill &
+ *    clean formatted Scheduled Delivery card with raw output toggle.
+ */
+@OptIn(ExperimentalTestApi::class)
+class ScriptsAutomationsAndDetachRecoveryTest {
+    private val tempDir: File = Files.createTempDirectory("kira-automations-recovery").toFile()
+
+    @AfterTest
+    fun cleanUp() {
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun startupRecoveryPreservesDaemonOwnedTurnAndReconcileOverwritesStaleInterrupted() = runTest {
+        val secrets = InMemorySecretStore()
+
+        // Launch #1: Create a daemon-owned streaming assistant message AND an on-device streaming assistant message.
+        val c1 = KiraAppController(isolatedKira(testPlatform(tempDir, secrets)).koin, backgroundScope)
+        val daemonAssistantId: String
+        val localAssistantId: String
+        try {
+            val rt1 = assertNotNull(c1.start())
+            val spaceId = rt1.store.spaces.list().first().id
+            val chat = rt1.store.chats.create(spaceId, "Daemon Detach Test")
+            val daemonUser = rt1.store.messages.insertUserMessage(chat.id, "req-daemon-u1", "Follow the user who liked my post").message
+            val daemonAssistant = rt1.store.messages.startAssistant(chat.id, parentId = daemonUser.id, routeId = "main", clientMsgId = "req-daemon-a1")
+            val localUser = rt1.store.messages.insertUserMessage(chat.id, "req-local-u1", "Local quick turn").message
+            val localAssistant = rt1.store.messages.startAssistant(chat.id, parentId = localUser.id, routeId = "main", clientMsgId = "req-local-a1")
+            daemonAssistantId = daemonAssistant.id
+            localAssistantId = localAssistant.id
+            // Register ONLY daemonAssistant in durable `daemon.active_turns.v1`
+            rt1.store.settings.putQuiet(
+                "daemon.active_turns.v1",
+                """{"$daemonAssistantId":{"daemonId":"node_oblien","daemonLabel":"oblien","turnId":"turn_01","chatId":"${chat.id}","startedAtMs":1000}}""",
+            )
+        } finally {
+            c1.shutdown()
+        }
+
+        // Launch #2: Simulates iOS force-close / process relaunch running StartupRecovery on the same encrypted DB.
+        val c2 = KiraAppController(isolatedKira(testPlatform(tempDir, secrets)).koin, backgroundScope)
+        try {
+            val rt2 = assertNotNull(c2.start())
+            val reloadedDaemon = rt2.store.messages.get(daemonAssistantId)
+            val reloadedLocal = rt2.store.messages.get(localAssistantId)
+            assertNotNull(reloadedDaemon)
+            assertNotNull(reloadedLocal)
+            assertEquals(
+                "streaming",
+                reloadedDaemon.state,
+                "Daemon-owned active turn MUST remain streaming across process relaunch (never false Interrupted)",
+            )
+            assertEquals(
+                "interrupted",
+                reloadedLocal.state,
+                "Regular on-device streaming turn MUST still be recovered to interrupted on process restart",
+            )
+
+            // Reconcile daemon turn while still streaming -> completes cleanly with full reply.
+            val reconciledStreaming = rt2.store.messages.reconcileDaemonTurn(
+                messageId = daemonAssistantId,
+                text = "Done! Followed @l1911l0 on X and verified the profile button now shows Following.",
+                thinking = "Checked notifications -> opened profile -> clicked Follow",
+                finalState = "complete",
+                errorCode = null,
+            )
+            assertTrue(reconciledStreaming)
+            val finishedDaemon = rt2.store.messages.get(daemonAssistantId)!!
+            assertEquals("complete", finishedDaemon.state)
+            assertEquals(null, finishedDaemon.error_code)
+            val daemonParts = rt2.store.messages.parts(daemonAssistantId)
+            assertTrue(daemonParts.any { it.kind == "text" && it.body.contains("Followed @l1911l0") })
+
+            // Even if a legacy message was already marked `interrupted`, daemon reconciliation authoritatively overwrites it!
+            val reconciledLegacyInterrupted = rt2.store.messages.reconcileDaemonTurn(
+                messageId = localAssistantId,
+                text = "Completed on oblien while the app was closed.",
+                thinking = null,
+                finalState = "complete",
+                errorCode = null,
+            )
+            assertTrue(
+                reconciledLegacyInterrupted,
+                "Daemon completion MUST authoritatively overwrite stale interrupted placeholder",
+            )
+            val healedLegacy = rt2.store.messages.get(localAssistantId)!!
+            assertEquals("complete", healedLegacy.state)
+            assertEquals(null, healedLegacy.error_code)
+        } finally {
+            c2.shutdown()
+        }
+    }
+
+    @Test
+    fun foregroundBannerSuppressionProtectsActiveChatWithoutSilencingRemindersOrApprovals() = runTest {
+        val controller = KiraAppController(isolatedKira(testPlatform(tempDir, InMemorySecretStore())).koin, backgroundScope)
+        try {
+            assertNotNull(controller.start())
+            val ready = controller.ui.first { it.ready && it.chat.activeChatId != null }
+            val activeChatId = ready.chat.activeChatId!!
+
+            // Foreground + viewing exact chat -> suppress turn completion & routine alerts
+            assertTrue(
+                controller.shouldSuppressForegroundBanner("daemon:oblien:42", activeChatId, "daemon_turn_completed"),
+                "Active foreground chat must suppress redundant turn-completed banner",
+            )
+            assertTrue(
+                controller.shouldSuppressForegroundBanner("daemon:oblien:43", activeChatId, "routine_output"),
+                "Active foreground chat must suppress redundant routine banner",
+            )
+            // Different chat -> still show banner
+            assertFalse(
+                controller.shouldSuppressForegroundBanner("daemon:oblien:44", "chat_other", "daemon_turn_completed"),
+                "Background chat completion must still notify",
+            )
+            // Reminders and HITL approvals are NEVER suppressed
+            assertFalse(
+                controller.shouldSuppressForegroundBanner("rem:1", activeChatId, "reminder"),
+                "Reminders must never be suppressed",
+            )
+            assertFalse(
+                controller.shouldSuppressForegroundBanner("daemon:oblien:45", activeChatId, "kira_hitl_approval"),
+                "HITL approval alerts must never be suppressed",
+            )
+
+            // When app moves to background, nothing is suppressed (and background refreshes defer until foreground)
+            controller.onAppBackgrounded()
+            assertFalse(
+                controller.shouldSuppressForegroundBanner("daemon:oblien:46", activeChatId, "daemon_turn_completed"),
+                "Backgrounded app must allow system banner presentation",
+            )
+            controller.onAppForegrounded()
+            assertTrue(
+                controller.shouldSuppressForegroundBanner("daemon:oblien:47", activeChatId, "daemon_turn_completed"),
+            )
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun scriptsAutomationsHubInteractiveFlowsAndVisualEnArSnapshots() {
+        val captureDir = System.getenv("KIRA_CAPTURE_SCREENSHOT_DIR")?.takeIf { it.isNotBlank() }?.let(::File)
+        captureDir?.mkdirs()
+
+        var pausedCalled: Pair<String, Boolean>? = null
+        var policyChanged: Pair<String, String>? = null
+        var scheduledName: String? = null
+
+        val sampleState = AutomationsHubUiState(
+            activeSchedules = listOf(
+                DaemonAutomationUi(
+                    daemonId = "node_oblien",
+                    daemonLabel = "oblien",
+                    routineId = "sched_x_reply",
+                    name = "X Auto Reply (حبيبي ي نجم)",
+                    cronExpr = "*/2 * * * *",
+                    intervalLabel = "Every 2 min",
+                    enabled = true,
+                    notifyPolicy = "action_or_error",
+                    originChatId = "chat_x",
+                    runCount = 16,
+                    noopCount = 14,
+                    actionCount = 2,
+                    lastRunLabel = "11:04",
+                    lastStatus = "noop",
+                    lastSummary = "Replied to @l1911l0 on X",
+                ),
+                DaemonAutomationUi(
+                    daemonId = "node_oblien",
+                    daemonLabel = "oblien",
+                    routineId = "sched_digest",
+                    name = "Morning PR Digest",
+                    cronExpr = "0 9 * * *",
+                    intervalLabel = "Daily 09:00",
+                    enabled = false,
+                    notifyPolicy = "every_run",
+                    runCount = 4,
+                    noopCount = 0,
+                    actionCount = 4,
+                    lastRunLabel = "09:00",
+                    lastStatus = "action",
+                    lastSummary = "Summarized 3 merged PRs.",
+                ),
+            ),
+            savedScripts = listOf(
+                ReusableScriptItemUi(
+                    id = "x_auto_reply",
+                    name = "X Auto Reply",
+                    description = "Monitors X notifications and replies only to new mentions with zero duplicate replies.",
+                    target = "daemon",
+                    runtime = "python3",
+                    source = "print('{\"ok\": true, \"status\": \"no_new_replies\"}')",
+                    daemonId = "node_oblien",
+                    daemonLabel = "oblien",
+                    defaultCron = "*/2 * * * *",
+                    defaultNotifyPolicy = "action_or_error",
+                    defaultArgsJson = """{"reply_text":"حبيبي ي نجم"}""",
+                    runCount = 16,
+                ),
+            ),
+            recentRuns = listOf(
+                AutomationRunHistoryItemUi(
+                    id = "run_action_1",
+                    routineId = "sched_x_reply",
+                    routineName = "X Auto Reply",
+                    daemonLabel = "oblien",
+                    status = "action",
+                    timeLabel = "10:58",
+                    summary = "Replied to 1 new mention (@l1911l0).",
+                    isNoop = false,
+                ),
+                AutomationRunHistoryItemUi(
+                    id = "run_noop_1",
+                    routineId = "sched_x_reply",
+                    routineName = "X Auto Reply",
+                    daemonLabel = "oblien",
+                    status = "noop",
+                    timeLabel = "11:04",
+                    summary = "Quiet check — no new replies.",
+                    isNoop = true,
+                ),
+            ),
+            workspaces = listOf(
+                AutomationsWorkspaceOptionUi("node_oblien", "oblien", online = true),
+            ),
+        )
+
+        // 1. Interactive EN verification + PNG snapshots (Active, Scripts, Schedule Form, History)
+        runDesktopComposeUiTest(width = 430, height = 932) {
+            setContent {
+                CompositionLocalProvider(
+                    LocalAppLocale provides "en",
+                    LocalLayoutDirection provides LayoutDirection.Ltr,
+                ) {
+                    KiraTheme(dark = true) {
+                        ScriptsAutomationsSheet(
+                            state = sampleState,
+                            initialTab = 0,
+                            onRefresh = {},
+                            onToggleRoutineEnabled = { _, rid, enabled -> pausedCalled = rid to enabled },
+                            onUpdateNotifyPolicy = { _, rid, policy -> policyChanged = rid to policy },
+                            onRunRoutineNow = { _, _ -> },
+                            onDeleteRoutine = { _, _ -> },
+                            onRunScriptNow = {},
+                            onScheduleScript = { _, _, name, _, _, _ -> scheduledName = name },
+                            onSaveScript = { _, _, _, _, _, _ -> },
+                            onDeleteScript = {},
+                            onDismiss = {},
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+            onNodeWithTag("automations.routine.sched_x_reply").assertIsDisplayed()
+            if (captureDir != null) {
+                ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(captureDir, "automations_active_en.png"))
+            }
+
+            // 1-tap Stop & Notify policy change
+            onNodeWithTag("automations.routine.sched_x_reply.stop").performClick()
+            waitForIdle()
+            assertEquals("sched_x_reply" to false, pausedCalled)
+
+            onNodeWithTag("automations.routine.sched_x_reply.policy.errors_only").performClick()
+            waitForIdle()
+            assertEquals("sched_x_reply" to "errors_only", policyChanged)
+
+            // Switch to Scripts tab -> capture -> Schedule -> Activate
+            onNodeWithTag("automations.tab.1").performClick()
+            waitForIdle()
+            onNodeWithTag("automations.script.x_auto_reply").assertIsDisplayed()
+            if (captureDir != null) {
+                ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(captureDir, "automations_scripts_en.png"))
+            }
+
+            onNodeWithTag("automations.script.x_auto_reply.schedule").performClick()
+            waitForIdle()
+            onNodeWithTag("automations.schedule.form").assertIsDisplayed()
+            if (captureDir != null) {
+                ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(captureDir, "automations_schedule_form_en.png"))
+            }
+            onNodeWithTag("automations.schedule.activate").performClick()
+            waitForIdle()
+            assertEquals("X Auto Reply", scheduledName)
+
+            // Switch to History tab -> verify quiet check hidden by default, revealed on toggle
+            onNodeWithTag("automations.tab.2").performClick()
+            waitForIdle()
+            onNodeWithTag("automations.history.run_action_1").assertIsDisplayed()
+            onNodeWithTag("automations.history.run_noop_1").assertDoesNotExist()
+            onNodeWithTag("automations.history.show-quiet").performClick()
+            waitForIdle()
+            onNodeWithTag("automations.history.run_noop_1").assertIsDisplayed()
+        }
+
+        // 2. Arabic RTL visual check of Scripts & Automations Hub
+        runDesktopComposeUiTest(width = 430, height = 932) {
+            setContent {
+                CompositionLocalProvider(
+                    LocalAppLocale provides "ar",
+                    LocalLayoutDirection provides LayoutDirection.Rtl,
+                ) {
+                    KiraTheme(dark = true) {
+                        ScriptsAutomationsSheet(
+                            state = sampleState,
+                            initialTab = 0,
+                            onRefresh = {},
+                            onToggleRoutineEnabled = { _, _, _ -> },
+                            onUpdateNotifyPolicy = { _, _, _ -> },
+                            onRunRoutineNow = { _, _ -> },
+                            onDeleteRoutine = { _, _ -> },
+                            onRunScriptNow = {},
+                            onScheduleScript = { _, _, _, _, _, _ -> },
+                            onSaveScript = { _, _, _, _, _, _ -> },
+                            onDeleteScript = {},
+                            onDismiss = {},
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+            onNodeWithTag("automations.routine.sched_x_reply").assertIsDisplayed()
+            if (captureDir != null) {
+                ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(captureDir, "automations_active_ar.png"))
+            }
+        }
+
+        // 3. ChatScreen verification: active-automation pill with 1-tap Stop, clean scheduled card with raw toggle,
+        //    detached `running_on_workspace:oblien` pill, and `Save as script` action on code message!
+        var stoppedFromChat: String? = null
+        var savedFromChatId: String? = null
+        runDesktopComposeUiTest(width = 430, height = 932) {
+            setContent {
+                CompositionLocalProvider(
+                    LocalAppLocale provides "en",
+                    LocalLayoutDirection provides LayoutDirection.Ltr,
+                ) {
+                    KiraTheme(dark = true) {
+                        Box(Modifier.fillMaxSize().background(Kira.colors.surface)) {
+                            ChatScreen(
+                                state = ChatScreenState(
+                                    activeChatId = "chat_x",
+                                    activeRouteLabel = "Gemini 4 Helium",
+                                    activeAutomations = listOf(
+                                        ActiveChatAutomationUi(
+                                            daemonId = "node_oblien",
+                                            daemonLabel = "oblien",
+                                            routineId = "sched_x_reply",
+                                            name = "X Auto Reply",
+                                            intervalLabel = "Every 2 min",
+                                            noopCount = 14,
+                                            actionCount = 2,
+                                        ),
+                                    ),
+                                    messages = listOf(
+                                        ChatMessageUi(
+                                            id = "m1",
+                                            isUser = false,
+                                            text = "[[kira-schedule|daemon=oblien|title=X Auto Reply|status=ok|ts=11:04]]\nReplied to 1 new mention (@l1911l0).\n---kira-raw---\n{\"ok\":true,\"replied\":[\"@l1911l0\"]}",
+                                            timestampLabel = "11:04 AM",
+                                        ),
+                                        ChatMessageUi(
+                                            id = "m2",
+                                            isUser = false,
+                                            text = "Here is the monitoring script I prepared:\n```python\nprint('{\"ok\": true, \"status\": \"no_new_replies\"}')\n```",
+                                            timestampLabel = "11:05 AM",
+                                        ),
+                                        ChatMessageUi(
+                                            id = "m3",
+                                            isUser = false,
+                                            text = "Following @l1911l0 on X…",
+                                            stateLabel = "running_on_workspace:oblien",
+                                            timestampLabel = "11:06 AM",
+                                        ),
+                                    ),
+                                ),
+                                onSelectSpace = {},
+                                onSelectChat = {},
+                                onNewChat = {},
+                                onSend = {},
+                                onStop = {},
+                                onRetry = {},
+                                onOpenVoice = {},
+                                onOpenSettings = {},
+                                onRemoveAttachment = {},
+                                onEditMessage = { _, _ -> },
+                                onRegenerate = {},
+                                onSelectVersion = {},
+                                onOpenAutomations = {},
+                                onStopChatAutomation = { _, rid -> stoppedFromChat = rid },
+                                onSaveMessageAsScript = { msg -> savedFromChatId = msg.id },
+                            )
+                        }
+                    }
+                }
+            }
+            waitForIdle()
+            onNodeWithTag("chat.active-automation-pill").assertIsDisplayed()
+            onNodeWithTag("chat.active-automation-pill.stop").assertIsDisplayed()
+            onNodeWithText("Replied to 1 new mention (@l1911l0).", substring = true).assertIsDisplayed()
+            if (captureDir != null) {
+                ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", File(captureDir, "chat_automations_and_detach_en.png"))
+            }
+
+            onNodeWithTag("chat.active-automation-pill.stop").performClick()
+            waitForIdle()
+            assertEquals("sched_x_reply", stoppedFromChat)
+
+            onNodeWithTag("chat.msg.m2.save-script").performClick()
+            waitForIdle()
+            assertEquals("m2", savedFromChatId)
+        }
+    }
+}

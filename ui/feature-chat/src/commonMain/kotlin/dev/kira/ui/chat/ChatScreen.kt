@@ -38,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -153,7 +154,12 @@ import dev.kira.ui.designsystem.resources.slash_t3_desc
 import dev.kira.ui.designsystem.resources.slash_voice_desc
 import dev.kira.ui.designsystem.resources.store_recovery_action
 import kotlinx.coroutines.launch
+import dev.kira.ui.designsystem.resources.chat_automation_active_pill_fmt
+import dev.kira.ui.designsystem.resources.chat_automation_stop_short
+import dev.kira.ui.designsystem.resources.chat_save_as_script
 import dev.kira.ui.designsystem.resources.chat_state_queued
+import dev.kira.ui.designsystem.resources.chat_state_running_on_workspace
+import dev.kira.ui.designsystem.resources.chat_state_running_on_workspace_fmt
 import dev.kira.ui.designsystem.resources.chat_state_sending
 import dev.kira.ui.designsystem.resources.chat_state_streaming
 import dev.kira.ui.designsystem.resources.chat_state_stopped
@@ -333,6 +339,17 @@ data class ChatMessageUi(
 )
 
 @Immutable
+data class ActiveChatAutomationUi(
+    val daemonId: String,
+    val daemonLabel: String,
+    val routineId: String,
+    val name: String,
+    val intervalLabel: String,
+    val noopCount: Long = 0L,
+    val actionCount: Long = 0L,
+)
+
+@Immutable
 data class ChatScreenState(
     val spaceNames: List<String> = listOf("Personal"),
     val activeSpace: String = "Personal",
@@ -383,6 +400,8 @@ data class ChatScreenState(
     val skillSlashCommands: List<Pair<String, String>> = emptyList(),
     /** Chat IDs currently undergoing AI Smart Rename (shows live indicator on rows). */
     val aiRenamingChatIds: Set<String> = emptySet(),
+    /** Active recurring daemon automations/monitors attached to this chat (surfaced as a compact header pill). */
+    val activeAutomations: List<ActiveChatAutomationUi> = emptyList(),
 )
 
 enum class ChatIssue(val message: StringResource) {
@@ -499,6 +518,9 @@ fun ChatScreen(
     onDismissBrowserSecret: () -> Unit = {},
     onContinueMessage: (String) -> Unit = {},
     onContinueUntilFinished: (String) -> Unit = {},
+    onOpenAutomations: (() -> Unit)? = null,
+    onStopChatAutomation: ((daemonId: String, routineId: String) -> Unit)? = null,
+    onSaveMessageAsScript: ((ChatMessageUi) -> Unit)? = null,
     /** Loads encrypted attachment bytes on demand for visual image thumbnails and fullscreen preview. */
     loadAttachmentBytes: (suspend (sha256: String) -> ByteArray?)? = null,
     modifier: Modifier = Modifier,
@@ -765,6 +787,76 @@ fun ChatScreen(
                         }
                     }
 
+                    if (state.activeAutomations.isNotEmpty()) {
+                        val primaryAuto = state.activeAutomations.first()
+                        val extraCount = (state.activeAutomations.size - 1).coerceAtLeast(0)
+                        val autoTitle = if (extraCount > 0) "${primaryAuto.name} (+$extraCount)" else primaryAuto.name
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.14f else 0.09f))
+                                .border(0.5.dp, colors.primary.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
+                                .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                                .testTag("chat.active-automation-pill"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .let { m ->
+                                        if (onOpenAutomations != null) {
+                                            m.kiraClickable(shape = RoundedCornerShape(999.dp), role = Role.Button, onClick = onOpenAutomations)
+                                        } else {
+                                            m
+                                        }
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.success),
+                                )
+                                Text(
+                                    text = stringResource(
+                                        Res.string.chat_automation_active_pill_fmt,
+                                        autoTitle,
+                                        primaryAuto.intervalLabel,
+                                    ),
+                                    style = Kira.typography.caption.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        textDirection = TextDirection.Content,
+                                    ),
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (onStopChatAutomation != null) {
+                                Text(
+                                    text = stringResource(Res.string.chat_automation_stop_short),
+                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.danger,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(colors.danger.copy(alpha = 0.14f))
+                                        .kiraClickable(
+                                            shape = RoundedCornerShape(999.dp),
+                                            role = Role.Button,
+                                            onClick = { onStopChatAutomation(primaryAuto.daemonId, primaryAuto.routineId) },
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        .testTag("chat.active-automation-pill.stop"),
+                                )
+                            }
+                        }
+                    }
+
                     state.issue?.let { issue ->
                         Spacer(Modifier.height(8.dp))
                         val action = when (issue) {
@@ -1015,7 +1107,7 @@ fun ChatScreen(
                                             null
                                         },
                                         modifier = Modifier.testTag("chat.msg.${msg.id}"),
-                                        streaming = msg.stateLabel == "streaming",
+                                        streaming = msg.stateLabel == "streaming" || msg.stateLabel?.startsWith("running_on_workspace") == true,
                                         messageId = msg.id,
                                         reasoningSummary = msg.reasoningSummary,
                                         toolCalls = msg.toolCalls,
@@ -1099,6 +1191,23 @@ fun ChatScreen(
                                             actions = voiceActions,
                                             modifier = Modifier.align(if (msg.isUser) Alignment.End else Alignment.Start).padding(top = 4.dp),
                                         )
+                                    }
+                                    val canSaveScript = !msg.isUser &&
+                                        msg.stateLabel == null &&
+                                        onSaveMessageAsScript != null &&
+                                        ("```python" in msg.text || "```bash" in msg.text || "```sh" in msg.text || "```js" in msg.text || "```node" in msg.text || msg.text.startsWith("[[kira-schedule|"))
+                                    if (canSaveScript) {
+                                        Row(
+                                            modifier = Modifier.padding(top = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            KiraChip(
+                                                label = stringResource(Res.string.chat_save_as_script),
+                                                selected = false,
+                                                onClick = { onSaveMessageAsScript(msg) },
+                                                modifier = Modifier.testTag("chat.msg.${msg.id}.save-script"),
+                                            )
+                                        }
                                     }
                                     val hasRouteMeta = !msg.isUser && (msg.routeLabel != null || msg.routeRemoved)
                                     val costMicros = msg.costMicros?.takeIf { state.showMessageCost && !msg.isUser && (it > 0L || msg.costBreakdown.isNotEmpty()) }
@@ -2001,13 +2110,22 @@ private fun ChatModelPickerHost(picker: ModelPickerUi, actions: ModelPickerActio
 
 /** The localized label for a message state's wire value (`message.state`); unknown values show as they are. */
 @Composable
-private fun stateText(wire: String): String = when (wire) {
-    "queued" -> stringResource(Res.string.chat_state_queued)
-    "sending" -> stringResource(Res.string.chat_state_sending)
-    "streaming" -> stringResource(Res.string.chat_state_streaming)
-    "stopped" -> stringResource(Res.string.chat_state_stopped)
-    "interrupted" -> stringResource(Res.string.chat_state_interrupted)
-    "failed" -> stringResource(Res.string.chat_state_failed)
+private fun stateText(wire: String): String = when {
+    wire == "queued" -> stringResource(Res.string.chat_state_queued)
+    wire == "sending" -> stringResource(Res.string.chat_state_sending)
+    wire == "streaming" -> stringResource(Res.string.chat_state_streaming)
+    wire == "running_on_workspace" -> stringResource(Res.string.chat_state_running_on_workspace)
+    wire.startsWith("running_on_workspace:") -> {
+        val label = wire.removePrefix("running_on_workspace:").trim()
+        if (label.isEmpty()) {
+            stringResource(Res.string.chat_state_running_on_workspace)
+        } else {
+            stringResource(Res.string.chat_state_running_on_workspace_fmt, label)
+        }
+    }
+    wire == "stopped" -> stringResource(Res.string.chat_state_stopped)
+    wire == "interrupted" -> stringResource(Res.string.chat_state_interrupted)
+    wire == "failed" -> stringResource(Res.string.chat_state_failed)
     else -> wire
 }
 

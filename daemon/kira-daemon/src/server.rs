@@ -101,6 +101,9 @@ impl AppState {
             "schedules.once".to_string(),
             "routines.http_fetch".to_string(),
             "routines.validate".to_string(),
+            "routines.noop_gating".to_string(),
+            "routines.control".to_string(),
+            "turns.long_horizon".to_string(),
             "mcp.stdio".to_string(),
             "mcp.http".to_string(),
             "vault.xchacha20".to_string(),
@@ -847,6 +850,13 @@ async fn dispatch_rpc(
                         "name": s.name,
                         "description": s.description,
                         "runtime": s.runtime,
+                        "source": s.source,
+                        "defaultArgs": s.default_args,
+                        "defaultCron": s.default_cron,
+                        "defaultNotifyPolicy": s.default_notify_policy,
+                        "runCount": s.run_count,
+                        "lastRunAt": s.last_run_at,
+                        "lastStatus": s.last_status,
                         "updatedAt": s.updated_at,
                     })
                 })
@@ -890,7 +900,27 @@ async fn dispatch_rpc(
                     "script source exceeds 64 KiB limit".into(),
                 ));
             }
+            let default_args = params
+                .get("default_args")
+                .or_else(|| params.get("defaultArgs"))
+                .cloned();
+            let default_cron = params
+                .get("default_cron")
+                .or_else(|| params.get("defaultCron"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let default_notify_policy = params
+                .get("default_notify_policy")
+                .or_else(|| params.get("defaultNotifyPolicy"))
+                .or_else(|| params.get("notify_on"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| matches!(*s, "action_or_error" | "every_run" | "errors_only"))
+                .map(ToString::to_string);
             let mut scripts = load_daemon_scripts(&state.db).await?;
+            let prev = scripts.get(&script_id).cloned();
             let now = now_unix_millis();
             scripts.insert(
                 script_id.clone(),
@@ -900,6 +930,13 @@ async fn dispatch_rpc(
                     description,
                     runtime,
                     source,
+                    default_args: default_args.or_else(|| prev.as_ref().and_then(|p| p.default_args.clone())),
+                    default_cron: default_cron.or_else(|| prev.as_ref().and_then(|p| p.default_cron.clone())),
+                    default_notify_policy: default_notify_policy
+                        .or_else(|| prev.as_ref().and_then(|p| p.default_notify_policy.clone())),
+                    run_count: prev.as_ref().map(|p| p.run_count).unwrap_or(0),
+                    last_run_at: prev.as_ref().and_then(|p| p.last_run_at),
+                    last_status: prev.as_ref().and_then(|p| p.last_status.clone()),
                     updated_at: now,
                 },
             );
@@ -1140,13 +1177,29 @@ async fn dispatch_rpc(
                 .get("enabled")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            crate::scheduler::validate_routine_definition(
+            let parsed_steps = crate::scheduler::validate_routine_definition(
                 &cron_expr,
                 &timezone,
                 &missed_policy,
                 &steps_json,
             )
             .map_err(|e| (StatusCode::BAD_REQUEST, "invalid_routine", e.to_string()))?;
+            let is_recurring_script = !cron_expr.trim().starts_with("once:")
+                && parsed_steps.iter().any(|s| s.kind == "script");
+            let raw_notify_policy = params
+                .get("notify_policy")
+                .or_else(|| params.get("notifyPolicy"))
+                .or_else(|| params.get("notify_on"))
+                .or_else(|| params.get("notifyOn"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase());
+            let notify_policy = match raw_notify_policy.as_deref() {
+                Some("action_or_error") | Some("action_only") => "action_or_error".to_string(),
+                Some("errors_only") => "errors_only".to_string(),
+                Some("every_run") => "every_run".to_string(),
+                _ if is_recurring_script => "action_or_error".to_string(),
+                _ => "every_run".to_string(),
+            };
             state
                 .db
                 .upsert_routine(RoutineRow {
@@ -1163,10 +1216,76 @@ async fn dispatch_rpc(
                     last_run_at: None,
                     last_status: None,
                     last_error: None,
+                    notify_policy: notify_policy.clone(),
+                    run_count: 0,
+                    noop_count: 0,
+                    action_count: 0,
+                    last_noop_at: None,
+                    last_noop_summary: None,
+                    last_action_at: None,
+                    last_action_summary: None,
+                    last_output_summary: None,
                 })
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
-            Ok(json!({ "routineId": routine_id, "originChatId": origin_chat_id, "saved": true }))
+            Ok(json!({
+                "routineId": routine_id,
+                "originChatId": origin_chat_id,
+                "notifyPolicy": notify_policy,
+                "saved": true
+            }))
+        }
+        "routines.set_enabled" => {
+            let routine_id = required_str(&params, "routine_id", "routineId")?;
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        "enabled boolean is required".into(),
+                    )
+                })?;
+            let updated = state
+                .db
+                .set_routine_enabled(routine_id.to_string(), enabled, now_unix_millis())
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "routineId": routine_id, "enabled": enabled, "updated": updated }))
+        }
+        "routines.update_notify_policy" => {
+            let routine_id = required_str(&params, "routine_id", "routineId")?;
+            let raw = params
+                .get("notify_policy")
+                .or_else(|| params.get("notifyPolicy"))
+                .or_else(|| params.get("notify_on"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let normalized = match raw.as_str() {
+                "action_or_error" | "action_only" => "action_or_error",
+                "every_run" => "every_run",
+                "errors_only" => "errors_only",
+                _ => {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        "notify_policy must be action_or_error, every_run, or errors_only".into(),
+                    ))
+                }
+            };
+            let updated = state
+                .db
+                .set_routine_notify_policy(
+                    routine_id.to_string(),
+                    normalized.to_string(),
+                    now_unix_millis(),
+                )
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+            Ok(json!({ "routineId": routine_id, "notifyPolicy": normalized, "updated": updated }))
         }
         "routines.delete" => {
             let routine_id = required_str(&params, "routine_id", "routineId")?;
@@ -1361,15 +1480,35 @@ async fn dispatch_rpc(
             let mut subs = crate::scheduler::load_push_subscriptions(&state.db)
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, "db_error", e))?;
+            // Deduplicate by BOTH `device_id` AND `push_handle` so re-registering/re-pairing never leaves
+            // duplicate subscriptions pointing at the same APNs/FCM handle.
+            let mut prev_delivered_seqs: Vec<i64> = subs
+                .get(&device_id)
+                .map(|s| s.delivered_seqs.clone())
+                .unwrap_or_default();
+            let duplicate_ids: Vec<String> = subs
+                .iter()
+                .filter(|(id, rec)| *id != &device_id && rec.push_handle.trim() == push_handle.trim())
+                .map(|(id, _)| id.clone())
+                .collect();
+            for dup_id in duplicate_ids {
+                if let Some(removed) = subs.remove(&dup_id) {
+                    for s in removed.delivered_seqs {
+                        if !prev_delivered_seqs.contains(&s) {
+                            prev_delivered_seqs.push(s);
+                        }
+                    }
+                }
+            }
+            if prev_delivered_seqs.len() > 128 {
+                let excess = prev_delivered_seqs.len() - 128;
+                prev_delivered_seqs.drain(0..excess);
+            }
             let prev_counter = subs
                 .get(&device_id)
                 .filter(|existing| existing.kid == kid && existing.epoch == epoch)
                 .map(|existing| existing.counter)
                 .unwrap_or(0);
-            let prev_delivered_seqs = subs
-                .get(&device_id)
-                .map(|s| s.delivered_seqs.clone())
-                .unwrap_or_default();
             subs.insert(
                 device_id.clone(),
                 crate::scheduler::PushSubscriptionRecord {
@@ -1827,6 +1966,18 @@ pub(crate) struct DaemonScriptRecord {
     pub description: String,
     pub runtime: String,
     pub source: String,
+    #[serde(default)]
+    pub default_args: Option<Value>,
+    #[serde(default)]
+    pub default_cron: Option<String>,
+    #[serde(default)]
+    pub default_notify_policy: Option<String>,
+    #[serde(default)]
+    pub run_count: u64,
+    #[serde(default)]
+    pub last_run_at: Option<i64>,
+    #[serde(default)]
+    pub last_status: Option<String>,
     pub updated_at: i64,
 }
 
@@ -1938,10 +2089,20 @@ pub(crate) async fn run_saved_script_on_db(
         Ok(Ok(out)) => {
             let stdout_full = String::from_utf8_lossy(&out.stdout);
             let stderr_full = String::from_utf8_lossy(&out.stderr);
+            let exit_code = out.status.code().unwrap_or(-1);
+            let run_now = now_unix_millis();
+            if let Ok(mut all_scripts) = load_daemon_scripts(db).await {
+                if let Some(rec) = all_scripts.get_mut(&script.script_id) {
+                    rec.run_count = rec.run_count.saturating_add(1);
+                    rec.last_run_at = Some(run_now);
+                    rec.last_status = Some(if exit_code == 0 { "ok".to_string() } else { format!("exit_{exit_code}") });
+                    let _ = save_daemon_scripts(db, &all_scripts).await;
+                }
+            }
             Ok(json!({
                 "scriptId": script.script_id,
                 "runtime": script.runtime,
-                "exitCode": out.status.code().unwrap_or(-1),
+                "exitCode": exit_code,
                 "timedOut": false,
                 "durationMs": started.elapsed().as_millis() as u64,
                 "stdout": stdout_full.chars().take(16_384).collect::<String>(),
@@ -3269,5 +3430,57 @@ mod tests {
             .await
             .expect("push.unregister");
         assert_eq!(unreg["removed"], json!(true));
+
+        // 6. push.register deduplicates by push_handle when device_id rotates, and routines.set_enabled / update_notify_policy work.
+        dispatch_rpc(
+            &state,
+            "push.register",
+            json!({
+                "device_id": "dev-old",
+                "relay_url": "https://push.kira.example",
+                "push_handle": "shared_apns_handle_123",
+                "kid": "k1",
+                "key_b64": key_b64,
+                "epoch": 1
+            }),
+        )
+        .await
+        .expect("register old");
+        let reg_new = dispatch_rpc(
+            &state,
+            "push.register",
+            json!({
+                "device_id": "dev-new",
+                "relay_url": "https://push.kira.example",
+                "push_handle": "shared_apns_handle_123",
+                "kid": "k1",
+                "key_b64": key_b64,
+                "epoch": 1
+            }),
+        )
+        .await
+        .expect("register new");
+        assert_eq!(reg_new["count"], json!(1), "same push_handle under new device_id must collapse to 1 row");
+
+        let paused = dispatch_rpc(
+            &state,
+            "routines.set_enabled",
+            json!({ "routine_id": "sched_btc", "enabled": false }),
+        )
+        .await
+        .expect("routines.set_enabled");
+        assert_eq!(paused["updated"], json!(true));
+        let policy = dispatch_rpc(
+            &state,
+            "routines.update_notify_policy",
+            json!({ "routine_id": "sched_btc", "notify_policy": "action_or_error" }),
+        )
+        .await
+        .expect("routines.update_notify_policy");
+        assert_eq!(policy["updated"], json!(true));
+        let listed = dispatch_rpc(&state, "routines.list", json!({})).await.expect("routines.list");
+        let r0 = listed["routines"].as_array().unwrap().iter().find(|r| r["routine_id"] == "sched_btc").unwrap();
+        assert_eq!(r0["enabled"], json!(false));
+        assert_eq!(r0["notify_policy"], json!("action_or_error"));
     }
 }

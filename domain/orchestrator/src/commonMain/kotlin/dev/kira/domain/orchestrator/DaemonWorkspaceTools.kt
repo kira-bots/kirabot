@@ -234,6 +234,7 @@ class DaemonScheduleCreateTool(
                 put("type", "object")
                 put("description", "Optional JSON arguments passed to script_id when the schedule fires")
             },
+            "notify_on" to daemonStrProp("Notification & chat-posting policy: 'action_or_error' (default for recurring script monitors — stays silent on no-op/idle checks), 'every_run' (always notify), or 'errors_only'"),
             "message" to daemonStrProp("Template text to deliver when the schedule runs (can include {{prev}} from fetch_url, script_id, or prior step)"),
             "prompt" to daemonStrProp("Optional LLM prompt to run on the daemon (uses vaulted BYOK/Ollama grant if configured; can include {{prev}})"),
             "provider" to daemonStrProp("Optional LLM provider for prompt step: gemini | openai | anthropic | ollama"),
@@ -294,6 +295,15 @@ class DaemonScheduleCreateTool(
             missingCapabilityError(target, "workspace.scripts", "scheduled saved scripts")?.let { return it }
         }
 
+        val rawNotifyOn = args["notify_on"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+            ?: args["notify_policy"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+        val effectiveNotifyPolicy = when (rawNotifyOn) {
+            "action_or_error", "action_only" -> "action_or_error"
+            "every_run" -> "every_run"
+            "errors_only" -> "errors_only"
+            else -> if (usesScript && oneShotTriggerMs == null) "action_or_error" else "every_run"
+        }
+
         val rpcParams = buildJsonObject {
             put("routine_id", routineId)
             put("space_id", ctx.spaceId.value)
@@ -302,6 +312,7 @@ class DaemonScheduleCreateTool(
             put("cron_expr", effectiveCronExpr)
             put("timezone", timezone)
             put("missed_policy", "coalesce_latest")
+            put("notify_policy", effectiveNotifyPolicy)
             put("steps", steps)
             put("enabled", true)
         }
@@ -403,6 +414,8 @@ class DaemonScheduleCreateTool(
                     put("kind", "template")
                     put("prompt", prompt)
                 })
+            } else if (scriptId != null && fetchUrl == null) {
+                // Keep direct script output unwrapped so daemon no-op detection and clean human summary formatting apply directly.
             } else if (hasDataStep) {
                 add(buildJsonObject {
                     put("kind", "template")

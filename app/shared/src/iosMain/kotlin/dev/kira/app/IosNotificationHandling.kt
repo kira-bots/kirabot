@@ -146,16 +146,65 @@ internal fun drainIosSeenPushEventIds(): Set<String> = runCatching {
  */
 private class KiraNotificationDelegate : NSObject(), UNUserNotificationCenterDelegateProtocol {
     val tappedLinks = MutableStateFlow<String?>(null)
+    private val presentLock = dev.kira.core.common.SimpleLock()
+    private val presentedEventIds = mutableListOf<String>()
+
+    private fun claimPresentOnce(eventId: String?): Boolean {
+        val clean = eventId?.trim().orEmpty()
+        if (clean.isEmpty()) return true
+        val canonical = if (clean.startsWith("daemon-event:")) {
+            "daemon:" + clean.removePrefix("daemon-event:")
+        } else {
+            clean
+        }
+        return presentLock.withLock {
+            if (canonical in presentedEventIds) {
+                false
+            } else {
+                presentedEventIds += canonical
+                if (presentedEventIds.size > 256) {
+                    presentedEventIds.removeAt(0)
+                }
+                true
+            }
+        }
+    }
 
     override fun userNotificationCenter(
         center: UNUserNotificationCenter,
         willPresentNotification: UNNotification,
         withCompletionHandler: (UNNotificationPresentationOptions) -> Unit,
     ) {
+        val reqId = willPresentNotification.request.identifier.trim()
         val info = willPresentNotification.request.content.userInfo
-        (info["kira_event_id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { eventId ->
+        val eventId = (info["kira_event_id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: reqId.takeIf { it.startsWith("daemon:") || it.startsWith("daemon-event:") }
+        if (eventId != null) {
             persistIosSeenPushEventId(eventId)
             processKiraControllerOrNull()?.recordSeenPushEventIds(setOf(eventId))
+        }
+        if (!claimPresentOnce(eventId)) {
+            withCompletionHandler(0uL)
+            return
+        }
+        val link = (info["deep_link"] as? String)?.trim()
+            ?: (info["kira_deep_link"] as? String)?.trim()
+        val chatId = (info["kira_chat_id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: link?.takeIf { it.startsWith("kira://chat/") }
+                ?.removePrefix("kira://chat/")
+                ?.substringBefore("?")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        val kind = (info["kira_kind"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: willPresentNotification.request.content.categoryIdentifier.trim()
+        val suppress = processKiraControllerOrNull()?.shouldSuppressForegroundBanner(
+            eventId = eventId,
+            chatId = chatId,
+            kind = kind,
+        ) == true
+        if (suppress) {
+            withCompletionHandler(0uL)
+            return
         }
         withCompletionHandler(UNNotificationPresentationOptionBanner or UNNotificationPresentationOptionList or UNNotificationPresentationOptionSound)
     }

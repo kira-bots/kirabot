@@ -26,23 +26,47 @@ data class RecoveryReport(
  * - `running` outbox jobs return to `pending` (at-least-once delivery).
  */
 internal object StartupRecovery {
+    const val DAEMON_ACTIVE_TURNS_SETTING_KEY: String = "daemon.active_turns.v1"
+
     fun run(store: KiraStore): RecoveryReport = store.write {
+        val daemonOwnedMsgIds = parseDaemonOwnedMessageIds(
+            db.settingsQueries.getSetting(DAEMON_ACTIVE_TURNS_SETTING_KEY).executeAsOneOrNull(),
+        )
+        val daemonOwnedChatIds = mutableSetOf<String>()
         val messages = db.messageQueries.staleMessages().executeAsList()
+        val interruptedMsgIds = mutableListOf<String>()
         messages.forEach { m ->
+            if (m.state == "streaming" && m.id in daemonOwnedMsgIds) {
+                // Keep daemon-offloaded assistant turns in `streaming` across app suspension/relaunch so the UI
+                // shows "Running on Workspace..." and seamlessly reconciles or re-attaches via `turn.poll` / `sync.chat_delta`.
+                daemonOwnedChatIds += m.chat_id
+                return@forEach
+            }
             db.messageQueries.setMessageStateIf(state = "interrupted", error_code = "process_restart", now = now, id = m.id, expected = m.state)
             event(m.space_id, "message", m.id, "state", buildJsonObject {
                 put("from", m.state); put("to", "interrupted"); put("reason", "process_restart")
             })
+            interruptedMsgIds += m.id
         }
         val runs = db.runQueries.staleRuns().executeAsList()
+        val interruptedRunIds = mutableListOf<String>()
+        val preservedRunIds = mutableSetOf<String>()
         runs.forEach { r ->
+            if (r.chat_id in daemonOwnedChatIds) {
+                preservedRunIds += r.id
+                return@forEach
+            }
             db.runQueries.setRunStateIf(state = "interrupted", now = now, id = r.id, expected = "running")
             event(r.space_id, "run", r.id, "state", buildJsonObject { put("from", "running"); put("to", "interrupted") })
+            interruptedRunIds += r.id
         }
         val tools = db.runQueries.staleToolCalls().executeAsList()
+        val cancelledToolIds = mutableListOf<String>()
         tools.forEach { t ->
+            if (t.run_id in preservedRunIds) return@forEach
             db.runQueries.finishToolCall(status = "cancelled", result_part_ref = null, duration_ms = null, now = now, id = t.id)
             event(t.space_id, "tool_call", t.id, "state", buildJsonObject { put("from", t.status); put("to", "cancelled") })
+            cancelledToolIds += t.id
         }
         val effects = db.effectQueries.effectsInState("dispatching").executeAsList()
         effects.forEach { e ->
@@ -55,6 +79,16 @@ internal object StartupRecovery {
         }
         val jobs = db.outboxQueries.staleJobs().executeAsList()
         jobs.forEach { j -> db.outboxQueries.retryJob(next_attempt_at = now, last_error = "process_restart", now = now, id = j.id) }
-        RecoveryReport(messages.map { it.id }, runs.map { it.id }, tools.map { it.id }, effects.map { it.id }, jobs.size)
+        RecoveryReport(interruptedMsgIds, interruptedRunIds, cancelledToolIds, effects.map { it.id }, jobs.size)
+    }
+
+    private fun parseDaemonOwnedMessageIds(raw: String?): Set<String> {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty() || !text.startsWith("{")) return emptySet()
+        return runCatching {
+            val obj = kotlinx.serialization.json.Json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject
+                ?: return@runCatching emptySet()
+            obj.keys
+        }.getOrDefault(emptySet())
     }
 }

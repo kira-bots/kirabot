@@ -1,0 +1,1000 @@
+package dev.kira.app
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.kira.ui.designsystem.components.KiraButton
+import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraCard
+import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
+import dev.kira.ui.designsystem.components.KiraDivider
+import dev.kira.ui.designsystem.components.KiraEmptyState
+import dev.kira.ui.designsystem.components.KiraIconKind
+import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraSectionHeader
+import dev.kira.ui.designsystem.components.KiraSegmentedControl
+import dev.kira.ui.designsystem.components.KiraSheet
+import dev.kira.ui.designsystem.components.KiraStatusPill
+import dev.kira.ui.designsystem.components.KiraSwitch
+import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.kiraClickable
+import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.automations_action_edit
+import dev.kira.ui.designsystem.resources.automations_action_new_script
+import dev.kira.ui.designsystem.resources.automations_action_pause
+import dev.kira.ui.designsystem.resources.automations_action_resume
+import dev.kira.ui.designsystem.resources.automations_action_run_now
+import dev.kira.ui.designsystem.resources.automations_action_schedule
+import dev.kira.ui.designsystem.resources.automations_action_stop
+import dev.kira.ui.designsystem.resources.automations_empty_active_subtitle
+import dev.kira.ui.designsystem.resources.automations_empty_active_title
+import dev.kira.ui.designsystem.resources.automations_empty_history_subtitle
+import dev.kira.ui.designsystem.resources.automations_empty_history_title
+import dev.kira.ui.designsystem.resources.automations_empty_scripts_subtitle
+import dev.kira.ui.designsystem.resources.automations_empty_scripts_title
+import dev.kira.ui.designsystem.resources.automations_interval_15m
+import dev.kira.ui.designsystem.resources.automations_interval_1h
+import dev.kira.ui.designsystem.resources.automations_interval_2m
+import dev.kira.ui.designsystem.resources.automations_interval_5m
+import dev.kira.ui.designsystem.resources.automations_interval_daily
+import dev.kira.ui.designsystem.resources.automations_last_run_fmt
+import dev.kira.ui.designsystem.resources.automations_metrics_fmt
+import dev.kira.ui.designsystem.resources.automations_never_run
+import dev.kira.ui.designsystem.resources.automations_notify_action_only
+import dev.kira.ui.designsystem.resources.automations_notify_errors_only
+import dev.kira.ui.designsystem.resources.automations_notify_every_run
+import dev.kira.ui.designsystem.resources.automations_schedule_activate
+import dev.kira.ui.designsystem.resources.automations_schedule_args_label
+import dev.kira.ui.designsystem.resources.automations_schedule_cron_label
+import dev.kira.ui.designsystem.resources.automations_schedule_interval_label
+import dev.kira.ui.designsystem.resources.automations_schedule_name_label
+import dev.kira.ui.designsystem.resources.automations_schedule_notify_label
+import dev.kira.ui.designsystem.resources.automations_schedule_title
+import dev.kira.ui.designsystem.resources.automations_schedule_workspace_label
+import dev.kira.ui.designsystem.resources.automations_script_desc_placeholder
+import dev.kira.ui.designsystem.resources.automations_script_editor_title_edit
+import dev.kira.ui.designsystem.resources.automations_script_editor_title_new
+import dev.kira.ui.designsystem.resources.automations_script_id_placeholder
+import dev.kira.ui.designsystem.resources.automations_script_name_placeholder
+import dev.kira.ui.designsystem.resources.automations_script_save
+import dev.kira.ui.designsystem.resources.automations_script_source_placeholder
+import dev.kira.ui.designsystem.resources.automations_show_quiet_checks
+import dev.kira.ui.designsystem.resources.automations_status_action
+import dev.kira.ui.designsystem.resources.automations_status_active
+import dev.kira.ui.designsystem.resources.automations_status_failed
+import dev.kira.ui.designsystem.resources.automations_status_noop
+import dev.kira.ui.designsystem.resources.automations_status_paused
+import dev.kira.ui.designsystem.resources.automations_subtitle
+import dev.kira.ui.designsystem.resources.automations_tab_active
+import dev.kira.ui.designsystem.resources.automations_tab_history
+import dev.kira.ui.designsystem.resources.automations_tab_scripts
+import dev.kira.ui.designsystem.resources.automations_title
+import dev.kira.ui.designsystem.resources.cancel
+import dev.kira.ui.designsystem.resources.dismiss
+import dev.kira.ui.designsystem.resources.refresh
+import dev.kira.ui.designsystem.resources.remove
+import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.designsystem.theme.KiraRadius
+import org.jetbrains.compose.resources.stringResource
+
+@Immutable
+data class DaemonAutomationUi(
+    val daemonId: String,
+    val daemonLabel: String,
+    val routineId: String,
+    val name: String,
+    val cronExpr: String,
+    val intervalLabel: String,
+    val enabled: Boolean,
+    val notifyPolicy: String = "action_or_error",
+    val originChatId: String? = null,
+    val runCount: Long = 0L,
+    val noopCount: Long = 0L,
+    val actionCount: Long = 0L,
+    val lastRunLabel: String? = null,
+    val lastStatus: String? = null,
+    val lastSummary: String? = null,
+    val lastError: String? = null,
+    val busy: Boolean = false,
+)
+
+@Immutable
+data class ReusableScriptItemUi(
+    val id: String,
+    val name: String,
+    val description: String,
+    /** `"daemon"`, `"local"`, `"browser"`, or `"mcp"`. */
+    val target: String,
+    val runtime: String = "python3",
+    val source: String = "",
+    val daemonId: String? = null,
+    val daemonLabel: String? = null,
+    val defaultCron: String = "*/2 * * * *",
+    val defaultNotifyPolicy: String = "action_or_error",
+    val defaultArgsJson: String = "{}",
+    val runCount: Int = 0,
+    val lastStatus: String? = null,
+    val busy: Boolean = false,
+)
+
+@Immutable
+data class AutomationRunHistoryItemUi(
+    val id: String,
+    val routineId: String,
+    val routineName: String,
+    val daemonLabel: String,
+    /** `"action"` | `"completed"` | `"noop"` | `"failed"` | `"running"` */
+    val status: String,
+    val timeLabel: String,
+    val summary: String,
+    val isNoop: Boolean = false,
+)
+
+@Immutable
+data class AutomationsWorkspaceOptionUi(
+    val daemonId: String,
+    val label: String,
+    val online: Boolean,
+)
+
+@Immutable
+data class AutomationsHubUiState(
+    val activeSchedules: List<DaemonAutomationUi> = emptyList(),
+    val savedScripts: List<ReusableScriptItemUi> = emptyList(),
+    val recentRuns: List<AutomationRunHistoryItemUi> = emptyList(),
+    val workspaces: List<AutomationsWorkspaceOptionUi> = emptyList(),
+    val loading: Boolean = false,
+    val statusBanner: String? = null,
+    val prefillScriptDraft: ReusableScriptDraft? = null,
+)
+
+@Immutable
+data class ReusableScriptDraft(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val runtime: String = "python3",
+    val source: String = "",
+    val daemonId: String? = null,
+)
+
+/**
+ * Dedicated **Scripts & Automations Control Center** reachable in 1 tap from Workspaces,
+ * Assistants & Routines, and active chat monitor pills.
+ *
+ * Cleanly separates:
+ * - **Active & Scheduled** monitors (1-tap Pause/Resume switch, Stop, Run now, Notify policy toggle, quiet vs action counts)
+ * - **Saved Scripts Library** (Run now, Schedule/Activate in any workspace/chat, Edit, Delete, New Script)
+ * - **Recent Run History** (filters out noisy quiet checks by default with an opt-in toggle)
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ScriptsAutomationsSheet(
+    state: AutomationsHubUiState,
+    initialTab: Int = 0,
+    onRefresh: () -> Unit,
+    onToggleRoutineEnabled: (daemonId: String, routineId: String, enabled: Boolean) -> Unit,
+    onUpdateNotifyPolicy: (daemonId: String, routineId: String, policy: String) -> Unit,
+    onRunRoutineNow: (daemonId: String, routineId: String) -> Unit,
+    onDeleteRoutine: (daemonId: String, routineId: String) -> Unit,
+    onRunScriptNow: (script: ReusableScriptItemUi) -> Unit,
+    onScheduleScript: (
+        script: ReusableScriptItemUi,
+        daemonId: String,
+        name: String,
+        cronExpr: String,
+        notifyPolicy: String,
+        argsJson: String,
+    ) -> Unit,
+    onSaveScript: (
+        id: String,
+        name: String,
+        description: String,
+        runtime: String,
+        source: String,
+        daemonId: String?,
+    ) -> Unit,
+    onDeleteScript: (script: ReusableScriptItemUi) -> Unit,
+    onClearPrefillDraft: () -> Unit = {},
+    onDismiss: () -> Unit,
+) {
+    var selectedTab by remember(initialTab, state.prefillScriptDraft) {
+        mutableIntStateOf(if (state.prefillScriptDraft != null) 1 else initialTab.coerceIn(0, 2))
+    }
+    var showQuietChecks by remember { mutableStateOf(false) }
+    var schedulingScript by remember { mutableStateOf<ReusableScriptItemUi?>(null) }
+    var editingDraft by remember(state.prefillScriptDraft) { mutableStateOf(state.prefillScriptDraft) }
+
+    val activeCount = state.activeSchedules.count { it.enabled }
+    val colors = Kira.colors
+
+    KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("automations.sheet")) { close ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KiraSectionHeader(
+                    title = stringResource(Res.string.automations_title),
+                    subtitle = stringResource(Res.string.automations_subtitle),
+                    modifier = Modifier.weight(1f),
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.REFRESH,
+                    contentDescriptionText = stringResource(Res.string.refresh),
+                    onClick = onRefresh,
+                    sizeDp = 32,
+                    modifier = Modifier.testTag("automations.refresh"),
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.dismiss),
+                    onClick = {
+                        onClearPrefillDraft()
+                        close()
+                    },
+                    sizeDp = 32,
+                    modifier = Modifier.testTag("automations.close"),
+                )
+            }
+
+            KiraSegmentedControl(
+                options = listOf(
+                    "${stringResource(Res.string.automations_tab_active)} ($activeCount)",
+                    "${stringResource(Res.string.automations_tab_scripts)} (${state.savedScripts.size})",
+                    stringResource(Res.string.automations_tab_history),
+                ),
+                selectedIndex = selectedTab,
+                onSelect = {
+                    selectedTab = it
+                    schedulingScript = null
+                },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                optionTagPrefix = "automations.tab",
+            )
+
+            state.statusBanner?.takeIf { it.isNotBlank() }?.let { banner ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(KiraRadius.m))
+                        .background(colors.primary.copy(alpha = 0.12f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("automations.banner"),
+                ) {
+                    Text(
+                        text = banner,
+                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                        color = colors.primary,
+                    )
+                }
+            }
+
+            KiraDivider(modifier = Modifier.padding(top = 6.dp))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (selectedTab) {
+                    0 -> ActiveSchedulesTab(
+                        schedules = state.activeSchedules,
+                        onToggleEnabled = onToggleRoutineEnabled,
+                        onUpdateNotifyPolicy = onUpdateNotifyPolicy,
+                        onRunNow = onRunRoutineNow,
+                        onDelete = onDeleteRoutine,
+                        onJumpToScripts = { selectedTab = 1 },
+                    )
+                    1 -> SavedScriptsTab(
+                        scripts = state.savedScripts,
+                        workspaces = state.workspaces,
+                        schedulingScript = schedulingScript,
+                        editingDraft = editingDraft,
+                        onStartSchedule = { schedulingScript = it; editingDraft = null },
+                        onCancelSchedule = { schedulingScript = null },
+                        onConfirmSchedule = { script, daemonId, name, cronExpr, notifyPolicy, argsJson ->
+                            onScheduleScript(script, daemonId, name, cronExpr, notifyPolicy, argsJson)
+                            schedulingScript = null
+                            selectedTab = 0
+                        },
+                        onStartNewScript = {
+                            schedulingScript = null
+                            editingDraft = ReusableScriptDraft(
+                                daemonId = state.workspaces.firstOrNull { it.online }?.daemonId
+                                    ?: state.workspaces.firstOrNull()?.daemonId,
+                            )
+                        },
+                        onStartEditScript = { s ->
+                            schedulingScript = null
+                            editingDraft = ReusableScriptDraft(
+                                id = s.id,
+                                name = s.name,
+                                description = s.description,
+                                runtime = s.runtime,
+                                source = s.source,
+                                daemonId = s.daemonId,
+                            )
+                        },
+                        onCancelEdit = {
+                            editingDraft = null
+                            onClearPrefillDraft()
+                        },
+                        onConfirmSaveScript = { id, name, desc, runtime, source, daemonId ->
+                            onSaveScript(id, name, desc, runtime, source, daemonId)
+                            editingDraft = null
+                            onClearPrefillDraft()
+                        },
+                        onRunScriptNow = onRunScriptNow,
+                        onDeleteScript = onDeleteScript,
+                    )
+                    else -> RecentHistoryTab(
+                        runs = state.recentRuns,
+                        showQuietChecks = showQuietChecks,
+                        onToggleShowQuiet = { showQuietChecks = it },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActiveSchedulesTab(
+    schedules: List<DaemonAutomationUi>,
+    onToggleEnabled: (daemonId: String, routineId: String, enabled: Boolean) -> Unit,
+    onUpdateNotifyPolicy: (daemonId: String, routineId: String, policy: String) -> Unit,
+    onRunNow: (daemonId: String, routineId: String) -> Unit,
+    onDelete: (daemonId: String, routineId: String) -> Unit,
+    onJumpToScripts: () -> Unit,
+) {
+    if (schedules.isEmpty()) {
+        KiraEmptyState(
+            title = stringResource(Res.string.automations_empty_active_title),
+            subtitle = stringResource(Res.string.automations_empty_active_subtitle),
+            icon = KiraIconKind.CLOCK,
+            actionLabel = stringResource(Res.string.automations_tab_scripts),
+            onAction = onJumpToScripts,
+        )
+        return
+    }
+    schedules.forEach { item ->
+        KiraCard(
+            containerColor = Kira.colors.surfaceVariant,
+            modifier = Modifier.fillMaxWidth().testTag("automations.routine.${item.routineId}"),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = item.name,
+                        style = Kira.typography.body.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            textDirection = TextDirection.Content,
+                        ),
+                        color = Kira.colors.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        KiraStatusPill(
+                            text = stringResource(
+                                if (item.enabled) Res.string.automations_status_active else Res.string.automations_status_paused,
+                            ),
+                            tone = if (item.enabled) KiraPillTone.SUCCESS else KiraPillTone.WARNING,
+                            showDot = item.enabled,
+                        )
+                        KiraStatusPill(text = item.intervalLabel, tone = KiraPillTone.ACCENT)
+                        KiraStatusPill(text = item.daemonLabel, tone = KiraPillTone.NEUTRAL)
+                    }
+                }
+                KiraSwitch(
+                    checked = item.enabled,
+                    onCheckedChange = { next -> onToggleEnabled(item.daemonId, item.routineId, next) },
+                    modifier = Modifier.testTag("automations.routine.${item.routineId}.switch"),
+                )
+            }
+
+            // Silent checks vs actions taken & last run line
+            val metricsPart = stringResource(Res.string.automations_metrics_fmt, item.noopCount.toInt(), item.actionCount.toInt())
+            val lastRunPart = item.lastRunLabel?.let { stringResource(Res.string.automations_last_run_fmt, it) }
+                ?: stringResource(Res.string.automations_never_run)
+            Text(
+                text = "$metricsPart · $lastRunPart",
+                style = Kira.typography.caption,
+                color = Kira.colors.onSurfaceVariant,
+            )
+
+            val summaryText = item.lastError?.takeIf { it.isNotBlank() } ?: item.lastSummary?.takeIf { it.isNotBlank() }
+            if (summaryText != null) {
+                Text(
+                    text = summaryText.take(180),
+                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                    color = if (!item.lastError.isNullOrBlank()) Kira.colors.danger else Kira.colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            // 1-tap notification policy selector
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val policies = listOf(
+                    "action_or_error" to stringResource(Res.string.automations_notify_action_only),
+                    "every_run" to stringResource(Res.string.automations_notify_every_run),
+                    "errors_only" to stringResource(Res.string.automations_notify_errors_only),
+                )
+                policies.forEach { (wire, label) ->
+                    KiraChip(
+                        label = label,
+                        selected = item.notifyPolicy == wire,
+                        onClick = { onUpdateNotifyPolicy(item.daemonId, item.routineId, wire) },
+                        modifier = Modifier.testTag("automations.routine.${item.routineId}.policy.$wire"),
+                    )
+                }
+            }
+
+            // 1-tap prominent Stop / Resume + Run now + Delete controls
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (item.enabled) {
+                    KiraButton(
+                        text = stringResource(Res.string.automations_action_stop),
+                        icon = KiraIconKind.STOP,
+                        style = KiraButtonStyle.Destructive,
+                        busy = item.busy,
+                        onClick = { onToggleEnabled(item.daemonId, item.routineId, false) },
+                        modifier = Modifier.testTag("automations.routine.${item.routineId}.stop"),
+                    )
+                } else {
+                    KiraButton(
+                        text = stringResource(Res.string.automations_action_resume),
+                        icon = KiraIconKind.PLAY,
+                        style = KiraButtonStyle.Primary,
+                        busy = item.busy,
+                        onClick = { onToggleEnabled(item.daemonId, item.routineId, true) },
+                        modifier = Modifier.testTag("automations.routine.${item.routineId}.resume"),
+                    )
+                }
+                KiraButton(
+                    text = stringResource(Res.string.automations_action_run_now),
+                    icon = KiraIconKind.SPARKLES,
+                    style = KiraButtonStyle.Secondary,
+                    busy = item.busy,
+                    onClick = { onRunNow(item.daemonId, item.routineId) },
+                    modifier = Modifier.testTag("automations.routine.${item.routineId}.run"),
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.DELETE,
+                    contentDescriptionText = stringResource(Res.string.remove),
+                    onClick = { onDelete(item.daemonId, item.routineId) },
+                    sizeDp = 32,
+                    compact = true,
+                    modifier = Modifier.testTag("automations.routine.${item.routineId}.delete"),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SavedScriptsTab(
+    scripts: List<ReusableScriptItemUi>,
+    workspaces: List<AutomationsWorkspaceOptionUi>,
+    schedulingScript: ReusableScriptItemUi?,
+    editingDraft: ReusableScriptDraft?,
+    onStartSchedule: (ReusableScriptItemUi) -> Unit,
+    onCancelSchedule: () -> Unit,
+    onConfirmSchedule: (ReusableScriptItemUi, String, String, String, String, String) -> Unit,
+    onStartNewScript: () -> Unit,
+    onStartEditScript: (ReusableScriptItemUi) -> Unit,
+    onCancelEdit: () -> Unit,
+    onConfirmSaveScript: (String, String, String, String, String, String?) -> Unit,
+    onRunScriptNow: (ReusableScriptItemUi) -> Unit,
+    onDeleteScript: (ReusableScriptItemUi) -> Unit,
+) {
+    if (editingDraft != null) {
+        ScriptEditorCard(
+            draft = editingDraft,
+            workspaces = workspaces,
+            onCancel = onCancelEdit,
+            onSave = onConfirmSaveScript,
+        )
+        return
+    }
+
+    if (schedulingScript != null) {
+        ScheduleScriptCard(
+            script = schedulingScript,
+            workspaces = workspaces,
+            onCancel = onCancelSchedule,
+            onActivate = { daemonId, name, cronExpr, notifyPolicy, argsJson ->
+                onConfirmSchedule(schedulingScript, daemonId, name, cronExpr, notifyPolicy, argsJson)
+            },
+        )
+        return
+    }
+
+    KiraButton(
+        text = stringResource(Res.string.automations_action_new_script),
+        icon = KiraIconKind.PLUS,
+        style = KiraButtonStyle.Secondary,
+        onClick = onStartNewScript,
+        modifier = Modifier.fillMaxWidth().testTag("automations.script.new"),
+    )
+
+    if (scripts.isEmpty()) {
+        KiraEmptyState(
+            title = stringResource(Res.string.automations_empty_scripts_title),
+            subtitle = stringResource(Res.string.automations_empty_scripts_subtitle),
+            icon = KiraIconKind.TERMINAL,
+        )
+        return
+    }
+
+    scripts.forEach { script ->
+        KiraCard(
+            containerColor = Kira.colors.surfaceVariant,
+            modifier = Modifier.fillMaxWidth().testTag("automations.script.${script.id}"),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = script.name,
+                        style = Kira.typography.body.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            textDirection = TextDirection.Content,
+                        ),
+                        color = Kira.colors.onSurface,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        KiraStatusPill(text = script.runtime, tone = KiraPillTone.ACCENT)
+                        script.daemonLabel?.takeIf { it.isNotBlank() }?.let { lbl ->
+                            KiraStatusPill(text = lbl, tone = KiraPillTone.NEUTRAL)
+                        }
+                        if (script.runCount > 0) {
+                            KiraStatusPill(text = "${script.runCount}×", tone = KiraPillTone.NEUTRAL)
+                        }
+                    }
+                }
+            }
+            if (script.description.isNotBlank()) {
+                Text(
+                    text = script.description,
+                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                    color = Kira.colors.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                KiraButton(
+                    text = stringResource(Res.string.automations_action_run_now),
+                    icon = KiraIconKind.PLAY,
+                    busy = script.busy,
+                    onClick = { onRunScriptNow(script) },
+                    modifier = Modifier.testTag("automations.script.${script.id}.run"),
+                )
+                if (script.target == "daemon" && workspaces.isNotEmpty()) {
+                    KiraButton(
+                        text = stringResource(Res.string.automations_action_schedule),
+                        icon = KiraIconKind.CLOCK,
+                        style = KiraButtonStyle.Secondary,
+                        onClick = { onStartSchedule(script) },
+                        modifier = Modifier.testTag("automations.script.${script.id}.schedule"),
+                    )
+                }
+                if (script.target == "daemon") {
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.EDIT,
+                        contentDescriptionText = stringResource(Res.string.automations_action_edit),
+                        onClick = { onStartEditScript(script) },
+                        sizeDp = 32,
+                        compact = true,
+                        modifier = Modifier.testTag("automations.script.${script.id}.edit"),
+                    )
+                }
+                KiraCircleIconButton(
+                    icon = KiraIconKind.DELETE,
+                    contentDescriptionText = stringResource(Res.string.remove),
+                    onClick = { onDeleteScript(script) },
+                    sizeDp = 32,
+                    compact = true,
+                    modifier = Modifier.testTag("automations.script.${script.id}.delete"),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ScheduleScriptCard(
+    script: ReusableScriptItemUi,
+    workspaces: List<AutomationsWorkspaceOptionUi>,
+    onCancel: () -> Unit,
+    onActivate: (daemonId: String, name: String, cronExpr: String, notifyPolicy: String, argsJson: String) -> Unit,
+) {
+    var name by remember(script.id) { mutableStateOf(script.name) }
+    var selectedDaemonId by remember(script.id, workspaces) {
+        mutableStateOf(
+            script.daemonId
+                ?: workspaces.firstOrNull { it.online }?.daemonId
+                ?: workspaces.firstOrNull()?.daemonId.orEmpty(),
+        )
+    }
+    var cronExpr by remember(script.id) { mutableStateOf(script.defaultCron.ifBlank { "*/2 * * * *" }) }
+    var notifyPolicy by remember(script.id) { mutableStateOf(script.defaultNotifyPolicy.ifBlank { "action_or_error" }) }
+    var argsJson by remember(script.id) { mutableStateOf(script.defaultArgsJson.ifBlank { "{}" }) }
+
+    KiraCard(
+        containerColor = Kira.colors.surfaceVariant,
+        modifier = Modifier.fillMaxWidth().testTag("automations.schedule.form"),
+    ) {
+        Text(
+            text = "${stringResource(Res.string.automations_schedule_title)}: ${script.name}",
+            style = Kira.typography.title,
+            color = Kira.colors.onSurface,
+        )
+        Text(
+            text = stringResource(Res.string.automations_schedule_name_label),
+            style = Kira.typography.caption,
+            color = Kira.colors.onSurfaceVariant,
+        )
+        KiraTextField(
+            value = name,
+            onValueChange = { name = it },
+            placeholder = script.name,
+            singleLine = true,
+            inputModifier = Modifier.testTag("automations.schedule.name"),
+        )
+        if (workspaces.size > 1) {
+            Text(
+                text = stringResource(Res.string.automations_schedule_workspace_label),
+                style = Kira.typography.caption,
+                color = Kira.colors.onSurfaceVariant,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                workspaces.forEach { ws ->
+                    KiraChip(
+                        label = ws.label,
+                        selected = selectedDaemonId == ws.daemonId,
+                        onClick = { selectedDaemonId = ws.daemonId },
+                    )
+                }
+            }
+        }
+        Text(
+            text = stringResource(Res.string.automations_schedule_interval_label),
+            style = Kira.typography.caption,
+            color = Kira.colors.onSurfaceVariant,
+        )
+        val presets = listOf(
+            "*/2 * * * *" to stringResource(Res.string.automations_interval_2m),
+            "*/5 * * * *" to stringResource(Res.string.automations_interval_5m),
+            "*/15 * * * *" to stringResource(Res.string.automations_interval_15m),
+            "0 * * * *" to stringResource(Res.string.automations_interval_1h),
+            "0 9 * * *" to stringResource(Res.string.automations_interval_daily),
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            presets.forEach { (expr, lbl) ->
+                KiraChip(
+                    label = lbl,
+                    selected = cronExpr == expr,
+                    onClick = { cronExpr = expr },
+                )
+            }
+        }
+        KiraTextField(
+            value = cronExpr,
+            onValueChange = { cronExpr = it },
+            placeholder = stringResource(Res.string.automations_schedule_cron_label),
+            singleLine = true,
+            inputModifier = Modifier.testTag("automations.schedule.cron"),
+        )
+        Text(
+            text = stringResource(Res.string.automations_schedule_notify_label),
+            style = Kira.typography.caption,
+            color = Kira.colors.onSurfaceVariant,
+        )
+        val notifyOpts = listOf(
+            "action_or_error" to stringResource(Res.string.automations_notify_action_only),
+            "every_run" to stringResource(Res.string.automations_notify_every_run),
+            "errors_only" to stringResource(Res.string.automations_notify_errors_only),
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            notifyOpts.forEach { (wire, lbl) ->
+                KiraChip(
+                    label = lbl,
+                    selected = notifyPolicy == wire,
+                    onClick = { notifyPolicy = wire },
+                )
+            }
+        }
+        Text(
+            text = stringResource(Res.string.automations_schedule_args_label),
+            style = Kira.typography.caption,
+            color = Kira.colors.onSurfaceVariant,
+        )
+        KiraTextField(
+            value = argsJson,
+            onValueChange = { argsJson = it },
+            placeholder = """{"target":"@user","reply":"..."}""",
+            minLines = 2,
+            inputModifier = Modifier.testTag("automations.schedule.args"),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            KiraButton(
+                text = stringResource(Res.string.cancel),
+                style = KiraButtonStyle.Secondary,
+                onClick = onCancel,
+                modifier = Modifier.weight(1f),
+            )
+            KiraButton(
+                text = stringResource(Res.string.automations_schedule_activate),
+                icon = KiraIconKind.CHECK,
+                enabled = selectedDaemonId.isNotBlank() && name.trim().isNotEmpty() && cronExpr.trim().isNotEmpty(),
+                onClick = {
+                    onActivate(selectedDaemonId, name.trim(), cronExpr.trim(), notifyPolicy, argsJson.trim().ifEmpty { "{}" })
+                },
+                modifier = Modifier.weight(1.4f).testTag("automations.schedule.activate"),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ScriptEditorCard(
+    draft: ReusableScriptDraft,
+    workspaces: List<AutomationsWorkspaceOptionUi>,
+    onCancel: () -> Unit,
+    onSave: (id: String, name: String, description: String, runtime: String, source: String, daemonId: String?) -> Unit,
+) {
+    val isEdit = draft.id.isNotBlank() && draft.source.isNotBlank()
+    var scriptId by remember(draft) { mutableStateOf(draft.id) }
+    var name by remember(draft) { mutableStateOf(draft.name) }
+    var description by remember(draft) { mutableStateOf(draft.description) }
+    var runtime by remember(draft) { mutableStateOf(draft.runtime.ifBlank { "python3" }) }
+    var source by remember(draft) { mutableStateOf(draft.source) }
+    var selectedDaemonId by remember(draft, workspaces) {
+        mutableStateOf(
+            draft.daemonId
+                ?: workspaces.firstOrNull { it.online }?.daemonId
+                ?: workspaces.firstOrNull()?.daemonId,
+        )
+    }
+
+    KiraCard(
+        containerColor = Kira.colors.surfaceVariant,
+        modifier = Modifier.fillMaxWidth().testTag("automations.script.editor"),
+    ) {
+        Text(
+            text = stringResource(
+                if (isEdit) Res.string.automations_script_editor_title_edit else Res.string.automations_script_editor_title_new,
+            ),
+            style = Kira.typography.title,
+            color = Kira.colors.onSurface,
+        )
+        KiraTextField(
+            value = scriptId,
+            onValueChange = { scriptId = it },
+            placeholder = stringResource(Res.string.automations_script_id_placeholder),
+            singleLine = true,
+            inputModifier = Modifier.testTag("automations.script.editor.id"),
+        )
+        KiraTextField(
+            value = name,
+            onValueChange = { name = it },
+            placeholder = stringResource(Res.string.automations_script_name_placeholder),
+            singleLine = true,
+            inputModifier = Modifier.testTag("automations.script.editor.name"),
+        )
+        KiraTextField(
+            value = description,
+            onValueChange = { description = it },
+            placeholder = stringResource(Res.string.automations_script_desc_placeholder),
+            singleLine = true,
+            inputModifier = Modifier.testTag("automations.script.editor.desc"),
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("python3", "sh", "bash", "node").forEach { rt ->
+                KiraChip(label = rt, selected = runtime == rt, onClick = { runtime = rt })
+            }
+        }
+        KiraTextField(
+            value = source,
+            onValueChange = { source = it },
+            placeholder = stringResource(Res.string.automations_script_source_placeholder),
+            minLines = 6,
+            inputModifier = Modifier.testTag("automations.script.editor.source"),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            KiraButton(
+                text = stringResource(Res.string.cancel),
+                style = KiraButtonStyle.Secondary,
+                onClick = onCancel,
+                modifier = Modifier.weight(1f),
+            )
+            KiraButton(
+                text = stringResource(Res.string.automations_script_save),
+                icon = KiraIconKind.CHECK,
+                enabled = scriptId.trim().isNotEmpty() && name.trim().isNotEmpty() && source.trim().isNotEmpty(),
+                onClick = {
+                    onSave(scriptId.trim(), name.trim(), description.trim(), runtime, source, selectedDaemonId)
+                },
+                modifier = Modifier.weight(1.4f).testTag("automations.script.editor.save"),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RecentHistoryTab(
+    runs: List<AutomationRunHistoryItemUi>,
+    showQuietChecks: Boolean,
+    onToggleShowQuiet: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = stringResource(Res.string.automations_show_quiet_checks),
+            style = Kira.typography.label,
+            color = Kira.colors.onSurface,
+        )
+        KiraSwitch(
+            checked = showQuietChecks,
+            onCheckedChange = onToggleShowQuiet,
+            modifier = Modifier.testTag("automations.history.show-quiet"),
+        )
+    }
+
+    val visibleRuns = if (showQuietChecks) runs else runs.filter { !it.isNoop }
+    if (visibleRuns.isEmpty()) {
+        KiraEmptyState(
+            title = stringResource(Res.string.automations_empty_history_title),
+            subtitle = stringResource(Res.string.automations_empty_history_subtitle),
+            icon = KiraIconKind.HISTORY,
+        )
+        return
+    }
+
+    visibleRuns.forEach { run ->
+        val (statusRes, tone) = when (run.status) {
+            "failed" -> Res.string.automations_status_failed to KiraPillTone.DANGER
+            "noop" -> Res.string.automations_status_noop to KiraPillTone.NEUTRAL
+            else -> Res.string.automations_status_action to KiraPillTone.SUCCESS
+        }
+        KiraCard(
+            containerColor = Kira.colors.surfaceVariant,
+            modifier = Modifier.fillMaxWidth().testTag("automations.history.${run.id}"),
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = run.routineName,
+                    style = Kira.typography.label.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        textDirection = TextDirection.Content,
+                    ),
+                    color = Kira.colors.onSurface,
+                )
+                KiraStatusPill(text = stringResource(statusRes), tone = tone, showDot = run.status != "noop")
+                KiraStatusPill(text = run.daemonLabel, tone = KiraPillTone.NEUTRAL)
+                Text(
+                    text = run.timeLabel,
+                    style = Kira.typography.caption,
+                    color = Kira.colors.onSurfaceVariant,
+                )
+            }
+            if (run.summary.isNotBlank()) {
+                Text(
+                    text = run.summary,
+                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                    color = if (run.status == "failed") Kira.colors.danger else Kira.colors.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+internal fun humanizeCronInterval(cronExpr: String): String {
+    val clean = cronExpr.trim()
+    if (clean.startsWith("once:")) return "One-time"
+    val parts = clean.split(Regex("\\s+"))
+    if (parts.size != 5) return clean
+    val (min, hour, dom, mon, dow) = parts
+    return when {
+        min == "*" && hour == "*" && dom == "*" && mon == "*" && dow == "*" -> "Every 1 min"
+        min.startsWith("*/") && hour == "*" && dom == "*" && mon == "*" && dow == "*" ->
+            "Every ${min.removePrefix("*/")} min"
+        min == "0" && hour == "*" && dom == "*" && mon == "*" && dow == "*" -> "Hourly"
+        min == "0" && hour.startsWith("*/") && dom == "*" && mon == "*" && dow == "*" ->
+            "Every ${hour.removePrefix("*/")} hr"
+        min.all(Char::isDigit) && hour.all(Char::isDigit) && dom == "*" && mon == "*" && dow == "*" ->
+            "Daily ${hour.padStart(2, '0')}:${min.padStart(2, '0')}"
+        else -> clean
+    }
+}

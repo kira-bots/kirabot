@@ -89,6 +89,7 @@ import dev.kira.domain.voice.WavCodec
 import dev.kira.platform.oauth.OAuthBrowser
 import dev.kira.platform.sharein.ShareIntakeBridge
 import dev.kira.platform.sharein.SharedPayload
+import dev.kira.ui.chat.ActiveChatAutomationUi
 import dev.kira.ui.chat.ChatActions
 import dev.kira.ui.chat.ChatApprovalUi
 import dev.kira.ui.chat.ChatExportUi
@@ -207,9 +208,12 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -235,6 +239,8 @@ data class KiraUiSnapshot(
     val inbox: InboxScreenState = InboxScreenState(),
     val settings: SettingsScreenState = SettingsScreenState(),
     val assistants: AssistantsRoutinesUiState = AssistantsRoutinesUiState(),
+    val automations: AutomationsHubUiState = AutomationsHubUiState(),
+    val showAutomationsHub: Boolean = false,
     /** Set while the encrypted store cannot be opened; the UI shows its localized message and a Retry (Issue #37). */
     val storeIssue: StoreIssue? = null,
     /** The in-chat model picker (C-08): the chip in the chat header and, when open, the picker sheet. */
@@ -345,12 +351,22 @@ class KiraAppController(
     private var runtime: KiraRuntime? = null
     private val daemonPollMutex = Mutex()
     private val chatSyncMutex = Mutex()
+    private val automationsMutex = Mutex()
     private val activeDaemonTurns = mutableMapOf<String, Pair<String, String>>()
     private val daemonTurnAssistantMsgByChat = mutableMapOf<String, String>()
+    private val explicitlyStoppedDaemonTurns = mutableSetOf<String>()
+    private val detachedDaemonTurnLabels = mutableMapOf<String, String>()
     private val daemonTurnLiveReplies = MutableStateFlow<Map<String, String>>(emptyMap())
     private val daemonTurnLiveTools = MutableStateFlow<Map<String, List<WorkLogToolItem>>>(emptyMap())
     private val daemonTurnLiveThinking = MutableStateFlow<Map<String, String>>(emptyMap())
     private val provisionedDaemonAuthFingerprints = mutableMapOf<String, String>()
+    private var cachedDaemonAutomations: List<DaemonAutomationUi> = emptyList()
+    private var cachedDaemonScripts: List<ReusableScriptItemUi> = emptyList()
+    private var cachedAutomationHistory: List<AutomationRunHistoryItemUi> = emptyList()
+    @Volatile
+    private var appInBackground: Boolean = false
+    @Volatile
+    private var pendingForegroundRefresh: Boolean = false
     private data class PendingDaemonWaitTurn(
         val spaceId: SpaceId,
         val chatId: ChatId,
@@ -581,8 +597,24 @@ class KiraAppController(
         if (runtime == null && _ui.value.storeIssue != null) retryStart()
     }
 
+    /**
+     * Suppresses foreground notification banners & chimes when the user is actively viewing the exact
+     * target chat in the foreground. Reminders and HITL approval alerts are never suppressed.
+     */
+    fun shouldSuppressForegroundBanner(eventId: String?, chatId: String?, kind: String?): Boolean {
+        if (appInBackground) return false
+        val cleanKind = kind?.trim()?.lowercase().orEmpty()
+        if (cleanKind == "reminder" || cleanKind == "approval" || cleanKind == "kira_hitl_approval" || "reminder" in cleanKind || "approval" in cleanKind) {
+            return false
+        }
+        val activeChatId = conversationSelection.value.chatId?.value ?: return false
+        if (!chatId.isNullOrBlank() && chatId == activeChatId) return true
+        return false
+    }
+
     /** The app left the foreground: starts the app lock timer (T-R1-SEC-02), flushes drafts and debug logs. */
     fun onAppBackgrounded() {
+        appInBackground = true
         appLock?.onBackground()
         flushChatDrafts()
         val rt = runtime ?: return
@@ -599,6 +631,7 @@ class KiraAppController(
 
     /** The app came back: locks again when it stayed in the background past the timeout, and reconciles work. */
     fun onAppForegrounded() {
+        appInBackground = false
         appLock?.onForeground()
         // Invalidate slow OS caches (Keychain/LAContext/EventKit) on foreground so Settings & Today stay fresh.
         cachedAppLockEnabled = null
@@ -606,11 +639,17 @@ class KiraAppController(
         cachedCalendarAtMs = 0L
         val rt = runtime ?: return
         scope.launch {
+            if (pendingForegroundRefresh) {
+                pendingForegroundRefresh = false
+                refreshAll()
+            }
             runCatching { rt.broker.resetAllowlistedConnections() }
             runCatching { rt.daemonClient.reconnectTunnels() }
             runCatching { syncDaemonPushRegistrationsFromSaved(rt) }
+            runCatching { reconcileDetachedDaemonTurns(rt) }
             runCatching { syncDaemonChatsDelta(rt) }
             runCatching { pollDaemonEventsOnce(rt) }
+            runCatching { refreshAutomationsSnapshot(rt) }
             runCatching { rt.notificationReconciler.reconcile() }
             runCatching { rt.reminderService.sweepMissed() }
             val sel = conversationSelection.value
@@ -689,7 +728,9 @@ class KiraAppController(
             if (withContext(storeDispatcher) { rt.store.daemons.list().isNotEmpty() }) {
                 runCatching { rt.daemonClient.reconnectTunnels() }
                 syncDaemonPushRegistrationsFromSaved(rt)
+                runCatching { reconcileDetachedDaemonTurns(rt) }
                 runCatching { syncDaemonChatsDelta(rt) }
+                runCatching { refreshAutomationsSnapshot(rt) }
                 refreshAll()
             }
         }
@@ -1453,6 +1494,8 @@ class KiraAppController(
                         val turnFullReply = payload["full_reply"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                         val turnAssistantMsgId = payload["assistant_msg_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                         val turnEphemeral = payload["ephemeral"]?.jsonPrimitive?.booleanOrNull == true
+                        val turnCanContinue = payload["can_continue"]?.jsonPrimitive?.booleanOrNull == true
+                        val rawScheduleOutput = payload["raw_output"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
                         val eventNotifyAllowed = payload["notify"]?.jsonPrimitive?.booleanOrNull ?: true
 
                         val (title, body, deepLink, inboxKind, writeChatBubble) = when {
@@ -1518,14 +1561,19 @@ class KiraAppController(
                                 ?: turnAssistantMsgId?.let { rt.store.messages.get(it) }
                             val replyText = turnFullReply ?: body
                             if (existing != null) {
-                                if (existing.state == "streaming" && replyText.isNotBlank()) {
-                                    rt.store.messages.checkpoint(existing.id, 0, PartKind.TEXT.wire, replyText)
-                                    rt.store.messages.transition(
-                                        existing.id,
-                                        "streaming",
-                                        if (isFailed) "interrupted" else "complete",
-                                        errorCode = if (isFailed) "daemon_turn_failed" else null,
+                                if (replyText.isNotBlank()) {
+                                    rt.store.messages.reconcileDaemonTurn(
+                                        messageId = existing.id,
+                                        text = replyText,
+                                        finalState = if (isFailed) "interrupted" else "complete",
+                                        errorCode = when {
+                                            isFailed -> "daemon_turn_failed"
+                                            turnCanContinue -> ConversationEngine.STEP_LIMIT_CONTINUE_CODE
+                                            else -> null
+                                        },
                                     )
+                                    clearPersistedDaemonTurnLocked(rt, existing.id)
+                                    draftLock.withLock { detachedDaemonTurnLabels.remove(existing.id) }
                                 }
                             } else if (replyText.isNotBlank()) {
                                 val lastMsgId = rt.store.messages.list(targetChat.id).lastOrNull()?.id
@@ -1552,7 +1600,12 @@ class KiraAppController(
                             val cleanDaemon = daemon.label.replace("|", "/").replace("]]", "")
                             val cleanTitle = title.replace("|", "/").replace("]]", "")
                             val statusTag = if (isFailed) "failed" else "completed"
-                            val formattedText = "[[kira-schedule|daemon=$cleanDaemon|title=$cleanTitle|status=$statusTag|ts=$finishedAt]]\n$body"
+                            val rawSuffix = if (rawScheduleOutput != null && rawScheduleOutput != body.trim()) {
+                                "\n---kira-raw---\n$rawScheduleOutput"
+                            } else {
+                                ""
+                            }
+                            val formattedText = "[[kira-schedule|daemon=$cleanDaemon|title=$cleanTitle|status=$statusTag|ts=$finishedAt]]\n$body$rawSuffix"
                             val lastMsgId = rt.store.messages.list(targetChat.id).lastOrNull()?.id
                             rt.store.messages.insertSpokenTurn(
                                 chatId = targetChat.id,
@@ -1587,7 +1640,13 @@ class KiraAppController(
 
                         val canonicalId = dev.kira.domain.notifications.PushEventDedupe.canonicalDaemonEventId(daemon.id, ev.seq)
                         val localId = "daemon-event:${daemon.id}:${ev.seq}"
+                        val suppressActiveChat = shouldSuppressForegroundBanner(
+                            eventId = canonicalId,
+                            chatId = originChatId,
+                            kind = if (isApproval) "approval" else "daemon_schedule",
+                        )
                         val shouldPostLocal = eventNotifyAllowed &&
+                            !suppressActiveChat &&
                             dev.kira.domain.notifications.PushEventDedupe.shouldNotifyAndMark(
                                 seenEventIds,
                                 canonicalId,
@@ -3879,7 +3938,11 @@ class KiraAppController(
         val (pendingSend, activeDaemon) = draftLock.withLock {
             queuedFollowUps.remove(cid.value)
             pendingOptimisticSends.remove(cid.value)
-            activeSendJobs.remove(cid.value) to activeDaemonTurns.remove(cid.value)
+            val daemonPair = activeDaemonTurns.remove(cid.value)
+            if (daemonPair != null) {
+                explicitlyStoppedDaemonTurns += daemonPair.second
+            }
+            activeSendJobs.remove(cid.value) to daemonPair
         }
         pendingSend?.cancel()
         _ui.update { it.copy(chat = it.chat.copy(queuedFollowUp = null)) }
@@ -3888,7 +3951,28 @@ class KiraAppController(
                 runCatching { rt.daemonClient.cancelDaemonTurn(activeDaemon.first, activeDaemon.second) }
                 withContext(storeDispatcher) {
                     rt.store.messages.byClientMsgId("daemon-turn:${activeDaemon.second}")?.let { msg ->
+                        clearPersistedDaemonTurnLocked(rt, msg.id)
+                        draftLock.withLock { detachedDaemonTurnLabels.remove(msg.id) }
                         if (msg.state == "streaming") {
+                            rt.store.messages.transition(msg.id, "streaming", "stopped")
+                        }
+                    }
+                }
+            } else {
+                // Also stop any detached daemon turn currently running for this chat if user taps Stop after reopening.
+                val persisted = withContext(storeDispatcher) {
+                    loadPersistedDaemonTurnsLocked(rt).values.filter { it.chatId == cid.value }
+                }
+                for (entry in persisted) {
+                    draftLock.withLock {
+                        explicitlyStoppedDaemonTurns += entry.turnId
+                        detachedDaemonTurnLabels.remove(entry.assistantMsgId)
+                    }
+                    runCatching { rt.daemonClient.cancelDaemonTurn(entry.daemonId, entry.turnId) }
+                    withContext(storeDispatcher) {
+                        clearPersistedDaemonTurnLocked(rt, entry.assistantMsgId)
+                        val msg = rt.store.messages.get(entry.assistantMsgId)
+                        if (msg?.state == "streaming") {
                             rt.store.messages.transition(msg.id, "streaming", "stopped")
                         }
                     }
@@ -4054,6 +4138,8 @@ class KiraAppController(
         placement: TurnPlacementDecision.Daemon,
         activeParentId: MessageId?,
         clearOptimistic: () -> Unit,
+        marathon: Boolean = false,
+        resumeAssistantMessageId: String? = null,
     ): Boolean {
         val explicitRouteId = modelPicker?.explicitRoute(cid.value)
         val resolvedRoute = when (val r = rt.routeSelector.select(ModelRole.MAIN, explicitRouteId = explicitRouteId)) {
@@ -4082,25 +4168,44 @@ class KiraAppController(
         // Gather chat context, scoped tools, and insert local user + streaming assistant placeholder.
         val (userMsg, assistantMsg, chatTitle, systemPrompt, historyMsgs, thinkingEffort) = withContext(storeDispatcher) {
             val existingMsgs = rt.store.messages.list(cid.value)
-            val parentId = activeParentId?.value ?: existingMsgs.lastOrNull()?.id
-            val insertedUser = when (
-                val ins = rt.store.messages.insertUserMessage(
+            val resumedExisting = resumeAssistantMessageId?.let { rt.store.messages.reopenForContinuation(it) }
+            val (insertedUser, startedAssistant) = if (resumedExisting != null && resumedExisting.parent_id != null) {
+                val origUser = rt.store.messages.get(resumedExisting.parent_id!!)
+                if (origUser != null) {
+                    origUser to resumedExisting
+                } else {
+                    val parentId = activeParentId?.value ?: existingMsgs.lastOrNull()?.id
+                    val u = when (
+                        val ins = rt.store.messages.insertUserMessage(cid.value, userClientMsgId, text, parentId = parentId)
+                    ) {
+                        is dev.kira.core.database.UserMessageInsert.Inserted -> ins.message
+                        is dev.kira.core.database.UserMessageInsert.Duplicate -> ins.message
+                    }
+                    rt.store.messages.transition(u.id, "sending", "complete")
+                    u to rt.store.messages.startAssistant(cid.value, u.id, route.id.value, assistantClientMsgId)
+                }
+            } else {
+                val parentId = activeParentId?.value ?: existingMsgs.lastOrNull()?.id
+                val u = when (
+                    val ins = rt.store.messages.insertUserMessage(
+                        chatId = cid.value,
+                        clientMsgId = userClientMsgId,
+                        text = text,
+                        parentId = parentId,
+                    )
+                ) {
+                    is dev.kira.core.database.UserMessageInsert.Inserted -> ins.message
+                    is dev.kira.core.database.UserMessageInsert.Duplicate -> ins.message
+                }
+                rt.store.messages.transition(u.id, "sending", "complete")
+                val a = rt.store.messages.startAssistant(
                     chatId = cid.value,
-                    clientMsgId = userClientMsgId,
-                    text = text,
-                    parentId = parentId,
+                    parentId = u.id,
+                    routeId = route.id.value,
+                    clientMsgId = assistantClientMsgId,
                 )
-            ) {
-                is dev.kira.core.database.UserMessageInsert.Inserted -> ins.message
-                is dev.kira.core.database.UserMessageInsert.Duplicate -> ins.message
+                u to a
             }
-            rt.store.messages.transition(insertedUser.id, "sending", "complete")
-            val startedAssistant = rt.store.messages.startAssistant(
-                chatId = cid.value,
-                parentId = insertedUser.id,
-                routeId = route.id.value,
-                clientMsgId = assistantClientMsgId,
-            )
             val chatRow = rt.store.chats.get(cid.value)
             val spaceRow = rt.store.spaces.get(sid.value)
             val activeMemories = rt.memoryService.listActive(sid).take(12)
@@ -4199,7 +4304,7 @@ class KiraAppController(
                     },
                 ),
             )
-            put("maxSteps", 12)
+            put("maxSteps", if (marathon) 100 else 64)
             if (thinkingEffort != null) put("thinkingEffort", thinkingEffort)
             put("ephemeral", placement.ephemeral)
             put("notifyPolicy", placement.notifyPolicy.wire)
@@ -4239,11 +4344,30 @@ class KiraAppController(
 
         clearOptimistic()
         val localRun = withContext(storeDispatcher) {
-            rt.store.runs.start(cid.value, userMsg.id)
+            val run = rt.store.runs.start(cid.value, userMsg.id)
+            registerPersistedDaemonTurnLocked(
+                rt = rt,
+                entry = PersistedDaemonTurnEntry(
+                    assistantMsgId = assistantMsg.id,
+                    daemonId = placement.daemonId,
+                    daemonLabel = placement.daemonLabel,
+                    turnId = turnId,
+                    chatId = cid.value,
+                    spaceId = sid.value,
+                    triggerMsgId = userMsg.id,
+                    modelId = route.modelId,
+                    routeId = route.id.value,
+                    accountId = account.id.value,
+                    ephemeral = placement.ephemeral,
+                    startedAt = rt.clock.nowMillis(),
+                ),
+            )
+            run
         }
         draftLock.withLock {
             activeDaemonTurns[cid.value] = placement.daemonId to turnId
             daemonTurnAssistantMsgByChat[cid.value] = assistantMsg.id
+            detachedDaemonTurnLabels.remove(assistantMsg.id)
         }
         _ui.update { it.copy(chat = it.chat.copy(issue = null, issueDetail = null)) }
         withContext(storeDispatcher) {
@@ -4303,6 +4427,7 @@ class KiraAppController(
             }
         }
 
+        var detachedOnNetwork = false
         try {
             while (true) {
                 // Adaptive long-poll (`waitMs = 8000`): wakes in <1ms on daemon when first token/tool/completion
@@ -4318,6 +4443,7 @@ class KiraAppController(
                         if (pollRes.error is KiraError.RateLimit) {
                             consecutiveRateLimits++
                             if (consecutiveRateLimits >= 20) {
+                                detachedOnNetwork = true
                                 KiraLog.i(
                                     LogCategory.NET,
                                     "DaemonTurn",
@@ -4333,6 +4459,7 @@ class KiraAppController(
                         if (consecutivePollFailures >= 10) {
                             // Phone lost connectivity or app suspended; daemon will finish in background
                             // and deliver the reply via closed-app push + cursor delta sync on reconnect.
+                            detachedOnNetwork = true
                             KiraLog.i(
                                 LogCategory.NET,
                                 "DaemonTurn",
@@ -4560,21 +4687,19 @@ class KiraAppController(
                                         dbToolCallIdsByCallId[cidKey] = row.id
                                     }
                                 }
-                                val current = rt.store.messages.get(assistantMsg.id)
-                                if (current?.state == "streaming") {
-                                    if (dto.replyText.isNotEmpty()) {
-                                        rt.store.messages.checkpoint(assistantMsg.id, 0, PartKind.TEXT.wire, dto.replyText)
-                                    }
-                                    if (dto.thinkingText.isNotEmpty()) {
-                                        rt.store.messages.checkpoint(assistantMsg.id, 1, PartKind.REASONING_SUMMARY.wire, dto.thinkingText)
-                                    }
-                                    rt.store.messages.transition(
-                                        assistantMsg.id,
-                                        "streaming",
-                                        finalState,
-                                        errorCode = dto.error?.take(120),
-                                    )
+                                val resolvedErrorCode = when {
+                                    dto.canContinue -> ConversationEngine.STEP_LIMIT_CONTINUE_CODE
+                                    else -> dto.error?.take(120)
                                 }
+                                rt.store.messages.reconcileDaemonTurn(
+                                    messageId = assistantMsg.id,
+                                    text = dto.replyText,
+                                    thinking = dto.thinkingText,
+                                    finalState = finalState,
+                                    errorCode = resolvedErrorCode,
+                                )
+                                clearPersistedDaemonTurnLocked(rt, assistantMsg.id)
+                                draftLock.withLock { detachedDaemonTurnLabels.remove(assistantMsg.id) }
                                 rt.store.runs.transition(
                                     localRun.id,
                                     "running",
@@ -4620,36 +4745,44 @@ class KiraAppController(
                 }
             }
         } catch (ce: CancellationException) {
-            // User tapped Stop or chat send job was cancelled: flush partial streamed text & reasoning,
-            // close any open tool calls, and transition localRun so nothing stays spinning forever.
+            // Only transition the local message to `stopped` when the user explicitly tapped Stop!
+            // If iOS suspended/cancelled the UI watcher coroutine, keep the turn detached (`Running on Workspace...`)
+            // so `reconcileDetachedDaemonTurns` + `syncDaemonChatsDelta` seamlessly restore the finished reply on reopen.
+            val userExplicitlyStopped = draftLock.withLock { explicitlyStoppedDaemonTurns.remove(turnId) }
             val flushedReply = revealLock.withLock { targetReplyText }
             val flushedThinking = lastThinkingText
-            withContext(kotlinx.coroutines.NonCancellable + storeDispatcher) {
-                rt.store.write {
-                    for ((callId, dbId) in dbToolCallIdsByCallId) {
-                        if (callId !in finishedToolCallIds) {
-                            rt.store.runs.finishToolCall(
-                                id = dbId,
-                                spaceId = sid.value,
-                                status = "cancelled",
-                                resultPartRef = null,
-                                durationMs = null,
-                            )
-                            finishedToolCallIds += callId
+            if (userExplicitlyStopped) {
+                withContext(kotlinx.coroutines.NonCancellable + storeDispatcher) {
+                    rt.store.write {
+                        for ((callId, dbId) in dbToolCallIdsByCallId) {
+                            if (callId !in finishedToolCallIds) {
+                                rt.store.runs.finishToolCall(
+                                    id = dbId,
+                                    spaceId = sid.value,
+                                    status = "cancelled",
+                                    resultPartRef = null,
+                                    durationMs = null,
+                                )
+                                finishedToolCallIds += callId
+                            }
                         }
+                        val current = rt.store.messages.get(assistantMsg.id)
+                        if (current?.state == "streaming") {
+                            if (flushedReply.isNotEmpty()) {
+                                rt.store.messages.checkpoint(assistantMsg.id, 0, PartKind.TEXT.wire, flushedReply)
+                            }
+                            if (flushedThinking.isNotEmpty()) {
+                                rt.store.messages.checkpoint(assistantMsg.id, 1, PartKind.REASONING_SUMMARY.wire, flushedThinking)
+                            }
+                            rt.store.messages.transition(assistantMsg.id, "streaming", "stopped")
+                        }
+                        rt.store.runs.transition(localRun.id, "running", "stopped")
+                        clearPersistedDaemonTurnLocked(rt, assistantMsg.id)
                     }
-                    val current = rt.store.messages.get(assistantMsg.id)
-                    if (current?.state == "streaming") {
-                        if (flushedReply.isNotEmpty()) {
-                            rt.store.messages.checkpoint(assistantMsg.id, 0, PartKind.TEXT.wire, flushedReply)
-                        }
-                        if (flushedThinking.isNotEmpty()) {
-                            rt.store.messages.checkpoint(assistantMsg.id, 1, PartKind.REASONING_SUMMARY.wire, flushedThinking)
-                        }
-                        rt.store.messages.transition(assistantMsg.id, "streaming", "stopped")
-                    }
-                    rt.store.runs.transition(localRun.id, "running", "stopped")
                 }
+                draftLock.withLock { detachedDaemonTurnLabels.remove(assistantMsg.id) }
+            } else {
+                draftLock.withLock { detachedDaemonTurnLabels[assistantMsg.id] = placement.daemonLabel }
             }
             throw ce
         } finally {
@@ -4657,6 +4790,9 @@ class KiraAppController(
             revealSignal.trySend(Unit)
             revealJob.cancel()
             draftLock.withLock {
+                if (detachedOnNetwork) {
+                    detachedDaemonTurnLabels[assistantMsg.id] = placement.daemonLabel
+                }
                 if (activeDaemonTurns[cid.value]?.second == turnId) {
                     activeDaemonTurns.remove(cid.value)
                 }
@@ -4855,29 +4991,44 @@ class KiraAppController(
                         val existing = rt.store.messages.byClientMsgId(cleanClientMsgId)
                             ?: rt.store.messages.get(ev.messageId)
                         var resolvedParentId: String? = existing?.parent_id
+                        val targetFinalState = if (ev.state == "interrupted" || ev.state == "failed") "interrupted" else "complete"
+                        val syncErrorCode = when {
+                            ev.canContinue -> ConversationEngine.STEP_LIMIT_CONTINUE_CODE
+                            targetFinalState == "interrupted" -> "daemon_turn_failed"
+                            else -> null
+                        }
                         if (existing != null) {
-                            if (existing.state == "streaming" && ev.text.isNotBlank() && ev.state != "streaming") {
-                                rt.store.messages.checkpoint(existing.id, 0, PartKind.TEXT.wire, ev.text)
-                                rt.store.messages.transition(
-                                    existing.id,
-                                    "streaming",
-                                    if (ev.state == "interrupted" || ev.state == "failed") "interrupted" else "complete",
-                                )
-                                applied++
+                            if (ev.text.isNotBlank() && ev.state != "streaming") {
+                                if (
+                                    rt.store.messages.reconcileDaemonTurn(
+                                        messageId = existing.id,
+                                        text = ev.text,
+                                        finalState = targetFinalState,
+                                        errorCode = syncErrorCode,
+                                    )
+                                ) {
+                                    applied++
+                                }
+                                clearPersistedDaemonTurnLocked(rt, existing.id)
+                                draftLock.withLock { detachedDaemonTurnLabels.remove(existing.id) }
                             }
                         } else if (ev.text.isNotBlank() && (ev.role == "user" || ev.role == "assistant")) {
                             val parentId = ev.parentId?.takeIf { rt.store.messages.get(it) != null }
                                 ?: rt.store.messages.list(targetChat.id).lastOrNull()?.id
                             resolvedParentId = parentId
-                            rt.store.messages.insertSpokenTurn(
+                            val inserted = rt.store.messages.insertSpokenTurn(
                                 chatId = targetChat.id,
                                 clientMsgId = cleanClientMsgId,
                                 role = ev.role,
                                 text = ev.text,
                                 parentId = parentId,
                                 routeId = if (ev.role == "assistant") matchedRoute?.id?.value else null,
-                                interrupted = ev.state == "interrupted" || ev.state == "failed",
+                                interrupted = targetFinalState == "interrupted",
                             )
+                            if (ev.canContinue && ev.role == "assistant" && targetFinalState == "complete") {
+                                rt.store.messages.reopenForContinuation(inserted.id)
+                                rt.store.messages.transition(inserted.id, "streaming", "complete", errorCode = ConversationEngine.STEP_LIMIT_CONTINUE_CODE)
+                            }
                             applied++
                         }
                         // Persist synced usage & tool events for daemon-completed assistant replies
@@ -4960,6 +5111,729 @@ class KiraAppController(
             }
         }
         applied
+    }
+
+    @kotlinx.serialization.Serializable
+    private data class PersistedDaemonTurnEntry(
+        val assistantMsgId: String,
+        val daemonId: String,
+        val daemonLabel: String,
+        val turnId: String,
+        val chatId: String,
+        val spaceId: String,
+        val triggerMsgId: String,
+        val modelId: String,
+        val routeId: String? = null,
+        val accountId: String? = null,
+        val ephemeral: Boolean = false,
+        val startedAt: Long = 0L,
+    )
+
+    private val daemonTurnMetaJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private fun loadPersistedDaemonTurnsLocked(rt: KiraRuntime): MutableMap<String, PersistedDaemonTurnEntry> {
+        val raw = rt.store.settings.get(DAEMON_ACTIVE_TURNS_SETTING_KEY)?.trim().orEmpty()
+        if (raw.isEmpty() || !raw.startsWith("{")) return mutableMapOf()
+        return runCatching {
+            daemonTurnMetaJson.decodeFromString<Map<String, PersistedDaemonTurnEntry>>(raw).toMutableMap()
+        }.getOrDefault(mutableMapOf())
+    }
+
+    private fun registerPersistedDaemonTurnLocked(rt: KiraRuntime, entry: PersistedDaemonTurnEntry) {
+        val map = loadPersistedDaemonTurnsLocked(rt)
+        map[entry.assistantMsgId] = entry
+        rt.store.settings.putQuiet(DAEMON_ACTIVE_TURNS_SETTING_KEY, daemonTurnMetaJson.encodeToString(map))
+    }
+
+    private fun clearPersistedDaemonTurnLocked(rt: KiraRuntime, assistantMsgId: String) {
+        val map = loadPersistedDaemonTurnsLocked(rt)
+        if (map.remove(assistantMsgId) != null) {
+            rt.store.settings.putQuiet(DAEMON_ACTIVE_TURNS_SETTING_KEY, daemonTurnMetaJson.encodeToString(map))
+        }
+    }
+
+    /**
+     * Reconciles any daemon-owned turns left active when Kira was closed or backgrounded:
+     * - If the daemon already completed the turn, authoritatively overwrites the local placeholder
+     *   (whether `streaming` or stale `interrupted`) with the final reply, thinking, tool calls & cost.
+     * - If the daemon turn is STILL running, marks it `Running on <Workspace>...` and immediately
+     *   re-attaches a live polling coroutine so streaming resumes seamlessly!
+     */
+    private suspend fun reconcileDetachedDaemonTurns(rt: KiraRuntime) {
+        val entries = withContext(storeDispatcher) { loadPersistedDaemonTurnsLocked(rt).values.toList() }
+        if (entries.isEmpty()) return
+        val cachedRoutes = rt.routes.listCached()
+        val cachedAccounts = rt.accounts.listCached()
+        for (entry in entries) {
+            val alreadyPolling = draftLock.withLock {
+                activeDaemonTurns[entry.chatId]?.second == entry.turnId
+            }
+            if (alreadyPolling) continue
+            draftLock.withLock { detachedDaemonTurnLabels[entry.assistantMsgId] = entry.daemonLabel }
+            when (val pollRes = rt.daemonClient.pollDaemonTurn(entry.daemonId, entry.turnId, afterDeltaSeq = 0L, waitMs = 0L)) {
+                is Outcome.Success -> {
+                    val dto = pollRes.value
+                    if (dto.finished) {
+                        val finalState = when (dto.status.lowercase()) {
+                            "completed" -> "complete"
+                            "cancelled" -> "stopped"
+                            else -> "interrupted"
+                        }
+                        val errCode = when {
+                            dto.canContinue -> ConversationEngine.STEP_LIMIT_CONTINUE_CODE
+                            else -> dto.error?.take(120)
+                        }
+                        withContext(storeDispatcher) {
+                            rt.store.write {
+                                rt.store.messages.reconcileDaemonTurn(
+                                    messageId = entry.assistantMsgId,
+                                    text = dto.replyText,
+                                    thinking = dto.thinkingText,
+                                    finalState = finalState,
+                                    errorCode = errCode,
+                                )
+                                clearPersistedDaemonTurnLocked(rt, entry.assistantMsgId)
+                                val runRow = rt.store.runs.forChat(entry.chatId)
+                                    .lastOrNull { it.trigger_message_id == entry.triggerMsgId }
+                                    ?: rt.store.runs.start(entry.chatId, entry.triggerMsgId)
+                                if (rt.store.runs.toolCalls(runRow.id).isEmpty()) {
+                                    for (te in dto.toolEvents) {
+                                        val tc = rt.store.runs.startToolCall(
+                                            runId = runRow.id,
+                                            tool = te.tool.ifBlank { "tool" },
+                                            argsJson = te.argsPreview.ifBlank { "{}" },
+                                            tainted = te.tool.startsWith("browser_") || te.tool.startsWith("mcp__"),
+                                        )
+                                        rt.store.runs.finishToolCall(
+                                            id = tc.id,
+                                            spaceId = entry.spaceId,
+                                            status = if (te.ok) "succeeded" else "failed",
+                                            resultPartRef = null,
+                                            durationMs = te.durationMs.takeIf { it > 0L },
+                                        )
+                                    }
+                                }
+                                rt.store.runs.transition(
+                                    runRow.id,
+                                    "running",
+                                    if (finalState == "complete") "completed" else "failed",
+                                )
+                                val matchedRoute = entry.routeId?.let { rid -> cachedRoutes.firstOrNull { it.id.value == rid } }
+                                    ?: cachedRoutes.firstOrNull { it.modelId == entry.modelId }
+                                val matchedAccount = entry.accountId?.let { aid -> cachedAccounts.firstOrNull { it.id.value == aid } }
+                                    ?: matchedRoute?.let { r -> cachedAccounts.firstOrNull { it.id == r.accountId } }
+                                if (matchedRoute != null && matchedAccount != null) {
+                                    recordDaemonTurnUsageIfAbsent(
+                                        rt = rt,
+                                        turnId = entry.turnId,
+                                        spaceId = SpaceId(entry.spaceId),
+                                        chatId = ChatId(entry.chatId),
+                                        runId = runRow.id,
+                                        triggerMsgId = entry.triggerMsgId,
+                                        account = matchedAccount,
+                                        route = matchedRoute,
+                                        usageDto = dto.usage,
+                                        fallbackInputChars = dto.replyText.length,
+                                        fallbackOutputChars = dto.replyText.length + dto.thinkingText.length,
+                                        steps = dto.steps.coerceAtLeast(1),
+                                        latencyMs = dto.elapsedMs.coerceAtLeast(0L),
+                                        modelIdOverride = dto.modelId ?: entry.modelId,
+                                    )
+                                }
+                            }
+                        }
+                        draftLock.withLock { detachedDaemonTurnLabels.remove(entry.assistantMsgId) }
+                        if (entry.ephemeral) {
+                            runCatching { rt.daemonClient.ackPurgeEphemeralTurn(entry.daemonId, turnId = entry.turnId) }
+                        }
+                    } else {
+                        // Still running on the daemon — re-attach live streaming immediately!
+                        reattachRunningDaemonTurn(rt, entry, dto)
+                    }
+                }
+                is Outcome.Failure -> {
+                    val elapsedMs = rt.clock.nowMillis() - entry.startedAt
+                    val notFound = (pollRes.error.detail ?: "").contains("unknown turnId", ignoreCase = true) ||
+                        (pollRes.error.detail ?: "").contains("not_found", ignoreCase = true)
+                    if (notFound || elapsedMs > 20L * 60_000L) {
+                        withContext(storeDispatcher) {
+                            clearPersistedDaemonTurnLocked(rt, entry.assistantMsgId)
+                            val msg = rt.store.messages.get(entry.assistantMsgId)
+                            if (msg?.state == "streaming") {
+                                rt.store.messages.transition(msg.id, "streaming", "interrupted", errorCode = "daemon_turn_lost")
+                            }
+                        }
+                        draftLock.withLock { detachedDaemonTurnLabels.remove(entry.assistantMsgId) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun reattachRunningDaemonTurn(
+        rt: KiraRuntime,
+        entry: PersistedDaemonTurnEntry,
+        initialDto: dev.kira.domain.tools.daemon.DaemonTurnPollDto,
+    ) {
+        val claimed = draftLock.withLock {
+            if (activeDaemonTurns[entry.chatId]?.second == entry.turnId) return@withLock false
+            activeDaemonTurns[entry.chatId] = entry.daemonId to entry.turnId
+            daemonTurnAssistantMsgByChat[entry.chatId] = entry.assistantMsgId
+            true
+        }
+        if (!claimed) return
+        if (initialDto.replyText.isNotEmpty()) {
+            daemonTurnLiveReplies.update { it + (entry.assistantMsgId to initialDto.replyText) }
+        }
+        if (initialDto.thinkingText.isNotEmpty()) {
+            daemonTurnLiveThinking.update { it + (entry.assistantMsgId to initialDto.thinkingText) }
+        }
+        val liveTools = initialDto.toolEvents.mapIndexed { idx, te ->
+            WorkLogToolItem(
+                id = te.callId.ifBlank { "reattach_${idx}_${te.tool}" },
+                tool = te.tool.ifBlank { "tool" },
+                status = if (te.ok) "succeeded" else "failed",
+                durationMs = te.durationMs.takeIf { it > 0L },
+                tainted = te.tool.startsWith("browser_") || te.tool.startsWith("mcp__"),
+                argsPreview = te.argsPreview,
+            )
+        }.toMutableList()
+        if (liveTools.isNotEmpty()) {
+            daemonTurnLiveTools.update { it + (entry.assistantMsgId to liveTools.toList()) }
+        }
+        scope.launch {
+            var afterSeq = initialDto.lastDeltaSeq
+            var failures = 0
+            try {
+                while (true) {
+                    val res = rt.daemonClient.pollDaemonTurn(entry.daemonId, entry.turnId, afterDeltaSeq = afterSeq, waitMs = 8_000L)
+                    when (res) {
+                        is Outcome.Failure -> {
+                            failures++
+                            if (failures >= 10) break
+                            delay(500L * failures.coerceAtMost(4))
+                        }
+                        is Outcome.Success -> {
+                            failures = 0
+                            val dto = res.value
+                            if (dto.lastDeltaSeq > afterSeq) afterSeq = dto.lastDeltaSeq
+                            if (dto.replyText.isNotEmpty()) {
+                                daemonTurnLiveReplies.update { it + (entry.assistantMsgId to dto.replyText) }
+                            }
+                            if (dto.thinkingText.isNotEmpty()) {
+                                daemonTurnLiveThinking.update { it + (entry.assistantMsgId to dto.thinkingText) }
+                            }
+                            if (dto.deltas.any { it.kind == "tool_start" || it.kind == "tool_end" }) {
+                                for (d in dto.deltas) {
+                                    if (d.kind == "tool_start") {
+                                        val cid = d.callId?.takeIf { it.isNotBlank() } ?: "call_${d.seq}"
+                                        if (liveTools.none { it.id == cid }) {
+                                            liveTools += WorkLogToolItem(cid, d.toolName.orEmpty().ifBlank { "tool" }, "running", null, false, d.argsJson.orEmpty().take(120))
+                                        }
+                                    } else if (d.kind == "tool_end") {
+                                        val cid = d.callId?.takeIf { it.isNotBlank() } ?: "call_${d.seq}"
+                                        val st = if (d.ok != false) "succeeded" else "failed"
+                                        val idx = liveTools.indexOfFirst { it.id == cid }
+                                        if (idx >= 0) liveTools[idx] = liveTools[idx].copy(status = st, durationMs = d.durationMs)
+                                    }
+                                }
+                                daemonTurnLiveTools.update { it + (entry.assistantMsgId to liveTools.toList()) }
+                            }
+                            if (dto.finished) {
+                                val finalState = when (dto.status.lowercase()) {
+                                    "completed" -> "complete"
+                                    "cancelled" -> "stopped"
+                                    else -> "interrupted"
+                                }
+                                val errCode = if (dto.canContinue) ConversationEngine.STEP_LIMIT_CONTINUE_CODE else dto.error?.take(120)
+                                withContext(storeDispatcher) {
+                                    rt.store.messages.reconcileDaemonTurn(
+                                        messageId = entry.assistantMsgId,
+                                        text = dto.replyText,
+                                        thinking = dto.thinkingText,
+                                        finalState = finalState,
+                                        errorCode = errCode,
+                                    )
+                                    clearPersistedDaemonTurnLocked(rt, entry.assistantMsgId)
+                                }
+                                draftLock.withLock { detachedDaemonTurnLabels.remove(entry.assistantMsgId) }
+                                runCatching { syncDaemonChatsDelta(rt) }
+                                break
+                            }
+                        }
+                    }
+                }
+            } finally {
+                draftLock.withLock {
+                    if (activeDaemonTurns[entry.chatId]?.second == entry.turnId) activeDaemonTurns.remove(entry.chatId)
+                    if (daemonTurnAssistantMsgByChat[entry.chatId] == entry.assistantMsgId) daemonTurnAssistantMsgByChat.remove(entry.chatId)
+                }
+                daemonTurnLiveReplies.update { it - entry.assistantMsgId }
+                daemonTurnLiveTools.update { it - entry.assistantMsgId }
+                daemonTurnLiveThinking.update { it - entry.assistantMsgId }
+                refreshAll()
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Dedicated Scripts & Automations Control Center (Daemon + Local Scripts)
+    // -------------------------------------------------------------------------
+
+    fun openAutomationsHub(prefillDraft: ReusableScriptDraft? = null) {
+        _ui.update {
+            it.copy(
+                showAutomationsHub = true,
+                automations = it.automations.copy(
+                    loading = true,
+                    statusBanner = null,
+                    prefillScriptDraft = prefillDraft ?: it.automations.prefillScriptDraft,
+                ),
+            )
+        }
+        val rt = runtime ?: return
+        scope.launch {
+            runCatching { refreshAutomationsSnapshot(rt) }
+            _ui.update { it.copy(automations = it.automations.copy(loading = false)) }
+            refreshAll()
+        }
+    }
+
+    fun dismissAutomationsHub() {
+        _ui.update {
+            it.copy(
+                showAutomationsHub = false,
+                automations = it.automations.copy(prefillScriptDraft = null, statusBanner = null),
+            )
+        }
+    }
+
+    fun clearAutomationsPrefillDraft() {
+        _ui.update { it.copy(automations = it.automations.copy(prefillScriptDraft = null)) }
+    }
+
+    fun refreshAutomationsHub() {
+        val rt = runtime ?: return
+        _ui.update { it.copy(automations = it.automations.copy(loading = true, statusBanner = null)) }
+        scope.launch {
+            runCatching { refreshAutomationsSnapshot(rt) }
+            _ui.update { it.copy(automations = it.automations.copy(loading = false)) }
+            refreshAll()
+        }
+    }
+
+    fun openSaveScriptFromMessage(msg: ChatMessageUi) {
+        val codeRegex = Regex("""```(python3?|bash|sh|node|js|javascript)\s*\n([\s\S]*?)```""", RegexOption.IGNORE_CASE)
+        val match = codeRegex.find(msg.text)
+        val runtime = when (match?.groupValues?.getOrNull(1)?.lowercase()) {
+            "python", "python3" -> "python3"
+            "bash" -> "bash"
+            "sh" -> "sh"
+            "node", "js", "javascript" -> "node"
+            else -> "python3"
+        }
+        val code = match?.groupValues?.getOrNull(2)?.trim().orEmpty()
+        val firstDaemon = _ui.value.machines.daemons.firstOrNull { it.status == "online" || it.status == "connected" }
+            ?: _ui.value.machines.daemons.firstOrNull()
+        val suggestedId = "script_${(runtimeForTests?.clock?.nowMillis() ?: 0L) % 100000}"
+        openAutomationsHub(
+            prefillDraft = ReusableScriptDraft(
+                id = suggestedId,
+                name = "Saved Script",
+                description = "Saved from chat",
+                runtime = runtime,
+                source = code,
+                daemonId = firstDaemon?.id,
+            ),
+        )
+    }
+
+    private suspend fun refreshAutomationsSnapshot(rt: KiraRuntime) = automationsMutex.withLock {
+        val daemons = withContext(storeDispatcher) {
+            rt.store.daemons.list().filter { it.enabled != 0L }
+        }
+        val nowMs = rt.clock.nowMillis()
+        val schedulesOut = mutableListOf<DaemonAutomationUi>()
+        val scriptsOut = mutableListOf<ReusableScriptItemUi>()
+        val historyOut = mutableListOf<AutomationRunHistoryItemUi>()
+
+        for (daemon in daemons) {
+            val routinesRes = rt.daemonClient.callRpc(daemon.id, "routines.list", JsonObject(emptyMap()))
+            if (routinesRes is Outcome.Success) {
+                val arr = routinesRes.value["routines"] as? JsonArray ?: JsonArray(emptyList())
+                for (el in arr) {
+                    val obj = el as? JsonObject ?: continue
+                    val rid = obj["routine_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+                    val name = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: rid
+                    val cron = obj["cron_expr"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val notifyPolicy = obj["notify_policy"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: "action_or_error"
+                    val originChatId = obj["origin_chat_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    val runCount = obj["run_count"]?.jsonPrimitive?.longOrNull ?: 0L
+                    val noopCount = obj["noop_count"]?.jsonPrimitive?.longOrNull ?: 0L
+                    val actionCount = obj["action_count"]?.jsonPrimitive?.longOrNull ?: 0L
+                    val lastRunAt = obj["last_run_at"]?.jsonPrimitive?.longOrNull
+                    val lastStatus = obj["last_status"]?.jsonPrimitive?.contentOrNull
+                    val lastErr = obj["last_error"]?.jsonPrimitive?.contentOrNull
+                    val lastSummary = obj["last_action_summary"]?.jsonPrimitive?.contentOrNull
+                        ?: obj["last_output_summary"]?.jsonPrimitive?.contentOrNull
+                        ?: obj["last_noop_summary"]?.jsonPrimitive?.contentOrNull
+
+                    schedulesOut += DaemonAutomationUi(
+                        daemonId = daemon.id,
+                        daemonLabel = daemon.label,
+                        routineId = rid,
+                        name = name,
+                        cronExpr = cron,
+                        intervalLabel = humanizeCronInterval(cron),
+                        enabled = enabled,
+                        notifyPolicy = notifyPolicy,
+                        originChatId = originChatId,
+                        runCount = runCount,
+                        noopCount = noopCount,
+                        actionCount = actionCount,
+                        lastRunLabel = lastRunAt?.let { formatRelativeChatTime(it, nowMs) },
+                        lastStatus = lastStatus,
+                        lastSummary = lastSummary,
+                        lastError = lastErr,
+                    )
+
+                    // Pull recent occurrences for active/recently-run routines to populate Run History cleanly.
+                    if (enabled || lastRunAt != null) {
+                        val occRes = rt.daemonClient.callRpc(
+                            daemon.id,
+                            "routines.occurrences",
+                            buildJsonObject {
+                                put("routine_id", rid)
+                                put("limit", 10)
+                            },
+                        )
+                        if (occRes is Outcome.Success) {
+                            val occArr = occRes.value["occurrences"] as? JsonArray ?: JsonArray(emptyList())
+                            for (oel in occArr) {
+                                val o = oel as? JsonObject ?: continue
+                                val oid = o["occurrence_id"]?.jsonPrimitive?.contentOrNull ?: continue
+                                val st = o["status"]?.jsonPrimitive?.contentOrNull ?: "completed"
+                                val finishedAt = o["finished_at"]?.jsonPrimitive?.longOrNull
+                                    ?: o["scheduled_for_ms"]?.jsonPrimitive?.longOrNull
+                                    ?: nowMs
+                                val oErr = o["last_error"]?.jsonPrimitive?.contentOrNull
+                                val isNoop = st == "noop" || st == "skipped_coalesced" || st == "skipped_stale"
+                                val summaryText = when {
+                                    !oErr.isNullOrBlank() -> oErr
+                                    isNoop -> obj["last_noop_summary"]?.jsonPrimitive?.contentOrNull ?: "No new items"
+                                    else -> obj["last_action_summary"]?.jsonPrimitive?.contentOrNull
+                                        ?: obj["last_output_summary"]?.jsonPrimitive?.contentOrNull
+                                        ?: "Completed"
+                                }
+                                historyOut += AutomationRunHistoryItemUi(
+                                    id = "${daemon.id}:$oid",
+                                    routineId = rid,
+                                    routineName = name,
+                                    daemonLabel = daemon.label,
+                                    status = st,
+                                    timeLabel = formatRelativeChatTime(finishedAt, nowMs) ?: "Now",
+                                    summary = summaryText,
+                                    isNoop = isNoop,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val scriptsRes = rt.daemonClient.callRpc(daemon.id, "scripts.list", JsonObject(emptyMap()))
+            if (scriptsRes is Outcome.Success) {
+                val arr = scriptsRes.value["scripts"] as? JsonArray ?: JsonArray(emptyList())
+                for (el in arr) {
+                    val obj = el as? JsonObject ?: continue
+                    val sid = obj["scriptId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+                    val sname = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: sid
+                    val desc = obj["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val runtime = obj["runtime"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "sh"
+                    val source = obj["source"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val defaultCron = obj["defaultCron"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "*/2 * * * *"
+                    val defaultPolicy = obj["defaultNotifyPolicy"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "action_or_error"
+                    val defaultArgs = obj["defaultArgs"]?.toString()?.takeIf { it != "null" } ?: "{}"
+                    val runCount = obj["runCount"]?.jsonPrimitive?.intOrNull ?: 0
+                    val lastStatus = obj["lastStatus"]?.jsonPrimitive?.contentOrNull
+                    scriptsOut += ReusableScriptItemUi(
+                        id = sid,
+                        name = sname,
+                        description = desc,
+                        target = "daemon",
+                        runtime = runtime,
+                        source = source,
+                        daemonId = daemon.id,
+                        daemonLabel = daemon.label,
+                        defaultCron = defaultCron,
+                        defaultNotifyPolicy = defaultPolicy,
+                        defaultArgsJson = defaultArgs,
+                        runCount = runCount,
+                        lastStatus = lastStatus,
+                    )
+                }
+            }
+        }
+
+        val sortedSchedules = schedulesOut.sortedWith(compareByDescending<DaemonAutomationUi> { it.enabled }.thenBy { it.name.lowercase() })
+        draftLock.withLock {
+            cachedDaemonAutomations = sortedSchedules
+            cachedDaemonScripts = scriptsOut
+            cachedAutomationHistory = historyOut.take(60)
+        }
+    }
+
+    private fun buildMergedReusableScripts(
+        localScripts: List<dev.kira.domain.orchestrator.SavedScriptTool>,
+        remoteScripts: List<ReusableScriptItemUi>,
+        daemons: List<dev.kira.ui.machines.DaemonServerUi>,
+    ): List<ReusableScriptItemUi> {
+        val byKey = linkedMapOf<String, ReusableScriptItemUi>()
+        for (remote in remoteScripts) {
+            byKey["daemon:${remote.id}"] = remote
+        }
+        val firstDaemon = daemons.firstOrNull { it.status == "online" || it.status == "connected" } ?: daemons.firstOrNull()
+        for (local in localScripts) {
+            val key = "${local.target}:${local.id}"
+            if (key !in byKey) {
+                byKey[key] = ReusableScriptItemUi(
+                    id = local.id,
+                    name = local.name,
+                    description = local.description,
+                    target = local.target,
+                    runtime = if (local.target == "daemon") local.daemonRuntime else local.target,
+                    source = local.daemonSource.orEmpty(),
+                    daemonId = if (local.target == "daemon") firstDaemon?.id else null,
+                    daemonLabel = if (local.target == "daemon") firstDaemon?.label else "Phone",
+                    runCount = local.runCount,
+                    lastStatus = local.lastStatus,
+                )
+            }
+        }
+        return byKey.values.sortedBy { it.name.lowercase() }
+    }
+
+    fun toggleDaemonRoutineEnabled(daemonId: String, routineId: String, enabled: Boolean) {
+        val rt = runtime ?: return
+        // Optimistic update for instant 1-tap feedback.
+        draftLock.withLock {
+            cachedDaemonAutomations = cachedDaemonAutomations.map {
+                if (it.daemonId == daemonId && it.routineId == routineId) it.copy(enabled = enabled, busy = true) else it
+            }
+        }
+        scope.launch {
+            refreshAll()
+            val res = rt.daemonClient.callRpc(
+                daemonId,
+                "routines.set_enabled",
+                buildJsonObject {
+                    put("routine_id", routineId)
+                    put("enabled", enabled)
+                },
+            )
+            val banner = when (res) {
+                is Outcome.Success -> if (enabled) "Automation resumed." else "Automation paused."
+                is Outcome.Failure -> "Failed to update automation: ${res.error.detail ?: res.error.messageKey}"
+            }
+            runCatching { refreshAutomationsSnapshot(rt) }
+            _ui.update { it.copy(automations = it.automations.copy(statusBanner = banner)) }
+            refreshAll()
+        }
+    }
+
+    fun updateDaemonRoutineNotifyPolicy(daemonId: String, routineId: String, policy: String) {
+        val rt = runtime ?: return
+        draftLock.withLock {
+            cachedDaemonAutomations = cachedDaemonAutomations.map {
+                if (it.daemonId == daemonId && it.routineId == routineId) it.copy(notifyPolicy = policy) else it
+            }
+        }
+        scope.launch {
+            refreshAll()
+            rt.daemonClient.callRpc(
+                daemonId,
+                "routines.update_notify_policy",
+                buildJsonObject {
+                    put("routine_id", routineId)
+                    put("notify_policy", policy)
+                },
+            )
+            runCatching { refreshAutomationsSnapshot(rt) }
+            refreshAll()
+        }
+    }
+
+    fun runDaemonRoutineNow(daemonId: String, routineId: String) {
+        val rt = runtime ?: return
+        draftLock.withLock {
+            cachedDaemonAutomations = cachedDaemonAutomations.map {
+                if (it.daemonId == daemonId && it.routineId == routineId) it.copy(busy = true) else it
+            }
+        }
+        scope.launch {
+            refreshAll()
+            val res = rt.daemonClient.callRpc(
+                daemonId,
+                "routines.trigger_now",
+                buildJsonObject { put("routine_id", routineId) },
+            )
+            val banner = when (res) {
+                is Outcome.Success -> "Triggered run (${res.value["status"]?.jsonPrimitive?.contentOrNull ?: "ok"})."
+                is Outcome.Failure -> "Run failed: ${res.error.detail ?: res.error.messageKey}"
+            }
+            runCatching { refreshAutomationsSnapshot(rt) }
+            _ui.update { it.copy(automations = it.automations.copy(statusBanner = banner)) }
+            refreshAll()
+        }
+    }
+
+    fun deleteDaemonRoutine(daemonId: String, routineId: String) {
+        val rt = runtime ?: return
+        scope.launch {
+            rt.daemonClient.callRpc(
+                daemonId,
+                "routines.delete",
+                buildJsonObject { put("routine_id", routineId) },
+            )
+            runCatching { refreshAutomationsSnapshot(rt) }
+            _ui.update { it.copy(automations = it.automations.copy(statusBanner = "Automation removed.")) }
+            refreshAll()
+        }
+    }
+
+    fun runReusableScript(script: ReusableScriptItemUi) {
+        val rt = runtime ?: return
+        scope.launch {
+            val banner = if (script.target == "daemon" && !script.daemonId.isNullOrBlank()) {
+                val parsedArgs = runCatching { Json.parseToJsonElement(script.defaultArgsJson).jsonObject }
+                    .getOrDefault(JsonObject(emptyMap()))
+                when (
+                    val res = rt.daemonClient.callRpc(
+                        script.daemonId,
+                        "scripts.run",
+                        buildJsonObject {
+                            put("script_id", script.id)
+                            put("args", parsedArgs)
+                        },
+                    )
+                ) {
+                    is Outcome.Success -> {
+                        val exit = res.value["exitCode"]?.jsonPrimitive?.intOrNull ?: 0
+                        val out = res.value["stdout"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().take(120)
+                        if (exit == 0) "Ran ${script.name}: ${out.ifBlank { "OK" }}" else "${script.name} exited with $exit"
+                    }
+                    is Outcome.Failure -> "Failed: ${res.error.detail ?: res.error.messageKey}"
+                }
+            } else {
+                runSavedScript(script.id)
+                "Ran ${script.name}"
+            }
+            runCatching { refreshAutomationsSnapshot(rt) }
+            _ui.update { it.copy(automations = it.automations.copy(statusBanner = banner)) }
+            refreshAll()
+        }
+    }
+
+    fun scheduleReusableScript(
+        script: ReusableScriptItemUi,
+        daemonId: String,
+        name: String,
+        cronExpr: String,
+        notifyPolicy: String,
+        argsJson: String,
+    ) {
+        val rt = runtime ?: return
+        val sel = conversationSelection.value
+        val sid = sel.spaceId?.value ?: "default"
+        val cid = sel.chatId?.value
+        val parsedArgs = runCatching { Json.parseToJsonElement(argsJson).jsonObject }
+            .getOrDefault(JsonObject(emptyMap()))
+        val routineId = "sched_${rt.store.newId().take(12)}"
+        val tz = runCatching { TimeZone.currentSystemDefault().id }.getOrDefault("UTC")
+        scope.launch {
+            val res = rt.daemonClient.callRpc(
+                daemonId,
+                "routines.upsert",
+                buildJsonObject {
+                    put("routine_id", routineId)
+                    put("space_id", sid)
+                    if (cid != null) put("origin_chat_id", cid)
+                    put("name", name)
+                    put("cron_expr", cronExpr)
+                    put("timezone", tz)
+                    put("missed_policy", "coalesce_latest")
+                    put("notify_policy", notifyPolicy)
+                    put(
+                        "steps",
+                        buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("kind", "script")
+                                    put("script_id", script.id)
+                                    put("arguments", parsedArgs)
+                                },
+                            )
+                        },
+                    )
+                    put("enabled", true)
+                },
+            )
+            val banner = when (res) {
+                is Outcome.Success -> "Scheduled '$name' (${humanizeCronInterval(cronExpr)})."
+                is Outcome.Failure -> "Schedule failed: ${res.error.detail ?: res.error.messageKey}"
+            }
+            runCatching { refreshAutomationsSnapshot(rt) }
+            _ui.update { it.copy(automations = it.automations.copy(statusBanner = banner)) }
+            refreshAll()
+        }
+    }
+
+    fun saveReusableScript(
+        id: String,
+        name: String,
+        description: String,
+        runtimeName: String,
+        source: String,
+        daemonId: String?,
+    ) {
+        val rt = runtime ?: return
+        scope.launch {
+            val outcome = rt.scripts.saveScript(
+                id = id,
+                name = name,
+                description = description,
+                target = "daemon",
+                daemonSource = source,
+                daemonRuntime = runtimeName,
+                daemonId = daemonId,
+            )
+            val banner = when (outcome) {
+                is Outcome.Success -> "Saved script '${outcome.value.name}'."
+                is Outcome.Failure -> "Save failed: ${outcome.error.detail ?: outcome.error.messageKey}"
+            }
+            runCatching { refreshAutomationsSnapshot(rt) }
+            _ui.update { it.copy(automations = it.automations.copy(statusBanner = banner, prefillScriptDraft = null)) }
+            refreshAll()
+        }
+    }
+
+    fun deleteReusableScript(script: ReusableScriptItemUi) {
+        val rt = runtime ?: return
+        scope.launch {
+            if (script.target == "daemon" && !script.daemonId.isNullOrBlank()) {
+                rt.daemonClient.callRpc(
+                    script.daemonId,
+                    "scripts.delete",
+                    buildJsonObject { put("script_id", script.id) },
+                )
+            }
+            runCatching { rt.scripts.deleteScript(script.id, daemonId = script.daemonId) }
+            runCatching { refreshAutomationsSnapshot(rt) }
+            _ui.update { it.copy(automations = it.automations.copy(statusBanner = "Deleted '${script.name}'.")) }
+            refreshAll()
+        }
     }
 
     fun setTurnExecutionMode(mode: String) {
@@ -6462,6 +7336,30 @@ class KiraAppController(
         val cid = sel.chatId ?: return
         val explicitRoute = modelPicker?.explicitRoute(cid.value)
         scope.launch {
+            val pausedMsg = withContext(storeDispatcher) { rt.store.messages.get(assistantMessageId) }
+            val wasDaemonTurn = pausedMsg?.client_msg_id?.startsWith("daemon-turn:") == true
+            val placement = if (wasDaemonTurn) {
+                resolveTurnPlacement(rt, cid, "Continue finishing the task", hasAttachments = false, forceOnDevice = false)
+            } else {
+                TurnPlacementDecision.OnDevice
+            }
+            if (placement is TurnPlacementDecision.Daemon) {
+                val handled = sendMessageViaDaemon(
+                    rt = rt,
+                    sid = sid,
+                    cid = cid,
+                    text = "Continue finishing the previous task right where you left off. Do not repeat completed steps.",
+                    placement = placement,
+                    activeParentId = pausedMsg?.parent_id?.let(::MessageId),
+                    clearOptimistic = {},
+                    marathon = true,
+                    resumeAssistantMessageId = assistantMessageId,
+                )
+                if (handled) {
+                    refreshAll()
+                    return@launch
+                }
+            }
             val res = chatMutation.withLock {
                 rt.conversationEngine.continueAfterStepLimit(
                     spaceId = sid,
@@ -8069,6 +8967,12 @@ class KiraAppController(
 
     private suspend fun refreshAllLocked() {
         val rt = runtime ?: return
+        if (appInBackground) {
+            // Defer Compose StateFlow publication while iOS/Android is backgrounded so background push wakes
+            // persist SQLite + OS notifications cleanly without triggering Skia Metal GPU draws off-screen.
+            pendingForegroundRefresh = true
+            return
+        }
         val requested = conversationSelection.value
         val spaces = rt.store.spaces.list()
         val sid = requested.spaceId ?: spaces.firstOrNull()?.let { SpaceId(it.id) } ?: return
@@ -8214,13 +9118,24 @@ class KiraAppController(
                 val voiceMillis = m.parts.firstOrNull { it.kind == PartKind.AUDIO }?.ref
                     ?.let { attachmentMetaBySha[it]?.second }
                     ?.let { WavCodec.durationMillis((it - WAV_HEADER_BYTES).toInt().coerceAtLeast(0), VOICE_SAMPLE_RATE) }
+                val detachedWorkspaceLabel = if (m.state == MessageState.STREAMING) {
+                    draftLock.withLock { detachedDaemonTurnLabels[m.id.value] }
+                } else {
+                    null
+                }
+                val projectedStateLabel = when {
+                    m.state == MessageState.COMPLETE -> null
+                    m.state == MessageState.STREAMING && detachedWorkspaceLabel != null ->
+                        "running_on_workspace:$detachedWorkspaceLabel"
+                    else -> m.state.wire
+                }
                 ChatMessageUi(
                     id = m.id.value,
                     isUser = m.role.wire == "user",
                     routeLabel = answered?.label,
                     routeRemoved = answered?.removed == true,
                     text = live[m.id.value]?.takeIf { m.state == MessageState.STREAMING } ?: m.text,
-                    stateLabel = m.state.takeUnless { it == MessageState.COMPLETE }?.wire,
+                    stateLabel = projectedStateLabel,
                     citations = citations,
                     attachments = attachments,
                     mediaAttachments = mediaAttachments,
@@ -8691,6 +9606,35 @@ class KiraAppController(
                 }
             }
         }
+        val localSavedScripts = rt.scripts.listScripts()
+        val activeAutomationsSnap = draftLock.withLock { cachedDaemonAutomations }
+        val remoteDaemonScriptsSnap = draftLock.withLock { cachedDaemonScripts }
+        val automationHistorySnap = draftLock.withLock { cachedAutomationHistory }
+        val mergedReusableScripts = buildMergedReusableScripts(localSavedScripts, remoteDaemonScriptsSnap, daemonUis)
+        val activeChatAutos = cid?.value?.let { chatId ->
+            activeAutomationsSnap
+                .filter { it.enabled && it.originChatId == chatId && !it.cronExpr.startsWith("once:") }
+                .map { a ->
+                    ActiveChatAutomationUi(
+                        daemonId = a.daemonId,
+                        daemonLabel = a.daemonLabel,
+                        routineId = a.routineId,
+                        name = a.name,
+                        intervalLabel = a.intervalLabel,
+                        noopCount = a.noopCount,
+                        actionCount = a.actionCount,
+                    )
+                }
+        }.orEmpty()
+        val workspaceOptions = daemonUis.map { d ->
+            AutomationsWorkspaceOptionUi(
+                daemonId = d.id,
+                label = d.label,
+                online = d.status == "online" || d.status == "connected",
+            )
+        }
+        val activeEnabledAutomationCount = activeAutomationsSnap.count { it.enabled }
+
         // The store reads above take a while and the live text collector can publish meanwhile. Nothing here may
         // read the store (the update can run again), and text that arrived during the reads must not be hidden
         // until the next piece: take the newest live text as this state is published.
@@ -8713,7 +9657,7 @@ class KiraAppController(
                     streaming = pendingOptimistic != null ||
                         hasActiveDaemonTurn ||
                         cid in rt.conversationEngine.streamingChats.value ||
-                        projectedMsgs.any { it.stateLabel == "streaming" },
+                        projectedMsgs.any { it.stateLabel == "streaming" || it.stateLabel?.startsWith("running_on_workspace") == true },
                     pendingApprovals = chatApprovals,
                     pendingMemoryConfirmations = chatMemConfirms,
                     queuedFollowUp = queuedFollowUp,
@@ -8726,6 +9670,7 @@ class KiraAppController(
                     liveBrowser = liveBrowserUi,
                     pendingBrowserSecret = pendingBrowserSecretUi,
                     skillSlashCommands = skillSlashCommands,
+                    activeAutomations = activeChatAutos,
                 ),
                 chatOrganize = prev.chatOrganize.copy(
                     title = activeChat?.title.orEmpty(),
@@ -8756,14 +9701,26 @@ class KiraAppController(
                     assistants = assistantUis,
                     routines = routineUis,
                 ),
+                automations = prev.automations.copy(
+                    activeSchedules = activeAutomationsSnap,
+                    savedScripts = mergedReusableScripts,
+                    recentRuns = automationHistorySnap,
+                    workspaces = workspaceOptions,
+                ),
                 hasSampleWorkspace = rt.store.settings.get("ui.sample_workspace") == "1" ||
                     rt.store.chats.list(sid.value, state = "active", limit = 200).any { it.title == "KMP Architecture Review" } ||
                     rt.store.t3.listMachines().any { it.id == "mac-studio-1" },
-                machines = MachinesScreenState(machineUis, threadUis, daemonUis),
+                machines = MachinesScreenState(
+                    machines = machineUis,
+                    threads = threadUis,
+                    daemons = daemonUis,
+                    activeAutomationCount = activeEnabledAutomationCount,
+                    savedScriptCount = mergedReusableScripts.size,
+                ),
                 mcp = McpScreenState(
                     servers = mcpServers,
                     stdioSupported = rt.mcpService.stdioSupported,
-                    savedScripts = rt.scripts.listScripts().map { s ->
+                    savedScripts = localSavedScripts.map { s ->
                         SavedScriptUi(
                             id = s.id,
                             name = s.name,
@@ -9437,6 +10394,8 @@ private fun buildTranscriptionModelOptions(
 
 /** How long after seeding the sample workspace its first reminder is due: past the end of any UI job (6 h max). */
 internal const val SEEDED_REMINDER_LEAD_MILLIS: Long = 8 * 3_600_000L
+
+private const val DAEMON_ACTIVE_TURNS_SETTING_KEY: String = "daemon.active_turns.v1"
 
 private val RESUMABLE_WEB_EFFECT_KINDS = setOf("web.search", "web.url_read", KIND_BROWSER_OPEN, KIND_BROWSER_COMMIT)
 

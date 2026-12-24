@@ -346,7 +346,7 @@ class KiraDaemonClientTest {
         assertTrue(proxyCmd.contains("| KIRA_PUBLIC_HOST='https://host.example.com' KIRA_BEHIND_PROXY=1 sh"), proxyCmd)
 
         val spki = "a".repeat(64)
-        val pk = "b".repeat(64)
+        val pk = Ed25519.generateKeyPair().publicKey.toHex()
         assertNull(DaemonPairingUri.parse("kira://pair?url=https://a&node=../escape&spki=$spki&pubkey=$pk&nonce=x"))
 
         val dir = Files.createTempDirectory("kira-daemon-sec-test").toFile()

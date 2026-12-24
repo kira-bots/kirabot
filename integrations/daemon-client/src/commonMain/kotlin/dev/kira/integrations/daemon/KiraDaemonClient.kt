@@ -1521,7 +1521,7 @@ class KiraDaemonClient(
             return directOutcome
         }
 
-        if (!preferRelayFirst && relayUrl != null && (isTransportConnectivityError((directOutcome as Outcome.Failure).error) || directOutcome.error is KiraError.Auth)) {
+        if (!preferRelayFirst && relayUrl != null && idempotent && (isTransportConnectivityError((directOutcome as Outcome.Failure).error) || directOutcome.error is KiraError.Auth)) {
             val relayed = sendViaRelay(
                 nodeId = daemon.id,
                 hostPubkeyHex = daemon.host_pubkey_hex,
@@ -1592,6 +1592,10 @@ class KiraDaemonClient(
                 plaintext = innerJson.encodeToByteArray(),
                 timestampSecs = clock.nowMillis() / 1000L,
             )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            return Outcome.Failure(KiraError.Auth("failed to seal relay request: ${t.message ?: t::class.simpleName}"))
         } finally {
             secretBytes.fill(0)
         }

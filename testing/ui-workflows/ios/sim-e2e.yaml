@@ -665,10 +665,12 @@
       }
     },
     {
-      "summary": "Dismiss the keyboard so the full HITL approval card is visible.",
+      "summary": "Dismiss the keyboard via the composer bar chevron so the full HITL approval card is visible.",
       "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
+        "selector": {
+          "accessibility_id": "chat.composer.dismiss-keyboard",
+          "visible": true
+        }
       }
     },
     {

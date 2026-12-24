@@ -335,17 +335,6 @@
       }
     },
     {
-      "summary": "Press Return to clear text field focus via ImeAction.Done.",
-      "action": {
-        "command": "keyboard.press",
-        "params": {
-          "keys": [
-            "return"
-          ]
-        }
-      }
-    },
-    {
       "summary": "Tap empty lower sheet area to dismiss any remaining iOS selection callout without closing the sheet.",
       "action": {
         "command": "pointer.click",

@@ -471,25 +471,6 @@
       }
     },
     {
-      "summary": "Dismiss the keyboard before choosing a model.",
-      "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
-      },
-      "expect": {
-        "element": {
-          "selector": {
-            "resource_id": "picker.model.kira-fixture-beta",
-            "within": {
-              "resource_id": "picker.list"
-            }
-          },
-          "state": "present"
-        },
-        "timeout_ms": 8000
-      }
-    },
-    {
       "summary": "Choose the discovered model for this chat.",
       "action": {
         "selector": {

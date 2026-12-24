@@ -34,9 +34,11 @@ SETUP_GRADLE_USE = re.compile(r"^gradle/actions/setup-gradle@")
 CHECKOUT_USE = re.compile(r"^actions/checkout@")
 RUNS_ON = re.compile(r"^\s*runs-on:\s*([^\n#]+)", re.M)
 ALLOWED_RUNNERS = {"ubuntu-24.04"}
-UI_HARNESS_ENV = re.compile(r"^\s*UI_HARNESS_REF:\s*['\"]?([^'\"\s#]+)", re.M)
+UI_HARNESS_ENV = re.compile(r"^\s*UI_HARNESS_REF:\s*['\"]?([^'\"\s#]+)(.*)$", re.M)
 DARWINKIT_ENV = re.compile(r"^\s*DARWINKIT_REF:\s*['\"]?([^'\"\s#]+)", re.M)
 UI_HARNESS_USE = re.compile(r"^ui-test-actions/ui-test-actions@([0-9a-f]{40})$")
+UI_HARNESS_USE_LINE = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?ui-test-actions/ui-test-actions@([0-9a-f]{40})['\"]?(.*)$", re.M)
+UI_WORKAROUND_COMMENT = re.compile(r"#.*workaround for ui-test-actions#\d+")
 DARWINKIT_USE = re.compile(r"^ios-linux/darwinkit(?:/[\w./-]+)?@([0-9a-f]{40})$")
 
 
@@ -191,9 +193,12 @@ def check(name: str, text: str) -> list[str]:
             )
 
     # Pin consistency for UI_HARNESS_REF / DARWINKIT_REF and matching `uses:`.
-    ui_envs = UI_HARNESS_ENV.findall(text)
-    ui_uses = [m.group(1) for r in uses_refs if (m := UI_HARNESS_USE.match(r))]
-    for val in ui_envs:
+    # Lines explicitly annotated `# ... workaround for ui-test-actions#<issue>` are allowed as
+    # job-scoped pinned 40-char SHA overrides until the referenced upstream issue is resolved.
+    ui_env_matches = UI_HARNESS_ENV.findall(text)
+    ui_envs = [val for val, comment in ui_env_matches if not UI_WORKAROUND_COMMENT.search(comment)]
+    ui_uses = [sha for sha, comment in UI_HARNESS_USE_LINE.findall(text) if not UI_WORKAROUND_COMMENT.search(comment)]
+    for val, _ in ui_env_matches:
         if not SHA40.match(val):
             problems.append(f"{name}: UI_HARNESS_REF is not a 40-char commit SHA: {val}")
     if ui_envs and ui_uses:
@@ -225,12 +230,12 @@ def check_all(workflows: dict[str, str]) -> list[str]:
     for name, text in sorted(workflows.items()):
         problems.extend(check(name, text))
         uses_refs = USES.findall(text)
-        for sha in UI_HARNESS_ENV.findall(text):
-            if SHA40.match(sha):
+        for sha, comment in UI_HARNESS_ENV.findall(text):
+            if SHA40.match(sha) and not UI_WORKAROUND_COMMENT.search(comment):
                 ui_pins.setdefault(sha, set()).add(name)
-        for r in uses_refs:
-            if m := UI_HARNESS_USE.match(r):
-                ui_pins.setdefault(m.group(1), set()).add(name)
+        for sha, comment in UI_HARNESS_USE_LINE.findall(text):
+            if not UI_WORKAROUND_COMMENT.search(comment):
+                ui_pins.setdefault(sha, set()).add(name)
         for sha in DARWINKIT_ENV.findall(text):
             if SHA40.match(sha):
                 dk_pins.setdefault(sha, set()).add(name)

@@ -99,6 +99,29 @@
       }
     },
     {
+      "summary": "Focus the composer and wait for UIKit first-responder focus before native text insert (workaround for ui-test-actions#159).",
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "chat.composer.input",
+            "properties": {
+              "focused": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Type the prompt in the real composer.",
       "action": {
         "command": "text.insert",

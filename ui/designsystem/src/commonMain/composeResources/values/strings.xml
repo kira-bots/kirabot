@@ -92,6 +92,7 @@
     <string name="dark_mode">Dark mode</string>
     <string name="diagnostics_title">Diagnostics</string>
     <string name="disconnect">Disconnect</string>
+    <string name="close">Close</string>
     <string name="dismiss">Dismiss</string>
     <string name="done">Done</string>
     <string name="encrypted_local_first_vault">Encrypted local-first vault</string>

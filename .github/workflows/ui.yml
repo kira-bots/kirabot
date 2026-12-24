@@ -640,6 +640,7 @@ jobs:
     timeout-minutes: 40
     env:
       UI_TARGET: linux
+      UI_HARNESS_REF: d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # v5.5.0 workaround for ui-test-actions#156
     defaults:
       run:
         shell: bash
@@ -714,7 +715,7 @@ jobs:
           for f in testing/ui-workflows/linux/*.yaml; do [[ "$f" == */smoke.yaml ]] || flows+=("$f"); done
           testing/ci/ui-session.sh observe "${flows[@]}"
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@96e02df01030533adb06d64368ab1a5dbdc2b405 # v5.7.3
+        uses: ui-test-actions/ui-test-actions@d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # v5.5.0 workaround for ui-test-actions#156
         env:
           UI_TEST_LINUX_ATSPI_ACTION_CLICK: "1"
         with:

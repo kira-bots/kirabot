@@ -109,7 +109,7 @@ import dev.kira.ui.designsystem.resources.chats_delete_only_keep_subchats_fmt
 import dev.kira.ui.designsystem.resources.chats_delete_subchats_body_fmt
 import dev.kira.ui.designsystem.resources.chats_delete_subchats_title
 import dev.kira.ui.designsystem.resources.chats_delete_with_subchats_fmt
-import dev.kira.ui.designsystem.resources.dismiss
+import dev.kira.ui.designsystem.resources.close
 import dev.kira.ui.designsystem.theme.Kira
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
@@ -247,7 +247,7 @@ fun ChatActionsSheet(
                 )
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
-                    contentDescriptionText = stringResource(Res.string.dismiss),
+                    contentDescriptionText = stringResource(Res.string.close),
                     onClick = close,
                     sizeDp = 32,
                     modifier = Modifier.testTag("chat.actions.close"),

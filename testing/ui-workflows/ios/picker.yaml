@@ -734,6 +734,26 @@
       }
     },
     {
+      "summary": "Dismiss the keyboard via the composer bar chevron so the bottom tab bar is uncovered.",
+      "action": {
+        "selector": {
+          "accessibility_id": "chat.composer.dismiss-keyboard",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Settings",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Open Settings.",
       "action": {
         "selector": {

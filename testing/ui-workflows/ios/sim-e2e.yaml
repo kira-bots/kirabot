@@ -230,11 +230,27 @@
       }
     },
     {
+      "summary": "Let the UI settle after keyboard dismissal before tapping Save provider.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Save kira-sim-backend as the active provider.",
       "action": {
-        "selector": {
-          "accessibility_id": "model.save",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "accessibility_id": "model.save",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {

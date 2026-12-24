@@ -369,6 +369,13 @@
       }
     },
     {
+      "summary": "Dismiss the keyboard so filtered model rows are visible above the IME.",
+      "action": {
+        "command": "keyboard.dismiss",
+        "params": {}
+      }
+    },
+    {
       "summary": "Discovery lists the fixture's second chat model.",
       "expect": {
         "element": {

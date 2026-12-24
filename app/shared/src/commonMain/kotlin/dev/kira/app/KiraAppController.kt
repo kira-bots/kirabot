@@ -9661,6 +9661,12 @@ class KiraAppController(
         // until the next piece: take the newest live text as this state is published.
         _ui.update { prev ->
             if (conversationSelection.value != resolved) return@update prev
+            val latestProjectedMsgs = withLiveTurnOverlay(
+                messages = projectedMsgs,
+                liveText = rt.conversationEngine.liveReplies.value + daemonTurnLiveReplies.value,
+                liveTools = daemonTurnLiveTools.value,
+                liveThinking = daemonTurnLiveThinking.value,
+            )
             prev.copy(
                 chat = prev.chat.copy(
                     spaceNames = spaces.map { it.name }.ifEmpty { listOf("Personal") },
@@ -9674,11 +9680,11 @@ class KiraAppController(
                     },
                     activeRouteLabel = activeRouteLabel.orEmpty(),
                     modelConfigured = anyRoute,
-                    messages = projectedMsgs,
+                    messages = latestProjectedMsgs,
                     streaming = pendingOptimistic != null ||
                         hasActiveDaemonTurn ||
                         cid in rt.conversationEngine.streamingChats.value ||
-                        projectedMsgs.any { it.stateLabel == "streaming" || it.stateLabel?.startsWith("running_on_workspace") == true },
+                        latestProjectedMsgs.any { it.stateLabel == "streaming" || it.stateLabel?.startsWith("running_on_workspace") == true },
                     pendingApprovals = chatApprovals,
                     pendingMemoryConfirmations = chatMemConfirms,
                     queuedFollowUp = queuedFollowUp,
@@ -9806,8 +9812,8 @@ class KiraAppController(
                     showMessageCost = showMessageCost,
                     usage = usageOverview,
                     darkTheme = prev.darkTheme,
-                    appLockEnabled = appLockEnabled,
-                    appLockSupport = appLockSupport,
+                    appLockEnabled = cachedAppLockEnabled ?: appLockEnabled,
+                    appLockSupport = cachedAppLockSupport ?: appLockSupport,
                     quietHoursEnabled = quietPolicy.enabled,
                     voiceDirectSend = voiceDirectSend,
                     memorySearchOn = rt.memorySearchRoute() != null,

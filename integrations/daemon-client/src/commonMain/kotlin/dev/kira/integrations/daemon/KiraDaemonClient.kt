@@ -99,6 +99,7 @@ class KiraDaemonClient(
     private val stateLock = SimpleLock()
     private val activeTunnels = mutableMapOf<String, SshTunnelInfo>()
     private val savedTunnelDaemonIds = mutableSetOf<String>()
+    private val activePairingDestinations = mutableMapOf<Origin, Pair<AllowedDestination, Int>>()
     private val lastErrors = mutableMapOf<String, String>()
     private val relayPreferredDaemons = mutableSetOf<String>()
     private val inFlightHealth = mutableMapOf<String, CompletableDeferred<HealthFlightOutcome>>()
@@ -277,10 +278,43 @@ class KiraDaemonClient(
                 )
             }
         }
+        val pairingEntries = stateLock.withLock { activePairingDestinations.values.map { it.first } }
         egressPolicy.replaceForPurposes(
             setOf(EgressPurpose.DAEMON),
-            (daemonEntries + relayEntries + tunnelEntries).distinctBy { it.origin },
+            (daemonEntries + relayEntries + tunnelEntries + pairingEntries).distinctBy { it.origin },
         )
+    }
+
+    private fun retainPairingDestinations(entries: List<AllowedDestination>) {
+        if (entries.isEmpty()) return
+        stateLock.withLock {
+            for (entry in entries) {
+                val current = activePairingDestinations[entry.origin]
+                activePairingDestinations[entry.origin] = if (current == null) {
+                    entry to 1
+                } else {
+                    current.first.copy(
+                        allowCleartext = current.first.allowCleartext || entry.allowCleartext,
+                    ) to (current.second + 1)
+                }
+            }
+        }
+        syncDestinations()
+    }
+
+    private fun releasePairingDestinations(entries: List<AllowedDestination>) {
+        if (entries.isEmpty()) return
+        stateLock.withLock {
+            for (entry in entries) {
+                val current = activePairingDestinations[entry.origin] ?: continue
+                if (current.second <= 1) {
+                    activePairingDestinations.remove(entry.origin)
+                } else {
+                    activePairingDestinations[entry.origin] = current.first to (current.second - 1)
+                }
+            }
+        }
+        syncDestinations()
     }
 
     /** Stops and removes any active SSH tunnel and stored tunnel/relay credentials for [daemonId]. */
@@ -331,6 +365,7 @@ class KiraDaemonClient(
         sshPassword: String? = null,
         sshPrivateKeyPem: String? = null,
         relayUrl: String? = null,
+        sshKeyPassphrase: String? = null,
     ): Outcome<DaemonHostInfo> {
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
@@ -342,13 +377,20 @@ class KiraDaemonClient(
         val cleanUser = sshUsername?.trim()?.takeIf { it.isNotEmpty() }
         val cleanPass = sshPassword?.takeIf { it.isNotEmpty() }
         val cleanKey = sshPrivateKeyPem?.trim()?.takeIf { it.isNotEmpty() }
-        if (existingTunnel != null && (cleanUser != null || cleanPass != null || cleanKey != null)) {
+        val cleanPassphrase = sshKeyPassphrase?.takeIf { it.isNotEmpty() }
+        if (existingTunnel != null && (cleanUser != null || cleanPass != null || cleanKey != null || cleanPassphrase != null)) {
             val updatedCfg = existingTunnel.copy(
                 username = cleanUser ?: existingTunnel.username,
                 privateKeyPem = when {
                     cleanKey != null -> cleanKey
                     cleanPass != null -> null
                     else -> existingTunnel.privateKeyPem
+                },
+                keyPassphrase = when {
+                    cleanPassphrase != null -> cleanPassphrase
+                    cleanKey != null -> null
+                    cleanPass != null -> null
+                    else -> existingTunnel.keyPassphrase
                 },
                 password = when {
                     cleanPass != null -> cleanPass
@@ -367,8 +409,8 @@ class KiraDaemonClient(
     suspend fun reconnectTunnels() {
         val enabledDaemons = store.daemons.list().filter { it.enabled != 0L }
         for (daemon in enabledDaemons) {
-            val relayAvailable = effectiveRelayUrlFor(daemon.id) != null
-            if (!relayAvailable && sshTransport.supported && !isRelayPreferred(daemon.id) && loadTunnelConfig(daemon.id) != null) {
+            val boundToRelay = isRelayPreferred(daemon.id) || relayUrlFor(daemon.id) != null
+            if (!boundToRelay && sshTransport.supported && loadTunnelConfig(daemon.id) != null) {
                 // Recycle any tunnel whose underlying SSH session died while app was backgrounded/idle.
                 val stale = tunnelMutex.withLock {
                     val cur = stateLock.withLock { activeTunnels[daemon.id] }
@@ -469,7 +511,8 @@ class KiraDaemonClient(
             return Outcome.Failure(KiraError.Policy("remote Kira Link relay URLs must use https"))
         }
 
-        // Temporarily allowlist direct & relay origins for the pairing handshake; restored via syncDestinations() in finally.
+        // Temporarily allowlist direct & relay origins for the pairing handshake using ref-counted tracking
+        // so concurrent syncDestinations() or parallel pairings cannot race and drop active pairing origins.
         val tempAllowed = buildList {
             if (directOrigin != null) {
                 add(
@@ -491,11 +534,8 @@ class KiraDaemonClient(
                     ),
                 )
             }
-        }
-        val tempOrigins = tempAllowed.map { it.origin }.toSet()
-        val existingDaemonEntries = egressPolicy.destinations.value
-            .filter { EgressPurpose.DAEMON in it.purposes && it.origin !in tempOrigins }
-        egressPolicy.replaceForPurposes(setOf(EgressPurpose.DAEMON), existingDaemonEntries + tempAllowed)
+        }.distinctBy { it.origin }
+        retainPairingDestinations(tempAllowed)
 
         return try {
             val identity = ensureDeviceIdentity()
@@ -520,8 +560,13 @@ class KiraDaemonClient(
                     directAttempt = when (clientOut) {
                         is Outcome.Failure -> clientOut
                         is Outcome.Success -> try {
+                            val directTimeoutMs = if (cleanRelayUrl != null) DIRECT_PROBE_TIMEOUT_MS else DIRECT_REQUEST_TIMEOUT_MS
                             val postBlock: suspend () -> DaemonHttpResponse = {
                                 val r = clientOut.value.post("${pairingUri.endpointUrl.trimEnd('/')}/v1/pairing/claim") {
+                                    timeout {
+                                        requestTimeoutMillis = directTimeoutMs
+                                        socketTimeoutMillis = directTimeoutMs
+                                    }
                                     contentType(ContentType.Application.Json)
                                     setBody(body)
                                 }
@@ -639,7 +684,7 @@ class KiraDaemonClient(
         } catch (t: Throwable) {
             Outcome.Failure(t.toKiraError())
         } finally {
-            syncDestinations()
+            releasePairingDestinations(tempAllowed)
         }
     }
 
@@ -1422,10 +1467,14 @@ class KiraDaemonClient(
         val hasSeparateDirect = daemon.endpoint_url.isNotBlank() &&
             !daemon.endpoint_url.trimEnd('/').equals(relayUrl, ignoreCase = true)
         val hasSavedSshTunnel = hasSavedTunnel(daemon.id) || loadTunnelConfig(daemon.id) != null
+        val hasActiveSshTunnel = stateLock.withLock { activeTunnels[daemon.id] }
+            ?.let { sshTransport.isTunnelAlive(it.tunnelId) } == true
         val preferRelayFirst = relayUrl != null && (
             !hasSeparateDirect ||
-                hasSavedSshTunnel ||
-                (isRelayPreferred(daemon.id) && !probeDirectFirst)
+                (!probeDirectFirst && (
+                    isRelayPreferred(daemon.id) ||
+                        (hasSavedSshTunnel && (relayUrlFor(daemon.id) != null || !hasActiveSshTunnel))
+                    ))
             )
 
         if (preferRelayFirst) {
@@ -1458,12 +1507,12 @@ class KiraDaemonClient(
             }
             if (!hasSeparateDirect) return relayed
             // Never dial legacy/rotated SSH tunnel credentials on transient relay 429/503/504 or network drops
-            // when this daemon is already using Kira Link Relay.
+            // when this daemon is actually bound to a Kira Link Relay.
             if (relayed is Outcome.Failure &&
                 (relayed.error is KiraError.Network ||
                     relayed.error is KiraError.ProviderUnavailable ||
                     relayed.error is KiraError.RateLimit) &&
-                (isRelayPreferred(daemon.id) || hasSavedTunnel(daemon.id))
+                (isRelayPreferred(daemon.id) || relayUrlFor(daemon.id) != null)
             ) {
                 return relayed
             }
@@ -1477,13 +1526,23 @@ class KiraDaemonClient(
                     is Outcome.Failure -> clientOut
                     is Outcome.Success -> try {
                         val reqHeaders = headersProvider()
+                        val isDirectProbe = relayUrl != null && method.equals("GET", ignoreCase = true) && pathAndQuery.startsWith("/v1/host")
+                        val directTimeoutMs = if (isDirectProbe) DIRECT_PROBE_TIMEOUT_MS else DIRECT_REQUEST_TIMEOUT_MS
                         val directCall: suspend () -> DaemonHttpResponse = {
                             val httpResp = if (method.equals("GET", ignoreCase = true)) {
                                 clientOut.value.get("${baseUrl.trimEnd('/')}$pathAndQuery") {
+                                    timeout {
+                                        requestTimeoutMillis = directTimeoutMs
+                                        socketTimeoutMillis = directTimeoutMs
+                                    }
                                     reqHeaders.forEach { (k, v) -> if (!k.equals("Content-Type", true)) header(k, v) }
                                 }
                             } else {
                                 clientOut.value.post("${baseUrl.trimEnd('/')}$pathAndQuery") {
+                                    timeout {
+                                        requestTimeoutMillis = directTimeoutMs
+                                        socketTimeoutMillis = directTimeoutMs
+                                    }
                                     contentType(ContentType.Application.Json)
                                     reqHeaders.forEach { (k, v) -> if (!k.equals("Content-Type", true)) header(k, v) }
                                     setBody(body)
@@ -1491,7 +1550,7 @@ class KiraDaemonClient(
                             }
                             DaemonHttpResponse(httpResp.status.value, httpResp.bodyAsText())
                         }
-                        if (relayUrl != null && method.equals("GET", ignoreCase = true) && pathAndQuery.startsWith("/v1/host")) {
+                        if (isDirectProbe) {
                             withContext(Dispatchers.Default) {
                                 withTimeoutOrNull(DIRECT_PROBE_TIMEOUT_MS) { directCall() }
                             }?.let { Outcome.Success(it) }
@@ -1837,6 +1896,7 @@ class KiraDaemonClient(
         const val DEFAULT_RELAY_URL_SETTING_KEY: String = "daemon.default_relay_url"
         const val BUILTIN_DEFAULT_RELAY_URL: String = "https://kira-daemon-relay.abdofahmymr14.workers.dev"
         private const val DIRECT_PROBE_TIMEOUT_MS: Long = 3_500L
+        private const val DIRECT_REQUEST_TIMEOUT_MS: Long = 60_000L
         private const val RELAY_REQUEST_TIMEOUT_MS: Long = 60_000L
         private const val SSH_TUNNEL_CONNECT_TIMEOUT_SECS: Int = 6
         private const val HEALTH_CACHE_TTL_MS: Long = 2_000L
@@ -1885,12 +1945,17 @@ class KiraDaemonClient(
 
         internal fun isLocalOrTailscaleHost(host: String): Boolean {
             val clean = host.trim().lowercase().trim('[', ']')
-            if (clean in LOCAL_HOSTS || clean.endsWith(".ts.net")) return true
+            if (clean in LOCAL_HOSTS) return true
+            if (clean.endsWith(".ts.net") && clean.length > ".ts.net".length && !clean.startsWith(".")) return true
             val parts = clean.split('.')
-            if (parts.size == 4) {
+            if (parts.size == 4 && parts.all { it.isNotEmpty() && it.all { ch -> ch in '0'..'9' } }) {
                 val a = parts[0].toIntOrNull()
                 val b = parts[1].toIntOrNull()
-                if (a == 100 && b != null && b in 64..127) return true
+                val c = parts[2].toIntOrNull()
+                val d = parts[3].toIntOrNull()
+                if (a == 100 && b != null && b in 64..127 && c != null && c in 0..255 && d != null && d in 0..255) {
+                    return true
+                }
             }
             return false
         }

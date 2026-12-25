@@ -217,20 +217,23 @@ async fn connect_and_authenticate(
 /// Runs a remote command over a TOFU-pinned SSH session.
 pub async fn ssh_exec(cfg: &SshConfig, command: &str) -> Result<SshExecResult, SshBridgeError> {
     let session = connect_and_authenticate(cfg).await?;
-    let mut channel = session
-        .channel_open_session()
-        .await
-        .map_err(|e| SshBridgeError::Transport(e.to_string()))?;
-    channel
-        .exec(true, command)
-        .await
-        .map_err(|e| SshBridgeError::Transport(e.to_string()))?;
+    let timeout = Duration::from_secs(cfg.timeout_secs.max(15));
 
-    let mut stdout_buf = Vec::new();
-    let mut stderr_buf = Vec::new();
-    let mut exit_code: u32 = 0;
+    let exec_fut = async {
+        let mut channel = session
+            .channel_open_session()
+            .await
+            .map_err(|e| SshBridgeError::Transport(e.to_string()))?;
+        channel
+            .exec(true, command)
+            .await
+            .map_err(|e| SshBridgeError::Transport(e.to_string()))?;
 
-    let read_fut = async {
+        let mut stdout_buf = Vec::new();
+        let mut stderr_buf = Vec::new();
+        let mut exit_code: Option<u32> = None;
+        let mut exit_signal: Option<String> = None;
+
         while let Some(msg) = channel.wait().await {
             match msg {
                 ChannelMsg::Data { data } => {
@@ -248,23 +251,45 @@ pub async fn ssh_exec(cfg: &SshConfig, command: &str) -> Result<SshExecResult, S
                     }
                 }
                 ChannelMsg::ExitStatus { exit_status } => {
-                    exit_code = exit_status;
+                    exit_code = Some(exit_status);
+                }
+                ChannelMsg::ExitSignal {
+                    signal_name,
+                    error_message,
+                    ..
+                } => {
+                    exit_signal = Some(if error_message.trim().is_empty() {
+                        format!("{signal_name:?}")
+                    } else {
+                        format!("{signal_name:?}: {}", error_message.trim())
+                    });
                 }
                 ChannelMsg::Eof | ChannelMsg::Close => {}
                 _ => {}
             }
         }
+
+        if let Some(sig) = exit_signal {
+            return Err(SshBridgeError::Transport(format!(
+                "remote command terminated by signal {sig}"
+            )));
+        }
+        let exit_code = exit_code.ok_or_else(|| {
+            SshBridgeError::Transport(
+                "SSH channel closed without reporting remote exit status".into(),
+            )
+        })?;
+
+        Ok(SshExecResult {
+            exit_code,
+            stdout: String::from_utf8_lossy(&stdout_buf).to_string(),
+            stderr: String::from_utf8_lossy(&stderr_buf).to_string(),
+        })
     };
 
-    tokio::time::timeout(Duration::from_secs(cfg.timeout_secs.max(15)), read_fut)
+    tokio::time::timeout(timeout, exec_fut)
         .await
-        .map_err(|_| SshBridgeError::Timeout)?;
-
-    Ok(SshExecResult {
-        exit_code,
-        stdout: String::from_utf8_lossy(&stdout_buf).to_string(),
-        stderr: String::from_utf8_lossy(&stderr_buf).to_string(),
-    })
+        .map_err(|_| SshBridgeError::Timeout)?
 }
 
 /// Uploads bytes to `remote_path` with POSIX `mode` safely over a TOFU-pinned SSH session.
@@ -278,10 +303,6 @@ pub async fn ssh_upload(
         return Err(SshBridgeError::InvalidArg("remote_path is empty".into()));
     }
     let session = connect_and_authenticate(cfg).await?;
-    let mut channel = session
-        .channel_open_session()
-        .await
-        .map_err(|e| SshBridgeError::Transport(e.to_string()))?;
 
     let quoted_path = shell_quote(remote_path);
     let octal_mode = format!("{:o}", mode & 0o7777);
@@ -290,6 +311,10 @@ pub async fn ssh_upload(
     );
     let timeout = Duration::from_secs(cfg.timeout_secs.max(15));
     let upload_fut = async {
+        let mut channel = session
+            .channel_open_session()
+            .await
+            .map_err(|e| SshBridgeError::Transport(e.to_string()))?;
         channel
             .exec(true, cmd.as_str())
             .await
@@ -308,7 +333,8 @@ pub async fn ssh_upload(
             .map_err(|e| SshBridgeError::Transport(e.to_string()))?;
 
         let mut stderr_buf = Vec::new();
-        let mut exit_code: u32 = 0;
+        let mut exit_code: Option<u32> = None;
+        let mut exit_signal: Option<String> = None;
         while let Some(msg) = channel.wait().await {
             match msg {
                 ChannelMsg::ExtendedData { data, ext: 1 } => {
@@ -318,11 +344,34 @@ pub async fn ssh_upload(
                         stderr_buf.extend_from_slice(&data[..take]);
                     }
                 }
-                ChannelMsg::ExitStatus { exit_status } => exit_code = exit_status,
+                ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status),
+                ChannelMsg::ExitSignal {
+                    signal_name,
+                    error_message,
+                    ..
+                } => {
+                    exit_signal = Some(if error_message.trim().is_empty() {
+                        format!("{signal_name:?}")
+                    } else {
+                        format!("{signal_name:?}: {}", error_message.trim())
+                    });
+                }
                 _ => {}
             }
         }
 
+        if let Some(sig) = exit_signal {
+            return Err(SshBridgeError::Transport(format!(
+                "upload terminated by signal {sig}: {}",
+                String::from_utf8_lossy(&stderr_buf).trim()
+            )));
+        }
+        let exit_code = exit_code.ok_or_else(|| {
+            SshBridgeError::Transport(format!(
+                "SSH upload channel closed without reporting exit status: {}",
+                String::from_utf8_lossy(&stderr_buf).trim()
+            ))
+        })?;
         if exit_code != 0 {
             return Err(SshBridgeError::Transport(format!(
                 "upload exited {exit_code}: {}",
@@ -475,8 +524,9 @@ async fn connect_and_authenticate_with_keepalive(
         ..Default::default()
     });
 
+    let op_timeout = Duration::from_secs(cfg.timeout_secs.max(15));
     let mut session = match tokio::time::timeout(
-        Duration::from_secs(cfg.timeout_secs.max(15)),
+        op_timeout,
         client::connect(ssh_cfg, (clean_host, cfg.port), handler),
     )
     .await
@@ -497,26 +547,34 @@ async fn connect_and_authenticate_with_keepalive(
     let authed = if let Some(key_pem) = cfg.private_key_pem.as_deref().filter(|s| !s.trim().is_empty()) {
         let key_pair = decode_secret_key(key_pem, cfg.key_passphrase.as_deref())
             .map_err(|e| SshBridgeError::InvalidArg(format!("decode SSH private key: {e}")))?;
-        let hash_alg = session
-            .best_supported_rsa_hash()
+        let auth_fut = async {
+            let hash_alg = session
+                .best_supported_rsa_hash()
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+            session
+                .authenticate_publickey(
+                    cfg.username.clone(),
+                    PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash_alg),
+                )
+                .await
+        };
+        tokio::time::timeout(op_timeout, auth_fut)
             .await
-            .ok()
-            .flatten()
-            .flatten();
-        session
-            .authenticate_publickey(
-                cfg.username.clone(),
-                PrivateKeyWithHashAlg::new(Arc::new(key_pair), hash_alg),
-            )
-            .await
+            .map_err(|_| SshBridgeError::Timeout)?
             .map_err(|e| SshBridgeError::Transport(e.to_string()))?
             .success()
     } else if let Some(password) = cfg.password.as_deref() {
-        session
-            .authenticate_password(cfg.username.clone(), password.to_string())
-            .await
-            .map_err(|e| SshBridgeError::Transport(e.to_string()))?
-            .success()
+        tokio::time::timeout(
+            op_timeout,
+            session.authenticate_password(cfg.username.clone(), password.to_string()),
+        )
+        .await
+        .map_err(|_| SshBridgeError::Timeout)?
+        .map_err(|e| SshBridgeError::Transport(e.to_string()))?
+        .success()
     } else {
         return Err(SshBridgeError::InvalidArg(
             "either privateKeyPem or password must be provided".into(),
@@ -555,8 +613,21 @@ pub async fn ssh_tunnel_start(
     let alive = Arc::new(AtomicBool::new(true));
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
+    // Insert into the registry BEFORE spawning the background task so an immediate exit
+    // cannot remove a non-existent entry and leave a leaked dead record behind.
+    {
+        let mut reg = tunnel_registry().lock().unwrap_or_else(|e| e.into_inner());
+        reg.insert(
+            tunnel_id.clone(),
+            ActiveTunnel {
+                alive: alive.clone(),
+                shutdown_tx,
+            },
+        );
+    }
+
     let tid_bg = tunnel_id.clone();
-    let alive_bg = alive.clone();
+    let alive_bg = alive;
     let target_host_owned = target_host.to_string();
 
     tokio::spawn(async move {
@@ -617,16 +688,6 @@ pub async fn ssh_tunnel_start(
             reg.remove(&tid_bg);
         }
     });
-
-    if let Ok(mut reg) = tunnel_registry().lock() {
-        reg.insert(
-            tunnel_id.clone(),
-            ActiveTunnel {
-                alive,
-                shutdown_tx,
-            },
-        );
-    }
 
     Ok(SshTunnelInfo {
         tunnel_id,

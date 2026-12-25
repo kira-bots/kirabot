@@ -31,7 +31,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.theme.Kira
@@ -198,6 +200,8 @@ fun KiraListRow(
     showChevron: Boolean = false,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    titleMaxLines: Int = Int.MAX_VALUE,
+    subtitleMaxLines: Int = Int.MAX_VALUE,
 ) {
     val clickMod = if (onClick != null) {
         Modifier.kiraClickable(
@@ -226,14 +230,25 @@ fun KiraListRow(
         ) {
             Text(
                 text = title,
-                style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                style = Kira.typography.body.copy(
+                    fontWeight = FontWeight.Medium,
+                    textDirection = TextDirection.Content,
+                ),
                 color = Kira.colors.onSurface,
+                textAlign = TextAlign.Start,
+                maxLines = titleMaxLines,
+                overflow = if (titleMaxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
                     style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                     color = Kira.colors.onSurfaceVariant,
+                    textAlign = TextAlign.Start,
+                    maxLines = subtitleMaxLines,
+                    overflow = if (subtitleMaxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             if (!trailingText.isNullOrBlank()) {

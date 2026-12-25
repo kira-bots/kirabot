@@ -125,6 +125,44 @@ class VectorBackendTest {
         }
     }
 
+    @Test fun sqliteVecBackendPartialFailureDoesNotCommitStaleSyncStateAndRetriesCleanly() = runTest {
+        val dir = Files.createTempDirectory("kira-vec-partial-fail").toFile()
+        val store = openTestStore(dir)
+        try {
+            val q1 = Int8Quantizer.quantize(floatArrayOf(1f, 0f, 0f, 0f))
+            val q2 = Int8Quantizer.quantize(floatArrayOf(0f, 1f, 0f, 0f))
+            store.memories.upsertEmbedding("memory", "m1", "embed-1", 4, q1.scale, q1.bytes, "h1")
+            store.memories.upsertEmbedding("memory", "m2", "embed-1", 4, q2.scale, q2.bytes, "h2")
+
+            val delegate = InMemorySqliteVecOperations()
+            var failOnSecondUpsert = true
+            var upsertAttempts = 0
+            val flakyVec = object : SqliteVecOperations by delegate {
+                override fun upsertVec(store: KiraStore, tableName: String, ownerId: String, vector: FloatArray): Boolean {
+                    upsertAttempts++
+                    if (failOnSecondUpsert && upsertAttempts == 2) return false
+                    return delegate.upsertVec(store, tableName, ownerId, vector)
+                }
+            }
+            val fallback = VectorIndex(store)
+            val backend = SqliteVecBackend(store, fallback = fallback, probe = flakyVec)
+
+            // First search hits partial failure -> falls back cleanly, nativeSyncCount stays 0.
+            val firstHits = backend.search("memory", "embed-1", floatArrayOf(0f, 1f, 0f, 0f), limit = 5)
+            assertEquals("m2", firstHits.first().ownerId)
+            assertEquals(0L, backend.nativeSyncCount)
+
+            // Once failure clears, next search retries full sync (no stale signatures/generation cached).
+            failOnSecondUpsert = false
+            val recoveredHits = backend.search("memory", "embed-1", floatArrayOf(0f, 1f, 0f, 0f), limit = 5)
+            assertEquals("m2", recoveredHits.first().ownerId)
+            assertEquals(1L, backend.nativeSyncCount)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
     private class InMemorySqliteVecOperations : SqliteVecOperations {
         private val tables = mutableMapOf<String, MutableMap<String, FloatArray>>()
 

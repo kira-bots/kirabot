@@ -29,11 +29,38 @@ const DEFAULT_MAX_TURN_STEPS: usize = 64;
 const TERMINAL_TURN_TTL_MS: i64 = 5 * 60 * 1000;
 const MAX_CACHED_TURNS: usize = 256;
 const MAX_SSE_LINE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ANTHROPIC_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 const MAX_EXEC_STDOUT_BYTES: u64 = 64 * 1024;
 const MAX_EXEC_STDERR_BYTES: u64 = 32 * 1024;
 const DAEMON_EXEC_ENV_ALLOWLIST: &[&str] = &[
     "PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "USER", "TZ",
 ];
+
+async fn read_response_text_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    truncate_on_limit: bool,
+) -> Result<String, String> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("response stream read failed: {e}"))?
+    {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if chunk.len() > remaining {
+            if truncate_on_limit {
+                buf.extend_from_slice(&chunk[..remaining]);
+                break;
+            } else {
+                return Err(format!("response exceeded {max_bytes} byte limit"));
+            }
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
 
 /// Bounded byte-level SSE line splitter that decodes UTF-8 only on complete `\n`-delimited lines,
 /// preventing multi-byte UTF-8 characters (Arabic/CJK/emoji) split across HTTP chunk boundaries
@@ -341,7 +368,8 @@ impl TurnRunner {
         let now = now_unix_millis();
         self.evict_stale_turns(now).await;
 
-        // Validate base_url (HTTPS + SSRF check unless explicitly localhost/Ollama or test harness).
+        // Validate base_url (HTTPS + SSRF check unless explicitly localhost/Ollama or test harness)
+        // and retain the DNS-pinned `(host, SocketAddr)` for a per-turn pinned HTTP client.
         let allow_localhost = req.provider_key.trim().is_empty()
             || req.provider_key.trim().eq_ignore_ascii_case("local_none")
             || cfg!(test);
@@ -350,25 +378,73 @@ impl TurnRunner {
         } else {
             req.base_url.clone()
         };
-        crate::scheduler::resolve_and_validate_llm_base_url(&url_to_check, allow_localhost)
-            .await
-            .map_err(|msg| (axum::http::StatusCode::BAD_REQUEST, "invalid_base_url", msg))?;
-
-        // Reject duplicate running turn_id with 409 Conflict instead of clobbering active state.
-        if let Some(existing) = self.turns.read().await.get(&req.turn_id).cloned() {
-            if existing.lock().await.status == "running" {
-                return Err((
-                    axum::http::StatusCode::CONFLICT,
-                    "turn_already_running",
-                    format!("turnId '{}' is already running", req.turn_id),
-                ));
-            }
-        }
+        let (_parsed_base, pinned_host) =
+            crate::scheduler::resolve_and_validate_llm_base_url(&url_to_check, allow_localhost)
+                .await
+                .map_err(|msg| (axum::http::StatusCode::BAD_REQUEST, "invalid_base_url", msg))?;
+        let turn_http = if let Some((host, addr)) = pinned_host {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(180))
+                .connect_timeout(Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent("kira-daemon-turn-runner/0.2")
+                .resolve(&host, addr)
+                .build()
+                .map_err(|e| {
+                    (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        "http_client_error",
+                        format!("failed to build pinned LLM HTTP client: {e}"),
+                    )
+                })?
+        } else {
+            self.http.clone()
+        };
 
         // Resolve encrypted LLM API key from DaemonVault (local-none allowed for Ollama/local endpoints).
         let api_key = self.resolve_provider_api_key(&req.provider_key).await?;
 
         let turn_id = req.turn_id.clone();
+
+        let (seq_tx, _seq_rx) = watch::channel(0u64);
+        let state_arc = Arc::new(Mutex::new(LiveTurnState {
+            status: "running".to_string(),
+            model_id: req.model_id.clone(),
+            reply_text: String::new(),
+            thinking_text: String::new(),
+            error_text: None,
+            paused_reason: None,
+            can_continue: false,
+            usage: TurnUsageDto::default(),
+            steps: 1,
+            started_at: now,
+            finished_at: None,
+            last_phone_poll_at: if req.phone_connected { now } else { 0 },
+            active_pollers: Arc::new(AtomicUsize::new(0)),
+            next_delta_seq: 0,
+            deltas: Vec::new(),
+            tool_events: Vec::new(),
+            pending_bridge: HashMap::new(),
+            seq_tx,
+            handle: None,
+        }));
+
+        // Atomically reject duplicate running turn_id AND hold the brand-new turn's lock until its
+        // JoinHandle is installed so concurrent `cancel_turn` can never observe `handle: None`.
+        let mut new_state_guard = state_arc.lock().await;
+        {
+            let mut map = self.turns.write().await;
+            if let Some(existing) = map.get(&turn_id) {
+                if existing.lock().await.status == "running" {
+                    return Err((
+                        axum::http::StatusCode::CONFLICT,
+                        "turn_already_running",
+                        format!("turnId '{}' is already running", req.turn_id),
+                    ));
+                }
+            }
+            map.insert(turn_id.clone(), Arc::clone(&state_arc));
+        }
 
         // Persist initial turn row + user trigger message if non-ephemeral.
         let initial_row = DaemonTurnRow {
@@ -396,44 +472,17 @@ impl TurnRunner {
         };
         let _ = self.db.upsert_daemon_turn(initial_row).await;
 
-        let (seq_tx, _seq_rx) = watch::channel(0u64);
-        let state_arc = Arc::new(Mutex::new(LiveTurnState {
-            status: "running".to_string(),
-            model_id: req.model_id.clone(),
-            reply_text: String::new(),
-            thinking_text: String::new(),
-            error_text: None,
-            paused_reason: None,
-            can_continue: false,
-            usage: TurnUsageDto::default(),
-            steps: 1,
-            started_at: now,
-            finished_at: None,
-            last_phone_poll_at: if req.phone_connected { now } else { 0 },
-            active_pollers: Arc::new(AtomicUsize::new(0)),
-            next_delta_seq: 0,
-            deltas: Vec::new(),
-            tool_events: Vec::new(),
-            pending_bridge: HashMap::new(),
-            seq_tx,
-            handle: None,
-        }));
-
-        {
-            let mut map = self.turns.write().await;
-            map.insert(turn_id.clone(), Arc::clone(&state_arc));
-        }
-
         let runner = Arc::clone(self);
         let state_for_task = Arc::clone(&state_arc);
         let req_for_task = req.clone();
         let handle = tokio::spawn(async move {
             runner
-                .execute_turn_task(req_for_task, api_key, state_for_task)
+                .execute_turn_task(req_for_task, api_key, turn_http, state_for_task)
                 .await;
         });
 
-        state_arc.lock().await.handle = Some(handle);
+        new_state_guard.handle = Some(handle);
+        drop(new_state_guard);
         info!(
             turn_id = %turn_id,
             chat_id = %req.chat_id,
@@ -715,8 +764,12 @@ impl TurnRunner {
         self: Arc<Self>,
         req: TurnStartRequest,
         api_key: String,
+        turn_http: reqwest::Client,
         live: Arc<Mutex<LiveTurnState>>,
     ) {
+        if live.lock().await.status == "cancelled" {
+            return;
+        }
         let max_steps = req.max_steps.clamp(1, HARD_MAX_TURN_STEPS);
         let turn_started_ms = now_unix_millis();
         let mut history: Vec<Value> = req
@@ -744,7 +797,7 @@ impl TurnRunner {
                 break;
             }
             let step_res = self
-                .call_llm_step(&req, &api_key, &history, &live, false)
+                .call_llm_step(&turn_http, &req, &api_key, &history, &live, false)
                 .await;
 
             match step_res {
@@ -906,7 +959,7 @@ impl TurnRunner {
             );
             history.push(json!({ "role": "user", "text": wrapup_cue }));
             match self
-                .call_llm_step(&req, &api_key, &history, &live, true)
+                .call_llm_step(&turn_http, &req, &api_key, &history, &live, true)
                 .await
             {
                 Ok(wrap) => {
@@ -960,6 +1013,9 @@ impl TurnRunner {
 
         let (started_at, last_phone_poll_at, active_pollers_count, tool_events_json, usage_json, final_steps) = {
             let mut st = live.lock().await;
+            if st.status == "cancelled" {
+                return;
+            }
             if st.usage.input_tokens == 0
                 && st.usage.output_tokens == 0
                 && (!final_reply.is_empty() || !final_thinking.is_empty())
@@ -1042,6 +1098,9 @@ impl TurnRunner {
 
         {
             let mut st = live.lock().await;
+            if st.status == "cancelled" {
+                return;
+            }
             st.status = status.clone();
             st.finished_at = Some(finished_at);
             st.reply_text = final_reply.clone();
@@ -1144,6 +1203,7 @@ impl TurnRunner {
 
     async fn call_llm_step(
         &self,
+        http: &reqwest::Client,
         req: &TurnStartRequest,
         api_key: &str,
         history: &[Value],
@@ -1152,15 +1212,15 @@ impl TurnRunner {
     ) -> Result<LlmStepOutput, String> {
         match req.dialect.trim().to_ascii_lowercase().as_str() {
             "gemini" => {
-                self.call_gemini_step(req, api_key, history, live, disable_tools)
+                self.call_gemini_step(http, req, api_key, history, live, disable_tools)
                     .await
             }
             "anthropic_messages" => {
-                self.call_anthropic_step(req, api_key, history, live, disable_tools)
+                self.call_anthropic_step(http, req, api_key, history, live, disable_tools)
                     .await
             }
             _ => {
-                self.call_openai_compat_step(req, api_key, history, live, disable_tools)
+                self.call_openai_compat_step(http, req, api_key, history, live, disable_tools)
                     .await
             }
         }
@@ -1244,65 +1304,32 @@ impl TurnRunner {
                 Ok(c) => c,
                 Err(e) => return (json!({ "error": e.to_string() }).to_string(), true, None),
             };
-            #[cfg(unix)]
-            let pgid = child.id().map(|id| id as i32);
-
-            let stdout_pipe = child.stdout.take();
-            let stderr_pipe = child.stderr.take();
-            let stdout_task = tokio::spawn(async move {
-                use tokio::io::AsyncReadExt;
-                let mut buf = Vec::new();
-                if let Some(out) = stdout_pipe {
-                    let _ = out.take(MAX_EXEC_STDOUT_BYTES).read_to_end(&mut buf).await;
-                }
-                buf
-            });
-            let stderr_task = tokio::spawn(async move {
-                use tokio::io::AsyncReadExt;
-                let mut buf = Vec::new();
-                if let Some(err) = stderr_pipe {
-                    let _ = err.take(MAX_EXEC_STDERR_BYTES).read_to_end(&mut buf).await;
-                }
-                buf
-            });
-
-            return match tokio::time::timeout(Duration::from_secs(30), child.wait()).await {
-                Ok(Ok(status)) => {
-                    let stdout_bytes = stdout_task.await.unwrap_or_default();
-                    let stderr_bytes = stderr_task.await.unwrap_or_default();
-                    let stdout = String::from_utf8_lossy(&stdout_bytes);
-                    let stderr = String::from_utf8_lossy(&stderr_bytes);
-                    let code = status.code().unwrap_or(-1);
-                    (
-                        json!({
-                            "exitCode": code,
-                            "stdout": stdout.chars().take(6000).collect::<String>(),
-                            "stderr": stderr.chars().take(2000).collect::<String>(),
-                        })
-                        .to_string(),
-                        code != 0,
-                        None,
-                    )
-                }
-                Ok(Err(e)) => {
-                    stdout_task.abort();
-                    stderr_task.abort();
-                    (json!({ "error": e.to_string() }).to_string(), true, None)
-                }
-                Err(_) => {
-                    #[cfg(unix)]
-                    if let Some(pg) = pgid {
-                        // SAFETY: pg is a positive process group ID created by process_group(0).
-                        unsafe {
-                            libc::killpg(pg, libc::SIGKILL);
-                        }
-                    }
-                    let _ = child.start_kill();
-                    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                    stdout_task.abort();
-                    stderr_task.abort();
+            return match crate::server::wait_child_bounded(
+                &mut child,
+                30,
+                MAX_EXEC_STDOUT_BYTES,
+                MAX_EXEC_STDERR_BYTES,
+            )
+            .await
+            {
+                Ok(crate::server::BoundedExecOutput::Finished {
+                    exit_code,
+                    stdout,
+                    stderr,
+                }) => (
+                    json!({
+                        "exitCode": exit_code,
+                        "stdout": stdout.chars().take(6000).collect::<String>(),
+                        "stderr": stderr.chars().take(2000).collect::<String>(),
+                    })
+                    .to_string(),
+                    exit_code != 0,
+                    None,
+                ),
+                Ok(crate::server::BoundedExecOutput::TimedOut) => {
                     (json!({ "error": "command timed out" }).to_string(), true, None)
                 }
+                Err(e) => (json!({ "error": e.to_string() }).to_string(), true, None),
             };
         }
 
@@ -1451,6 +1478,7 @@ impl TurnRunner {
 
     async fn call_gemini_step(
         &self,
+        http: &reqwest::Client,
         req: &TurnStartRequest,
         api_key: &str,
         history: &[Value],
@@ -1538,7 +1566,7 @@ impl TurnRunner {
         let mut attempt = 0u8;
         let mut resp = loop {
             attempt += 1;
-            let mut http_req = self.http.post(&url).json(&body);
+            let mut http_req = http.post(&url).json(&body);
             if !api_key.is_empty() {
                 http_req = http_req.header("x-goog-api-key", api_key);
             }
@@ -1550,7 +1578,9 @@ impl TurnRunner {
             if status.is_success() {
                 break r;
             }
-            let err_body = r.text().await.unwrap_or_default();
+            let err_body = read_response_text_bounded(r, MAX_ERROR_BODY_BYTES, true)
+                .await
+                .unwrap_or_default();
             // Transparently invalidate & retry once without `cachedContent` if Gemini reports 404 for an expired cache handle.
             if attempt == 1
                 && status.as_u16() == 404
@@ -1580,102 +1610,18 @@ impl TurnRunner {
         while let Some(bytes) = resp.chunk().await.map_err(|e| format!("gemini stream: {e}"))? {
             let lines = sse_buf.push_chunk(&bytes)?;
             for line in lines {
-                let Some(data) = line.strip_prefix("data:") else {
-                    continue;
-                };
-                let data = data.trim();
-                if data.is_empty() || data == "[DONE]" {
-                    continue;
-                }
-                let Ok(v) = serde_json::from_str::<Value>(data) else {
-                    continue;
-                };
-                if let Some(u) = v.get("usageMetadata") {
-                    out.usage.input_tokens = u.get("promptTokenCount").and_then(Value::as_u64).unwrap_or(out.usage.input_tokens);
-                    out.usage.output_tokens = u.get("candidatesTokenCount").and_then(Value::as_u64).unwrap_or(out.usage.output_tokens);
-                    out.usage.cached_tokens = u.get("cachedContentTokenCount").and_then(Value::as_u64).unwrap_or(out.usage.cached_tokens);
-                    out.usage.reasoning_tokens = u.get("thoughtsTokenCount").and_then(Value::as_u64).unwrap_or(out.usage.reasoning_tokens);
-                }
-                if let Some(parts) = v
-                    .get("candidates")
-                    .and_then(Value::as_array)
-                    .and_then(|c| c.first())
-                    .and_then(|c| c.get("content"))
-                    .and_then(|c| c.get("parts"))
-                    .and_then(Value::as_array)
-                {
-                    for part in parts {
-                        if let Some(fc) = part.get("functionCall") {
-                            let name = fc.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                            if !name.is_empty() {
-                                call_counter += 1;
-                                let cid = fc
-                                    .get("id")
-                                    .and_then(Value::as_str)
-                                    .map(ToString::to_string)
-                                    .unwrap_or_else(|| format!("call_{call_counter}"));
-                                let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
-                                out.tool_calls.push(ParsedToolCall {
-                                    call_id: cid,
-                                    name,
-                                    args,
-                                });
-                            }
-                            continue;
-                        }
-                        if let Some(text) = part.get("text").and_then(Value::as_str) {
-                            if text.is_empty() {
-                                continue;
-                            }
-                            let is_thought = part.get("thought").and_then(Value::as_bool).unwrap_or(false);
-                            if is_thought {
-                                out.thinking.push_str(text);
-                                let mut st = live.lock().await;
-                                st.thinking_text.push_str(text);
-                                st.push_delta(TurnDeltaItem {
-                                    seq: 0,
-                                    kind: "thinking".to_string(),
-                                    text: Some(text.to_string()),
-                                    tool_name: None,
-                                    call_id: None,
-                                    args_json: None,
-                                    ok: None,
-                                    summary: None,
-                                    duration_ms: None,
-                                    browser_url: None,
-                                    browser_title: None,
-                                    browser_closed: None,
-                                });
-                            } else {
-                                out.text.push_str(text);
-                                let mut st = live.lock().await;
-                                st.reply_text.push_str(text);
-                                st.push_delta(TurnDeltaItem {
-                                    seq: 0,
-                                    kind: "text".to_string(),
-                                    text: Some(text.to_string()),
-                                    tool_name: None,
-                                    call_id: None,
-                                    args_json: None,
-                                    ok: None,
-                                    summary: None,
-                                    duration_ms: None,
-                                    browser_url: None,
-                                    browser_title: None,
-                                    browser_closed: None,
-                                });
-                            }
-                        }
-                    }
-                }
+                process_gemini_sse_line(&line, &mut out, live, &mut call_counter).await;
             }
         }
-        let _ = sse_buf.flush_remaining();
+        if let Some(remaining) = sse_buf.flush_remaining() {
+            process_gemini_sse_line(&remaining, &mut out, live, &mut call_counter).await;
+        }
         Ok(out)
     }
 
     async fn call_openai_compat_step(
         &self,
+        http: &reqwest::Client,
         req: &TurnStartRequest,
         api_key: &str,
         history: &[Value],
@@ -1725,14 +1671,16 @@ impl TurnRunner {
             }
         }
 
-        let mut http_req = self.http.post(&url).json(&body);
+        let mut http_req = http.post(&url).json(&body);
         if !api_key.is_empty() {
             http_req = http_req.bearer_auth(api_key);
         }
         let mut resp = http_req.send().await.map_err(|e| format!("openai-compat network: {e}"))?;
         let status = resp.status();
         if !status.is_success() {
-            let err_body = resp.text().await.unwrap_or_default();
+            let err_body = read_response_text_bounded(resp, MAX_ERROR_BODY_BYTES, true)
+                .await
+                .unwrap_or_default();
             return Err(format_http_error(
                 "Provider",
                 status.as_u16(),
@@ -1748,100 +1696,11 @@ impl TurnRunner {
         while let Some(bytes) = resp.chunk().await.map_err(|e| format!("openai-compat stream: {e}"))? {
             let lines = sse_buf.push_chunk(&bytes)?;
             for line in lines {
-                let Some(data) = line.strip_prefix("data:") else {
-                    continue;
-                };
-                let data = data.trim();
-                if data.is_empty() || data == "[DONE]" {
-                    continue;
-                }
-                let Ok(v) = serde_json::from_str::<Value>(data) else {
-                    continue;
-                };
-                if let Some(u) = v.get("usage") {
-                    out.usage.input_tokens = u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(out.usage.input_tokens);
-                    out.usage.output_tokens = u.get("completion_tokens").and_then(Value::as_u64).unwrap_or(out.usage.output_tokens);
-                    out.usage.cached_tokens = u
-                        .get("prompt_tokens_details")
-                        .and_then(|d| d.get("cached_tokens"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(out.usage.cached_tokens);
-                    out.usage.reasoning_tokens = u
-                        .get("completion_tokens_details")
-                        .and_then(|d| d.get("reasoning_tokens"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(out.usage.reasoning_tokens);
-                }
-                if let Some(delta) = v
-                    .get("choices")
-                    .and_then(Value::as_array)
-                    .and_then(|c| c.first())
-                    .and_then(|c| c.get("delta"))
-                {
-                    if let Some(reasoning) = delta
-                        .get("reasoning_content")
-                        .or_else(|| delta.get("reasoning"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        out.thinking.push_str(reasoning);
-                        let mut st = live.lock().await;
-                        st.thinking_text.push_str(reasoning);
-                        st.push_delta(TurnDeltaItem {
-                            seq: 0,
-                            kind: "thinking".to_string(),
-                            text: Some(reasoning.to_string()),
-                            tool_name: None,
-                            call_id: None,
-                            args_json: None,
-                            ok: None,
-                            summary: None,
-                            duration_ms: None,
-                            browser_url: None,
-                            browser_title: None,
-                            browser_closed: None,
-                        });
-                    }
-                    if let Some(content) = delta.get("content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                        out.text.push_str(content);
-                        let mut st = live.lock().await;
-                        st.reply_text.push_str(content);
-                        st.push_delta(TurnDeltaItem {
-                            seq: 0,
-                            kind: "text".to_string(),
-                            text: Some(content.to_string()),
-                            tool_name: None,
-                            call_id: None,
-                            args_json: None,
-                            ok: None,
-                            summary: None,
-                            duration_ms: None,
-                            browser_url: None,
-                            browser_title: None,
-                            browser_closed: None,
-                        });
-                    }
-                    if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
-                        for tc in tcs {
-                            let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                            let entry = partial_calls
-                                .entry(idx)
-                                .or_insert_with(|| (format!("call_{idx}"), String::new(), String::new()));
-                            if let Some(id) = tc.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                                entry.0 = id.to_string();
-                            }
-                            if let Some(func) = tc.get("function") {
-                                if let Some(name) = func.get("name").and_then(Value::as_str) {
-                                    entry.1.push_str(name);
-                                }
-                                if let Some(args) = func.get("arguments").and_then(Value::as_str) {
-                                    entry.2.push_str(args);
-                                }
-                            }
-                        }
-                    }
-                }
+                process_openai_sse_line(&line, &mut out, &mut partial_calls, live).await;
             }
+        }
+        if let Some(remaining) = sse_buf.flush_remaining() {
+            process_openai_sse_line(&remaining, &mut out, &mut partial_calls, live).await;
         }
         let mut keys: Vec<usize> = partial_calls.keys().copied().collect();
         keys.sort_unstable();
@@ -1862,6 +1721,7 @@ impl TurnRunner {
 
     async fn call_anthropic_step(
         &self,
+        http: &reqwest::Client,
         req: &TurnStartRequest,
         api_key: &str,
         history: &[Value],
@@ -1908,8 +1768,7 @@ impl TurnRunner {
                 body["tool_choice"] = json!({ "type": "none" });
             }
         }
-        let resp = self
-            .http
+        let resp = http
             .post(&url)
             .header("x-api-key", api_key)
             .header("anthropic-version", "2023-06-01")
@@ -1918,14 +1777,19 @@ impl TurnRunner {
             .await
             .map_err(|e| format!("anthropic network: {e}"))?;
         let status = resp.status();
-        let text_body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
+            let err_body = read_response_text_bounded(resp, MAX_ERROR_BODY_BYTES, true)
+                .await
+                .unwrap_or_default();
             return Err(format!(
                 "Anthropic HTTP {}: {}",
                 status.as_u16(),
-                text_body.chars().take(280).collect::<String>()
+                err_body.chars().take(280).collect::<String>()
             ));
         }
+        let text_body = read_response_text_bounded(resp, MAX_ANTHROPIC_RESPONSE_BYTES, false)
+            .await
+            .map_err(|e| format!("anthropic body: {e}"))?;
         let v: Value = serde_json::from_str(&text_body).map_err(|e| format!("anthropic json: {e}"))?;
         let mut out = LlmStepOutput::default();
         if let Some(u) = v.get("usage") {
@@ -1974,6 +1838,229 @@ impl TurnRunner {
             }
         }
         Ok(out)
+    }
+}
+
+async fn process_gemini_sse_line(
+    line: &str,
+    out: &mut LlmStepOutput,
+    live: &Arc<Mutex<LiveTurnState>>,
+    call_counter: &mut usize,
+) {
+    let Some(data) = line.strip_prefix("data:") else {
+        return;
+    };
+    let data = data.trim();
+    if data.is_empty() || data == "[DONE]" {
+        return;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(data) else {
+        return;
+    };
+    if let Some(u) = v.get("usageMetadata") {
+        out.usage.input_tokens = u
+            .get("promptTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(out.usage.input_tokens);
+        out.usage.output_tokens = u
+            .get("candidatesTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(out.usage.output_tokens);
+        out.usage.cached_tokens = u
+            .get("cachedContentTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(out.usage.cached_tokens);
+        out.usage.reasoning_tokens = u
+            .get("thoughtsTokenCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(out.usage.reasoning_tokens);
+    }
+    if let Some(parts) = v
+        .get("candidates")
+        .and_then(Value::as_array)
+        .and_then(|c| c.first())
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(Value::as_array)
+    {
+        for part in parts {
+            if let Some(fc) = part.get("functionCall") {
+                let name = fc.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                if !name.is_empty() {
+                    *call_counter += 1;
+                    let cid = fc
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| format!("call_{}", *call_counter));
+                    let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                    out.tool_calls.push(ParsedToolCall {
+                        call_id: cid,
+                        name,
+                        args,
+                    });
+                }
+                continue;
+            }
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                if text.is_empty() {
+                    continue;
+                }
+                let is_thought = part.get("thought").and_then(Value::as_bool).unwrap_or(false);
+                if is_thought {
+                    out.thinking.push_str(text);
+                    let mut st = live.lock().await;
+                    st.thinking_text.push_str(text);
+                    st.push_delta(TurnDeltaItem {
+                        seq: 0,
+                        kind: "thinking".to_string(),
+                        text: Some(text.to_string()),
+                        tool_name: None,
+                        call_id: None,
+                        args_json: None,
+                        ok: None,
+                        summary: None,
+                        duration_ms: None,
+                        browser_url: None,
+                        browser_title: None,
+                        browser_closed: None,
+                    });
+                } else {
+                    out.text.push_str(text);
+                    let mut st = live.lock().await;
+                    st.reply_text.push_str(text);
+                    st.push_delta(TurnDeltaItem {
+                        seq: 0,
+                        kind: "text".to_string(),
+                        text: Some(text.to_string()),
+                        tool_name: None,
+                        call_id: None,
+                        args_json: None,
+                        ok: None,
+                        summary: None,
+                        duration_ms: None,
+                        browser_url: None,
+                        browser_title: None,
+                        browser_closed: None,
+                    });
+                }
+            }
+        }
+    }
+}
+
+async fn process_openai_sse_line(
+    line: &str,
+    out: &mut LlmStepOutput,
+    partial_calls: &mut HashMap<usize, (String, String, String)>,
+    live: &Arc<Mutex<LiveTurnState>>,
+) {
+    let Some(data) = line.strip_prefix("data:") else {
+        return;
+    };
+    let data = data.trim();
+    if data.is_empty() || data == "[DONE]" {
+        return;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(data) else {
+        return;
+    };
+    if let Some(u) = v.get("usage") {
+        out.usage.input_tokens = u
+            .get("prompt_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(out.usage.input_tokens);
+        out.usage.output_tokens = u
+            .get("completion_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(out.usage.output_tokens);
+        out.usage.cached_tokens = u
+            .get("prompt_tokens_details")
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(out.usage.cached_tokens);
+        out.usage.reasoning_tokens = u
+            .get("completion_tokens_details")
+            .and_then(|d| d.get("reasoning_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(out.usage.reasoning_tokens);
+    }
+    if let Some(delta) = v
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|c| c.first())
+        .and_then(|c| c.get("delta"))
+    {
+        if let Some(reasoning) = delta
+            .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            out.thinking.push_str(reasoning);
+            let mut st = live.lock().await;
+            st.thinking_text.push_str(reasoning);
+            st.push_delta(TurnDeltaItem {
+                seq: 0,
+                kind: "thinking".to_string(),
+                text: Some(reasoning.to_string()),
+                tool_name: None,
+                call_id: None,
+                args_json: None,
+                ok: None,
+                summary: None,
+                duration_ms: None,
+                browser_url: None,
+                browser_title: None,
+                browser_closed: None,
+            });
+        }
+        if let Some(content) = delta
+            .get("content")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            out.text.push_str(content);
+            let mut st = live.lock().await;
+            st.reply_text.push_str(content);
+            st.push_delta(TurnDeltaItem {
+                seq: 0,
+                kind: "text".to_string(),
+                text: Some(content.to_string()),
+                tool_name: None,
+                call_id: None,
+                args_json: None,
+                ok: None,
+                summary: None,
+                duration_ms: None,
+                browser_url: None,
+                browser_title: None,
+                browser_closed: None,
+            });
+        }
+        if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+            for tc in tcs {
+                let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let entry = partial_calls
+                    .entry(idx)
+                    .or_insert_with(|| (format!("call_{idx}"), String::new(), String::new()));
+                if let Some(id) = tc
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    entry.0 = id.to_string();
+                }
+                if let Some(func) = tc.get("function") {
+                    if let Some(name) = func.get("name").and_then(Value::as_str) {
+                        entry.1.push_str(name);
+                    }
+                    if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                        entry.2.push_str(args);
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -2,14 +2,15 @@
 
 package dev.kira.ui.inbox
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,16 +22,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDatePicker
+import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
-import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraTimePicker
@@ -38,6 +43,7 @@ import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.close
 import dev.kira.ui.designsystem.resources.reminder_date
 import dev.kira.ui.designsystem.resources.reminder_in_hour
 import dev.kira.ui.designsystem.resources.reminder_tomorrow_morning
@@ -98,7 +104,25 @@ internal fun NewReminderSheet(onSave: suspend (String, String, String) -> Boolea
             modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            KiraSectionHeader(strings.addReminder)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = strings.addReminder,
+                    style = Kira.typography.title,
+                    color = Kira.colors.onSurface,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.close),
+                    onClick = close,
+                    enabled = !saving,
+                    sizeDp = 34,
+                )
+            }
             KiraTextField(
                 value = title,
                 onValueChange = { title = it },
@@ -154,11 +178,11 @@ internal fun NewReminderSheet(onSave: suspend (String, String, String) -> Boolea
                 KiraDatePicker(day, { selected ->
                     if (selected != null) day = selected
                     past = false
-                }, modifier = Modifier.horizontalScroll(rememberScrollState()).width(360.dp).testTag("inbox.reminder.calendar"))
+                }, modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth().testTag("inbox.reminder.calendar"))
             }
             KiraListRow(
                 title = stringResource(Res.string.reminder_time),
-                subtitle = "${reminderTimeLabel(time)} · ${zone.id}",
+                subtitle = "${reminderTimeLabel(time)} · ${displayZoneLabel(zone.id)}",
                 onClick = {
                     if (!saving) {
                         focus.clearFocus()
@@ -177,34 +201,46 @@ internal fun NewReminderSheet(onSave: suspend (String, String, String) -> Boolea
             if (failed || past) {
                 Text(stringResource(if (past) Res.string.reminder_past else Res.string.reminder_failed), color = Kira.colors.danger)
             }
-            KiraButton(
-                text = stringResource(Res.string.reminder_schedule),
-                enabled = title.isNotBlank() && !saving,
-                busy = saving,
-                modifier = Modifier.testTag("inbox.reminder.save"),
-                onClick = {
-                    val due = LocalDateTime(date, time)
-                    past = due.toInstant(zone) <= Clock.System.now()
-                    if (!past && !saving) {
-                        saving = true
-                        failed = false
-                        focus.clearFocus()
-                        scope.launch {
-                            try {
-                                saved = onSave(title.trim(), due.toString(), zone.id)
-                                if (saved) close() else failed = true
-                            } catch (cancel: CancellationException) {
-                                throw cancel
-                            } catch (_: Exception) {
-                                failed = true
-                            } finally {
-                                if (!saved) saving = false
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                KiraButton(
+                    text = strings.cancel,
+                    onClick = close,
+                    enabled = !saving,
+                    style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("inbox.reminder.cancel"),
+                )
+                KiraButton(
+                    text = stringResource(Res.string.reminder_schedule),
+                    enabled = title.isNotBlank() && !saving,
+                    busy = saving,
+                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("inbox.reminder.save"),
+                    onClick = {
+                        val due = LocalDateTime(date, time)
+                        past = due.toInstant(zone) <= Clock.System.now()
+                        if (!past && !saving) {
+                            saving = true
+                            failed = false
+                            focus.clearFocus()
+                            scope.launch {
+                                try {
+                                    saved = onSave(title.trim(), due.toString(), zone.id)
+                                    if (saved) close() else failed = true
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
+                                    failed = true
+                                } finally {
+                                    if (!saved) saving = false
+                                }
                             }
                         }
-                    }
-                },
-            )
-            KiraButton(strings.cancel, onClick = close, enabled = !saving, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("inbox.reminder.cancel"))
+                    },
+                )
+            }
         }
     }
 }
@@ -231,4 +267,9 @@ internal fun reminderTimeLabel(time: LocalTime): String {
 private fun String.digits(language: KiraLanguage): String {
     if (language != KiraLanguage.AR) return this
     return map { if (it in '0'..'9') '٠' + (it - '0') else it }.joinToString("")
+}
+
+private fun displayZoneLabel(zoneId: String): String = when (zoneId) {
+    "Etc/UTC", "Etc/GMT", "UTC", "GMT", "Z" -> "UTC"
+    else -> zoneId
 }

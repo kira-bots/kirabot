@@ -140,6 +140,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import dev.kira.domain.orchestrator.registerNativeTools
 import dev.kira.domain.orchestrator.registerPhase3Tools
 import dev.kira.domain.orchestrator.registerSkillTools
+import dev.kira.domain.orchestrator.isAllowedWebhookSecretRef
 import dev.kira.domain.orchestrator.webhookEffectExecutor
 import dev.kira.domain.providers.AccountRepository
 import dev.kira.domain.providers.AttachmentSource
@@ -1204,7 +1205,14 @@ class KiraRuntime(
             })
 
             effectDispatcher.registerExecutor(KIND_WEBHOOK, webhookEffectExecutor(broker) { ref ->
-                runCatching { secrets.get(SecretRef(ref))?.decodeToString() }.getOrNull()
+                if (!isAllowedWebhookSecretRef(ref)) return@webhookEffectExecutor null
+                try {
+                    secrets.get(SecretRef(ref))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
             })
             effectDispatcher.registerExecutor(KIND_BROWSER_OPEN, browserOpenEffectExecutor(compositeBrowser, browserSnapshotCache))
             effectDispatcher.registerExecutor(KIND_BROWSER_COMMIT, browserCommitEffectExecutor(compositeBrowser, browserSnapshotCache))

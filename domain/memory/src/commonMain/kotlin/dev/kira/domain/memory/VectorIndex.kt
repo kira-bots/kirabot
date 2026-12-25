@@ -123,20 +123,25 @@ class VectorIndex(private val store: KiraStore) : VectorSearchBackend {
     }
 
     private fun ensureLoaded(ownerKind: String, modelId: String): List<Entry> {
+        val key = "$ownerKind:$modelId"
         val currentGeneration = store.embeddingGeneration.value
         val hit = lock.withLock {
-            if (loadedModelId == "$ownerKind:$modelId" && loadedGeneration == currentGeneration) entries else null
+            if (loadedModelId == key && loadedGeneration == currentGeneration) entries else null
         }
         if (hit != null) return hit
         val fresh = store.memories.listEmbeddings(ownerKind, modelId).map { row ->
             Entry(row.owner_id, row.vec, Int8Quantizer.normInt8(row.vec))
         }
         return lock.withLock {
-            loadedModelId = "$ownerKind:$modelId"
-            loadedGeneration = store.embeddingGeneration.value
-            reloadCounter++
-            entries = fresh
-            fresh
+            if (loadedModelId == key && loadedGeneration >= currentGeneration) {
+                entries
+            } else {
+                loadedModelId = key
+                loadedGeneration = currentGeneration
+                reloadCounter++
+                entries = fresh
+                fresh
+            }
         }
     }
 }

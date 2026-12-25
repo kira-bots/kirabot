@@ -1,6 +1,7 @@
 package dev.kira.core.database
 
 import dev.kira.core.common.KiraClock
+import dev.kira.core.common.SimpleLock
 import dev.kira.core.crypto.Sha256
 import dev.kira.core.crypto.Sha256.toHex
 import dev.kira.core.crypto.SymmetricCrypto
@@ -393,6 +394,8 @@ class AttachmentStore(
     private val clock: KiraClock = KiraClock.System,
     private val defaultGcGraceMillis: Long = DEFAULT_GC_GRACE_MILLIS,
 ) {
+    private val blobLock = SimpleLock()
+
     suspend fun put(
         spaceId: String,
         mimeType: String,
@@ -408,40 +411,57 @@ class AttachmentStore(
         }
         val cleanBytes = if (stripExif) ImageExifStripper.stripMetadata(mimeType, rawBytes) else rawBytes
         val sha256 = Sha256.digest(cleanBytes).toHex()
-        val existingInSpace = store.db.messageQueries.getAttachmentInSpace(spaceId, sha256).executeAsOneOrNull()
-        if (existingInSpace != null) return Outcome.Success(existingInSpace)
-
         val relPath = "blobs/${sha256.take(2)}/$sha256.enc"
-        if (blobs.read(relPath) == null) {
-            val blobKey = SymmetricCrypto.deriveSubkey(masterKey.bytes(), "attachment:$sha256".encodeToByteArray())
-            val sealed = SymmetricCrypto.encrypt(cleanBytes, blobKey, associatedData = sha256.encodeToByteArray())
-            blobs.writeAtomic(relPath, sealed)
+        val existingInSpace = store.db.messageQueries.getAttachmentInSpace(spaceId, sha256).executeAsOneOrNull()
+        if (existingInSpace != null && blobLock.withLock { blobs.exists(relPath) }) {
+            return Outcome.Success(existingInSpace)
         }
 
-        val row = store.write {
-            db.messageQueries.insertAttachment(
-                sha256 = sha256,
-                space_id = spaceId,
-                mime = mimeType,
-                bytes = cleanBytes.size.toLong(),
-                enc_path = relPath,
-                width = width?.toLong(),
-                height = height?.toLong(),
-                pages = pages?.toLong(),
-                now = clock.nowMillis(),
-                lineage_id = identity.lineageId,
-                epoch = identity.epoch,
-            )
-            if (extractedText != null) {
-                db.messageQueries.setAttachmentExtractedText(extractedText, pages?.toLong(), clock.nowMillis(), sha256)
+        var sealed: ByteArray? = null
+        while (true) {
+            val needsEncrypt = blobLock.withLock { !blobs.exists(relPath) }
+            if (needsEncrypt && sealed == null) {
+                val masterBytes = masterKey.bytes()
+                var blobKey: ByteArray? = null
+                try {
+                    blobKey = SymmetricCrypto.deriveSubkey(masterBytes, "attachment:$sha256".encodeToByteArray())
+                    sealed = SymmetricCrypto.encrypt(cleanBytes, blobKey, associatedData = sha256.encodeToByteArray())
+                } finally {
+                    masterBytes.fill(0)
+                    blobKey?.fill(0)
+                }
             }
-            event(spaceId, "attachment", sha256, "create", buildJsonObject {
-                put("mime", mimeType)
-                put("bytes", cleanBytes.size)
-            })
-            db.messageQueries.getAttachmentInSpace(spaceId, sha256).executeAsOne()
+            val row = blobLock.withLock {
+                if (!blobs.exists(relPath)) {
+                    val cipher = sealed ?: return@withLock null
+                    blobs.writeAtomic(relPath, cipher)
+                }
+                store.write {
+                    db.messageQueries.insertAttachment(
+                        sha256 = sha256,
+                        space_id = spaceId,
+                        mime = mimeType,
+                        bytes = cleanBytes.size.toLong(),
+                        enc_path = relPath,
+                        width = width?.toLong(),
+                        height = height?.toLong(),
+                        pages = pages?.toLong(),
+                        now = clock.nowMillis(),
+                        lineage_id = identity.lineageId,
+                        epoch = identity.epoch,
+                    )
+                    if (extractedText != null) {
+                        db.messageQueries.setAttachmentExtractedText(extractedText, pages?.toLong(), clock.nowMillis(), sha256)
+                    }
+                    event(spaceId, "attachment", sha256, "create", buildJsonObject {
+                        put("mime", mimeType)
+                        put("bytes", cleanBytes.size)
+                    })
+                    db.messageQueries.getAttachmentInSpace(spaceId, sha256).executeAsOne()
+                }
+            }
+            if (row != null) return Outcome.Success(row)
         }
-        return Outcome.Success(row)
     }
 
     suspend fun getBytes(sha256: String, spaceId: String? = null): Outcome<ByteArray> {
@@ -452,9 +472,15 @@ class AttachmentStore(
         } ?: return Outcome.Failure(KiraError.InvalidRequest("unknown attachment $sha256"))
         val sealed = blobs.read(row.enc_path)
             ?: return Outcome.Failure(KiraError.Storage("missing encrypted blob ${row.enc_path}"))
-        val blobKey = SymmetricCrypto.deriveSubkey(masterKey.bytes(), "attachment:$sha256".encodeToByteArray())
-        val plain = SymmetricCrypto.decrypt(sealed, blobKey, associatedData = sha256.encodeToByteArray())
-            ?: return Outcome.Failure(KiraError.Storage("corrupt or tampered attachment blob $sha256"))
+        val masterBytes = masterKey.bytes()
+        var blobKey: ByteArray? = null
+        val plain = try {
+            blobKey = SymmetricCrypto.deriveSubkey(masterBytes, "attachment:$sha256".encodeToByteArray())
+            SymmetricCrypto.decrypt(sealed, blobKey, associatedData = sha256.encodeToByteArray())
+        } finally {
+            masterBytes.fill(0)
+            blobKey?.fill(0)
+        } ?: return Outcome.Failure(KiraError.Storage("corrupt or tampered attachment blob $sha256"))
         val actualHash = Sha256.digest(plain).toHex()
         if (actualHash != sha256) {
             return Outcome.Failure(KiraError.Storage("attachment hash mismatch for $sha256"))
@@ -484,17 +510,29 @@ class AttachmentStore(
     fun runGc(minAgeMillis: Long = defaultGcGraceMillis): Int {
         val cutoff = clock.nowMillis() - minAgeMillis.coerceAtLeast(0L)
         val orphans = store.db.messageQueries.unreferencedAttachmentsBefore(cutoff).executeAsList()
+        if (orphans.isEmpty()) return 0
         var deleted = 0
         for (att in orphans) {
-            val remaining = store.write {
-                db.messageQueries.deleteAttachmentInSpace(att.space_id, att.sha256)
-                event(att.space_id, "attachment", att.sha256, "gc")
-                db.messageQueries.countAttachmentRows(att.sha256).executeAsOne()
+            val removed = blobLock.withLock {
+                val remaining = store.write {
+                    val stillUnreferenced = db.messageQueries.unreferencedAttachmentsBefore(cutoff)
+                        .executeAsList()
+                        .any { it.space_id == att.space_id && it.sha256 == att.sha256 }
+                    if (!stillUnreferenced) return@write -1L
+                    db.messageQueries.deleteAttachmentInSpace(att.space_id, att.sha256)
+                    event(att.space_id, "attachment", att.sha256, "gc")
+                    db.messageQueries.countAttachmentRows(att.sha256).executeAsOne()
+                }
+                if (remaining < 0L) {
+                    false
+                } else {
+                    if (remaining == 0L) {
+                        blobs.delete(att.enc_path)
+                    }
+                    true
+                }
             }
-            if (remaining == 0L) {
-                blobs.delete(att.enc_path)
-            }
-            deleted++
+            if (removed) deleted++
         }
         return deleted
     }

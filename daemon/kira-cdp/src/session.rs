@@ -144,6 +144,33 @@ impl BrowserService {
         }
     }
 
+    /// Gracefully hibernates and seals every active browser session (e.g. before OTA restart/shutdown).
+    pub async fn hibernate_all_sessions(&self) {
+        let active: Vec<(ProfileKey, ManagedSession)> = {
+            let mut guard = self.sessions.lock().await;
+            guard.drain().collect()
+        };
+        for (key, session) in active {
+            info!(
+                "hibernating browser session for shutdown ({}/{})",
+                key.space_id(),
+                key.profile_id()
+            );
+            if let Some(h) = session.screencast_listener {
+                h.abort();
+            }
+            session.screencast.end_takeover();
+            if let Err(err) = session.browser.hibernate(&self.vault).await {
+                tracing::warn!(
+                    space_id = %key.space_id(),
+                    profile_id = %key.profile_id(),
+                    error = %err,
+                    "failed to hibernate browser session during shutdown"
+                );
+            }
+        }
+    }
+
     /// Dispatches a `browser.*` JSON-RPC request from `kira-daemon` / `DaemonBrowserAdapter`.
     /// Automatically detects dead/closed CDP transports and respawns Chrome once before failing.
     pub async fn handle_rpc(
@@ -471,7 +498,7 @@ impl BrowserService {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| BrowserServiceError::InvalidParams("missing 'key'".into()))?;
-            let main_key = key_spec.rsplit('+').next().unwrap_or(key_spec);
+            let (_modifiers, main_key) = parse_key_spec(key_spec);
             let target_ref = match (
                 params.get("snapshotId").and_then(Value::as_str),
                 params
@@ -514,7 +541,7 @@ impl BrowserService {
                 let (cx, cy) = click_rect.center();
                 let _ = dispatch_click(&session.browser.cdp, cx, cy, sid).await;
             }
-            dispatch_special_key(&session.browser.cdp, main_key, sid).await?;
+            dispatch_special_key(&session.browser.cdp, key_spec, sid).await?;
             let (snap, _) = capture_compiled_snapshot(session, DEFAULT_SNAPSHOT_ELEMENTS).await?;
             return Ok(json!({ "status": "ok", "snapshot": snap }));
         }
@@ -886,7 +913,15 @@ impl BrowserService {
         let page_sid = session.page_session_id.clone();
         let mut rx = cdp.subscribe();
         session.screencast_listener = Some(tokio::spawn(async move {
-            while let Ok(evt) = rx.recv().await {
+            loop {
+                let evt = match rx.recv().await {
+                    Ok(evt) => evt,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        debug!(skipped, "screencast CDP event receiver lagged; continuing");
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
                 if evt.method != "Page.screencastFrame" {
                     continue;
                 }
@@ -928,7 +963,13 @@ impl BrowserService {
                     encoded_bytes,
                 });
                 if let Some(old_sid) = dropped_sid {
-                    let _ = cdp.page_screencast_frame_ack(old_sid, page_sid.as_deref()).await;
+                    let cdp_ack = Arc::clone(&cdp);
+                    let sid_ack = page_sid.clone();
+                    tokio::spawn(async move {
+                        let _ = cdp_ack
+                            .page_screencast_frame_ack(old_sid, sid_ack.as_deref())
+                            .await;
+                    });
                 }
             }
         }));
@@ -2174,26 +2215,104 @@ pub(crate) fn classify_press_key_action(
     }
 }
 
+/// Parses a key chord like `"Control+Shift+Enter"` into a CDP modifier bitmask
+/// (`Alt=1`, `Control=2`, `Meta=4`, `Shift=8`) and the primary key token.
+pub(crate) fn parse_key_spec(key_spec: &str) -> (i32, &str) {
+    let trimmed = key_spec.trim();
+    if trimmed == "+" {
+        return (0, "+");
+    }
+    let parts: Vec<&str> = trimmed.split('+').collect();
+    if parts.len() <= 1 {
+        return (0, trimmed);
+    }
+    let (mod_parts, main_key) = if parts.last().is_some_and(|p| p.is_empty()) && parts.len() >= 2 {
+        (&parts[..parts.len() - 2], "+")
+    } else {
+        (&parts[..parts.len() - 1], parts[parts.len() - 1].trim())
+    };
+    let mut modifiers = 0i32;
+    for m in mod_parts {
+        match m.trim().to_ascii_lowercase().as_str() {
+            "alt" | "option" => modifiers |= 1,
+            "control" | "ctrl" => modifiers |= 2,
+            "meta" | "cmd" | "command" | "super" => modifiers |= 4,
+            "shift" => modifiers |= 8,
+            _ => {}
+        }
+    }
+    (modifiers, main_key)
+}
+
 async fn dispatch_special_key(
     cdp: &Arc<crate::cdp::CdpClient>,
-    key_name: &str,
+    key_spec: &str,
     sid: Option<&str>,
 ) -> Result<(), CdpError> {
-    let (key, code, vk, text) = match key_name {
-        "Enter" => ("Enter", "Enter", 13, Some("\r".to_string())),
-        "Backspace" => ("Backspace", "Backspace", 8, None),
-        "Tab" => ("Tab", "Tab", 9, None),
-        "Escape" => ("Escape", "Escape", 27, None),
-        other => (other, other, 0, None),
+    let (modifiers_bits, main_key) = parse_key_spec(key_spec);
+    let has_shortcut_mod = (modifiers_bits & (1 | 2 | 4)) != 0;
+    let modifiers = if modifiers_bits != 0 {
+        Some(modifiers_bits)
+    } else {
+        None
+    };
+    let (key, code, vk, text): (String, String, i32, Option<String>) = match main_key {
+        "Enter" | "Return" => (
+            "Enter".into(),
+            "Enter".into(),
+            13,
+            if has_shortcut_mod { None } else { Some("\r".to_string()) },
+        ),
+        "Backspace" => ("Backspace".into(), "Backspace".into(), 8, None),
+        "Tab" => ("Tab".into(), "Tab".into(), 9, None),
+        "Escape" | "Esc" => ("Escape".into(), "Escape".into(), 27, None),
+        "Delete" => ("Delete".into(), "Delete".into(), 46, None),
+        "Space" | " " => (
+            " ".into(),
+            "Space".into(),
+            32,
+            if has_shortcut_mod { None } else { Some(" ".to_string()) },
+        ),
+        "ArrowLeft" => ("ArrowLeft".into(), "ArrowLeft".into(), 37, None),
+        "ArrowUp" => ("ArrowUp".into(), "ArrowUp".into(), 38, None),
+        "ArrowRight" => ("ArrowRight".into(), "ArrowRight".into(), 39, None),
+        "ArrowDown" => ("ArrowDown".into(), "ArrowDown".into(), 40, None),
+        "Home" => ("Home".into(), "Home".into(), 36, None),
+        "End" => ("End".into(), "End".into(), 35, None),
+        "PageUp" => ("PageUp".into(), "PageUp".into(), 33, None),
+        "PageDown" => ("PageDown".into(), "PageDown".into(), 34, None),
+        other if other.len() == 1 => {
+            let ch = other.chars().next().unwrap();
+            let upper = ch.to_ascii_uppercase();
+            let code = if upper.is_ascii_alphabetic() {
+                format!("Key{upper}")
+            } else if ch.is_ascii_digit() {
+                format!("Digit{ch}")
+            } else {
+                other.to_string()
+            };
+            let vk = if ch.is_ascii_alphanumeric() {
+                upper as i32
+            } else {
+                0
+            };
+            let text = if has_shortcut_mod {
+                None
+            } else {
+                Some(other.to_string())
+            };
+            (other.to_string(), code, vk, text)
+        }
+        other => (other.to_string(), other.to_string(), 0, None),
     };
     cdp.input_dispatch_key_event(
         &KeyEventParams {
             event_type: "keyDown".into(),
-            key: Some(key.into()),
-            code: Some(code.into()),
+            key: Some(key.clone()),
+            code: Some(code.clone()),
             text,
             windows_virtual_key_code: Some(vk),
-            modifiers: None,
+            modifiers,
         },
         sid,
     )
@@ -2201,11 +2320,11 @@ async fn dispatch_special_key(
     cdp.input_dispatch_key_event(
         &KeyEventParams {
             event_type: "keyUp".into(),
-            key: Some(key.into()),
-            code: Some(code.into()),
+            key: Some(key),
+            code: Some(code),
             text: None,
             windows_virtual_key_code: Some(vk),
-            modifiers: None,
+            modifiers,
         },
         sid,
     )
@@ -2615,5 +2734,16 @@ mod live_tests {
             classify_press_key_action("Escape", "https://docs.example.com/guide", false, None),
             Decision::Allow
         );
+    }
+
+    #[test]
+    fn parse_key_spec_maps_cdp_modifiers_and_primary_key() {
+        assert_eq!(parse_key_spec("Enter"), (0, "Enter"));
+        assert_eq!(parse_key_spec("Control+a"), (2, "a"));
+        assert_eq!(parse_key_spec("Ctrl+Shift+Enter"), (2 | 8, "Enter"));
+        assert_eq!(parse_key_spec("Alt+Meta+ArrowLeft"), (1 | 4, "ArrowLeft"));
+        assert_eq!(parse_key_spec("Command+v"), (4, "v"));
+        assert_eq!(parse_key_spec("+"), (0, "+"));
+        assert_eq!(parse_key_spec("Control++"), (2, "+"));
     }
 }

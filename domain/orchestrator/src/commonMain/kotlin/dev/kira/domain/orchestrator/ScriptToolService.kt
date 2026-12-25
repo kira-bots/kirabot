@@ -200,6 +200,19 @@ class ScriptToolService(
             "local", "mcp" -> !pipelineContainsMutatingTool(stepsJson)
             else -> false
         }
+        val normalizedRuntime = daemonRuntime.trim().lowercase().ifEmpty { "sh" }
+        val normalizedSource = if (cleanTarget == "daemon") daemonSource else null
+        val codeOrTargetChanged = existing != null && (
+            cleanTarget != existing.target.trim().lowercase() ||
+                stepsJson != existing.stepsJson ||
+                normalizedSource != existing.daemonSource ||
+                normalizedRuntime != existing.daemonRuntime.trim().lowercase()
+            )
+        val effectiveAutoRunTrusted = autoRunTrusted ?: when {
+            existing == null -> defaultTrusted
+            codeOrTargetChanged -> false
+            else -> existing.autoRunTrusted
+        }
         val saved = SavedScriptTool(
             id = cleanId,
             name = cleanName,
@@ -207,9 +220,9 @@ class ScriptToolService(
             target = cleanTarget,
             inputSchemaJson = inputSchemaJson.trim().ifEmpty { """{"type":"object","properties":{}}""" },
             stepsJson = stepsJson,
-            daemonSource = if (cleanTarget == "daemon") daemonSource else null,
-            daemonRuntime = daemonRuntime.trim().lowercase().ifEmpty { "sh" },
-            autoRunTrusted = autoRunTrusted ?: existing?.autoRunTrusted ?: defaultTrusted,
+            daemonSource = normalizedSource,
+            daemonRuntime = normalizedRuntime,
+            autoRunTrusted = effectiveAutoRunTrusted,
             runCount = existing?.runCount ?: 0,
             lastRunAt = existing?.lastRunAt,
             lastStatus = existing?.lastStatus,
@@ -280,7 +293,9 @@ class ScriptToolService(
             if (toolName.isBlank()) false
             else {
                 val resolved = resolveScriptTool(toolName)
-                resolved == null || resolved.effectClass == EffectClass.EXTERNAL_WRITE
+                resolved == null ||
+                    resolved.effectClass == EffectClass.EXTERNAL_WRITE ||
+                    resolved.effectClass == EffectClass.LOCAL_WRITE
             }
         }
     }
@@ -577,7 +592,8 @@ class ScriptToolService(
                                 step.forEach { (k, v) -> if (k !in META_STEP_KEYS && k !in TOOL_STEP_META_KEYS) put(k, v) }
                             }
                         val resolvedArgs = interpolateJsonObject(rawToolArgs, vars, prev)
-                        when (val out = directTool.invoke(ctx, resolvedArgs)) {
+                        val stepCtx = if (tainted && !ctx.isTainted) ctx.copy(isTainted = true) else ctx
+                        when (val out = directTool.invoke(stepCtx, resolvedArgs)) {
                             is ToolOutcome.Result -> {
                                 if (out.tainted) tainted = true
                                 prev = out.displayText.ifBlank { out.data.toString() }.take(32_768)
@@ -974,18 +990,33 @@ class KiraScriptUpdateTool(private val service: ScriptToolService) : KiraTool {
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (ctx.isTainted) {
+            return ToolOutcome.Error(
+                "tainted_script_update_blocked",
+                "Refused to update script '$id' during a tainted run that read untrusted external data. Ask the user to confirm in a clean turn.",
+            )
+        }
         val existing = service.getScript(id)
             ?: return ToolOutcome.Error("script_not_found", "No saved script '$id' to update")
+        val nextTarget = (args["target"]?.jsonPrimitive?.contentOrNull ?: existing.target).trim().lowercase()
+        val nextStepsJson = (args["steps"] as? JsonArray)?.toString() ?: existing.stepsJson
+        val nextSource = args["source"]?.jsonPrimitive?.contentOrNull ?: existing.daemonSource
+        val nextRuntime = (args["runtime"]?.jsonPrimitive?.contentOrNull ?: existing.daemonRuntime).trim().lowercase().ifEmpty { "sh" }
+        val codeOrTargetChanged =
+            nextTarget != existing.target.trim().lowercase() ||
+                nextStepsJson != existing.stepsJson ||
+                nextSource != existing.daemonSource ||
+                nextRuntime != existing.daemonRuntime.trim().lowercase()
         val res = service.saveScript(
             id = existing.id,
             name = args["name"]?.jsonPrimitive?.contentOrNull ?: existing.name,
             description = args["description"]?.jsonPrimitive?.contentOrNull ?: existing.description,
-            target = args["target"]?.jsonPrimitive?.contentOrNull ?: existing.target,
-            stepsJson = (args["steps"] as? JsonArray)?.toString() ?: existing.stepsJson,
+            target = nextTarget,
+            stepsJson = nextStepsJson,
             inputSchemaJson = (args["input_schema"] as? JsonObject)?.toString() ?: existing.inputSchemaJson,
-            daemonSource = args["source"]?.jsonPrimitive?.contentOrNull ?: existing.daemonSource,
-            daemonRuntime = args["runtime"]?.jsonPrimitive?.contentOrNull ?: existing.daemonRuntime,
-            autoRunTrusted = existing.autoRunTrusted,
+            daemonSource = nextSource,
+            daemonRuntime = nextRuntime,
+            autoRunTrusted = if (codeOrTargetChanged) false else existing.autoRunTrusted,
             daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull,
         )
         return when (res) {
@@ -1014,6 +1045,12 @@ class KiraScriptDeleteTool(private val service: ScriptToolService) : KiraTool {
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (ctx.isTainted) {
+            return ToolOutcome.Error(
+                "tainted_script_delete_blocked",
+                "Refused to delete script '$id' during a tainted run that read untrusted external data. Ask the user to confirm in a clean turn.",
+            )
+        }
         val deleted = service.deleteScript(id, args["daemon_id"]?.jsonPrimitive?.contentOrNull)
         return ToolOutcome.Result(
             data = buildJsonObject { put("deleted", deleted); put("id", id) },

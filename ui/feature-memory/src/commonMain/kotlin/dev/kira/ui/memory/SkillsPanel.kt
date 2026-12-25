@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -23,6 +24,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,6 +34,7 @@ import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDialog
 import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
@@ -41,6 +45,7 @@ import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.close
 import dev.kira.ui.designsystem.resources.skills_activation_always
 import dev.kira.ui.designsystem.resources.skills_activation_on_demand
 import dev.kira.ui.designsystem.resources.skills_add_action
@@ -302,16 +307,35 @@ internal fun SkillEditorSheet(
     KiraSheet(
         onDismiss = onDismiss,
         preferHalfHeight = false,
+        modifier = Modifier.testTag("skills.editor.sheet"),
     ) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = stringResource(if (editing == null) Res.string.skills_editor_title_new else Res.string.skills_editor_title_edit),
-                style = Kira.typography.title,
-                color = Kira.colors.onSurface,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(if (editing == null) Res.string.skills_editor_title_new else Res.string.skills_editor_title_edit),
+                    style = Kira.typography.title,
+                    color = Kira.colors.onSurface,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.close),
+                    onClick = close,
+                    sizeDp = 32,
+                    modifier = Modifier.testTag("skills.editor.close"),
+                )
+            }
             if (editing == null) {
                 Text(
                     text = stringResource(Res.string.skills_slug_label),
@@ -404,16 +428,35 @@ internal fun SkillImportSheet(
     KiraSheet(
         onDismiss = onDismiss,
         preferHalfHeight = false,
+        modifier = Modifier.testTag("skills.import.sheet"),
     ) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = stringResource(Res.string.skills_import_title),
-                style = Kira.typography.title,
-                color = Kira.colors.onSurface,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(Res.string.skills_import_title),
+                    style = Kira.typography.title,
+                    color = Kira.colors.onSurface,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.close),
+                    onClick = close,
+                    sizeDp = 32,
+                    modifier = Modifier.testTag("skills.import.close"),
+                )
+            }
             Text(
                 text = stringResource(Res.string.skills_import_hint),
                 style = Kira.typography.caption,
@@ -450,16 +493,35 @@ internal fun SkillReviewSheet(
     KiraSheet(
         onDismiss = onDismiss,
         preferHalfHeight = false,
+        modifier = Modifier.testTag("skills.review.sheet"),
     ) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = stringResource(Res.string.skills_review_title),
-                style = Kira.typography.title,
-                color = Kira.colors.onSurface,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(Res.string.skills_review_title),
+                    style = Kira.typography.title,
+                    color = Kira.colors.onSurface,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.close),
+                    onClick = close,
+                    sizeDp = 32,
+                    modifier = Modifier.testTag("skills.review.close"),
+                )
+            }
             Text(
                 text = "/${skill.slug} · ${skill.name}",
                 style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
@@ -510,5 +572,6 @@ internal fun SkillDeleteConfirmDialog(
         destructive = true,
         onConfirm = onConfirm,
         onDismiss = onDismiss,
+        modifier = Modifier.testTag("skills.delete.dialog"),
     )
 }

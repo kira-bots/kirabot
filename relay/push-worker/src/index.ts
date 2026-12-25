@@ -128,34 +128,84 @@ function allowInMap(
   key: string,
   nowSec: number,
   limitPerMinute: number,
+  maxBuckets: number = 10_000,
 ): boolean {
   const effectiveLimit = Number.isFinite(limitPerMinute) && limitPerMinute > 0 ? Math.floor(limitPerMinute) : 1;
   const cutoff = nowSec - 60;
-  const recent = (buckets.get(key) ?? []).filter((ts) => ts > cutoff);
+  const existing = buckets.get(key);
+  const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
   if (recent.length >= effectiveLimit) {
+    buckets.delete(key);
     buckets.set(key, recent);
     return false;
   }
   recent.push(nowSec);
+  buckets.delete(key);
   buckets.set(key, recent);
-  // Keep RAM bounded on long-lived worker isolates.
-  if (buckets.size > 10_000) {
-    const oldestKey = buckets.keys().next().value;
-    if (oldestKey !== undefined) buckets.delete(oldestKey);
+  // Keep RAM bounded on long-lived worker isolates: prune expired entries first, then evict LRU.
+  if (buckets.size > maxBuckets) {
+    for (const [k, timestamps] of buckets) {
+      const active = timestamps.filter((ts) => ts > cutoff);
+      if (active.length === 0) {
+        buckets.delete(k);
+      } else if (active.length !== timestamps.length) {
+        buckets.set(k, active);
+      }
+    }
+    while (buckets.size > maxBuckets) {
+      const oldestKey = buckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      buckets.delete(oldestKey);
+    }
   }
   return true;
+}
+
+function isLimitedInMap(
+  buckets: Map<string, number[]>,
+  key: string,
+  nowSec: number,
+  limitPerMinute: number,
+): boolean {
+  const effectiveLimit = Number.isFinite(limitPerMinute) && limitPerMinute > 0 ? Math.floor(limitPerMinute) : 1;
+  const cutoff = nowSec - 60;
+  const existing = buckets.get(key);
+  if (!existing) return false;
+  const recent = existing.filter((ts) => ts > cutoff);
+  if (recent.length === 0) {
+    buckets.delete(key);
+    return false;
+  }
+  if (recent.length >= effectiveLimit) {
+    buckets.delete(key);
+    buckets.set(key, recent);
+    return true;
+  }
+  if (recent.length !== existing.length) {
+    buckets.set(key, recent);
+  }
+  return false;
 }
 
 export class InMemoryRateLimiter {
   private readonly buckets = new Map<string, number[]>();
   private readonly secondaryBuckets = new Map<string, number[]>();
+  private readonly maxBuckets: number;
+
+  constructor(maxBuckets: number = 10_000) {
+    this.maxBuckets = Number.isFinite(maxBuckets) && maxBuckets > 0 ? Math.floor(maxBuckets) : 10_000;
+  }
 
   allow(key: string, nowSec: number, limitPerMinute: number): boolean {
-    return allowInMap(this.buckets, key, nowSec, limitPerMinute);
+    return allowInMap(this.buckets, key, nowSec, limitPerMinute, this.maxBuckets);
   }
 
   allowSecondary(key: string, nowSec: number, limitPerMinute: number): boolean {
-    return allowInMap(this.secondaryBuckets, key, nowSec, limitPerMinute);
+    return allowInMap(this.secondaryBuckets, key, nowSec, limitPerMinute, this.maxBuckets);
+  }
+
+  isLimitedSecondary(key: string, nowSec: number, limitPerMinute: number): boolean {
+    return isLimitedInMap(this.secondaryBuckets, key, nowSec, limitPerMinute);
   }
 }
 
@@ -344,6 +394,7 @@ async function getFcmAccessToken(
       }).toString(),
     });
     if (!resp.ok) {
+      await cancelBody(resp);
       throw new Error(`FCM OAuth2 token exchange failed: HTTP ${resp.status}`);
     }
     const data = (await resp.json()) as { access_token?: string; expires_in?: number };
@@ -386,6 +437,14 @@ function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, 
   });
 }
 
+async function cancelBody(resp: Response): Promise<void> {
+  try {
+    await resp.body?.cancel();
+  } catch {
+    // ignore stream cancellation errors on already-consumed or synthetic responses
+  }
+}
+
 async function readBoundedJsonObject(
   request: Request,
 ): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; response: Response }> {
@@ -396,10 +455,39 @@ async function readBoundedJsonObject(
       return { ok: false, response: jsonResponse({ error: "payload_too_large" }, 413) };
     }
   }
-  const rawText = await request.text();
-  if (utf8ByteLength(rawText) > MAX_REQUEST_BODY_BYTES) {
-    return { ok: false, response: jsonResponse({ error: "payload_too_large" }, 413) };
+  const body = request.body;
+  if (!body) {
+    return { ok: false, response: jsonResponse({ error: "invalid_json" }, 400) };
   }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_REQUEST_BODY_BYTES) {
+        try {
+          await reader.cancel();
+        } catch {}
+        return { ok: false, response: jsonResponse({ error: "payload_too_large" }, 413) };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {}
+  }
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const rawText = new TextDecoder().decode(combined);
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
@@ -502,6 +590,15 @@ export async function handleRequest(
   }
 
   if (url.pathname === "/v1/push") {
+    if (clientIp) {
+      const ipAggregateLimit = maxPerMin * 4;
+      if (
+        rateLimiter.isLimitedSecondary(`invalid_ip:${clientIp}`, nowSec, maxPerMin) ||
+        !rateLimiter.allowSecondary(`push_ip:${clientIp}`, nowSec, ipAggregateLimit)
+      ) {
+        return jsonResponse({ error: "rate_limited" }, 429, { "retry-after": "60" });
+      }
+    }
     const parsedBody = await readBoundedJsonObject(request);
     if (!parsedBody.ok) {
       return parsedBody.response;
@@ -567,6 +664,10 @@ export async function handleRequest(
       }
       return jsonResponse({ error: "invalid_push_handle" }, 401);
     }
+    const tokenBucketKey = await sha256Hex(`${unsealed.platform}:${unsealed.token}`);
+    if (!rateLimiter.allow(tokenBucketKey, nowSec, maxPerMin)) {
+      return jsonResponse({ error: "rate_limited" }, 429, { "retry-after": "60" });
+    }
     if (unsealed.exp <= nowSec) {
       return jsonResponse({ error: "expired_push_handle" }, 410);
     }
@@ -576,11 +677,6 @@ export async function handleRequest(
     if (unsealed.platform === "apns" && allowedTopics && !allowedTopics.has(unsealed.app_id)) {
       logEvent("warn", "push_topic_denied", { platform: unsealed.platform });
       return jsonResponse({ error: "app_id_not_allowed" }, 403);
-    }
-
-    const tokenBucketKey = await sha256Hex(`${unsealed.platform}:${unsealed.token}`);
-    if (!rateLimiter.allow(tokenBucketKey, nowSec, maxPerMin)) {
-      return jsonResponse({ error: "rate_limited" }, 429, { "retry-after": "60" });
     }
 
     if (unsealed.platform === "apns") {
@@ -678,6 +774,7 @@ export async function handleRequest(
         );
       }
       const apnsId = apnsResp.headers.get("apns-id") ?? undefined;
+      await cancelBody(apnsResp);
       return jsonResponse({ ok: true, platform: "apns", ...(apnsId ? { apns_id: apnsId } : {}) }, 200);
     }
 
@@ -750,6 +847,7 @@ export async function handleRequest(
     }
 
     if (fcmResp.status === 401) {
+      await cancelBody(fcmResp);
       fcmAccessTokenCache.delete(sa.client_email);
       logEvent("warn", "fcm_token_evicted_retrying", {});
       try {
@@ -801,6 +899,7 @@ export async function handleRequest(
         502,
       );
     }
+    await cancelBody(fcmResp);
     return jsonResponse({ ok: true, platform: "fcm" }, 200);
   }
 

@@ -61,6 +61,8 @@ class SqliteVecBackend(
             .let { if (it.size <= limit) it else it.subList(0, limit) }
     }
 
+    private class VecSyncAbortException : RuntimeException()
+
     private fun ensurePartitionSynced(ownerKind: String, modelId: String, dims: Int): String? {
         val partitionKey = "$ownerKind:$modelId:$dims"
         val currentGeneration = store.embeddingGeneration.value
@@ -71,43 +73,55 @@ class SqliteVecBackend(
         if (upToDateTable != null) return upToDateTable
 
         val tableName = SqliteVecProbe.tableNameFor(ownerKind, modelId, dims)
-        val rows = store.memories.listEmbeddings(ownerKind, modelId).filter { it.dims.toInt() == dims }
-        val currentById = rows.associateBy { it.owner_id }
 
         return lock.withLock {
             val part = partitions.getOrPut(partitionKey) {
                 SyncedPartition(tableName = tableName, dims = dims, generation = -1L)
             }
-            val synced = store.writeQuiet {
-                if (!probe.ensureVecTable(store, tableName, dims)) return@writeQuiet false
-                // On first sync after app restart, reconcile any persisted vec0 IDs against live embeddings
-                // so forgotten/trashed memories never leak stale vectors across restarts.
-                val staleIds = LinkedHashSet<String>()
-                if (!part.reconciledPersisted) {
-                    probe.listVecIds(store, tableName).forEach { id ->
+            if (part.generation == store.embeddingGeneration.value) return@withLock part.tableName
+
+            val stagedSignatures = part.indexedSignatures.toMutableMap()
+            val shouldReconcilePersisted = !part.reconciledPersisted
+            val syncedGeneration = try {
+                store.writeQuiet {
+                    val txGeneration = store.embeddingGeneration.value
+                    val rows = store.memories.listEmbeddings(ownerKind, modelId).filter { it.dims.toInt() == dims }
+                    val currentById = rows.associateBy { it.owner_id }
+
+                    if (!probe.ensureVecTable(store, tableName, dims)) throw VecSyncAbortException()
+                    // On first sync after app restart, reconcile any persisted vec0 IDs against live embeddings
+                    // so forgotten/trashed memories never leak stale vectors across restarts.
+                    val staleIds = LinkedHashSet<String>()
+                    if (shouldReconcilePersisted) {
+                        probe.listVecIds(store, tableName).forEach { id ->
+                            if (id !in currentById) staleIds.add(id)
+                        }
+                    }
+                    stagedSignatures.keys.forEach { id ->
                         if (id !in currentById) staleIds.add(id)
                     }
-                    part.reconciledPersisted = true
+                    for (removed in staleIds) {
+                        if (!probe.deleteVec(store, tableName, removed)) throw VecSyncAbortException()
+                        stagedSignatures.remove(removed)
+                    }
+                    // Upsert only new or changed vectors (dequantized from compact int8 storage).
+                    for ((ownerId, row) in currentById) {
+                        val sig = "${row.content_hash}:${row.created_at}:${row.scale}:${row.vec.size}"
+                        if (stagedSignatures[ownerId] == sig) continue
+                        val floatVec = Int8Quantizer.dequantize(QuantizedVector(scale = row.scale, bytes = row.vec))
+                        if (!probe.upsertVec(store, tableName, ownerId, floatVec)) throw VecSyncAbortException()
+                        stagedSignatures[ownerId] = sig
+                    }
+                    txGeneration
                 }
-                part.indexedSignatures.keys.forEach { id ->
-                    if (id !in currentById) staleIds.add(id)
-                }
-                for (removed in staleIds) {
-                    if (!probe.deleteVec(store, tableName, removed)) return@writeQuiet false
-                    part.indexedSignatures.remove(removed)
-                }
-                // Upsert only new or changed vectors (dequantized from compact int8 storage).
-                for ((ownerId, row) in currentById) {
-                    val sig = "${row.content_hash}:${row.created_at}:${row.scale}:${row.vec.size}"
-                    if (part.indexedSignatures[ownerId] == sig) continue
-                    val floatVec = Int8Quantizer.dequantize(QuantizedVector(scale = row.scale, bytes = row.vec))
-                    if (!probe.upsertVec(store, tableName, ownerId, floatVec)) return@writeQuiet false
-                    part.indexedSignatures[ownerId] = sig
-                }
-                true
+            } catch (_: VecSyncAbortException) {
+                null
             }
-            if (!synced) return@withLock null
-            part.generation = store.embeddingGeneration.value
+            if (syncedGeneration == null) return@withLock null
+            part.reconciledPersisted = true
+            part.indexedSignatures.clear()
+            part.indexedSignatures.putAll(stagedSignatures)
+            part.generation = syncedGeneration
             syncCount++
             tableName
         }

@@ -31,9 +31,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlin.time.ExperimentalTime
@@ -84,8 +82,8 @@ class T3McpTransport(
     private fun classifyToolError(result: McpCallResult, detail: String): KiraError {
         val failure = result.structured.takeIf { it.isNotEmpty() }
             ?: runCatching { json.parseToJsonElement(result.text) as? JsonObject }.getOrNull()
-        val code = failure?.takeIf { it["_tag"]?.jsonPrimitive?.contentOrNull == "OrchestratorMcpFailure" }
-            ?.get("code")?.jsonPrimitive?.contentOrNull
+        val code = failure?.takeIf { (it["_tag"] as? JsonPrimitive)?.contentOrNull == "OrchestratorMcpFailure" }
+            ?.get("code").let { (it as? JsonPrimitive)?.contentOrNull }
         return when (code) {
             in PERMISSION_REFUSALS -> KiraError.Policy(detail)
             null, "orchestration_error" -> KiraError.ProviderUnavailable(detail)
@@ -100,13 +98,13 @@ class T3McpTransport(
                 is Outcome.Failure -> parsed
                 is Outcome.Success -> {
                     val obj = parsed.value
-                    val envId = obj["environmentId"]?.jsonPrimitive?.contentOrNull
+                    val envId = (obj["environmentId"] as? JsonPrimitive)?.contentOrNull
                         ?: return Outcome.Failure(KiraError.InvalidRequest("missing environmentId"))
                     Outcome.Success(
                         T3EnvironmentInfo(
                             environmentId = envId,
-                            label = obj["label"]?.jsonPrimitive?.contentOrNull ?: envId,
-                            serverVersion = (obj["serverVersion"] ?: obj["version"])?.jsonPrimitive?.contentOrNull ?: "unknown",
+                            label = (obj["label"] as? JsonPrimitive)?.contentOrNull ?: envId,
+                            serverVersion = ((obj["serverVersion"] ?: obj["version"]) as? JsonPrimitive)?.contentOrNull ?: "unknown",
                         ),
                     )
                 }
@@ -172,11 +170,13 @@ class T3McpTransport(
      * a tool call or a reasoning note is never mistaken for the agent's reply. `role`/`kind` are the older shape.
      */
     private fun itemRole(item: JsonObject): String {
-        item["role"]?.jsonPrimitive?.contentOrNull?.let { return it }
-        return when (val type = item["type"]?.jsonPrimitive?.contentOrNull ?: item["kind"]?.jsonPrimitive?.contentOrNull) {
+        (item["role"] as? JsonPrimitive)?.contentOrNull?.let { return it }
+        val type = (item["type"] as? JsonPrimitive)?.contentOrNull
+            ?: (item["kind"] as? JsonPrimitive)?.contentOrNull
+        return when (type) {
             "user_message" -> "user"
             "assistant_message" -> "assistant"
-            null -> when (item["createdBy"]?.jsonPrimitive?.contentOrNull) {
+            null -> when ((item["createdBy"] as? JsonPrimitive)?.contentOrNull) {
                 "user" -> "user"
                 "agent" -> "assistant"
                 else -> "system"
@@ -290,18 +290,18 @@ class T3McpTransport(
     @OptIn(ExperimentalTime::class)
     private fun milestoneOf(occurrence: JsonObject?): T3MilestoneEvent? {
         val data = occurrence?.get("data") as? JsonObject ?: return null
-        val threadId = data["threadId"]?.jsonPrimitive?.contentOrNull ?: return null
-        val type = data["type"]?.jsonPrimitive?.contentOrNull ?: return null
-        fun field(key: String) = data[key]?.jsonPrimitive?.contentOrNull
+        val threadId = (data["threadId"] as? JsonPrimitive)?.contentOrNull ?: return null
+        val type = (data["type"] as? JsonPrimitive)?.contentOrNull ?: return null
+        fun field(key: String) = (data[key] as? JsonPrimitive)?.contentOrNull
         val (kind, summary) = when (type) {
             "thread.run_settled" -> (field("outcome") ?: "updated") to "Run ${field("runId").orEmpty()} ${field("outcome") ?: "settled"}".trim()
             "thread.needs_input" -> "needs_input" to if (field("kind") == "approval") "Waiting for your approval" else "Waiting for your answer"
             "thread.input_resolved" -> "input_resolved" to "Request ${field("resolution") ?: "resolved"}"
             else -> type.substringAfter('.') to type
         }
-        val timestamp = occurrence["timestamp"]?.jsonPrimitive?.contentOrNull ?: field("occurredAt")
+        val timestamp = (occurrence["timestamp"] as? JsonPrimitive)?.contentOrNull ?: field("occurredAt")
         return T3MilestoneEvent(
-            eventId = occurrence["eventId"]?.jsonPrimitive?.contentOrNull ?: field("id") ?: return null,
+            eventId = (occurrence["eventId"] as? JsonPrimitive)?.contentOrNull ?: field("id") ?: return null,
             threadId = threadId,
             kind = kind,
             summary = summary,
@@ -338,8 +338,8 @@ class T3McpTransport(
                 is Outcome.Failure -> parsed
                 is Outcome.Success -> {
                     val obj = parsed.value
-                    val tid = obj["threadId"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["id"]?.jsonPrimitive?.contentOrNull
+                    val tid = (obj["threadId"] as? JsonPrimitive)?.contentOrNull
+                        ?: (obj["id"] as? JsonPrimitive)?.contentOrNull
                         ?: return Outcome.Failure(KiraError.Unknown("t3_thread_launch response missing threadId"))
                     Outcome.Success(T3ThreadDto(tid, projectId, title, "starting", 0L, clientRequestId = clientRequestId))
                 }
@@ -392,7 +392,7 @@ class T3McpTransport(
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed
                 is Outcome.Success -> {
-                    val runId = parsed.value["runId"]?.jsonPrimitive?.contentOrNull
+                    val runId = (parsed.value["runId"] as? JsonPrimitive)?.contentOrNull
                         ?: return Outcome.Failure(KiraError.Unknown("t3_thread_send response missing runId"))
                     Outcome.Success(runId)
                 }
@@ -439,11 +439,11 @@ class T3McpTransport(
                 is Outcome.Failure -> parsed
                 is Outcome.Success -> {
                     val obj = parsed.value
-                    val status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "unknown"
+                    val status = (obj["status"] as? JsonPrimitive)?.contentOrNull ?: "unknown"
                     Outcome.Success(
                         T3WaitResult(
                             threadId = threadId,
-                            runId = obj["runId"]?.jsonPrimitive?.contentOrNull ?: runId,
+                            runId = (obj["runId"] as? JsonPrimitive)?.contentOrNull ?: runId,
                             status = status,
                             completed = status in setOf("completed", "idle", "failed", "interrupted", "cancelled"),
                         ),
@@ -558,8 +558,8 @@ class T3McpTransport(
         fallbackId: String? = null,
     ): T3PendingRequestDto? {
         if (obj == null) return null
-        val id = obj["requestId"]?.jsonPrimitive?.contentOrNull
-            ?: obj["id"]?.jsonPrimitive?.contentOrNull
+        val id = (obj["requestId"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["id"] as? JsonPrimitive)?.contentOrNull
             ?: fallbackId
             ?: return null
         val questionsSummary = (obj["questions"] as? JsonArray).orEmpty()

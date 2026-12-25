@@ -6121,7 +6121,19 @@ class KiraAppController(
                 val found = rt.store.search.search(request)
                 // One title read per chat, not per hit.
                 val titles = found.map { it.chatId }.distinct().associateWith { rt.store.chats.get(it)?.title.orEmpty() }
-                found.map { hit -> SearchHitUi(hit.messageId, hit.chatId, titles[hit.chatId].orEmpty(), hit.role, hit.snippet) }
+                found.map { hit ->
+                    val rawFull = rt.store.messages.parts(hit.messageId)
+                        .filter { it.kind == "text" }
+                        .joinToString(" ") { it.body }
+                        .ifBlank { hit.snippet }
+                    SearchHitUi(
+                        messageId = hit.messageId,
+                        chatId = hit.chatId,
+                        chatTitle = titles[hit.chatId].orEmpty(),
+                        roleLabel = hit.role,
+                        snippet = buildCleanSearchSnippet(rawFull, request.text),
+                    )
+                }
             }
             _ui.update {
                 val current = it.search
@@ -9331,7 +9343,7 @@ class KiraAppController(
                             .firstOrNull { it.kind == "text" }
                             ?.body
                             ?.let(::stripMarkdownPreview)
-                            ?.take(72)
+                            ?.let { trimAtWordBoundary(it, 240) }
                     }.orEmpty()
                     val hasAny = lastMessage != null
                     chatPreviewCache[c.id] = Triple(c.updated_at, preview, hasAny)
@@ -10429,6 +10441,8 @@ private val RESUMABLE_WEB_EFFECT_KINDS = setOf("web.search", "web.url_read", KIN
 private val PREVIEW_LINK_REGEX = Regex("""\[([^\]]+)]\([^)]+\)""")
 private val PREVIEW_CITATION_REGEX = Regex("""\[(?:m|mem|doc):[^\]]+]""")
 private val PREVIEW_STRUCTURED_MARKER_REGEX = Regex("""\[\[kira-(?:schedule|handoff)\|[^\]]+]]\s*""")
+private val PREVIEW_CODE_FENCE_REGEX = Regex("""```[A-Za-z0-9_-]*""")
+private val PREVIEW_HEADING_PREFIX_REGEX = Regex("""(^|\s)#{1,6}\s+""")
 private val PREVIEW_MD_TOKENS_REGEX = Regex("""(\*\*|__|~~|[*`#>_]+)""")
 private val PREVIEW_WHITESPACE_REGEX = Regex("""\s+""")
 
@@ -10443,6 +10457,44 @@ internal fun stripMarkdownPreview(raw: String): String = raw
     .replace(PREVIEW_MD_TOKENS_REGEX, "")
     .replace(PREVIEW_WHITESPACE_REGEX, " ")
     .trim()
+
+/** Trims [text] on a word boundary with an ellipsis when it exceeds [maxChars] (never hard-chops mid-word). */
+internal fun trimAtWordBoundary(text: String, maxChars: Int): String {
+    if (text.length <= maxChars) return text
+    val cut = text.lastIndexOf(' ', startIndex = maxChars.coerceAtMost(text.lastIndex))
+    val prefix = if (cut >= maxChars / 2) text.substring(0, cut) else text.substring(0, maxChars)
+    return prefix.trimEnd('.', ',', ';', ':', '-', ' ') + "…"
+}
+
+/** Strips Markdown/citation tokens from full message text and frames a word-boundary-clean search snippet. */
+internal fun buildCleanSearchSnippet(raw: String, query: String, maxChars: Int = 220): String {
+    val cleaned = raw
+        .replace(PREVIEW_STRUCTURED_MARKER_REGEX, "")
+        .replace(PREVIEW_CITATION_REGEX, "")
+        .replace(PREVIEW_LINK_REGEX, "$1")
+        .replace(PREVIEW_CODE_FENCE_REGEX, " ")
+        .replace(PREVIEW_HEADING_PREFIX_REGEX, " ")
+        .replace(PREVIEW_MD_TOKENS_REGEX, "")
+        .replace('|', ' ')
+        .replace(PREVIEW_WHITESPACE_REGEX, " ")
+        .trim()
+    if (cleaned.length <= maxChars) return cleaned
+    val firstToken = query.trim().split(PREVIEW_WHITESPACE_REGEX).firstOrNull { it.isNotBlank() }
+    val matchIdx = firstToken?.let { cleaned.indexOf(it, ignoreCase = true) } ?: -1
+    if (matchIdx < 80) {
+        return trimAtWordBoundary(cleaned, maxChars)
+    }
+    val rawStart = (matchIdx - 44).coerceAtLeast(0)
+    val wordStart = if (rawStart > 0) {
+        val nextSpace = cleaned.indexOf(' ', startIndex = rawStart)
+        if (nextSpace in rawStart until matchIdx) nextSpace + 1 else rawStart
+    } else {
+        0
+    }
+    val window = cleaned.substring(wordStart)
+    val prefix = if (wordStart > 0) "…" else ""
+    return prefix + trimAtWordBoundary(window, maxChars - prefix.length)
+}
 
 @OptIn(ExperimentalTime::class)
 private fun formatLocalTimeLabel(epochMillis: Long): String? {

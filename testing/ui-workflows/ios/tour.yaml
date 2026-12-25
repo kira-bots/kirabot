@@ -211,6 +211,17 @@
       }
     },
     {
+      "summary": "Wait for Home tab transition to settle before launching Live Voice.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Launch Idle Live Voice from the compact composer.",
       "action": {
         "selector": {

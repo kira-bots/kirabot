@@ -117,7 +117,7 @@ import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.chat_cancel_queued
 import dev.kira.ui.designsystem.resources.chat_citation_title
-import dev.kira.ui.designsystem.resources.chat_close_picker
+import dev.kira.ui.designsystem.resources.close
 import dev.kira.ui.designsystem.resources.chat_cost_breakdown_action
 import dev.kira.ui.designsystem.resources.chat_cost_breakdown_cached
 import dev.kira.ui.designsystem.resources.chat_cost_breakdown_empty
@@ -210,7 +210,6 @@ import dev.kira.ui.designsystem.resources.chat_role_kira
 import dev.kira.ui.designsystem.resources.chat_role_you
 import dev.kira.ui.designsystem.resources.chat_set_up
 import dev.kira.ui.designsystem.resources.chat_thread_keep_in_main
-import dev.kira.ui.designsystem.resources.chat_thread_open
 import dev.kira.ui.designsystem.resources.recent
 import dev.kira.ui.designsystem.resources.search_all
 import dev.kira.ui.designsystem.resources.shortcut_agents
@@ -224,6 +223,12 @@ import dev.kira.ui.designsystem.resources.shortcut_translate_prompt
 import dev.kira.ui.designsystem.resources.space_create_failed
 import dev.kira.ui.designsystem.resources.space_new
 import dev.kira.ui.designsystem.resources.space_personal
+import dev.kira.ui.designsystem.resources.time_am
+import dev.kira.ui.designsystem.resources.time_day_short_fmt
+import dev.kira.ui.designsystem.resources.time_hour_short_fmt
+import dev.kira.ui.designsystem.resources.time_min_short_fmt
+import dev.kira.ui.designsystem.resources.time_now
+import dev.kira.ui.designsystem.resources.time_pm
 import dev.kira.ui.designsystem.resources.untitled_conversation
 import dev.kira.ui.designsystem.resources.what_can_i_help_with
 import dev.kira.ui.designsystem.theme.Kira
@@ -602,6 +607,7 @@ fun ChatScreen(
         val viewportMaxHeight = maxHeight
         val scrollControls = viewportMaxHeight < 320.dp || LocalDensity.current.fontScale >= 1.45f
         val attachmentTrayLimit = viewportMaxHeight * 0.30f
+        val popoverMaxHeight = (viewportMaxHeight * 0.45f).coerceIn(140.dp, 304.dp)
         val overlayInsets = LocalKiraOverlayInsets.current
         val chromeHidden = LocalKiraChromeHidden.current
         val statusBarTop = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
@@ -731,6 +737,13 @@ fun ChatScreen(
                                         .testTag("chat.space")
                                         .clip(spacePillShape)
                                         .background(colors.surfaceElevated)
+                                        .then(
+                                            if (!colors.isDark) {
+                                                Modifier.border(1.dp, colors.outline.copy(alpha = 0.25f), spacePillShape)
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
                                         .then(spaceAction)
                                         .heightIn(min = 30.dp)
                                         .padding(horizontal = 9.dp, vertical = 4.dp),
@@ -913,7 +926,7 @@ fun ChatScreen(
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
                             .heightIn(min = viewportHeight)
-                            .padding(top = effectiveTopClearance + 8.dp, bottom = bottomDockHeight + 14.dp),
+                            .padding(top = effectiveTopClearance + 8.dp, bottom = bottomDockHeight + 56.dp),
                         verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
                     ) {
                         if (scrollControls) controls()
@@ -1001,6 +1014,8 @@ fun ChatScreen(
                                         showChevron = true,
                                         onClick = { onSelectChat(chat.id) },
                                         modifier = Modifier.testTag("chat.recent.${chat.id}"),
+                                        titleMaxLines = 1,
+                                        subtitleMaxLines = 1,
                                     )
                                     if (idx < visibleRecents.lastIndex) {
                                         KiraDivider()
@@ -1051,7 +1066,7 @@ fun ChatScreen(
                             .fillMaxSize()
                             .testTag("chat.messages"),
                         reverseLayout = true,
-                        contentPadding = PaddingValues(top = effectiveTopClearance, bottom = bottomDockHeight + 18.dp),
+                        contentPadding = PaddingValues(top = effectiveTopClearance, bottom = bottomDockHeight + 30.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (scrollControls) item(key = "chat-context-controls") { controls() }
@@ -1097,7 +1112,7 @@ fun ChatScreen(
                                         stateLabel = msg.stateLabel?.let { stateText(it) },
                                         citations = msg.citations,
                                         attachments = msg.attachments,
-                                        timestampLabel = msg.timestampLabel?.let { "\u2066$it\u2069" },
+                                        timestampLabel = msg.timestampLabel?.let { localizeTimestampLabel(it) },
                                         attachmentsContent = if (msg.mediaAttachments.isNotEmpty()) {
                                             {
                                                 MessageAttachmentsGallery(
@@ -1165,6 +1180,7 @@ fun ChatScreen(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                itemVerticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 KiraButton(
                                                     text = stringResource(Res.string.chat_continue_action),
@@ -1283,7 +1299,7 @@ fun ChatScreen(
                             sizeDp = 36,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 6.dp, bottom = bottomDockHeight + 8.dp)
+                                .padding(end = 4.dp, bottom = bottomDockHeight + 12.dp)
                                 .testTag("chat.jump-bottom"),
                         )
                     }
@@ -1291,7 +1307,8 @@ fun ChatScreen(
             }
 
             if (!scrollControls) {
-                Box(
+                val topHeaderBackdrop = colors.surface
+                Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
@@ -1299,18 +1316,27 @@ fun ChatScreen(
                         .graphicsLayer {
                             alpha = controlsVisibility
                             translationY = -(1f - controlsVisibility) * (size.height * 0.65f)
-                        }
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to colors.surface,
-                                0.90f to colors.surface,
-                                0.96f to colors.surface.copy(alpha = 0.85f),
-                                1.0f to Color.Transparent,
-                            ),
-                        )
-                        .padding(top = topInset, bottom = 10.dp),
+                        },
                 ) {
-                    controls()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(topHeaderBackdrop)
+                            .padding(top = topInset + 4.dp, bottom = 6.dp),
+                    ) {
+                        controls()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to topHeaderBackdrop,
+                                    1.0f to Color.Transparent,
+                                ),
+                            ),
+                    )
                 }
             }
 
@@ -1374,7 +1400,11 @@ fun ChatScreen(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
                             KiraButton(
                                 text = stringResource(Res.string.confirm),
                                 icon = KiraIconKind.CHECK,
@@ -1430,66 +1460,74 @@ fun ChatScreen(
                     containerColor = colors.surfaceElevated,
                     borderColor = colors.primary.copy(alpha = 0.35f),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = popoverMaxHeight)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            KiraVectorIcon(kind = KiraIconKind.LOCK, tint = colors.primary, size = 15.dp)
-                            Text(
-                                text = stringResource(Res.string.browser_secrets_inline_title),
-                                style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                KiraVectorIcon(kind = KiraIconKind.LOCK, tint = colors.primary, size = 15.dp)
+                                Text(
+                                    text = stringResource(Res.string.browser_secrets_inline_title),
+                                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.CLOSE,
+                                contentDescriptionText = strings.cancel,
+                                onClick = onDismissBrowserSecret,
+                                sizeDp = 26,
+                                modifier = Modifier.testTag("chat.inline.browser-secret.dismiss"),
                             )
                         }
-                        KiraCircleIconButton(
-                            icon = KiraIconKind.CLOSE,
-                            contentDescriptionText = strings.cancel,
-                            onClick = onDismissBrowserSecret,
-                            sizeDp = 26,
-                            modifier = Modifier.testTag("chat.inline.browser-secret.dismiss"),
+                        Text(
+                            text = buildString {
+                                append(secReq.reason)
+                                if (secReq.domain.isNotBlank()) append(" (${secReq.domain})")
+                            },
+                            style = Kira.typography.body.copy(textDirection = TextDirection.Content),
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = stringResource(Res.string.browser_secrets_inline_hint),
+                            style = Kira.typography.caption,
+                            color = colors.onSurfaceVariant,
+                        )
+                        KiraTextField(
+                            value = secretDraft,
+                            onValueChange = { secretDraft = it },
+                            placeholder = stringResource(Res.string.browser_secrets_value_label),
+                            singleLine = true,
+                            password = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            inputModifier = Modifier.testTag("chat.inline.browser-secret.input"),
+                        )
+                        KiraButton(
+                            text = stringResource(Res.string.browser_secrets_save_and_continue),
+                            icon = KiraIconKind.LOCK,
+                            enabled = secretDraft.isNotEmpty(),
+                            onClick = {
+                                val submitted = secretDraft
+                                secretDraft = ""
+                                onSubmitBrowserSecret(secReq.secretKey, submitted, secReq.domain, secReq.ref, secReq.snapshotId)
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("chat.inline.browser-secret.submit"),
                         )
                     }
-                    Text(
-                        text = buildString {
-                            append(secReq.reason)
-                            if (secReq.domain.isNotBlank()) append(" (${secReq.domain})")
-                        },
-                        style = Kira.typography.body.copy(textDirection = TextDirection.Content),
-                        color = colors.onSurface,
-                    )
-                    Text(
-                        text = stringResource(Res.string.browser_secrets_inline_hint),
-                        style = Kira.typography.caption,
-                        color = colors.onSurfaceVariant,
-                    )
-                    KiraTextField(
-                        value = secretDraft,
-                        onValueChange = { secretDraft = it },
-                        placeholder = stringResource(Res.string.browser_secrets_value_label),
-                        singleLine = true,
-                        password = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        inputModifier = Modifier.testTag("chat.inline.browser-secret.input"),
-                    )
-                    KiraButton(
-                        text = stringResource(Res.string.browser_secrets_save_and_continue),
-                        icon = KiraIconKind.LOCK,
-                        enabled = secretDraft.isNotEmpty(),
-                        onClick = {
-                            val submitted = secretDraft
-                            secretDraft = ""
-                            onSubmitBrowserSecret(secReq.secretKey, submitted, secReq.domain, secReq.ref, secReq.snapshotId)
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("chat.inline.browser-secret.submit"),
-                    )
                 }
             }
 
@@ -1528,11 +1566,13 @@ fun ChatScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 6.dp)
+                            .padding(top = 6.dp, bottom = 8.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(colors.surfaceElevated)
                             .border(1.dp, colors.borderSubtle, RoundedCornerShape(14.dp))
-                            .padding(vertical = 4.dp)
+                            .heightIn(max = popoverMaxHeight)
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 8.dp)
                             .testTag("chat.slash.menu"),
                     ) {
                         commands.forEach { (cmd, desc, action) ->
@@ -1631,8 +1671,11 @@ fun ChatScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
-                                    text = "@$handle",
-                                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                    text = "\u2066@$handle\u2069",
+                                    style = Kira.typography.label.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        textDirection = TextDirection.Ltr,
+                                    ),
                                     color = colors.primary,
                                 )
                                 Text(
@@ -1732,6 +1775,7 @@ fun ChatScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp)
                         .padding(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1838,6 +1882,7 @@ private fun SpawnedThreadCard(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .height(IntrinsicSize.Min)
             .testTag("chat.thread-card.${card.threadId}")
             .clip(shape)
@@ -1924,14 +1969,8 @@ private fun SpawnedThreadCard(
         Box(
             modifier = Modifier
                 .size(28.dp)
-                .testTag("chat.thread-card.${card.threadId}.open")
-                .clip(RoundedCornerShape(999.dp))
-                .kiraClickable(
-                    shape = RoundedCornerShape(999.dp),
-                    role = Role.Button,
-                    contentDescriptionText = stringResource(Res.string.chat_thread_open),
-                    onClick = onOpen,
-                ),
+                .semantics(mergeDescendants = true) {}
+                .testTag("chat.thread-card.${card.threadId}.open"),
             contentAlignment = Alignment.Center,
         ) {
             KiraVectorIcon(
@@ -1978,9 +2017,10 @@ private fun TurnCostBreakdownSheet(
                 }
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
-                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    contentDescriptionText = stringResource(Res.string.close),
                     onClick = close,
                     sizeDp = 32,
+                    modifier = Modifier.testTag("chat.cost-breakdown.close"),
                 )
             }
             if (entries.isEmpty()) {
@@ -2131,6 +2171,40 @@ private fun stateText(wire: String): String = when {
     wire == "interrupted" -> stringResource(Res.string.chat_state_interrupted)
     wire == "failed" -> stringResource(Res.string.chat_state_failed)
     else -> wire
+}
+
+/** Localizes message clock AM/PM and relative directory timestamps (`now`, `5m`, `2h`, `3d`). */
+private val REL_MIN_REGEX = Regex("""^(\d+)\s*m$""", RegexOption.IGNORE_CASE)
+private val REL_HOUR_REGEX = Regex("""^(\d+)\s*h$""", RegexOption.IGNORE_CASE)
+private val REL_DAY_REGEX = Regex("""^(\d+)\s*d$""", RegexOption.IGNORE_CASE)
+private val CLOCK_AM_PM_REGEX = Regex("""^(\d{1,2}:\d{2})\s*(AM|PM)$""", RegexOption.IGNORE_CASE)
+
+@Composable
+internal fun localizeTimestampLabel(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return trimmed
+    if (trimmed.equals("now", ignoreCase = true)) {
+        return stringResource(Res.string.time_now)
+    }
+    REL_MIN_REGEX.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { mins ->
+        return stringResource(Res.string.time_min_short_fmt, mins)
+    }
+    REL_HOUR_REGEX.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { hours ->
+        return stringResource(Res.string.time_hour_short_fmt, hours)
+    }
+    REL_DAY_REGEX.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { days ->
+        return stringResource(Res.string.time_day_short_fmt, days)
+    }
+    CLOCK_AM_PM_REGEX.matchEntire(trimmed)?.let { match ->
+        val clock = match.groupValues[1]
+        val period = if (match.groupValues[2].equals("AM", ignoreCase = true)) {
+            stringResource(Res.string.time_am)
+        } else {
+            stringResource(Res.string.time_pm)
+        }
+        return "\u2066$clock\u2069 $period"
+    }
+    return "\u2066$trimmed\u2069"
 }
 
 /** Formats USD micros (`1_000_000 == $1.00`) into a minimal, readable cost caption. */

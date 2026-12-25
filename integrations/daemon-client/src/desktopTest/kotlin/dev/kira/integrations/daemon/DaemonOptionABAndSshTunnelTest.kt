@@ -13,6 +13,7 @@ import dev.kira.core.net.DestinationPolicy
 import dev.kira.core.net.EgressBroker
 import dev.kira.core.net.EngineFactory
 import dev.kira.core.net.InMemoryEgressLog
+import dev.kira.core.net.Origin
 import dev.kira.core.testing.InMemorySecretStore
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -398,6 +399,177 @@ class DaemonOptionABAndSshTunnelTest {
             restartedClient.reconnectTunnels()
             assertEquals(0, sshDialCount, "Restarted client must preserve relay preference and skip SSH dial")
             assertEquals(2, relayHealthCalls)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sshTunneledDaemonFallsBackToSshWhenDefaultRelayReturns503AndPreservesKeyPassphrase() = runTest {
+        val hostKp = Ed25519.generateKeyPair()
+        val hostPubHex = hostKp.publicKey.toHex()
+        val dir = Files.createTempDirectory("kira-opt-b-503-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        val policy = DestinationPolicy()
+        var tunnelStartCount = 0
+        var tunnelAlive = false
+        var lastTunnelSpec: SshConnectionSpec? = null
+        var relay503Calls = 0
+
+        val fakeSsh = object : SshTransportPort {
+            override val supported = true
+            override suspend fun probeHostKey(host: String, port: Int) =
+                Outcome.Success(SshHostKeyInfo(host, port, "ssh-ed25519", "SHA256:oblien_fp"))
+            override suspend fun exec(spec: SshConnectionSpec, command: String) =
+                Outcome.Success(SshExecOutput(0, "", ""))
+            override suspend fun upload(spec: SshConnectionSpec, data: ByteArray, remotePath: String, mode: Int) =
+                Outcome.Success(Unit)
+            override suspend fun bootstrapDaemon(spec: SshConnectionSpec, options: SshBootstrapOptions) =
+                error("unused")
+            override suspend fun startTunnel(spec: SshConnectionSpec, remoteHost: String, remotePort: Int): Outcome<SshTunnelInfo> {
+                tunnelStartCount++
+                tunnelAlive = true
+                lastTunnelSpec = spec
+                return Outcome.Success(SshTunnelInfo("tun503_$tunnelStartCount", "127.0.0.1", 41000 + tunnelStartCount))
+            }
+            override fun isTunnelAlive(tunnelId: String): Boolean = tunnelAlive
+            override fun stopTunnel(tunnelId: String): Boolean {
+                tunnelAlive = false
+                return true
+            }
+        }
+
+        val mockEngine = MockEngine { request ->
+            when {
+                request.url.encodedPath.startsWith("/v1/relay/") -> {
+                    relay503Calls++
+                    respond(
+                        """{"error":"daemon_offline","nodeId":"node_ssh503"}""",
+                        HttpStatusCode.ServiceUnavailable,
+                        headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                request.url.host == "127.0.0.1" && request.url.encodedPath == "/v1/host" -> {
+                    val respJson = buildJsonObject {
+                        put("nodeId", "node_ssh503")
+                        put("label", "ssh-box")
+                        put("version", "0.2.2")
+                        put("osArch", "linux-x86_64")
+                        put("spkiSha256", spki)
+                        put("hostPubkeyHex", hostPubHex)
+                        put("status", "online")
+                    }.toString()
+                    respond(respJson, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+                }
+                else -> respond("{}", HttpStatusCode.NotFound)
+            }
+        }
+        val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { mockEngine })
+        try {
+            store.daemons.upsert(
+                id = "node_ssh503",
+                label = "ssh-box",
+                endpointUrl = "https://ssh.oblien.com:8443",
+                spkiSha256 = spki,
+                hostPubkeyHex = hostPubHex,
+                status = "offline",
+                version = "0.2.2",
+                osArch = "linux-x86_64",
+                lastSeenAt = 1_750_000_000_000L,
+                enabled = true,
+            )
+            val tunnelCfg = SshTunnelConfig(
+                sshHost = "ssh.oblien.com",
+                sshPort = 22,
+                username = "ubuntu",
+                expectedHostKeySha256 = "SHA256:oblien_fp",
+                privateKeyPem = "-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----",
+                remoteHost = "127.0.0.1",
+                remotePort = 8443,
+                keyPassphrase = "initial-passphrase",
+            )
+            assertEquals("initial-passphrase", tunnelCfg.toConnectionSpec().keyPassphrase)
+            val tunnelJson = Json.encodeToString(SshTunnelConfig.serializer(), tunnelCfg)
+            secrets.put(KiraDaemonClient.tunnelSecretRef("node_ssh503"), tunnelJson.encodeToByteArray())
+
+            var clockMs = 1_750_000_000_000L
+            val client = KiraDaemonClient(store, secrets, broker, policy, KiraClock { clockMs }, sshTransport = fakeSsh)
+            client.syncDestinations()
+
+            // Default relay returns 503 daemon_offline -> must fall back to SSH tunnel and pass keyPassphrase!
+            val res = assertIs<Outcome.Success<*>>(client.health("node_ssh503"))
+            assertNotNull(res.value)
+            assertEquals(1, tunnelStartCount, "SSH-tunneled daemon must fall back to SSH when default relay returns 503")
+            assertEquals("initial-passphrase", lastTunnelSpec?.keyPassphrase)
+            assertTrue(relay503Calls >= 1)
+
+            // Updating keyPassphrase via updateConnectionCredentials persists and forwards the new passphrase.
+            clockMs += 5_000L
+            val updated = assertIs<Outcome.Success<*>>(
+                client.updateConnectionCredentials(
+                    daemonId = "node_ssh503",
+                    sshKeyPassphrase = "rotated-passphrase",
+                ),
+            )
+            assertNotNull(updated.value)
+            assertEquals("rotated-passphrase", lastTunnelSpec?.keyPassphrase)
+
+            // After tunnel drops, reconnectTunnels() must re-establish SSH even when defaultRelayUrl() is configured.
+            tunnelAlive = false
+            clockMs += 5_000L
+            val beforeReconnect = tunnelStartCount
+            client.reconnectTunnels()
+            assertEquals(beforeReconnect + 1, tunnelStartCount, "reconnectTunnels must reconnect SSH for non-relay-bound daemon")
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun concurrentSyncDestinationsDuringClaimPairingPreservesTemporaryOriginAndCleansUpAfterFailure() = runTest {
+        val hostKp = Ed25519.generateKeyPair()
+        val hostPubHex = hostKp.publicKey.toHex()
+        val dir = Files.createTempDirectory("kira-pairing-race-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        val policy = DestinationPolicy()
+        val tempOrigin = assertNotNull(Origin.parse("https://pairing-temp.example.com:8443"))
+        var clientRef: KiraDaemonClient? = null
+        var stillAllowlistedAfterSync = false
+
+        val mockEngine = MockEngine { request ->
+            if (request.url.encodedPath == "/v1/pairing/claim") {
+                // Simulate concurrent background syncDestinations() while claimPairing is in flight.
+                clientRef?.syncDestinations()
+                stillAllowlistedAfterSync = policy.destinations.value.any { it.origin == tempOrigin }
+                respond("""{"error":"expired"}""", HttpStatusCode.Unauthorized)
+            } else {
+                respond("{}", HttpStatusCode.NotFound)
+            }
+        }
+        val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { mockEngine })
+        try {
+            val client = KiraDaemonClient(store, secrets, broker, policy, KiraClock { 1_750_000_000_000L })
+            clientRef = client
+            val uri = DaemonPairingUri(
+                endpointUrl = "https://pairing-temp.example.com:8443",
+                nodeId = "node_0123456789abcdef",
+                spkiSha256 = spki,
+                hostPubkeyHex = hostPubHex,
+                pairingNonce = "nonce_race_1",
+                label = "Temp",
+            )
+            assertIs<Outcome.Failure>(client.claimPairing(uri))
+            assertTrue(stillAllowlistedAfterSync, "Concurrent syncDestinations() must not drop active pairing origin")
+            assertFalse(
+                policy.destinations.value.any { it.origin == tempOrigin },
+                "Temporary pairing origin must be removed after claimPairing finishes",
+            )
         } finally {
             store.close()
             dir.deleteRecursively()

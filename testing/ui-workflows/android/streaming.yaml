@@ -114,6 +114,16 @@
       }
     },
     {
+      "summary": "Let the endpoint field settle before typing.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000
+        }
+      }
+    },
+    {
       "summary": "Set the provider URL to the runner's loopback fixture.",
       "action": {
         "command": "text.insert",

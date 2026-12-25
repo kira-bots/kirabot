@@ -143,4 +143,42 @@ class AudioOwnersTest {
         assertTrue(lifecycle.isSessionActive)
         assertEquals(1, deactivates)
     }
+
+    /** Rapid stop -> ensureActive() while sessionActive is still true must invalidate stale teardown BEFORE markStarted. */
+    @Test fun ensureActiveIncrementsEpochWhenAlreadyActiveInvalidatingStaleTeardown() {
+        val lock = SimpleLock()
+        var activates = 0
+        var deactivates = 0
+        val pendingTeardowns = mutableListOf<() -> Unit>()
+
+        val lifecycle = AudioSessionLifecycle(
+            stateLock = lock,
+            onActivate = { activates++; true },
+            onDeactivate = { deactivates++ },
+            onScheduleTeardown = { _, run -> pendingTeardowns += run },
+        )
+
+        // Start and stop capture -> queues deferred teardown for the current epoch.
+        assertTrue(lifecycle.ensureActive())
+        lock.withLock { lifecycle.markCaptureStartedLocked() }
+        lock.withLock { lifecycle.markCaptureStoppedLocked() }
+        assertEquals(1, pendingTeardowns.size)
+        assertTrue(lifecycle.isSessionActive)
+
+        // Restart calls ensureActive() while sessionActive is STILL true, BEFORE acquiring capture/playback owner.
+        assertTrue(lifecycle.ensureActive())
+        assertEquals(1, activates)
+
+        // Stale teardown from the previous stop now fires during the window before markPlaybackStartedLocked().
+        pendingTeardowns.removeFirst().invoke()
+        assertTrue(lifecycle.isSessionActive, "stale teardown must be invalidated immediately by ensureActive() epoch bump")
+        assertEquals(0, deactivates)
+
+        // If the restarted caller then aborts cleanly via rollbackIfIdle(), the new epoch tears down once.
+        lifecycle.rollbackIfIdle()
+        assertEquals(1, pendingTeardowns.size)
+        pendingTeardowns.removeFirst().invoke()
+        assertFalse(lifecycle.isSessionActive)
+        assertEquals(1, deactivates)
+    }
 }

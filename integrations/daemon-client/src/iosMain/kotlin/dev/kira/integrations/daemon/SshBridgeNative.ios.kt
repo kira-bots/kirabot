@@ -56,8 +56,7 @@ class CinteropSshTransport : SshTransportPort {
                     val outJson = alloc<CPointerVar<ByteVar>>()
                     val outErr = alloc<CPointerVar<ByteVar>>()
                     val rc = kira_ssh_probe_hostkey(host, port.toUShort(), outJson.ptr, outErr.ptr)
-                    val errText = takeString(outErr)
-                    val okText = takeString(outJson)
+                    val (errText, okText) = takeStrings(outErr, outJson)
                     if (rc != 0) {
                         return@withContext Outcome.Failure(KiraError.Network(errText ?: "SSH probe failed ($rc)"))
                     }
@@ -80,8 +79,7 @@ class CinteropSshTransport : SshTransportPort {
                     val outErr = alloc<CPointerVar<ByteVar>>()
                     val cfg = json.encodeToString(spec)
                     val rc = kira_ssh_exec(cfg, command, outJson.ptr, outErr.ptr)
-                    val errText = takeString(outErr)
-                    val okText = takeString(outJson)
+                    val (errText, okText) = takeStrings(outErr, outJson)
                     if (rc != 0) {
                         return@withContext Outcome.Failure(mapSshError(errText ?: "SSH exec failed ($rc)"))
                     }
@@ -144,8 +142,7 @@ class CinteropSshTransport : SshTransportPort {
                 val cfg = json.encodeToString(spec)
                 val opts = json.encodeToString(options)
                 val rc = kira_ssh_bootstrap_daemon(cfg, opts, outBundle.ptr, outErr.ptr)
-                val errText = takeString(outErr)
-                val okText = takeString(outBundle)
+                val (errText, okText) = takeStrings(outErr, outBundle)
                 if (rc != 0) {
                     return@withContext Outcome.Failure(mapSshError(errText ?: "SSH bootstrap failed ($rc)"))
                 }
@@ -167,8 +164,7 @@ class CinteropSshTransport : SshTransportPort {
                     val outJson = alloc<CPointerVar<ByteVar>>()
                     val outErr = alloc<CPointerVar<ByteVar>>()
                     val rc = kira_ssh_generate_ed25519_keypair(comment, outJson.ptr, outErr.ptr)
-                    val errText = takeString(outErr)
-                    val okText = takeString(outJson)
+                    val (errText, okText) = takeStrings(outErr, outJson)
                     if (rc != 0) {
                         return@withContext Outcome.Failure(KiraError.Unknown(errText ?: "SSH keygen failed ($rc)"))
                     }
@@ -193,8 +189,7 @@ class CinteropSshTransport : SshTransportPort {
                 val outErr = alloc<CPointerVar<ByteVar>>()
                 val cfg = json.encodeToString(spec)
                 val rc = kira_ssh_tunnel_start(cfg, remoteHost, remotePort.toUShort(), outJson.ptr, outErr.ptr)
-                val errText = takeString(outErr)
-                val okText = takeString(outJson)
+                val (errText, okText) = takeStrings(outErr, outJson)
                 if (rc != 0) {
                     return@withContext Outcome.Failure(mapSshError(errText ?: "SSH tunnel failed ($rc)"))
                 }
@@ -219,6 +214,24 @@ class CinteropSshTransport : SshTransportPort {
             ptr.toKString()
         } finally {
             kira_ssh_free_string(ptr)
+        }
+    }
+
+    private fun takeStrings(
+        first: CPointerVar<ByteVar>,
+        second: CPointerVar<ByteVar>,
+    ): Pair<String?, String?> {
+        val p1 = first.value
+        first.value = null
+        val p2 = second.value
+        second.value = null
+        return try {
+            val s1 = p1?.toKString()
+            val s2 = p2?.toKString()
+            s1 to s2
+        } finally {
+            if (p1 != null) kira_ssh_free_string(p1)
+            if (p2 != null) kira_ssh_free_string(p2)
         }
     }
 

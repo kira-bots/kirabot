@@ -41,6 +41,7 @@ import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraVoiceVisualizer
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.app_name
 import dev.kira.ui.designsystem.resources.back
 import dev.kira.ui.designsystem.resources.check_your_voice_provider_in_settings
 import dev.kira.ui.designsystem.resources.connecting
@@ -71,6 +72,7 @@ import dev.kira.ui.designsystem.resources.voice_issue_microphone
 import dev.kira.ui.designsystem.resources.voice_issue_needs_setup
 import dev.kira.ui.designsystem.resources.voice_issue_session_limit
 import dev.kira.ui.designsystem.resources.voice_paused
+import dev.kira.ui.designsystem.resources.voice_speaker_you
 import dev.kira.ui.designsystem.resources.voice_state_connecting
 import dev.kira.ui.designsystem.resources.voice_state_error
 import dev.kira.ui.designsystem.resources.voice_state_idle
@@ -118,6 +120,7 @@ fun VoiceScreen(
     onClose: () -> Unit = {},
     onToggleMicrophone: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    showTopBar: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
@@ -199,25 +202,27 @@ fun VoiceScreen(
             .testTag("voice.root"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            KiraCircleIconButton(
-                icon = KiraIconKind.BACK,
-                contentDescriptionText = stringResource(Res.string.back),
-                onClick = onClose,
-                sizeDp = 36,
-                modifier = Modifier.testTag("voice.close"),
-            )
-            Text(
-                text = strings.voiceTitle,
-                modifier = Modifier.weight(1f),
-                style = Kira.typography.title,
-                color = colors.onSurface,
-                textAlign = TextAlign.Start,
-            )
+        if (showTopBar) {
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                KiraCircleIconButton(
+                    icon = KiraIconKind.BACK,
+                    contentDescriptionText = stringResource(Res.string.back),
+                    onClick = onClose,
+                    sizeDp = 36,
+                    modifier = Modifier.testTag("voice.close"),
+                )
+                Text(
+                    text = strings.voiceTitle,
+                    modifier = Modifier.weight(1f),
+                    style = Kira.typography.title,
+                    color = colors.onSurface,
+                    textAlign = TextAlign.Start,
+                )
+            }
         }
 
         BoxWithConstraints(
@@ -262,16 +267,61 @@ fun VoiceScreen(
                 if (showExpandedTranscript) {
                     Spacer(Modifier.height(12.dp))
                     KiraCard(modifier = Modifier.fillMaxWidth().testTag("voice.captions"), containerColor = colors.surfaceVariant) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(strings.captionsLabel, style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold), color = colors.onSurface)
                             if (state.active) KiraStatusPill(stringResource(Res.string.live), tone = KiraPillTone.ACCENT, showDot = true)
                         }
                         KiraDivider()
-                        Text(
-                            text = state.captionsText.ifBlank { stringResource(Res.string.listening_live_captions_will_appear_here) },
-                            style = Kira.typography.body.copy(textDirection = TextDirection.Content),
-                            color = if (state.captionsText.isBlank()) colors.onSurfaceVariant else colors.onSurface,
-                        )
+                        if (state.captionsText.isBlank()) {
+                            Text(
+                                text = stringResource(Res.string.listening_live_captions_will_appear_here),
+                                style = Kira.typography.body.copy(textDirection = TextDirection.Content),
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            val youLabel = stringResource(Res.string.voice_speaker_you)
+                            val kiraLabel = stringResource(Res.string.app_name)
+                            val turns = parseVoiceTranscriptTurns(state.captionsText)
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                turns.forEach { turn ->
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        val speakerText = when (turn.speaker) {
+                                            VoiceTranscriptSpeaker.USER -> "$youLabel:"
+                                            VoiceTranscriptSpeaker.ASSISTANT -> "$kiraLabel:"
+                                            VoiceTranscriptSpeaker.NONE -> null
+                                        }
+                                        if (speakerText != null) {
+                                            Text(
+                                                text = speakerText,
+                                                style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (turn.speaker == VoiceTranscriptSpeaker.ASSISTANT) colors.primary else colors.onSurfaceVariant,
+                                                textAlign = TextAlign.Start,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        if (turn.text.isNotBlank()) {
+                                            Text(
+                                                text = turn.text,
+                                                style = Kira.typography.body.copy(textDirection = TextDirection.Content),
+                                                color = colors.onSurface,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -284,6 +334,7 @@ fun VoiceScreen(
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     KiraCircleIconButton(
                         icon = if (state.micMuted) KiraIconKind.MUTE else KiraIconKind.MIC,
@@ -329,3 +380,30 @@ fun VoiceScreen(
         }
     }
 }
+
+private enum class VoiceTranscriptSpeaker { USER, ASSISTANT, NONE }
+
+private data class VoiceTranscriptTurn(
+    val speaker: VoiceTranscriptSpeaker,
+    val text: String,
+)
+
+private val VOICE_TURN_PREFIX_REGEX = Regex("""^(You|Kira)\s*:\s*([\s\S]*)$""", RegexOption.IGNORE_CASE)
+
+private fun parseVoiceTranscriptTurns(raw: String): List<VoiceTranscriptTurn> =
+    raw.split(Regex("""\n{2,}"""))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .map { block ->
+            val match = VOICE_TURN_PREFIX_REGEX.matchEntire(block)
+            if (match != null) {
+                val speaker = if (match.groupValues[1].equals("You", ignoreCase = true)) {
+                    VoiceTranscriptSpeaker.USER
+                } else {
+                    VoiceTranscriptSpeaker.ASSISTANT
+                }
+                VoiceTranscriptTurn(speaker = speaker, text = match.groupValues[2].trim())
+            } else {
+                VoiceTranscriptTurn(speaker = VoiceTranscriptSpeaker.NONE, text = block)
+            }
+        }

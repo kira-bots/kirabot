@@ -2,7 +2,11 @@ package dev.kira.integrations.t3code
 
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
+import dev.kira.core.net.DestinationPolicy
+import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.EgressLogSink
 import dev.kira.core.secrets.SecretRef
+import dev.kira.core.secrets.SecretStore
 import dev.kira.domain.mcp.McpCallResult
 import dev.kira.domain.mcp.McpClientPort
 import dev.kira.domain.mcp.McpServerEndpoint
@@ -20,6 +24,8 @@ import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Contract tests for T3McpTransport JSON-RPC shapes, T3-Mode-Limit, isError handling, and new tools (Issues #15, #26). */
@@ -342,5 +348,66 @@ class T3McpTransportTest {
         val batched = """[{"_tag":"Ping"},{"_tag":"Exit","requestId":"rpc-2","exit":{"_tag":"Success","value":{"ok":true}}}]"""
         val batchedExit = assertIs<Outcome.Success<JsonElement>>(T3WsRpcBridge.parseRpcExit("rpc-2", batched))
         assertEquals("true", (batchedExit.value as JsonObject)["ok"]?.jsonPrimitive?.content)
+    }
+
+    @Test fun malformedNonPrimitiveJsonFieldsDoNotThrowAndCommandIdsCarryRandomEntropy() = runTest {
+        val fakeMcp = object : McpClientPort {
+            override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
+            override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(emptyList<McpToolSpec>())
+            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> =
+                when (toolName) {
+                    "t3_environment_read" -> Outcome.Success(McpCallResult("""{"environmentId":{"nested":1}}"""))
+                    "t3_thread_read" -> Outcome.Success(
+                        McpCallResult(
+                            """{"thread":{"threadId":"th-bad","title":["bad"],"status":{"x":1}},""" +
+                                """"items":[{"position":0,"role":{"bad":true},"type":[],"text":"hi"}],"nextPosition":1}""",
+                        ),
+                    )
+                    "t3_thread_launch" -> Outcome.Success(
+                        McpCallResult(text = """{"_tag":{"bad":1},"code":[]}""", isError = true),
+                    )
+                    "t3_pending_request" -> Outcome.Success(
+                        McpCallResult("""{"requests":[{"requestId":{"obj":1},"summary":"ignore me"}]}"""),
+                    )
+                    else -> Outcome.Success(McpCallResult("{}"))
+                }
+            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
+                Outcome.Success(JsonObject(emptyMap()))
+        }
+        val transport = T3McpTransport(fakeMcp)
+        assertIs<KiraError.InvalidRequest>(assertIs<Outcome.Failure>(transport.readEnvironment(target)).error)
+        val thread = assertIs<Outcome.Success<dev.kira.domain.t3.T3ThreadDto>>(transport.readThread(target, "th-bad")).value
+        assertEquals("system", thread.items.single().role)
+        assertIs<KiraError.ProviderUnavailable>(
+            assertIs<Outcome.Failure>(transport.launchThread(target, "p1", "T", "M", "approval-required", "req")).error,
+        )
+        assertTrue(assertIs<Outcome.Success<List<*>>>(transport.listPendingRequests(target, "th-bad")).value.isEmpty())
+
+        // Malformed WS RPC frames with non-primitive fields must not throw IllegalArgumentException.
+        assertNull(T3WsRpcBridge.parseRpcExit("rpc-1", """{"_tag":{"bad":1},"requestId":[]}"""))
+        val badProjection = Json.parseToJsonElement(
+            """{"thread":{"runtimeRequests":[{"requestId":{"obj":1},"status":[]}]}}""",
+        ) as JsonObject
+        assertTrue(T3WsRpcBridge.parseRuntimeRequests("th-1", badProjection).isEmpty())
+
+        // Two separate T3WsRpcBridge instances (simulating app restart) must generate distinct commandIds with random entropy.
+        val emptySecrets = object : SecretStore {
+            override suspend fun put(ref: SecretRef, value: ByteArray) {}
+            override suspend fun get(ref: SecretRef): ByteArray? = null
+            override suspend fun delete(ref: SecretRef) {}
+            override suspend fun list(prefix: String): List<SecretRef> = emptyList()
+        }
+        val broker = EgressBroker(DestinationPolicy(), EgressLogSink { })
+        try {
+            val b1 = T3WsRpcBridge(broker, emptySecrets)
+            val b2 = T3WsRpcBridge(broker, emptySecrets)
+            val id1 = b1.nextCommandId()
+            val id2 = b2.nextCommandId()
+            assertNotEquals("kira-rt-1", id1)
+            assertNotEquals(id1, id2)
+            assertTrue(id1.startsWith("kira-rt-") && id1.endsWith("-1"), id1)
+        } finally {
+            broker.close()
+        }
     }
 }

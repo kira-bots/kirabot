@@ -157,6 +157,7 @@ fun KiraStatusPill(
     showDot: Boolean = false,
     maxLines: Int = Int.MAX_VALUE,
     modifier: Modifier = Modifier,
+    textDirection: TextDirection = TextDirection.Unspecified,
 ) {
     val fg = when (tone) {
         KiraPillTone.NEUTRAL -> Kira.colors.onSurfaceVariant
@@ -181,7 +182,10 @@ fun KiraStatusPill(
         }
         Text(
             text = text,
-            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+            style = Kira.typography.caption.copy(
+                fontWeight = FontWeight.Medium,
+                textDirection = textDirection,
+            ),
             color = fg,
             maxLines = maxLines,
             overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
@@ -213,6 +217,11 @@ fun KiraChip(
         animationSpec = tween(KiraMotion.SHORT_MS),
         label = "chip-fg",
     )
+    val chipBorder = if (!selected) {
+        Modifier.border(1.dp, Kira.colors.outline.copy(alpha = if (Kira.colors.isDark) 0.26f else 0.25f), shape)
+    } else {
+        Modifier
+    }
     Row(
         modifier = modifier
             .kiraActionSemantics(label, Role.Button, selectedState = selected, onClick = onClick)
@@ -224,6 +233,7 @@ fun KiraChip(
             .heightIn(min = 48.dp)
             .padding(vertical = 5.dp)
             .background(bg, shape)
+            .then(chipBorder)
             .padding(horizontal = 11.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -258,7 +268,15 @@ fun KiraSegmentedControl(
     val naturalWidths = options.map { label ->
         with(density) { maxOf(48.dp, measurer.measure(label, style = caption, softWrap = false).size.width.toDp() + 17.dp) }
     }
-    BoxWithConstraints(modifier.clip(outerShape).background(Kira.colors.surfaceVariant).padding(3.dp)) {
+    val trackColor = if (Kira.colors.isDark) Kira.colors.surface else Kira.colors.surfaceVariant
+    val trackBorderColor = Kira.colors.outline.copy(alpha = if (Kira.colors.isDark) 0.26f else 0.16f)
+    BoxWithConstraints(
+        modifier
+            .clip(outerShape)
+            .background(trackColor)
+            .border(1.dp, trackBorderColor, outerShape)
+            .padding(3.dp),
+    ) {
         val option: @Composable (Int, Modifier) -> Unit = { idx, slot ->
             val label = options[idx]
             val selected = idx == selectedIndex
@@ -395,19 +413,26 @@ fun KiraCircleIconButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
+    val isNeutralLight = !colors.isDark && !filledPrimary && !filledDanger && !active
     val bg = when {
         filledDanger -> colors.danger
         filledPrimary && enabled -> colors.navPill
         filledPrimary && !enabled -> colors.surfaceVariant
         active -> colors.navPill.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
+        isNeutralLight -> colors.surfaceElevated.copy(alpha = 0.85f)
         else -> Color.Transparent
     }
     val tint = when {
         filledDanger -> colors.surface
         filledPrimary && enabled -> colors.onNavPill
-        filledPrimary && !enabled -> colors.onSurfaceVariant.copy(alpha = 0.45f)
+        filledPrimary && !enabled -> colors.onSurface.copy(alpha = if (colors.isDark) 0.64f else 0.58f)
         active -> colors.primary
         else -> colors.onSurfaceVariant
+    }
+    val lightBorder = if (isNeutralLight) {
+        Modifier.border(1.dp, colors.outline.copy(alpha = 0.25f), CircleShape)
+    } else {
+        Modifier
     }
     val outerSize = if (compact) sizeDp.dp else maxOf(48, sizeDp).dp
     val iconScale = if (compact) 0.62f else 0.50f
@@ -419,7 +444,7 @@ fun KiraCircleIconButton(
         modifier = modifier.size(outerSize),
     ) {
         Box(
-            modifier = Modifier.size(sizeDp.dp).background(bg, CircleShape),
+            modifier = Modifier.size(sizeDp.dp).background(bg, CircleShape).then(lightBorder),
             contentAlignment = Alignment.Center,
         ) {
             KiraVectorIcon(kind = icon, tint = tint, size = (sizeDp * iconScale).dp)
@@ -444,6 +469,7 @@ fun KiraTextField(
     inputModifier: Modifier = Modifier,
     textDirection: TextDirection = TextDirection.Content,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    onImeAction: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(if (singleLine) 12.dp else KiraRadius.l)
     // A late echo of an earlier keystroke must not overwrite newer typing (see TextFieldSync).
@@ -458,6 +484,13 @@ fun KiraTextField(
     val dismissKeyboard: () -> Unit = {
         focusManager.clearFocus()
         keyboardController?.hide()
+    }
+    val handleImeAction: () -> Unit = {
+        if (onImeAction != null) {
+            onImeAction()
+        } else {
+            dismissKeyboard()
+        }
     }
     val isMultiLineEditor = !singleLine && minLines > 1
     Row(
@@ -477,7 +510,21 @@ fun KiraTextField(
                 modifier = if (isMultiLineEditor) Modifier.padding(top = 12.dp) else Modifier,
             )
         }
-        val rtlText = textDirection == TextDirection.Content && isFirstStrongRtl(shown)
+        val layoutIsRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val effectiveRtl = when (textDirection) {
+            TextDirection.Rtl -> true
+            TextDirection.Ltr -> false
+            TextDirection.ContentOrRtl -> firstStrongDirectionRtlOrNull(shown) ?: true
+            TextDirection.ContentOrLtr -> firstStrongDirectionRtlOrNull(shown) ?: false
+            else -> firstStrongDirectionRtlOrNull(shown) ?: layoutIsRtl
+        }
+        val alignedWithLayout = effectiveRtl == layoutIsRtl
+        val resolvedTextDirection = when (textDirection) {
+            TextDirection.Ltr -> TextDirection.Ltr
+            TextDirection.Rtl -> TextDirection.Rtl
+            else -> if (effectiveRtl) TextDirection.Rtl else TextDirection.Ltr
+        }
+        val resolvedTextAlign = if (effectiveRtl) TextAlign.Right else TextAlign.Left
         BasicTextField(
             value = shown,
             onValueChange = {
@@ -490,14 +537,15 @@ fun KiraTextField(
             maxLines = maxLines,
             textStyle = Kira.typography.body.copy(
                 color = Kira.colors.onSurface,
-                textDirection = if (rtlText) TextDirection.Rtl else textDirection,
-                textAlign = if (rtlText) TextAlign.Right else TextAlign.Left,
+                textDirection = resolvedTextDirection,
+                textAlign = resolvedTextAlign,
             ),
             cursorBrush = SolidColor(Kira.colors.primary),
             keyboardOptions = effectiveKeyboardOptions,
             keyboardActions = KeyboardActions(
-                onDone = { dismissKeyboard() },
-                onSearch = { dismissKeyboard() },
+                onDone = { handleImeAction() },
+                onSearch = { handleImeAction() },
+                onSend = { handleImeAction() },
             ),
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
             modifier = inputModifier.weight(1f).semantics { contentDescription = placeholder },
@@ -506,9 +554,9 @@ fun KiraTextField(
                 Box(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
                     contentAlignment = if (isMultiLineEditor) {
-                        if (rtlText) Alignment.TopEnd else Alignment.TopStart
+                        if (alignedWithLayout) Alignment.TopStart else Alignment.TopEnd
                     } else {
-                        if (rtlText) Alignment.CenterEnd else Alignment.CenterStart
+                        if (alignedWithLayout) Alignment.CenterStart else Alignment.CenterEnd
                     },
                     propagateMinConstraints = true,
                 ) {
@@ -516,7 +564,10 @@ fun KiraTextField(
                         Text(
                             text = placeholder,
                             modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
-                            style = Kira.typography.body,
+                            style = Kira.typography.body.copy(
+                                textAlign = resolvedTextAlign,
+                                textDirection = TextDirection.Content,
+                            ),
                             color = Kira.colors.onSurfaceVariant,
                         )
                     }
@@ -623,14 +674,17 @@ fun KiraComposerBox(
             }
         }
         val field: @Composable (Modifier) -> Unit = { placement ->
-            val rtlText = isFirstStrongRtl(value.text)
+            val layoutIsRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            val effectiveRtl = firstStrongDirectionRtlOrNull(value.text) ?: layoutIsRtl
+            val alignedWithLayout = effectiveRtl == layoutIsRtl
+            val resolvedTextAlign = if (effectiveRtl) TextAlign.Right else TextAlign.Left
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 textStyle = Kira.typography.body.copy(
                     color = colors.onSurface,
-                    textDirection = if (rtlText) TextDirection.Rtl else TextDirection.Content,
-                    textAlign = if (rtlText) TextAlign.Right else TextAlign.Left,
+                    textDirection = if (effectiveRtl) TextDirection.Rtl else TextDirection.Ltr,
+                    textAlign = resolvedTextAlign,
                 ),
                 cursorBrush = SolidColor(colors.primary),
                 maxLines = if (stacked) 2 else 5,
@@ -647,14 +701,17 @@ fun KiraComposerBox(
                     ) {
                         Box(
                             modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = if (rtlText) Alignment.CenterEnd else Alignment.CenterStart,
+                            contentAlignment = if (alignedWithLayout) Alignment.CenterStart else Alignment.CenterEnd,
                             propagateMinConstraints = true,
                         ) {
                             if (value.text.isEmpty()) {
                                 Text(
                                     text = placeholder,
                                     modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
-                                    style = Kira.typography.body,
+                                    style = Kira.typography.body.copy(
+                                        textAlign = resolvedTextAlign,
+                                        textDirection = TextDirection.Content,
+                                    ),
                                     color = colors.onSurfaceVariant,
                                 )
                             }
@@ -900,7 +957,7 @@ private fun isStrongLtrChar(c: Char): Boolean = !isStrongRtlChar(c) && c.isLette
  * Skips inline backtick code spans first so an Arabic sentence starting with `` `code` ``
  * is still laid out right-to-left instead of flipping to LTR.
  */
-internal fun isFirstStrongRtl(text: String): Boolean {
+internal fun firstStrongDirectionRtlOrNull(text: String): Boolean? {
     fun scan(s: String): Boolean? {
         for (c in s) {
             if (isStrongRtlChar(c)) return true
@@ -922,8 +979,10 @@ internal fun isFirstStrongRtl(text: String): Boolean {
             i++
         }
     }
-    return scan(withoutInlineCode) ?: scan(text) ?: false
+    return scan(withoutInlineCode) ?: scan(text)
 }
+
+internal fun isFirstStrongRtl(text: String): Boolean = firstStrongDirectionRtlOrNull(text) ?: false
 
 private fun leadingIndentLevel(line: String): Int {
     var spaces = 0
@@ -943,9 +1002,21 @@ private val TABLE_SEP_REGEX = Regex("""^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|
 private val PREVIEWABLE_LANGS = setOf("html", "htm", "svg", "mermaid", "markdown", "md", "json", "xml", "csv")
 // Matches LTR numeric deltas/currencies/ratios inside Arabic RTL prose (e.g. +3,685 / -4,136, $44,788.24, -12.5%)
 private val RTL_LTR_NUMERIC_SPAN_REGEX = Regex("""^[+\-$€£]\d[\d,./:%+\-\s]*(?:\d|%)""")
+// Inline citation wire tokens (`[doc:Spec.pdf#p2]`, `[mem:ADR-020]`, `[m:12]`) stripped from prose outside fenced code blocks.
+private val INLINE_CITATION_WIRE_REGEX = Regex("""[ \t]*\[(?:m|mem|doc):[^\]]+]""")
+private val INLINE_MULTI_SPACE_REGEX = Regex("""[ \t]{2,}""")
+
+private fun stripInlineCitationWireMarkers(text: String): String = text
+    .lines()
+    .joinToString("\n") { line ->
+        line.replace(INLINE_CITATION_WIRE_REGEX, "")
+            .replace(INLINE_MULTI_SPACE_REGEX, " ")
+            .trimEnd()
+    }
+    .trim()
 
 private fun splitTableRow(line: String): List<String> =
-    line.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
+    line.trim().removePrefix("|").removeSuffix("|").split("|").map { stripInlineCitationWireMarkers(it.trim()) }
 
 private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
     val blocks = mutableListOf<MarkdownBlock>()
@@ -954,7 +1025,7 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
     val paraBuf = StringBuilder()
 
     fun flushPara() {
-        val text = paraBuf.toString().trim()
+        val text = stripInlineCitationWireMarkers(paraBuf.toString())
         if (text.isNotEmpty()) blocks += MarkdownBlock.Paragraph(text)
         paraBuf.clear()
     }
@@ -977,7 +1048,8 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
         } else if (trimmed.startsWith("# ") || trimmed.startsWith("## ") || trimmed.startsWith("### ") || trimmed.startsWith("#### ")) {
             flushPara()
             val level = trimmed.takeWhile { it == '#' }.length.coerceIn(1, 4)
-            blocks += MarkdownBlock.Heading(level, trimmed.drop(level).trim())
+            val headingText = stripInlineCitationWireMarkers(trimmed.drop(level).trim())
+            if (headingText.isNotEmpty()) blocks += MarkdownBlock.Heading(level, headingText)
             i++
         } else if (HR_REGEX.matches(trimmed)) {
             flushPara()
@@ -987,10 +1059,11 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             flushPara()
             val quoteLines = mutableListOf<String>()
             while (i < lines.size && lines[i].trim().startsWith(">")) {
-                quoteLines += lines[i].trim().removePrefix(">").trimStart()
+                quoteLines += stripInlineCitationWireMarkers(lines[i].trim().removePrefix(">").trimStart())
                 i++
             }
-            blocks += MarkdownBlock.Quote(quoteLines.joinToString("\n"))
+            val quoteText = quoteLines.joinToString("\n").trim()
+            if (quoteText.isNotEmpty()) blocks += MarkdownBlock.Quote(quoteText)
         } else if (trimmed.contains("|") && i + 1 < lines.size && TABLE_SEP_REGEX.matches(lines[i + 1].trim())) {
             flushPara()
             val headers = splitTableRow(trimmed)
@@ -1003,16 +1076,20 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             blocks += MarkdownBlock.Table(headers, rows)
         } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ")) {
             flushPara()
-            blocks += MarkdownBlock.Bullet(trimmed.drop(2).trim(), indentLevel = leadingIndentLevel(line))
+            val bulletText = stripInlineCitationWireMarkers(trimmed.drop(2).trim())
+            if (bulletText.isNotEmpty()) blocks += MarkdownBlock.Bullet(bulletText, indentLevel = leadingIndentLevel(line))
             i++
         } else if (ORDERED_ITEM_REGEX.matches(trimmed)) {
             flushPara()
             val match = ORDERED_ITEM_REGEX.matchEntire(trimmed)!!
-            blocks += MarkdownBlock.OrderedItem(
-                number = match.groupValues[1],
-                text = match.groupValues[2].trim(),
-                indentLevel = leadingIndentLevel(line),
-            )
+            val itemText = stripInlineCitationWireMarkers(match.groupValues[2].trim())
+            if (itemText.isNotEmpty()) {
+                blocks += MarkdownBlock.OrderedItem(
+                    number = match.groupValues[1],
+                    text = itemText,
+                    indentLevel = leadingIndentLevel(line),
+                )
+            }
             i++
         } else if (trimmed.isEmpty()) {
             flushPara()
@@ -1740,12 +1817,13 @@ fun KiraMessageBubble(
                             ),
                             color = colors.onSurface,
                         )
-                        if (scheduled.body.isNotBlank()) {
-                            val isRtl = isFirstStrongRtl(scheduled.body)
+                        val cleanedScheduledBody = stripInlineCitationWireMarkers(scheduled.body)
+                        if (cleanedScheduledBody.isNotBlank()) {
+                            val isRtl = isFirstStrongRtl(cleanedScheduledBody)
                             CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
                                 SelectionContainer {
                                     Text(
-                                        text = formatInlineMarkdown(scheduled.body, inlineCodeBg, inlineCodeFg, linkColor, isRtl),
+                                        text = formatInlineMarkdown(cleanedScheduledBody, inlineCodeBg, inlineCodeFg, linkColor, isRtl),
                                         style = assistantBodyStyle.copy(
                                             textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
                                         ),
@@ -1927,46 +2005,111 @@ fun KiraMessageBubble(
                             MarkdownBlock.HorizontalRule -> KiraDivider(modifier = Modifier.padding(vertical = 2.dp))
                             is MarkdownBlock.Table -> {
                                 val tableShape = RoundedCornerShape(KiraRadius.s)
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(tableShape)
-                                        .border(1.dp, colors.borderSubtle, tableShape)
-                                        .horizontalScroll(rememberScrollState()),
-                                ) {
-                                    Column(modifier = Modifier.width(IntrinsicSize.Max)) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .background(colors.surfaceElevated)
-                                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        ) {
-                                            block.headers.forEach { header ->
-                                                Text(
-                                                    text = formatInlineMarkdown(header, inlineCodeBg, inlineCodeFg, linkColor),
-                                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = colors.onSurface,
-                                                    modifier = Modifier.width(124.dp),
-                                                )
+                                val colCount = block.headers.size.coerceAtLeast(1)
+                                val headerStyle = Kira.typography.caption.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    textDirection = TextDirection.Content,
+                                )
+                                val cellStyle = Kira.typography.caption.copy(
+                                    textDirection = TextDirection.Content,
+                                )
+                                val measurer = rememberTextMeasurer()
+                                val density = LocalDensity.current
+                                val horizontalPad = 12.dp
+                                val colGap = 12.dp
+                                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                    val availableWidth = maxWidth
+                                    val totalChrome = horizontalPad * 2 + colGap * (colCount - 1)
+                                    val usableWidth = (availableWidth - totalChrome).coerceAtLeast(104.dp)
+                                    val naturalWidths = remember(block.headers, block.rows, density, headerStyle, cellStyle, inlineCodeBg, inlineCodeFg, linkColor) {
+                                        List(colCount) { cIdx ->
+                                            val headerRendered = formatInlineMarkdown(
+                                                block.headers.getOrElse(cIdx) { "" },
+                                                inlineCodeBg,
+                                                inlineCodeFg,
+                                                linkColor,
+                                            ).text
+                                            var maxPx = headerRendered.lineSequence().maxOfOrNull { line ->
+                                                measurer.measure(line, style = headerStyle, softWrap = false).size.width
+                                            } ?: 0
+                                            block.rows.forEach { row ->
+                                                val cellRendered = formatInlineMarkdown(
+                                                    row.getOrElse(cIdx) { "" },
+                                                    inlineCodeBg,
+                                                    inlineCodeFg,
+                                                    linkColor,
+                                                ).text
+                                                val w = cellRendered.lineSequence().maxOfOrNull { line ->
+                                                    measurer.measure(line, style = cellStyle, softWrap = false).size.width
+                                                } ?: 0
+                                                if (w > maxPx) maxPx = w
+                                            }
+                                            with(density) { (maxPx.toDp() + 10.dp).coerceIn(72.dp, 160.dp) }
+                                        }
+                                    }
+                                    val totalNatural = naturalWidths.fold(0.dp) { acc, w -> acc + w }
+                                    val colWidths = when {
+                                        totalNatural <= usableWidth -> {
+                                            val extraPerCol = (usableWidth - totalNatural) / colCount
+                                            naturalWidths.map { it + extraPerCol }
+                                        }
+                                        colCount <= 3 && usableWidth / colCount >= 92.dp -> {
+                                            val scale = usableWidth.value / totalNatural.value
+                                            val scaled = naturalWidths.map { (it.value * scale).dp.coerceAtLeast(80.dp) }
+                                            val scaledSum = scaled.fold(0.dp) { acc, w -> acc + w }
+                                            if (scaledSum <= usableWidth) {
+                                                val rem = (usableWidth - scaledSum) / colCount
+                                                scaled.map { it + rem }
+                                            } else {
+                                                scaled
                                             }
                                         }
-                                        block.rows.forEachIndexed { rIdx, row ->
-                                            KiraDivider()
+                                        else -> {
+                                            naturalWidths.map { it.coerceIn(104.dp, 160.dp) }
+                                        }
+                                    }
+                                    val tableWidth = maxOf(availableWidth, colWidths.fold(totalChrome) { acc, w -> acc + w })
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(tableShape)
+                                            .border(1.dp, colors.borderSubtle, tableShape)
+                                            .horizontalScroll(rememberScrollState()),
+                                    ) {
+                                        Column(modifier = Modifier.width(tableWidth)) {
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .background(if (rIdx % 2 == 1) colors.surfaceVariant.copy(alpha = 0.4f) else Color.Transparent)
-                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                    .background(colors.surfaceElevated)
+                                                    .padding(horizontal = horizontalPad, vertical = 7.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(colGap),
                                             ) {
-                                                block.headers.indices.forEach { cIdx ->
+                                                block.headers.forEachIndexed { cIdx, header ->
                                                     Text(
-                                                        text = formatInlineMarkdown(row.getOrElse(cIdx) { "" }, inlineCodeBg, inlineCodeFg, linkColor),
-                                                        style = Kira.typography.caption,
+                                                        text = formatInlineMarkdown(header, inlineCodeBg, inlineCodeFg, linkColor),
+                                                        style = headerStyle,
                                                         color = colors.onSurface,
-                                                        modifier = Modifier.width(124.dp),
+                                                        modifier = Modifier.width(colWidths[cIdx]),
                                                     )
+                                                }
+                                            }
+                                            block.rows.forEachIndexed { rIdx, row ->
+                                                KiraDivider()
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .background(if (rIdx % 2 == 1) colors.surfaceVariant.copy(alpha = 0.4f) else Color.Transparent)
+                                                        .padding(horizontal = horizontalPad, vertical = 7.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(colGap),
+                                                ) {
+                                                    block.headers.indices.forEach { cIdx ->
+                                                        Text(
+                                                            text = formatInlineMarkdown(row.getOrElse(cIdx) { "" }, inlineCodeBg, inlineCodeFg, linkColor),
+                                                            style = cellStyle,
+                                                            color = colors.onSurface,
+                                                            modifier = Modifier.width(colWidths[cIdx]),
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -2106,9 +2249,12 @@ fun KiraMessageBubble(
                     }
 
                     if (citations.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             citations.forEachIndexed { cIdx, cite ->
                                 if (onCitationClick != null) {
@@ -2269,6 +2415,7 @@ fun KiraApprovalCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s),
             verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(kind, style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold), color = Kira.colors.onSurface)
             if (tainted) {
@@ -2303,7 +2450,11 @@ fun KiraApprovalCard(
                     .padding(10.dp),
             )
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
             KiraButton(
                 text = stringResource(Res.string.approval_approve_once),
                 onClick = onApprove,

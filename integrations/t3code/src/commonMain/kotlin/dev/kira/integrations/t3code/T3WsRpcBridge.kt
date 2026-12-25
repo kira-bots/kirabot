@@ -1,5 +1,6 @@
 package dev.kira.integrations.t3code
 
+import dev.kira.core.common.SecureRandomSource
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
@@ -18,7 +19,7 @@ import io.ktor.http.Url
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -27,9 +28,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /**
@@ -53,6 +51,8 @@ class T3WsRpcBridge(
 
     private fun allocateSeq(): Long = seqLock.withLock { nextSeq++ }
 
+    internal fun nextCommandId(): String = "kira-rt-${randomHex(8)}-${allocateSeq()}"
+
     suspend fun getThreadDiff(
         target: T3MachineTarget,
         threadId: String,
@@ -67,9 +67,9 @@ class T3WsRpcBridge(
             is Outcome.Success -> {
                 val obj = res.value as? JsonObject
                     ?: return Outcome.Failure(KiraError.Unknown("unexpected diff RPC payload"))
-                val diff = obj["diff"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val turns = obj["toTurnCount"]?.jsonPrimitive?.intOrNull
-                    ?: obj["turnCount"]?.jsonPrimitive?.intOrNull
+                val diff = (obj["diff"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val turns = (obj["toTurnCount"] as? JsonPrimitive)?.intOrNull
+                    ?: (obj["turnCount"] as? JsonPrimitive)?.intOrNull
                     ?: toTurnCount
                     ?: 0
                 Outcome.Success(T3ThreadDiffDto(threadId = threadId, diff = diff, turnCount = turns))
@@ -99,7 +99,7 @@ class T3WsRpcBridge(
         decision: String,
         feedback: String? = null,
     ): Outcome<Unit> {
-        val cmdId = "kira-rt-${allocateSeq()}"
+        val cmdId = nextCommandId()
         val payload = buildJsonObject {
             put(
                 "command",
@@ -138,7 +138,7 @@ class T3WsRpcBridge(
         val frameText = encodeRpcRequest(reqId, tag, payload)
 
         return try {
-            withTimeout(timeoutMillis) {
+            withTimeoutOrNull(timeoutMillis) {
                 var result: Outcome<JsonElement>? = null
                 broker.client(EgressPurpose.T3, origin).webSocket(
                     urlString = wsUrl,
@@ -150,13 +150,19 @@ class T3WsRpcBridge(
                     send(Frame.Text(frameText))
                     for (frame in incoming) {
                         if (frame !is Frame.Text) continue
+                        if (frame.data.size > MAX_WS_FRAME_BYTES) {
+                            result = Outcome.Failure(
+                                KiraError.Policy("T3 WS RPC frame exceeded $MAX_WS_FRAME_BYTES byte limit"),
+                            )
+                            break
+                        }
                         val parsed = parseRpcExit(reqId, frame.readText(), json) ?: continue
                         result = parsed
                         break
                     }
                 }
                 result ?: Outcome.Failure(KiraError.ProviderUnavailable("T3 WS RPC closed before replying to $tag"))
-            }
+            } ?: Outcome.Failure(KiraError.Network("T3 WS RPC timed out for $tag"))
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -167,6 +173,19 @@ class T3WsRpcBridge(
     companion object {
         private const val DEFAULT_TIMEOUT_MS = 15_000L
         private const val DEFAULT_MAX_TURNS = 200
+        internal const val MAX_WS_FRAME_BYTES = 4 * 1024 * 1024
+
+        private fun randomHex(byteLen: Int): String {
+            val bytes = SecureRandomSource.random.nextBytes(byteLen)
+            val hex = CharArray(bytes.size * 2)
+            val digits = "0123456789abcdef"
+            for (i in bytes.indices) {
+                val v = bytes[i].toInt() and 0xFF
+                hex[i * 2] = digits[v ushr 4]
+                hex[i * 2 + 1] = digits[v and 0x0F]
+            }
+            return hex.concatToString()
+        }
 
         /** Derives `<ws|wss>://<host[:port]>/ws` from a T3 MCP endpoint URL (e.g. `https://host/mcp`). */
         internal fun wsUrlFor(endpointUrl: String): String? {
@@ -213,11 +232,12 @@ class T3WsRpcBridge(
                 else -> return null
             }
             for (root in candidates) {
-                if (root["_tag"]?.jsonPrimitive?.contentOrNull != "Exit") continue
-                val respId = root["requestId"]?.jsonPrimitive?.contentOrNull ?: root["id"]?.jsonPrimitive?.contentOrNull
+                if ((root["_tag"] as? JsonPrimitive)?.contentOrNull != "Exit") continue
+                val respId = (root["requestId"] as? JsonPrimitive)?.contentOrNull
+                    ?: (root["id"] as? JsonPrimitive)?.contentOrNull
                 if (respId != requestId) continue
                 val exit = root["exit"] as? JsonObject ?: return Outcome.Failure(KiraError.Unknown("missing exit payload"))
-                return when (exit["_tag"]?.jsonPrimitive?.contentOrNull) {
+                return when ((exit["_tag"] as? JsonPrimitive)?.contentOrNull) {
                     "Success" -> Outcome.Success(exit["value"] ?: JsonObject(emptyMap()))
                     "Failure" -> {
                         val cause = exit["cause"]?.toString().orEmpty().take(300)
@@ -240,21 +260,22 @@ class T3WsRpcBridge(
             val raw = (container["runtimeRequests"] ?: projection["runtimeRequests"]) as? JsonArray ?: return emptyList()
             return raw.mapNotNull { el ->
                 val obj = el as? JsonObject ?: return@mapNotNull null
-                val id = obj["requestId"]?.jsonPrimitive?.contentOrNull
-                    ?: obj["id"]?.jsonPrimitive?.contentOrNull
+                val id = (obj["requestId"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["id"] as? JsonPrimitive)?.contentOrNull
                     ?: return@mapNotNull null
-                val status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "pending"
+                val status = (obj["status"] as? JsonPrimitive)?.contentOrNull ?: "pending"
                 if (status != "pending" && status != "open") return@mapNotNull null
-                val kind = obj["kind"]?.jsonPrimitive?.contentOrNull
-                    ?: obj["type"]?.jsonPrimitive?.contentOrNull
+                val kind = (obj["kind"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["type"] as? JsonPrimitive)?.contentOrNull
                     ?: "approval_request"
-                val toolName = obj["toolName"]?.jsonPrimitive?.contentOrNull
-                    ?: (obj["request"] as? JsonObject)?.get("toolName")?.jsonPrimitive?.contentOrNull
-                val summary = obj["summary"]?.jsonPrimitive?.contentOrNull
-                    ?: obj["message"]?.jsonPrimitive?.contentOrNull
-                    ?: obj["detail"]?.jsonPrimitive?.contentOrNull
-                    ?: (obj["request"] as? JsonObject)?.get("command")?.jsonPrimitive?.contentOrNull
-                    ?: (obj["request"] as? JsonObject)?.get("reason")?.jsonPrimitive?.contentOrNull
+                val nestedReq = obj["request"] as? JsonObject
+                val toolName = (obj["toolName"] as? JsonPrimitive)?.contentOrNull
+                    ?: (nestedReq?.get("toolName") as? JsonPrimitive)?.contentOrNull
+                val summary = (obj["summary"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["message"] as? JsonPrimitive)?.contentOrNull
+                    ?: (obj["detail"] as? JsonPrimitive)?.contentOrNull
+                    ?: (nestedReq?.get("command") as? JsonPrimitive)?.contentOrNull
+                    ?: (nestedReq?.get("reason") as? JsonPrimitive)?.contentOrNull
                     ?: toolName
                     ?: kind
                 T3RuntimeApprovalDto(

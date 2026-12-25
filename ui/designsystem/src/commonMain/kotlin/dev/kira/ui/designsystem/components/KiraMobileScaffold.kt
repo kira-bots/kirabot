@@ -34,6 +34,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -110,24 +111,26 @@ fun KiraMobileScaffold(
     threadsHasAttention: Boolean = false,
     onOpenThreads: (() -> Unit)? = null,
     reverseScrollCollapse: Boolean = false,
+    scrollResetKey: Any? = null,
     content: @Composable (Modifier) -> Unit,
 ) {
     val colors = Kira.colors
     val selectedTab = destinations.firstOrNull { it.selected }?.testTag
     val barState = key(title, selectedTab, showTopBar) { rememberTopAppBarState() }
+    LaunchedEffect(scrollResetKey) { barState.heightOffset = 0f }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(state = barState)
     var menuOpen by remember(title, showTopBar) { mutableStateOf(false) }
     val collapse = onBack == null
     val materialCollapsed by remember(barState, collapse) {
         derivedStateOf { collapse && !nativeBarsAreUIKit && barState.collapsedFraction >= 0.99f }
     }
-    var hiddenOnScroll by remember(title, selectedTab, showTopBar, reverseScrollCollapse) { mutableStateOf(false) }
+    var hiddenOnScroll by remember(title, selectedTab, showTopBar, reverseScrollCollapse, scrollResetKey) { mutableStateOf(false) }
     val density = LocalDensity.current
     val hideThreshold = with(density) { 96.dp.toPx() }
     val revealThreshold = with(density) { 52.dp.toPx() }
     // Observe actual list scroll (consumed delta only, ignoring overscroll bounce) with generous travel
     // thresholds so top chrome hides/reveals deliberately and smoothly instead of popping on small nudges.
-    val nativeScroll = remember(title, selectedTab, showTopBar, reverseScrollCollapse, hideThreshold, revealThreshold) {
+    val nativeScroll = remember(title, selectedTab, showTopBar, reverseScrollCollapse, scrollResetKey, hideThreshold, revealThreshold) {
         object : NestedScrollConnection {
             var travel = 0f
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
@@ -277,8 +280,8 @@ fun KiraMobileScaffold(
                         expandedHeight = with(LocalDensity.current) { maxOf(48.dp, Kira.typography.title.lineHeight.toDp() + 12.dp) },
                         scrollBehavior = scrollBehavior.takeIf { collapse && !reverseScrollCollapse },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = colors.surface.copy(alpha = 0.84f),
-                            scrolledContainerColor = colors.surface.copy(alpha = 0.88f),
+                            containerColor = colors.surface,
+                            scrolledContainerColor = colors.surface,
                             titleContentColor = colors.onSurface,
                         ),
                         iosTitle = title,
@@ -288,7 +291,7 @@ fun KiraMobileScaffold(
                     )
                     if (nativeBarsAreUIKit) {
                         SizeNativeBarActions(leadingItems, trailingItems, barKey = title to colors.isDark)
-                        SyncNativeBarHidden(collapse && hiddenOnScroll)
+                        SyncNativeBarHidden(false)
                     }
                 }
             },
@@ -327,22 +330,28 @@ fun KiraMobileScaffold(
                 guaranteedOverlay
             }
             val toolbarVisible = showTopBar && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed
+            val scrolledUnderStatusBar = (hiddenOnScroll || materialCollapsed) && statusTop > 0.dp
             val scrimAlpha by animateFloatAsState(
                 targetValue = if (toolbarVisible || statusTop > 0.dp) 1f else 0f,
                 animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                 label = "top-bar-scrim",
             )
+            // Keep the top bar backdrop opaque/frosted through `topInset` (fading smoothly over an
+            // extra 10.dp below) so scrolled content never visually collides behind top bar icons.
             val scrimHeight = when {
-                toolbarVisible -> topInset + 18.dp
-                statusTop > 0.dp -> statusTop + 22.dp
+                toolbarVisible -> topInset + 10.dp
+                scrolledUnderStatusBar -> statusTop + 12.dp
+                statusTop > 0.dp -> statusTop
                 else -> 0.dp
             }
-            // Keep the status-bar band (clock, Dynamic Island, battery) 100% opaque surface color
-            // even when the top toolbar collapses so scrolled text never bleeds over system icons.
             val solidStop = if (scrimHeight > 0.dp) {
-                ((if (toolbarVisible) topInset * 0.72f else statusTop + 4.dp) / scrimHeight).coerceIn(0.45f, 0.85f)
+                when {
+                    toolbarVisible -> (topInset / scrimHeight).coerceIn(0.82f, 0.92f)
+                    scrolledUnderStatusBar -> (statusTop / scrimHeight).coerceIn(0.55f, 0.85f)
+                    else -> 0.85f
+                }
             } else {
-                0.7f
+                0.85f
             }
             CompositionLocalProvider(
                 LocalKiraOverlayInsets provides publishedOverlay,
@@ -356,6 +365,7 @@ fun KiraMobileScaffold(
                             .padding(bottom = opaqueBottomBarPadding),
                     )
                     if (scrimAlpha > 0.01f && scrimHeight > 0.dp) {
+                        val topBackdropAlpha = scrimAlpha
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -363,10 +373,26 @@ fun KiraMobileScaffold(
                                 .height(scrimHeight)
                                 .background(
                                     Brush.verticalGradient(
-                                        0.0f to colors.surface.copy(alpha = scrimAlpha),
-                                        solidStop to colors.surface.copy(alpha = scrimAlpha),
-                                        (solidStop + (1f - solidStop) * 0.55f) to colors.surface.copy(alpha = 0.62f * scrimAlpha),
+                                        0.0f to colors.surface.copy(alpha = topBackdropAlpha),
+                                        solidStop to colors.surface.copy(alpha = topBackdropAlpha),
+                                        (solidStop + (1f - solidStop) * 0.5f) to colors.surface.copy(alpha = 0.55f * scrimAlpha),
                                         1.0f to Color.Transparent,
+                                    ),
+                                ),
+                        )
+                    }
+                    if (!nativeBarsAreUIKit && destinations.isEmpty() && navBottom > 0.dp && imeBottom == 0.dp) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(navBottom + 14.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to Color.Transparent,
+                                        0.38f to colors.surface.copy(alpha = 0.86f),
+                                        0.72f to colors.surface,
+                                        1.0f to colors.surface,
                                     ),
                                 ),
                         )

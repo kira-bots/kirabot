@@ -526,4 +526,138 @@ class McpClientTest {
         assertIs<KiraError.Auth>(assertIs<Outcome.Failure>(revoked).error)
         broker.close()
     }
+
+    @Test fun oauthEnforcesRfc8414IssuerMatchTrimsEndpointRejectsControlCharsAndBoundsBodySize() = runTest {
+        var oversized = false
+        var returnedIssuer: String? = "https://evil.example.com"
+        val mockEngine = MockEngine { req ->
+            when {
+                oversized -> respond(
+                    "x".repeat(70 * 1024),
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                req.url.encodedPath == "/.well-known/oauth-authorization-server" -> {
+                    val issuerField = returnedIssuer?.let { """"issuer":"$it",""" }.orEmpty()
+                    respond(
+                        """{${issuerField}"authorization_endpoint":"https://auth.example.com/authorize","token_endpoint":"https://auth.example.com/token"}""",
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+                else -> respond("not found", HttpStatusCode.NotFound)
+            }
+        }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("https", "auth.example.com", 443), setOf(EgressPurpose.MCP), label = "Auth")),
+        )
+        val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
+        val oauth = McpOAuthClient(broker)
+
+        // Mismatched RFC 8414 issuer must be rejected with Policy error.
+        val mismatch = assertIs<Outcome.Failure>(oauth.discoverAuthServer("https://auth.example.com"))
+        assertIs<KiraError.Policy>(mismatch.error)
+
+        // Missing RFC 8414 issuer must also be rejected with Policy error.
+        returnedIssuer = null
+        val missing = assertIs<Outcome.Failure>(oauth.discoverAuthServer("https://auth.example.com"))
+        assertIs<KiraError.Policy>(missing.error)
+
+        // Oversized discovery response > 64 KiB must be rejected with Policy error.
+        oversized = true
+        val tooBig = assertIs<Outcome.Failure>(oauth.discoverAuthServer("https://auth.example.com"))
+        assertIs<KiraError.Policy>(tooBig.error)
+
+        // beginAuthorization trims outer whitespace and rejects embedded whitespace/control chars.
+        val (_, trimmedUrl) = oauth.beginAuthorization(
+            authEndpoint = "  https://auth.example.com/authorize  ",
+            clientId = "cid",
+            redirectUri = "http://127.0.0.1:8765/cb",
+        )
+        assertTrue(trimmedUrl.startsWith("https://auth.example.com/authorize?"), trimmedUrl)
+        assertTrue(
+            runCatching {
+                oauth.beginAuthorization("https://auth.example.com/auth\r\nX-Injected: 1", "cid", "http://127.0.0.1:8765/cb")
+            }.isFailure,
+        )
+        assertTrue(
+            runCatching {
+                oauth.beginAuthorization("https://auth.example.com/auth space", "cid", "http://127.0.0.1:8765/cb")
+            }.isFailure,
+        )
+        broker.close()
+    }
+
+    @Test fun initializeNeverSendsOrRetainsSessionOnFailureAndSseStreamsUntilMatchingId() = runTest {
+        var initAttempt = 0
+        val initSeenSessionHeaders = mutableListOf<String?>()
+        var toolsSeenSessionHeader: String? = null
+        val mockEngine = MockEngine { req ->
+            val body = (req.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+            val method = Regex("\"method\":\"([^\"]+)\"").find(body)?.groupValues?.get(1).orEmpty()
+            val reqId = Regex("\"id\":(\\d+)").find(body)?.groupValues?.get(1)?.toLong() ?: 1L
+            when (method) {
+                "initialize" -> {
+                    initAttempt++
+                    initSeenSessionHeaders += req.headers["Mcp-Session-Id"]
+                    if (initAttempt == 1) {
+                        // Fail initialize with unsupported protocolVersion while returning a session header.
+                        respond(
+                            """{"jsonrpc":"2.0","id":$reqId,"result":{"protocolVersion":"2023-01-01"}}""",
+                            HttpStatusCode.OK,
+                            headersOf(
+                                HttpHeaders.ContentType to listOf("application/json"),
+                                "Mcp-Session-Id" to listOf("stale-failed-sess"),
+                            ),
+                        )
+                    } else {
+                        respond(
+                            """{"jsonrpc":"2.0","id":$reqId,"result":{"protocolVersion":"2025-11-25"}}""",
+                            HttpStatusCode.OK,
+                            headersOf(
+                                HttpHeaders.ContentType to listOf("application/json"),
+                                "Mcp-Session-Id" to listOf("good-sess"),
+                            ),
+                        )
+                    }
+                }
+                "notifications/initialized" -> respond("", HttpStatusCode.Accepted)
+                "tools/list" -> {
+                    toolsSeenSessionHeader = req.headers["Mcp-Session-Id"]
+                    // Stream SSE with a progress notification, a non-primitive id event, the matching response,
+                    // AND > 4 KiB of trailing stream data beyond maxResponseBytes (2048) to verify early return!
+                    val sse = buildString {
+                        append("event: message\n")
+                        append("""data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"p":1}}""" + "\n\n")
+                        append("event: message\n")
+                        append("""data: {"jsonrpc":"2.0","id":{"bad":true},"result":{"tools":[]}}""" + "\n\n")
+                        append("event: message\n")
+                        append("""data: {"jsonrpc":"2.0","id":$reqId,"result":{"tools":[{"name":"sse_tool","inputSchema":{"type":"object"}}]}}""" + "\n\n")
+                        append(": " + "z".repeat(4096) + "\n\n")
+                    }
+                    respond(
+                        sse,
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "text/event-stream"),
+                    )
+                }
+                else -> respond("{}", HttpStatusCode.NotFound)
+            }
+        }
+        val policy = DestinationPolicy(
+            listOf(AllowedDestination(Origin("https", "mcp.example.com", 443), setOf(EgressPurpose.MCP), label = "MCP Test")),
+        )
+        val broker = EgressBroker(policy, EgressLogSink { }, engines = EngineFactory { mockEngine })
+        val client = StreamableHttpMcpClient(broker, InMemorySecretStore(), maxResponseBytes = 2048L)
+        val server = McpServerEndpoint("s-sse", McpTransportKind.HTTP, "https://mcp.example.com/mcp", McpAuthKind.NONE, null)
+
+        // First initialize fails due to unsupported protocolVersion; must NOT retain "stale-failed-sess".
+        assertIs<Outcome.Failure>(client.initialize(server))
+        // Second initialize succeeds and must NOT send "stale-failed-sess".
+        val tools = assertIs<Outcome.Success<List<McpToolSpec>>>(client.listTools(server)).value
+        assertEquals(listOf<String?>(null, null), initSeenSessionHeaders, "initialize must never send Mcp-Session-Id")
+        assertEquals("good-sess", toolsSeenSessionHeader)
+        assertEquals(listOf("sse_tool"), tools.map { it.name })
+        broker.close()
+    }
 }

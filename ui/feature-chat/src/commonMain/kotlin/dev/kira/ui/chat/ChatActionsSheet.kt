@@ -7,8 +7,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -67,12 +70,6 @@ import dev.kira.ui.designsystem.components.KiraProgress
 import dev.kira.ui.designsystem.resources.chat_actions_renamed
 import dev.kira.ui.designsystem.resources.chats_ai_renaming
 import dev.kira.ui.designsystem.resources.chat_actions_archive
-import androidx.compose.foundation.layout.size
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import dev.kira.ui.designsystem.components.KiraProgress
-import dev.kira.ui.designsystem.resources.chat_actions_renamed
-import dev.kira.ui.designsystem.resources.chats_ai_renaming
 import dev.kira.ui.designsystem.resources.chat_actions_archived
 import dev.kira.ui.designsystem.resources.chat_actions_copied_json
 import dev.kira.ui.designsystem.resources.chat_actions_copied_md
@@ -549,37 +546,32 @@ fun ChatActionsSheet(
                     modifier = Modifier.testTag("chat.actions.copied"),
                 )
             }
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                KiraButton(
-                    text = stringResource(Res.string.chat_actions_export_md),
+            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                SheetActionRow(
+                    label = stringResource(Res.string.chat_actions_export_md),
                     icon = KiraIconKind.COPY,
-                    style = KiraButtonStyle.Secondary,
                     onClick = { actions.export(markdown = true) },
                     modifier = Modifier.testTag("chat.actions.export.md"),
                 )
-                KiraButton(
-                    text = stringResource(Res.string.chat_actions_export_json),
+                KiraDivider()
+                SheetActionRow(
+                    label = stringResource(Res.string.chat_actions_export_json),
                     icon = KiraIconKind.COPY,
-                    style = KiraButtonStyle.Secondary,
                     onClick = { actions.export(markdown = false) },
                     modifier = Modifier.testTag("chat.actions.export.json"),
                 )
                 if (fileSaver != null) {
-                    KiraButton(
-                        text = stringResource(Res.string.chat_actions_save_md),
+                    KiraDivider()
+                    SheetActionRow(
+                        label = stringResource(Res.string.chat_actions_save_md),
                         icon = KiraIconKind.DOWNLOAD,
-                        style = KiraButtonStyle.Secondary,
                         onClick = { actions.export(markdown = true, toFile = true) },
                         modifier = Modifier.testTag("chat.actions.save.md"),
                     )
-                    KiraButton(
-                        text = stringResource(Res.string.chat_actions_save_json),
+                    KiraDivider()
+                    SheetActionRow(
+                        label = stringResource(Res.string.chat_actions_save_json),
                         icon = KiraIconKind.DOWNLOAD,
-                        style = KiraButtonStyle.Secondary,
                         onClick = { actions.export(markdown = false, toFile = true) },
                         modifier = Modifier.testTag("chat.actions.save.json"),
                     )

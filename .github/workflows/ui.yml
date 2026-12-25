@@ -60,7 +60,7 @@ env:
   VISUAL_TOUR_ONLY: ${{ inputs.visual_tour && 'true' || 'false' }}
   DARWINKIT_SDK_OCI_REF: ghcr.io/kira-bots/darwinkit-apple-sdk:xcode-26
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: 9e494aa5b9c696e839c8f62d8c190d3be9f16efd # ui-test-actions v5.7.4
+  UI_HARNESS_REF: f1ea0738a65e9d9a1f022e431010800282baf2f6 # ui-test-actions v5.8.2
   DARWINKIT_REF: 17d4155f1be9043c0e4f6b07ebeb45ac95ad543d # ios-linux/darwinkit v1.1.11
 
 jobs:
@@ -227,7 +227,7 @@ jobs:
           fi
       - name: ui-test-actions session
         if: ${{ env.VISUAL_TOUR_ONLY != 'true' }}
-        uses: ui-test-actions/ui-test-actions@9e494aa5b9c696e839c8f62d8c190d3be9f16efd # v5.7.4
+        uses: ui-test-actions/ui-test-actions@f1ea0738a65e9d9a1f022e431010800282baf2f6 # v5.8.2
         with:
           target: android
           device: emulator-5554
@@ -300,19 +300,20 @@ jobs:
               --token-file "$RUNNER_TEMP/kira-ui/token" \
               --target android \
               --device emulator-5554 \
+              --locale both \
               --output "$RUNNER_TEMP/kira-visual-tour/android"
             echo "$?" > "$RUNNER_TEMP/kira-visual-tour/android.exit"
           ) > "$RUNNER_TEMP/kira-visual-tour/android.log" 2>&1 &
       - name: ui-test-actions session (Android Visual Tour)
         if: ${{ success() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.tour_session.outcome == 'success' }}
-        uses: ui-test-actions/ui-test-actions@9e494aa5b9c696e839c8f62d8c190d3be9f16efd # v5.7.4
+        uses: ui-test-actions/ui-test-actions@f1ea0738a65e9d9a1f022e431010800282baf2f6 # v5.8.2
         with:
           target: android
           device: emulator-5554
           transport: local
           android-a11y-daemon: "1"
           token-sha256: ${{ steps.tour_session.outputs.digest }}
-          duration-minutes: "12"
+          duration-minutes: "20"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APK }}"}'
           app-environment: '{"dev.kira.app.uitest":["notifications"]}'
@@ -499,7 +500,7 @@ jobs:
             testing/ui-workflows/ios/sim-e2e.yaml
       - name: ui-test-actions session (Linux x86sim)
         if: ${{ env.VISUAL_TOUR_ONLY != 'true' && env.LAYOUT_LOCALE == 'off' }}
-        uses: ui-test-actions/ui-test-actions@9e494aa5b9c696e839c8f62d8c190d3be9f16efd # v5.7.4
+        uses: ui-test-actions/ui-test-actions@f1ea0738a65e9d9a1f022e431010800282baf2f6 # v5.8.2
         env:
           UI_TEST_IOS_SECURE_FIELD_IDS: settings.backup.passphrase
         with:
@@ -559,8 +560,8 @@ jobs:
           rcodesign sign --entitlements-xml-path testing/ci/ios-uitest.entitlements "$TOUR_APP"
           echo "KIRA_TOUR_APP=$TOUR_APP" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/kira-visual-tour/ios"
-          TOUR_LOCALE="en"
-          if [[ "$LAYOUT_LOCALE" == "ar" || "$LAYOUT_LOCALE" == "both" ]]; then
+          TOUR_LOCALE="both"
+          if [[ "$LAYOUT_LOCALE" == "ar" || "$LAYOUT_LOCALE" == "en" ]]; then
             TOUR_LOCALE="$LAYOUT_LOCALE"
           fi
           (
@@ -576,14 +577,14 @@ jobs:
           ) > "$RUNNER_TEMP/kira-visual-tour/ios.log" 2>&1 &
       - name: ui-test-actions session (iOS Visual Tour on Linux x86sim)
         if: ${{ success() && steps.ios_tour_session.outcome == 'success' }}
-        uses: ui-test-actions/ui-test-actions@9e494aa5b9c696e839c8f62d8c190d3be9f16efd # v5.7.4
+        uses: ui-test-actions/ui-test-actions@f1ea0738a65e9d9a1f022e431010800282baf2f6 # v5.8.2
         with:
           target: ios
           ios-backend: x86sim
           device: ${{ env.UI_DEVICE }}
           transport: local
           token-sha256: ${{ steps.ios_tour_session.outputs.digest }}
-          duration-minutes: ${{ env.LAYOUT_LOCALE == 'both' && '30' || '20' }}
+          duration-minutes: "35"
           startup-timeout-seconds: "600"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_TOUR_APP }}"}'
@@ -714,7 +715,7 @@ jobs:
           for f in testing/ui-workflows/linux/*.yaml; do [[ "$f" == */smoke.yaml ]] || flows+=("$f"); done
           testing/ci/ui-session.sh observe "${flows[@]}"
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@9e494aa5b9c696e839c8f62d8c190d3be9f16efd # v5.7.4
+        uses: ui-test-actions/ui-test-actions@f1ea0738a65e9d9a1f022e431010800282baf2f6 # v5.8.2
         env:
           UI_TEST_LINUX_ATSPI_ACTION_CLICK: "1"
         with:

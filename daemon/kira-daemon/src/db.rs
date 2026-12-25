@@ -478,6 +478,9 @@ enum DbCommand {
     FailOrphanedRunningTurns {
         reply: oneshot::Sender<Result<usize, DbError>>,
     },
+    CheckpointWal {
+        reply: oneshot::Sender<Result<(), DbError>>,
+    },
 }
 
 /// Async handle to the single-writer SQLite actor.
@@ -1004,6 +1007,10 @@ impl DaemonDb {
     pub async fn get_daemon_turn(&self, turn_id: String) -> Result<Option<DaemonTurnRow>, DbError> {
         self.call(|reply| DbCommand::GetDaemonTurn { turn_id, reply })
             .await
+    }
+
+    pub async fn checkpoint_wal(&self) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::CheckpointWal { reply }).await
     }
 }
 
@@ -2465,6 +2472,12 @@ fn handle_command(
                      WHERE status = 'running'",
                     params![now],
                 )
+                .map_err(DbError::from);
+            let _ = reply.send(res);
+        }
+        DbCommand::CheckpointWal { reply } => {
+            let res = conn
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
                 .map_err(DbError::from);
             let _ = reply.send(res);
         }

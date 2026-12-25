@@ -68,6 +68,7 @@ data class SshTunnelConfig(
     val password: String? = null,
     val remoteHost: String = "127.0.0.1",
     val remotePort: Int = 8443,
+    val keyPassphrase: String? = null,
 ) {
     fun toConnectionSpec(timeoutSecs: Int = 30): SshConnectionSpec = SshConnectionSpec(
         host = sshHost,
@@ -76,6 +77,7 @@ data class SshTunnelConfig(
         expectedHostKeySha256 = expectedHostKeySha256,
         password = password,
         privateKeyPem = privateKeyPem,
+        keyPassphrase = keyPassphrase,
         timeoutSecs = timeoutSecs,
     )
 }
@@ -279,6 +281,7 @@ class SshBootstrapOrchestrator(
             password = spec.password,
             remoteHost = "127.0.0.1",
             remotePort = daemonPort,
+            keyPassphrase = spec.keyPassphrase,
         )
         if (!spec.privateKeyPem.isNullOrBlank()) {
             return base.copy(password = null)
@@ -294,10 +297,10 @@ class SshBootstrapOrchestrator(
             "(grep -qxF '$escapedPub' \"\$HOME/.ssh/authorized_keys\" || printf '%s\\n' '$escapedPub' >> \"\$HOME/.ssh/authorized_keys\")"
         val installRes = ssh.exec(spec, installCmd)
         if (installRes is Outcome.Success && installRes.value.exitCode == 0) {
-            val keySpec = spec.copy(privateKeyPem = keypair.privateKeyPem, password = null, timeoutSecs = 15)
+            val keySpec = spec.copy(privateKeyPem = keypair.privateKeyPem, keyPassphrase = null, password = null, timeoutSecs = 15)
             val probeKeyAuth = ssh.exec(keySpec, "true")
             if (probeKeyAuth is Outcome.Success && probeKeyAuth.value.exitCode == 0) {
-                return base.copy(privateKeyPem = keypair.privateKeyPem, password = null)
+                return base.copy(privateKeyPem = keypair.privateKeyPem, keyPassphrase = null, password = null)
             }
         }
         return base

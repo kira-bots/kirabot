@@ -215,23 +215,88 @@ export async function verifyDaemonRegisterProof(
 
 export class SlidingWindowLimiter {
   private readonly buckets = new Map<string, number[]>();
+  private readonly maxBuckets: number;
+
+  constructor(maxBuckets: number = 4096) {
+    this.maxBuckets = Number.isFinite(maxBuckets) && maxBuckets > 0 ? Math.floor(maxBuckets) : 4096;
+  }
 
   allow(key: string, nowSec: number, limitPerMin: number): boolean {
     const effectiveLimit = Number.isFinite(limitPerMin) && limitPerMin > 0 ? Math.floor(limitPerMin) : 1;
     const cutoff = nowSec - 60;
-    const recent = (this.buckets.get(key) ?? []).filter((t) => t > cutoff);
+    const existing = this.buckets.get(key);
+    const recent = existing ? existing.filter((t) => t > cutoff) : [];
     if (recent.length >= effectiveLimit) {
+      this.buckets.delete(key);
       this.buckets.set(key, recent);
       return false;
     }
     recent.push(nowSec);
+    this.buckets.delete(key);
     this.buckets.set(key, recent);
-    if (this.buckets.size > 4096) {
-      const oldest = this.buckets.keys().next().value;
-      if (oldest !== undefined) this.buckets.delete(oldest);
+    if (this.buckets.size > this.maxBuckets) {
+      for (const [k, timestamps] of this.buckets) {
+        const active = timestamps.filter((t) => t > cutoff);
+        if (active.length === 0) {
+          this.buckets.delete(k);
+        } else if (active.length !== timestamps.length) {
+          this.buckets.set(k, active);
+        }
+      }
+      while (this.buckets.size > this.maxBuckets) {
+        const oldest = this.buckets.keys().next().value;
+        if (oldest === undefined) break;
+        this.buckets.delete(oldest);
+      }
     }
     return true;
   }
+}
+
+async function readBoundedText(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; status: 413 }> {
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const declaredBytes = Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      return { ok: false, status: 413 };
+    }
+  }
+  const body = request.body;
+  if (!body) {
+    return { ok: true, text: "" };
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {}
+        return { ok: false, status: 413 };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {}
+  }
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: new TextDecoder().decode(combined) };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -296,6 +361,7 @@ export class DaemonRelayRoom {
   private readonly pendingChallenges = new Map<WebSocket, { nodeId: string; nonce: string; issuedAt: number }>();
   private readonly verifiedSockets = new Set<WebSocket>();
   private readonly verifiedNodeIds = new Map<WebSocket, string>();
+  private readonly closedSockets = new WeakSet<WebSocket>();
   private readonly pendingRequests = new Map<string, PendingRelayRequest>();
   private readonly limiter = new SlidingWindowLimiter();
   private readonly state: DurableObjectStateLike;
@@ -346,7 +412,18 @@ export class DaemonRelayRoom {
     } catch {}
   }
 
+  private safeSend(ws: WebSocket, payload: string): boolean {
+    try {
+      ws.send(payload);
+      return true;
+    } catch {
+      this.webSocketClose(ws);
+      return false;
+    }
+  }
+
   private isVerifiedSocket(ws: WebSocket): boolean {
+    if (this.closedSockets.has(ws)) return false;
     return this.verifiedSockets.has(ws) || this.readAttachment(ws)?.verified === true;
   }
 
@@ -356,10 +433,11 @@ export class DaemonRelayRoom {
       for (let i = all.length - 1; i >= 0; i--) {
         if (this.isVerifiedSocket(all[i])) return all[i];
       }
+      return null;
     }
     let last: WebSocket | null = null;
     for (const ws of this.verifiedSockets) {
-      last = ws;
+      if (!this.closedSockets.has(ws)) last = ws;
     }
     return last;
   }
@@ -390,6 +468,7 @@ export class DaemonRelayRoom {
     while (pendingList.length >= MAX_PENDING_SOCKETS) {
       const oldest = pendingList.shift();
       if (!oldest) break;
+      this.closedSockets.add(oldest);
       this.pendingChallenges.delete(oldest);
       this.writeAttachment(oldest, { verified: false, nodeId });
       try {
@@ -444,7 +523,7 @@ export class DaemonRelayRoom {
       const issuedAt = Date.now();
       this.pendingChallenges.set(serverWs, { nodeId, nonce, issuedAt });
       this.writeAttachment(serverWs, { verified: false, nodeId, nonce, issuedAt });
-      serverWs.send(JSON.stringify({ type: "challenge", nodeId, nonce }));
+      this.safeSend(serverWs, JSON.stringify({ type: "challenge", nodeId, nonce }));
       return new Response(null, { status: 101, webSocket: clientWs } as ResponseInit & { webSocket: WebSocket });
     }
 
@@ -462,17 +541,11 @@ export class DaemonRelayRoom {
         return jsonResponse({ error: "daemon_offline", nodeId }, 503);
       }
 
-      const contentLengthHeader = request.headers.get("content-length");
-      if (contentLengthHeader !== null) {
-        const declaredBytes = Number(contentLengthHeader);
-        if (Number.isFinite(declaredBytes) && declaredBytes > MAX_ENVELOPE_BYTES) {
-          return jsonResponse({ error: "payload_too_large" }, 413);
-        }
-      }
-      const rawText = await request.text();
-      if (utf8ByteLength(rawText) > MAX_ENVELOPE_BYTES) {
+      const bodyResult = await readBoundedText(request, MAX_ENVELOPE_BYTES);
+      if (!bodyResult.ok) {
         return jsonResponse({ error: "payload_too_large" }, 413);
       }
+      const rawText = bodyResult.text;
       let parsed: unknown;
       try {
         parsed = JSON.parse(rawText);
@@ -547,6 +620,7 @@ export class DaemonRelayRoom {
       } catch {
         clearTimeout(timer);
         this.pendingRequests.delete(envelope.reqId);
+        this.webSocketClose(daemonWs);
         reject(new Error("daemon_send_failed"));
       }
     });
@@ -568,11 +642,11 @@ export class DaemonRelayRoom {
     try {
       parsed = JSON.parse(text);
     } catch {
-      ws.send(JSON.stringify({ type: "error", code: "invalid_json" }));
+      this.safeSend(ws, JSON.stringify({ type: "error", code: "invalid_json" }));
       return;
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      ws.send(JSON.stringify({ type: "error", code: "invalid_frame" }));
+      this.safeSend(ws, JSON.stringify({ type: "error", code: "invalid_frame" }));
       return;
     }
     const msg = parsed as Record<string, unknown>;
@@ -581,7 +655,7 @@ export class DaemonRelayRoom {
       if (!this.isVerifiedSocket(ws)) {
         return;
       }
-      ws.send(JSON.stringify({ type: "pong", ts: Date.now() }));
+      this.safeSend(ws, JSON.stringify({ type: "pong", ts: Date.now() }));
       return;
     }
     if (kind === "register") {
@@ -592,15 +666,22 @@ export class DaemonRelayRoom {
           ? { nodeId: att.nodeId, nonce: att.nonce, issuedAt: att.issuedAt }
           : undefined);
       if (!challenge) {
-        ws.close(1008, "unexpected_register");
+        try {
+          ws.close(1008, "unexpected_register");
+        } catch {}
         return;
       }
+      // Consume single-use challenge before awaiting async signature verification so concurrent
+      // or replayed register frames on the same socket are rejected immediately.
+      this.pendingChallenges.delete(ws);
+      this.writeAttachment(ws, { verified: false, nodeId: challenge.nodeId });
+
       if (challenge.issuedAt !== undefined && Math.abs(Date.now() - challenge.issuedAt) > CHALLENGE_TTL_MS) {
         logEvent("warn", "challenge_expired", { nodeId: challenge.nodeId });
-        ws.send(JSON.stringify({ type: "error", code: "challenge_expired" }));
-        ws.close(1008, "challenge_expired");
-        this.pendingChallenges.delete(ws);
-        this.writeAttachment(ws, { verified: false, nodeId: challenge.nodeId });
+        this.safeSend(ws, JSON.stringify({ type: "error", code: "challenge_expired" }));
+        try {
+          ws.close(1008, "challenge_expired");
+        } catch {}
         return;
       }
       const check = await verifyDaemonRegisterProof(
@@ -611,13 +692,20 @@ export class DaemonRelayRoom {
       if (!check.ok) {
         const reason = check.reason ?? "auth_failed";
         logEvent("warn", "register_rejected", { nodeId: challenge.nodeId, reason });
-        ws.send(JSON.stringify({ type: "error", code: reason }));
-        ws.close(1008, reason);
-        this.pendingChallenges.delete(ws);
-        this.writeAttachment(ws, { verified: false, nodeId: challenge.nodeId });
+        this.safeSend(ws, JSON.stringify({ type: "error", code: reason }));
+        try {
+          ws.close(1008, reason);
+        } catch {}
         return;
       }
-      this.pendingChallenges.delete(ws);
+      // Verify socket remained open while awaiting Ed25519 verification before replacing active daemon.
+      const stillLive =
+        !this.closedSockets.has(ws) &&
+        (!this.state.getWebSockets || this.state.getWebSockets().includes(ws));
+      if (!stillLive) {
+        logEvent("warn", "register_socket_closed_during_verify", { nodeId: challenge.nodeId });
+        return;
+      }
       // Replace any stale daemon socket on this node_id cleanly (including sockets surviving hibernation).
       const existing = new Set<WebSocket>(this.verifiedSockets);
       for (const s of this.state.getWebSockets?.() ?? []) {
@@ -625,6 +713,7 @@ export class DaemonRelayRoom {
       }
       for (const old of existing) {
         if (old !== ws) {
+          this.closedSockets.add(old);
           this.rejectPendingForSocket(old, "daemon_disconnected");
           this.verifiedNodeIds.delete(old);
           this.writeAttachment(old, { verified: false, nodeId: challenge.nodeId });
@@ -637,7 +726,7 @@ export class DaemonRelayRoom {
       this.verifiedSockets.add(ws);
       this.verifiedNodeIds.set(ws, challenge.nodeId);
       this.writeAttachment(ws, { verified: true, nodeId: challenge.nodeId });
-      ws.send(JSON.stringify({ type: "registered", nodeId: challenge.nodeId, protocol: "kira-link-v1" }));
+      this.safeSend(ws, JSON.stringify({ type: "registered", nodeId: challenge.nodeId, protocol: "kira-link-v1" }));
       return;
     }
 
@@ -673,6 +762,7 @@ export class DaemonRelayRoom {
   }
 
   webSocketClose(ws: WebSocket): void {
+    this.closedSockets.add(ws);
     this.pendingChallenges.delete(ws);
     this.verifiedSockets.delete(ws);
     this.verifiedNodeIds.delete(ws);

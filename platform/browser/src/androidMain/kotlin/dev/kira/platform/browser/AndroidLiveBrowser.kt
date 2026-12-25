@@ -44,6 +44,7 @@ import dev.kira.domain.orchestrator.ExportedBrowserSession
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -155,8 +156,18 @@ class AndroidLiveBrowser(
             wv.loadUrl(checked.normalizedUrl)
         }
 
-        val navOutcome = withTimeoutOrNull(NAV_TIMEOUT_MILLIS) { navDeferred.await() }
-            ?: Outcome.Failure(KiraError.Network("Page load timed out"))
+        val navOutcome = try {
+            withTimeoutOrNull(NAV_TIMEOUT_MILLIS) { navDeferred.await() }
+                ?: Outcome.Failure(KiraError.Network("Page load timed out"))
+        } finally {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                if (pendingNav === navDeferred) pendingNav = null
+            } else {
+                mainHandler.post {
+                    if (pendingNav === navDeferred) pendingNav = null
+                }
+            }
+        }
         if (navOutcome is Outcome.Failure) {
             _session.value = _session.value?.copy(
                 loading = false,
@@ -298,7 +309,7 @@ class AndroidLiveBrowser(
         )
     }
 
-    override suspend fun clearPersistentSessionData(): Outcome<Unit> = runCatching {
+    override suspend fun clearPersistentSessionData(): Outcome<Unit> = try {
         suspendCancellableCoroutine<Unit> { cont ->
             mainHandler.post {
                 val cm = CookieManager.getInstance()
@@ -313,8 +324,10 @@ class AndroidLiveBrowser(
             }
         }
         Outcome.Success(Unit)
-    }.getOrElse {
-        Outcome.Failure(KiraError.Storage(it.message ?: "Failed to clear browser data"))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Outcome.Failure(KiraError.Storage(t.message ?: "Failed to clear browser data"))
     }
 
     @SuppressLint("SetJavaScriptEnabled")

@@ -93,6 +93,26 @@ class SqliteVecProbeTest {
             assertTrue(store.skills.deletePermanently(skill.id))
             assertTrue(store.memories.hasDeletion("skill", skill.id))
 
+            // Purging expired trashed skills must also record a deletion tombstone.
+            val trashedSkill = store.skills.create(space.id, "old", "Old", "Expired", sha256 = "def", bodyMd = "# Old")
+            assertTrue(store.skills.softDelete(trashedSkill.id))
+            assertEquals(1, store.skills.purgeExpiredTrash(Long.MAX_VALUE))
+            assertTrue(store.memories.hasDeletion("skill", trashedSkill.id))
+
+            // Applying a remote message tombstone must relink children and remove FTS search doc.
+            val syncChat = store.chats.create(space.id, "Branch sync")
+            val rootMsg = store.messages.insertUserMessage(syncChat.id, "sync-m1", "Root question").message
+            val midMsg = store.messages.startAssistant(syncChat.id, rootMsg.id, "r1", "sync-m2")
+            store.messages.checkpoint(midMsg.id, 0L, "text", "UniqueTombstoneToken991")
+            store.messages.transition(midMsg.id, "streaming", "complete")
+            val childMsg = store.messages.insertUserMessage(syncChat.id, "sync-m3", "Follow-up", parentId = midMsg.id).message
+            assertEquals(midMsg.id, store.messages.get(childMsg.id)?.parent_id)
+            assertTrue(store.search.search(SearchQuery(space.id, "UniqueTombstoneToken991")).isNotEmpty())
+            assertTrue(store.syncOps.applyAtomic { applyTombstone("message", midMsg.id, 1_900_000_000_000L) })
+            assertNull(store.messages.get(midMsg.id))
+            assertEquals(rootMsg.id, store.messages.get(childMsg.id)?.parent_id, "child parent_id must be relinked")
+            assertTrue(store.search.search(SearchQuery(space.id, "UniqueTombstoneToken991")).isEmpty(), "FTS doc must be removed")
+
             // Incognito chat purge must NOT leak into syncable deletion_log.
             val incog = store.chats.create(space.id, "Secret", incognito = true)
             store.chats.trash(incog.id)
@@ -138,10 +158,28 @@ class SqliteVecProbeTest {
         assertEquals("m1", hits.single().ownerId)
         assertNotNull(driver.executedSql.firstOrNull { it.contains("USING vec0") })
         assertTrue(SqliteVecProbe.deleteVec(driver, "kira_vec_mem_test_2", "m1"))
+
+        // Progressive fetchK widening finds rare Space-B hits past 100 Space-A rows.
+        val multiSpaceDriver = FakeVecSqlDriver(respectK = true)
+        for (i in 1..100) {
+            SqliteVecProbe.upsertVec(multiSpaceDriver, "kira_vec_multi_2", "spaceA_$i", floatArrayOf(1f, 0f))
+        }
+        SqliteVecProbe.upsertVec(multiSpaceDriver, "kira_vec_multi_2", "spaceB_1", floatArrayOf(1f, 0f))
+        SqliteVecProbe.upsertVec(multiSpaceDriver, "kira_vec_multi_2", "spaceB_2", floatArrayOf(1f, 0f))
+        val spaceBHits = SqliteVecProbe.queryVecKnn(
+            multiSpaceDriver,
+            "kira_vec_multi_2",
+            floatArrayOf(1f, 0f),
+            limit = 2,
+            allowedIds = setOf("spaceB_1", "spaceB_2"),
+        )
+        assertEquals(listOf("spaceB_1", "spaceB_2"), spaceBHits.map { it.ownerId })
+        assertTrue(multiSpaceDriver.observedKs.size >= 2, "Expected progressive k widening: ${multiSpaceDriver.observedKs}")
     }
 
-    private class FakeVecSqlDriver : SqlDriver {
+    private class FakeVecSqlDriver(private val respectK: Boolean = false) : SqlDriver {
         val executedSql = mutableListOf<String>()
+        val observedKs = mutableListOf<Long>()
         private val rows = linkedMapOf<String, ByteArray>()
 
         override fun execute(
@@ -167,10 +205,14 @@ class SqliteVecProbeTest {
             binders: (SqlPreparedStatement.() -> Unit)?,
         ): QueryResult<R> {
             executedSql += sql
+            val bound = CapturingStatement().apply { binders?.invoke(this) }
             return when {
                 sql == "SELECT vec_version()" -> mapper(ListCursor(listOf(arrayOf<Any?>("v0.1.9"))))
                 sql.contains("MATCH ?") -> {
-                    val items = rows.keys.mapIndexed { i, id -> arrayOf<Any?>(id, i * 0.2) }
+                    val k = bound.longs[1]
+                    if (k != null) observedKs += k
+                    val keys = if (respectK && k != null) rows.keys.take(k.toInt()) else rows.keys.toList()
+                    val items = keys.mapIndexed { i, id -> arrayOf<Any?>(id, i * 0.001) }
                     mapper(ListCursor(items))
                 }
                 else -> mapper(ListCursor(emptyList()))

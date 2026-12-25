@@ -1,9 +1,5 @@
-@file:OptIn(ExperimentalLayoutApi::class)
-
 package dev.kira.ui.mcp
 
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -11,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
@@ -21,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -34,11 +32,14 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
+import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.close
 import dev.kira.ui.designsystem.resources.mcp_add_address
 import dev.kira.ui.designsystem.resources.mcp_add_args
 import dev.kira.ui.designsystem.resources.mcp_add_command
@@ -169,12 +170,27 @@ fun AddMcpServerSheet(
             modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = stringResource(Res.string.mcp_add_title),
-                style = Kira.typography.title,
-                color = Kira.colors.onSurface,
-                modifier = Modifier.semantics { heading() },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(Res.string.mcp_add_title),
+                    style = Kira.typography.title,
+                    color = Kira.colors.onSurface,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.close),
+                    onClick = {
+                        if (state.busy) onCancelConnect()
+                        close()
+                    },
+                    sizeDp = 34,
+                )
+            }
             if (state.stdioSupported) {
                 KiraSegmentedControl(
                     options = listOf(stringResource(Res.string.mcp_add_kind_remote), stringResource(Res.string.mcp_add_kind_local)),
@@ -296,12 +312,16 @@ fun AddMcpServerSheet(
                     modifier = Modifier.testTag("mcp.add.problem").semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 KiraButton(
                     text = strings.cancel,
                     onClick = { if (state.busy) onCancelConnect() else close() },
                     style = KiraButtonStyle.Secondary,
-                    modifier = Modifier.testTag("mcp.add.cancel"),
+                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("mcp.add.cancel"),
                 )
                 KiraButton(
                     text = stringResource(Res.string.mcp_add_start),
@@ -315,7 +335,7 @@ fun AddMcpServerSheet(
                     },
                     enabled = !state.busy && if (isLocal) command.isNotBlank() && folder.isNotBlank() else address.isNotBlank(),
                     busy = state.busy,
-                    modifier = Modifier.testTag("mcp.add.start"),
+                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("mcp.add.start"),
                 )
             }
         }

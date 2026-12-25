@@ -15,6 +15,7 @@ import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferencePart
 import dev.kira.domain.providers.InferencePort
 import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.PromptPrefixSplitter
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderHttp
 import dev.kira.domain.providers.RemoteModel
@@ -314,7 +315,7 @@ class OpenAiResponsesAdapter(
         // consistently; move per-turn volatile suffixes onto the latest user message.
         val lastUserIdx = request.messages.indexOfLast { it.role == MessageRole.USER }
         val (stableSystem, volatileTurnContext) = if (lastUserIdx >= 0) {
-            splitVolatileSystemSuffix(request.systemPrompt)
+            PromptPrefixSplitter.splitVolatileSystemSuffix(request.systemPrompt)
         } else {
             request.systemPrompt to null
         }
@@ -485,30 +486,9 @@ class OpenAiResponsesAdapter(
         )
     }
 
-    private fun splitVolatileSystemSuffix(systemPrompt: String?): Pair<String?, String?> {
-        if (systemPrompt.isNullOrBlank()) return systemPrompt to null
-        val splitAt = VOLATILE_MARKERS.mapNotNull { marker ->
-            systemPrompt.indexOf(marker).takeIf { it >= 0 }
-        }.minOrNull() ?: return systemPrompt to null
-        val stable = systemPrompt.substring(0, splitAt).trimEnd()
-        val volatile = systemPrompt.substring(splitAt).trim()
-        return stable.takeIf { it.isNotBlank() } to volatile.takeIf { it.isNotBlank() }
-    }
-
     companion object {
         /** [InferenceRequest.options] key for the Responses API `service_tier` ("auto", "default", "flex", "priority"). */
         const val SERVICE_TIER: String = "service_tier"
-
-        private val VOLATILE_MARKERS = listOf(
-            "\n\n## Retrieved Memories",
-            "\n\n## Relevant Past Excerpts",
-            "\n\n## Memory Note",
-            "\n\n## Routing Hint",
-            "\n\n## Life Hub Context",
-            "\n\n## Vision Extraction Hint",
-            "\n\n## Current Time",
-            "\n\n## Approved External Web Results",
-        )
     }
 
     private fun isReasoningModel(request: InferenceRequest): Boolean {

@@ -22,8 +22,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
@@ -191,6 +196,7 @@ internal fun AssistantsRoutinesSheet(
                             modifier = Modifier.fillMaxWidth().testTag("assistant.new"),
                         )
                     }
+                    val layoutStartAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                     state.assistants.forEach { a ->
                         KiraCard(containerColor = Kira.colors.surfaceVariant) {
                             Row(
@@ -198,11 +204,19 @@ internal fun AssistantsRoutinesSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                KiraStatusPill("@${a.handle}", tone = KiraPillTone.ACCENT)
+                                KiraStatusPill(
+                                    text = "\u2066@${a.handle}\u2069",
+                                    tone = KiraPillTone.ACCENT,
+                                    textDirection = TextDirection.Ltr,
+                                )
                                 Text(
                                     a.name,
-                                    style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
+                                    style = Kira.typography.label.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        textDirection = TextDirection.Content,
+                                    ),
                                     color = Kira.colors.onSurface,
+                                    textAlign = layoutStartAlign,
                                     modifier = Modifier.weight(1f),
                                 )
                                 KiraCircleIconButton(
@@ -216,9 +230,13 @@ internal fun AssistantsRoutinesSheet(
                             }
                             if (a.systemPrompt.isNotBlank()) {
                                 Text(
-                                    a.systemPrompt.take(220),
-                                    style = Kira.typography.caption,
+                                    text = a.systemPrompt,
+                                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                                     color = Kira.colors.onSurfaceVariant,
+                                    textAlign = layoutStartAlign,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                         }
@@ -278,8 +296,19 @@ internal fun AssistantsRoutinesSheet(
                     }
                     state.routines.forEach { r ->
                         KiraCard(containerColor = Kira.colors.surfaceVariant) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(r.name, style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold), color = Kira.colors.onSurface)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = r.name,
+                                    style = Kira.typography.label.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        textDirection = TextDirection.Content,
+                                    ),
+                                    color = Kira.colors.onSurface,
+                                )
                                 KiraStatusPill(
                                     if (r.stepCount == 1) {
                                         stringResource(Res.string.routines_step_count_one)
@@ -292,7 +321,15 @@ internal fun AssistantsRoutinesSheet(
                                 }
                             }
                             r.lastOutput?.takeIf { it.isNotBlank() }?.let { out ->
-                                Text(out.take(220), style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+                                Text(
+                                    text = out,
+                                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                                    color = Kira.colors.onSurfaceVariant,
+                                    textAlign = TextAlign.Start,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

@@ -196,34 +196,43 @@ SERVE_SAN_ARGS=""
 PLIST_SAN_XML=""
 if [ -n "$TS_IP" ]; then
   set -- "$@" --san "$TS_IP"
+  SERVE_SAN_ARGS="${SERVE_SAN_ARGS:+$SERVE_SAN_ARGS }--san $TS_IP"
+  TS_IP_XML="$(xml_escape "$TS_IP")"
+  PLIST_SAN_XML="${PLIST_SAN_XML:+${PLIST_SAN_XML}
+}    <string>--san</string><string>${TS_IP_XML}</string>"
 fi
 if [ -n "$TS_DNS" ]; then
   set -- "$@" --san "$TS_DNS"
+  SERVE_SAN_ARGS="${SERVE_SAN_ARGS:+$SERVE_SAN_ARGS }--san $TS_DNS"
+  TS_DNS_XML="$(xml_escape "$TS_DNS")"
+  PLIST_SAN_XML="${PLIST_SAN_XML:+${PLIST_SAN_XML}
+}    <string>--san</string><string>${TS_DNS_XML}</string>"
 fi
 if [ -n "$PUBLIC_HOST" ]; then
   SAN_HOST="$(printf '%s' "$PUBLIC_HOST" | sed -E 's#^https?://##; s#/.*$##; s#:[0-9]+$##')"
   set -- "$@" --public-host "$PUBLIC_HOST" --san "$SAN_HOST"
-  SERVE_SAN_ARGS="--san $SAN_HOST"
+  SERVE_SAN_ARGS="${SERVE_SAN_ARGS:+$SERVE_SAN_ARGS }--san $SAN_HOST"
   SAN_HOST_XML="$(xml_escape "$SAN_HOST")"
-  PLIST_SAN_XML="    <string>--san</string><string>${SAN_HOST_XML}</string>"
+  PLIST_SAN_XML="${PLIST_SAN_XML:+${PLIST_SAN_XML}
+}    <string>--san</string><string>${SAN_HOST_XML}</string>"
 fi
 if [ "$BEHIND_PROXY" = "1" ]; then
   set -- "$@" --behind-proxy
-  SERVE_SAN_ARGS="$SERVE_SAN_ARGS --behind-proxy"
-  PLIST_SAN_XML="${PLIST_SAN_XML}
-    <string>--behind-proxy</string>"
+  SERVE_SAN_ARGS="${SERVE_SAN_ARGS:+$SERVE_SAN_ARGS }--behind-proxy"
+  PLIST_SAN_XML="${PLIST_SAN_XML:+${PLIST_SAN_XML}
+}    <string>--behind-proxy</string>"
 fi
 if [ -n "$RELAY_URL" ]; then
   set -- "$@" --relay-url "$RELAY_URL"
-  SERVE_SAN_ARGS="$SERVE_SAN_ARGS --relay-url $RELAY_URL"
+  SERVE_SAN_ARGS="${SERVE_SAN_ARGS:+$SERVE_SAN_ARGS }--relay-url $RELAY_URL"
   RELAY_URL_XML="$(xml_escape "$RELAY_URL")"
-  PLIST_SAN_XML="${PLIST_SAN_XML}
-    <string>--relay-url</string><string>${RELAY_URL_XML}</string>"
+  PLIST_SAN_XML="${PLIST_SAN_XML:+${PLIST_SAN_XML}
+}    <string>--relay-url</string><string>${RELAY_URL_XML}</string>"
 else
   set -- "$@" --no-relay
-  SERVE_SAN_ARGS="$SERVE_SAN_ARGS --no-relay"
-  PLIST_SAN_XML="${PLIST_SAN_XML}
-    <string>--no-relay</string>"
+  SERVE_SAN_ARGS="${SERVE_SAN_ARGS:+$SERVE_SAN_ARGS }--no-relay"
+  PLIST_SAN_XML="${PLIST_SAN_XML:+${PLIST_SAN_XML}
+}    <string>--no-relay</string>"
 fi
 
 "$BIN_PATH" "$@"

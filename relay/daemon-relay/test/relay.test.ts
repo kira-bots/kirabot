@@ -5,6 +5,7 @@ import {
   DaemonRelayRoom,
   deriveNodeIdFromPubkey,
   hexToBytes,
+  SlidingWindowLimiter,
   validateClientEnvelope,
   verifyDaemonRegisterProof,
 } from "../src/index.ts";
@@ -548,4 +549,106 @@ test("hexToBytes rejects non-hex characters and odd lengths", () => {
   assert.throws(() => hexToBytes("zzzz"), /invalid hex/);
   assert.throws(() => hexToBytes("01gg"), /invalid hex/);
   assert.throws(() => hexToBytes("abc"), /odd hex/);
+});
+
+test("register consumes challenge before await and ignores socket closed mid-verify without evicting active daemon", async () => {
+  const { keyPair, pubHex, nodeId, socket: activeSocket, sockets, room } = await createRegisteredRoom();
+
+  const racingSocket = makeFakeSocket();
+  sockets.push(racingSocket.ws);
+  const nonce = "9".repeat(64);
+  const ts = Math.floor(Date.now() / 1000);
+  racingSocket.setAttachment({ verified: false, nodeId, nonce, issuedAt: Date.now() });
+  const msg = new TextEncoder().encode(`kira-relay-bind-v1\n${nodeId}\n${nonce}\n${ts}`);
+  const sig = new Uint8Array(await crypto.subtle.sign("Ed25519", keyPair.privateKey, msg));
+  const registerFrame = JSON.stringify({
+    type: "register",
+    nodeId,
+    hostPubkeyHex: pubHex,
+    nonce,
+    timestampSecs: ts,
+    signatureHex: bytesToHex(sig),
+  });
+
+  // Fire two concurrent register frames on the same socket AND close it before async verify finishes.
+  const firstReg = room.webSocketMessage(racingSocket.ws, registerFrame);
+  // Challenge was already deleted synchronously before awaiting crypto, so a concurrent replay closes with unexpected_register.
+  const replayReg = room.webSocketMessage(racingSocket.ws, registerFrame);
+  room.webSocketClose(racingSocket.ws);
+  await Promise.all([firstReg, replayReg]);
+
+  assert.ok(
+    racingSocket.closed.some((c) => c.reason === "unexpected_register"),
+    "concurrent register replay must be rejected because challenge is consumed before await",
+  );
+  assert.equal(activeSocket.closed.length, 0, "socket closed during verify must NOT evict the live daemon socket");
+
+  const statusResp = await room.fetch(new Request(`https://relay.example/v1/status/${nodeId}`));
+  const statusJson = (await statusResp.json()) as { online: boolean };
+  assert.equal(statusJson.online, true);
+});
+
+test("activeDaemonSocket returns offline when state.getWebSockets is empty and ws.send failure cleans up socket", async () => {
+  const { nodeId, socket, sockets, room } = await createRegisteredRoom();
+
+  // If Durable Object state reports no live WebSockets, activeDaemonSocket must NOT fall through to verifiedSockets.
+  sockets.length = 0;
+  const offlineResp = await room.fetch(new Request(`https://relay.example/v1/status/${nodeId}`));
+  const offlineJson = (await offlineResp.json()) as { online: boolean };
+  assert.equal(offlineJson.online, false);
+
+  // Restore socket and simulate ws.send throwing on pong: safeSend must catch and close/clean up the socket.
+  sockets.push(socket.ws);
+  (socket.ws as unknown as { send: (msg: string) => void }).send = () => {
+    throw new Error("broken pipe");
+  };
+  await room.webSocketMessage(socket.ws, JSON.stringify({ type: "ping" }));
+  const afterErrorStatus = await room.fetch(new Request(`https://relay.example/v1/status/${nodeId}`));
+  const afterErrorJson = (await afterErrorStatus.json()) as { online: boolean };
+  assert.equal(afterErrorJson.online, false);
+});
+
+test("streaming request body exceeding 4 MiB without Content-Length returns 413 and cancels stream", async () => {
+  const { nodeId, room } = await createRegisteredRoom();
+  let cancelled = false;
+  let chunksPulled = 0;
+  const chunk = new Uint8Array(1024 * 1024); // 1 MiB
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      chunksPulled++;
+      if (chunksPulled <= 10) {
+        controller.enqueue(chunk);
+      } else {
+        controller.close();
+      }
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+
+  const resp = await room.fetch(
+    new Request(`https://relay.example/v1/relay/${nodeId}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit),
+  );
+  assert.equal(resp.status, 413);
+  assert.equal(cancelled, true, "oversized stream must be cancelled instead of buffered in full");
+  assert.ok(chunksPulled <= 6, `expected early abort around 5 MiB, pulled ${chunksPulled} chunks`);
+});
+
+test("SlidingWindowLimiter refreshes LRU order and prunes expired buckets before evicting active keys", () => {
+  const limiter = new SlidingWindowLimiter(2);
+  // Seed expired key k_old at t=100, active key k_hot at t=150.
+  assert.equal(limiter.allow("k_old", 100, 1), true);
+  assert.equal(limiter.allow("k_hot", 150, 1), true);
+  // Touch k_hot again at t=155 (rate limited) -> refreshes its LRU position.
+  assert.equal(limiter.allow("k_hot", 155, 1), false);
+  // Insert k_new at t=170 (k_old at t=100 is now expired since cutoff=110).
+  // Pruning removes k_old so k_hot stays tracked and remains rate-limited!
+  assert.equal(limiter.allow("k_new", 170, 1), true);
+  assert.equal(limiter.allow("k_hot", 170, 1), false, "active rate-limited key must not be evicted when expired keys exist");
 });

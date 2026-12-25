@@ -61,7 +61,6 @@ import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraPillTone
-import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
@@ -125,8 +124,10 @@ import dev.kira.ui.designsystem.resources.outbound_connections_made_by_kira_host
 import dev.kira.ui.designsystem.resources.preferences
 import dev.kira.ui.designsystem.resources.quiet_hours
 import dev.kira.ui.designsystem.resources.require_biometric_or_device_unlock_when
-import dev.kira.ui.designsystem.resources.chat_close_picker
+import dev.kira.ui.designsystem.resources.close
 import dev.kira.ui.designsystem.resources.code_copy
+import dev.kira.ui.designsystem.resources.daemon_setup_subtitle
+import dev.kira.ui.designsystem.resources.daemon_setup_title
 import dev.kira.ui.designsystem.resources.diagnostics_copied
 import dev.kira.ui.designsystem.resources.diagnostics_save_file
 import dev.kira.ui.designsystem.resources.settings_auto_delete_completed_subtitle
@@ -160,7 +161,6 @@ import dev.kira.ui.designsystem.resources.settings_default_chat_model_subtitle
 import dev.kira.ui.designsystem.resources.settings_fast_model
 import dev.kira.ui.designsystem.resources.settings_fast_model_auto
 import dev.kira.ui.designsystem.resources.settings_fast_model_subtitle
-import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.resources.settings_image_gen_model
 import dev.kira.ui.designsystem.resources.settings_image_gen_model_auto
 import dev.kira.ui.designsystem.resources.settings_image_gen_model_auto_detail
@@ -212,7 +212,9 @@ import dev.kira.ui.designsystem.resources.settings_debug_clear_logs
 import dev.kira.ui.designsystem.resources.settings_debug_export_full
 import dev.kira.ui.designsystem.resources.settings_debug_mode_subtitle
 import dev.kira.ui.designsystem.resources.settings_debug_mode_title
+import dev.kira.ui.designsystem.resources.settings_debug_sink_dropped_fmt
 import dev.kira.ui.designsystem.resources.settings_debug_sink_save
+import dev.kira.ui.designsystem.resources.settings_debug_sink_sent_fmt
 import dev.kira.ui.designsystem.resources.settings_debug_sink_subtitle
 import dev.kira.ui.designsystem.resources.settings_debug_sink_title
 import dev.kira.ui.designsystem.resources.settings_debug_sink_token_label
@@ -240,12 +242,14 @@ import dev.kira.ui.designsystem.resources.settings_execution_mode_title
 import dev.kira.ui.designsystem.resources.settings_execution_no_daemons
 import dev.kira.ui.designsystem.resources.settings_execution_notify_approvals
 import dev.kira.ui.designsystem.resources.settings_execution_notify_every
-import dev.kira.ui.designsystem.resources.settings_execution_notify_longer
+import dev.kira.ui.designsystem.resources.settings_execution_notify_longer_fmt
 import dev.kira.ui.designsystem.resources.settings_execution_notify_subtitle
 import dev.kira.ui.designsystem.resources.settings_execution_notify_title
 import dev.kira.ui.designsystem.resources.settings_execution_primary_auto
 import dev.kira.ui.designsystem.resources.settings_execution_primary_daemon_subtitle
 import dev.kira.ui.designsystem.resources.settings_execution_primary_daemon_title
+import dev.kira.ui.designsystem.resources.settings_execution_revoke_confirm_body
+import dev.kira.ui.designsystem.resources.settings_execution_revoke_confirm_title
 import dev.kira.ui.designsystem.resources.settings_execution_revoke_keys
 import dev.kira.ui.designsystem.resources.settings_execution_revoke_subtitle
 import dev.kira.ui.designsystem.resources.settings_execution_security_section
@@ -270,6 +274,7 @@ import dev.kira.ui.designsystem.resources.settings_web_search_exclusive_subtitle
 import dev.kira.ui.designsystem.resources.settings_web_search_exclusive_title
 import dev.kira.ui.designsystem.resources.settings_web_search_key_placeholder
 import dev.kira.ui.designsystem.resources.settings_web_search_provider_none
+import dev.kira.ui.designsystem.resources.settings_web_search_provider_plus_open_web
 import dev.kira.ui.designsystem.resources.settings_web_search_save
 import dev.kira.ui.designsystem.resources.settings_web_search_searxng
 import dev.kira.ui.designsystem.resources.settings_web_search_searxng_hint
@@ -561,6 +566,7 @@ fun SettingsScreen(
     var showModelSetup by remember(openModelSetup) { mutableStateOf(openModelSetup) }
     var showBackup by remember { mutableStateOf(false) }
     var confirmClearBrowserData by remember { mutableStateOf(false) }
+    var confirmRevokeExecutionKeys by remember { mutableStateOf(false) }
     var activeModelSheet by remember { mutableStateOf<String?>(null) }
     val diagnosticsStatus = state.status?.takeIf { it is SettingsStatus.DiagnosticsReady || it is SettingsStatus.DiagnosticsFailed }
     val floatingStatus = state.status?.takeUnless { it == diagnosticsStatus }
@@ -991,9 +997,16 @@ fun SettingsScreen(
                                 KiraDivider()
                                 val webSub = when {
                                     state.webSearchProvider.equals("searxng", ignoreCase = true) && !state.webSearchBaseUrl.isNullOrBlank() ->
-                                        if (state.webSearchExclusiveMode) "SearXNG (${state.webSearchBaseUrl})" else "SearXNG + Open Web"
+                                        if (state.webSearchExclusiveMode) {
+                                            "SearXNG (${state.webSearchBaseUrl})"
+                                        } else {
+                                            stringResource(Res.string.settings_web_search_provider_plus_open_web, "SearXNG")
+                                        }
                                     state.webSearchKeyConfigured && !state.webSearchProvider.isNullOrBlank() ->
-                                        "${state.webSearchProvider.replaceFirstChar { it.uppercase() }} API + Open Web"
+                                        stringResource(
+                                            Res.string.settings_web_search_provider_plus_open_web,
+                                            state.webSearchProvider.replaceFirstChar { it.uppercase() },
+                                        )
                                     else -> stringResource(Res.string.settings_web_search_default)
                                 }
                                 KiraListRow(
@@ -1208,7 +1221,10 @@ fun SettingsScreen(
                                 )
                                 val notifyOptions = listOf(
                                     "every_turn" to stringResource(Res.string.settings_execution_notify_every),
-                                    "longer_than_n" to stringResource(Res.string.settings_execution_notify_longer),
+                                    "longer_than_n" to stringResource(
+                                        Res.string.settings_execution_notify_longer_fmt,
+                                        state.backgroundTurnNotifyThresholdSecs,
+                                    ),
                                     "approvals_errors_only" to stringResource(Res.string.settings_execution_notify_approvals),
                                 )
                                 val notifyIdx = notifyOptions.indexOfFirst {
@@ -1277,7 +1293,7 @@ fun SettingsScreen(
                                             icon = KiraIconKind.SHIELD,
                                             style = KiraButtonStyle.Destructive,
                                             enabled = state.executionDaemons.isNotEmpty(),
-                                            onClick = onRevokeDaemonExecutionKeys,
+                                            onClick = { confirmRevokeExecutionKeys = true },
                                             modifier = Modifier.testTag("settings.execution.revoke-keys"),
                                         )
                                     }
@@ -1308,8 +1324,8 @@ fun SettingsScreen(
                             onOpenDaemonSetup?.let { openDaemon ->
                                 KiraDivider()
                                 KiraListRow(
-                                    title = stringResource(Res.string.settings_group_servers_title),
-                                    subtitle = "Kira Daemon (24/7 companion, MCP host & browser)",
+                                    title = stringResource(Res.string.daemon_setup_title),
+                                    subtitle = stringResource(Res.string.daemon_setup_subtitle),
                                     leadingIcon = KiraIconKind.MACHINES,
                                     showChevron = true,
                                     onClick = openDaemon,
@@ -1399,10 +1415,15 @@ fun SettingsScreen(
                         }
                     }
                     item(key = "egress-header") {
-                        KiraSectionHeader(
-                            title = strings.privacyViewTitle,
-                            subtitle = stringResource(Res.string.outbound_connections_made_by_kira_hosts),
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            SettingsSectionLabel(strings.privacyViewTitle)
+                            Text(
+                                text = stringResource(Res.string.outbound_connections_made_by_kira_hosts),
+                                style = Kira.typography.caption,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                            )
+                        }
                     }
                     if (state.egressLog.isEmpty()) {
                         item(key = "egress-empty") {
@@ -1679,6 +1700,21 @@ fun SettingsScreen(
             }
         }
     }
+    if (confirmRevokeExecutionKeys) {
+        KiraDialog(
+            title = stringResource(Res.string.settings_execution_revoke_confirm_title),
+            text = stringResource(Res.string.settings_execution_revoke_confirm_body),
+            confirmText = stringResource(Res.string.settings_execution_revoke_keys),
+            dismissText = strings.cancel,
+            destructive = true,
+            onConfirm = {
+                confirmRevokeExecutionKeys = false
+                onRevokeDaemonExecutionKeys()
+            },
+            onDismiss = { confirmRevokeExecutionKeys = false },
+            modifier = Modifier.testTag("settings.execution.revoke-keys.dialog"),
+        )
+    }
     if (confirmClearBrowserData && onClearBrowserSessionData != null) {
         KiraDialog(
             title = stringResource(Res.string.settings_clear_browser_data_confirm_title),
@@ -1900,7 +1936,7 @@ private fun SettingsModelPickerSheet(
                 }
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
-                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    contentDescriptionText = stringResource(Res.string.close),
                     onClick = close,
                     sizeDp = 34,
                 )
@@ -2069,7 +2105,11 @@ private fun SettingsChatNamingSheet(
     val rulesDirty = rulesDraft.trim() != rules.trim()
     KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("settings.chat-naming.sheet")) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -2085,7 +2125,7 @@ private fun SettingsChatNamingSheet(
                 )
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
-                    contentDescriptionText = stringResource(Res.string.dismiss),
+                    contentDescriptionText = stringResource(Res.string.close),
                     onClick = close,
                     sizeDp = 32,
                 )
@@ -2181,7 +2221,11 @@ private fun SettingsPushNotificationsSheet(
     val missingApns = !isRegistered && nativeStatus.startsWith("fallback")
     KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("settings.push.sheet")) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -2203,7 +2247,7 @@ private fun SettingsPushNotificationsSheet(
                 }
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
-                    contentDescriptionText = stringResource(Res.string.dismiss),
+                    contentDescriptionText = stringResource(Res.string.close),
                     onClick = close,
                     sizeDp = 32,
                 )
@@ -2391,7 +2435,7 @@ private fun SettingsDebugSinkSheet(
                 )
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
-                    contentDescriptionText = stringResource(Res.string.dismiss),
+                    contentDescriptionText = stringResource(Res.string.close),
                     onClick = close,
                     sizeDp = 32,
                 )
@@ -2428,7 +2472,7 @@ private fun SettingsDebugSinkSheet(
                 KiraTextField(
                     value = sinkTokenDraft,
                     onValueChange = { sinkTokenDraft = it },
-                    placeholder = if (tokenConfigured) "••••••••" else "Bearer token",
+                    placeholder = if (tokenConfigured) "••••••••" else stringResource(Res.string.settings_debug_sink_token_label),
                     singleLine = true,
                     password = true,
                     inputModifier = Modifier.testTag("settings.debug.sink.token"),
@@ -2462,9 +2506,15 @@ private fun SettingsDebugSinkSheet(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        KiraStatusPill("Sent $sentLines", tone = KiraPillTone.SUCCESS)
+                        KiraStatusPill(
+                            text = stringResource(Res.string.settings_debug_sink_sent_fmt, sentLines),
+                            tone = KiraPillTone.SUCCESS,
+                        )
                         if (droppedLines > 0L) {
-                            KiraStatusPill("Dropped $droppedLines", tone = KiraPillTone.WARNING)
+                            KiraStatusPill(
+                                text = stringResource(Res.string.settings_debug_sink_dropped_fmt, droppedLines),
+                                tone = KiraPillTone.WARNING,
+                            )
                         }
                         lastError?.let { err ->
                             KiraStatusPill(err, tone = KiraPillTone.DANGER)
@@ -2600,7 +2650,7 @@ private fun SettingsWebSearchSheet(
                 }
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
-                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    contentDescriptionText = stringResource(Res.string.close),
                     onClick = close,
                     sizeDp = 34,
                 )
@@ -2674,11 +2724,23 @@ private fun SettingsWebSearchSheet(
                     inputModifier = Modifier.testTag("settings.web-search.key"),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 val canSave = when (selectedProvider) {
                     "none" -> true
                     "searxng" -> validSearxngUrl
                     else -> apiKey.trim().isNotEmpty() || (keyConfigured && selectedProvider == currentProvider)
+                }
+                if (hasExistingConfig) {
+                    KiraButton(
+                        text = stringResource(Res.string.settings_web_search_clear),
+                        style = KiraButtonStyle.Secondary,
+                        onClick = { onSave(null, "", null, false) },
+                        modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("settings.web-search.clear"),
+                    )
                 }
                 KiraButton(
                     text = stringResource(Res.string.settings_web_search_save),
@@ -2692,16 +2754,8 @@ private fun SettingsWebSearchSheet(
                             providerOut == "searxng" && exclusiveMode,
                         )
                     },
-                    modifier = Modifier.testTag("settings.web-search.save"),
+                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("settings.web-search.save"),
                 )
-                if (hasExistingConfig) {
-                    KiraButton(
-                        text = stringResource(Res.string.settings_web_search_clear),
-                        style = KiraButtonStyle.Secondary,
-                        onClick = { onSave(null, "", null, false) },
-                        modifier = Modifier.testTag("settings.web-search.clear"),
-                    )
-                }
             }
         }
     }
@@ -2740,7 +2794,7 @@ private fun BrowserSecretsVaultSheet(
                 )
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
-                    contentDescriptionText = stringResource(Res.string.dismiss),
+                    contentDescriptionText = stringResource(Res.string.close),
                     onClick = close,
                     sizeDp = 32,
                 )

@@ -20,10 +20,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
@@ -92,45 +92,46 @@ class StdioMcpClient(
                 pending.remove(id)
                 return Outcome.Failure(KiraError.Network(STOPPED))
             }
-            try {
-                withContext(Dispatchers.IO) {
-                    send(
-                        buildJsonObject {
-                            put("jsonrpc", "2.0")
-                            put("id", id)
-                            put("method", method)
-                            put("params", params)
-                        },
-                    )
+            return try {
+                try {
+                    withContext(Dispatchers.IO) {
+                        send(
+                            buildJsonObject {
+                                put("jsonrpc", "2.0")
+                                put("id", id)
+                                put("method", method)
+                                put("params", params)
+                            },
+                        )
+                    }
+                } catch (_: IOException) {
+                    stop()
+                    return Outcome.Failure(KiraError.Network(STOPPED))
                 }
-            } catch (_: IOException) {
-                pending.remove(id)
-                stop()
-                return Outcome.Failure(KiraError.Network(STOPPED))
-            }
-            val message: JsonObject? = try {
-                withTimeoutOrNull(requestTimeoutMillis) { answer.await() }
-            } catch (e: CancellationException) {
-                pending.remove(id)
-                throw e
-            } catch (_: Exception) {
-                return Outcome.Failure(KiraError.Network(STOPPED))
-            }
-            if (message == null) {
-                pending.remove(id)
-                return Outcome.Failure(KiraError.Network("the local MCP server did not answer in time"))
-            }
-            (message["error"] as? JsonObject)?.let { error ->
-                val text = error["message"]?.jsonPrimitive?.contentOrNull ?: "error"
-                val code = error["code"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
-                val detail = "local MCP server: ${text.take(200)}"
-                return if (code == -32600 || code == -32601 || code == -32602) {
-                    Outcome.Failure(KiraError.InvalidRequest(detail))
-                } else {
-                    Outcome.Failure(KiraError.ProviderUnavailable(detail))
+                val message: JsonObject? = try {
+                    withTimeoutOrNull(requestTimeoutMillis) { answer.await() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return Outcome.Failure(KiraError.Network(STOPPED))
                 }
+                if (message == null) {
+                    return Outcome.Failure(KiraError.Network("the local MCP server did not answer in time"))
+                }
+                (message["error"] as? JsonObject)?.let { error ->
+                    val text = (error["message"] as? JsonPrimitive)?.contentOrNull ?: "error"
+                    val code = (error["code"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                    val detail = "local MCP server: ${text.take(200)}"
+                    return if (code == -32600 || code == -32601 || code == -32602) {
+                        Outcome.Failure(KiraError.InvalidRequest(detail))
+                    } else {
+                        Outcome.Failure(KiraError.ProviderUnavailable(detail))
+                    }
+                }
+                Outcome.Success(message["result"] ?: JsonNull)
+            } finally {
+                pending.remove(id)
             }
-            return Outcome.Success(message["result"] ?: JsonNull)
         }
 
         fun notify(method: String, params: JsonObject) {
@@ -163,14 +164,14 @@ class StdioMcpClient(
                         val line = input.readBoundedLine(maxMessageBytes) ?: break
                         if (line.isBlank()) continue
                         val message = runCatching { json.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
-                        val method = message["method"]?.jsonPrimitive?.contentOrNull
+                        val method = (message["method"] as? JsonPrimitive)?.contentOrNull
                         val id = message["id"]
                         if (method != null) {
                             // A request from the server: answer ping; Kira offers no other client features.
                             if (id != null && id != JsonNull) answerServerRequest(id, method)
                             continue
                         }
-                        val key = id?.let { runCatching { it.jsonPrimitive.longOrNull }.getOrNull() } ?: continue
+                        val key = (id as? JsonPrimitive)?.longOrNull ?: continue
                         pending.remove(key)?.complete(message)
                     }
                 }
@@ -237,36 +238,41 @@ class StdioMcpClient(
             return Outcome.Failure(KiraError.InvalidRequest("could not start the local MCP server: ${e.message.orEmpty().take(200)}"))
         }
         val session = Session(server.serverId, process)
-        val init = session.request(
-            "initialize",
-            buildJsonObject {
-                put("protocolVersion", StreamableHttpMcpClient.PROTOCOL_VERSION)
-                put("capabilities", buildJsonObject {})
-                put(
-                    "clientInfo",
-                    buildJsonObject {
-                        put("name", StreamableHttpMcpClient.CLIENT_NAME)
-                        put("version", StreamableHttpMcpClient.CLIENT_VERSION)
-                    },
-                )
-            },
-        )
-        val result = when (init) {
-            is Outcome.Failure -> {
-                session.stop()
-                return init
+        return try {
+            val init = session.request(
+                "initialize",
+                buildJsonObject {
+                    put("protocolVersion", StreamableHttpMcpClient.PROTOCOL_VERSION)
+                    put("capabilities", buildJsonObject {})
+                    put(
+                        "clientInfo",
+                        buildJsonObject {
+                            put("name", StreamableHttpMcpClient.CLIENT_NAME)
+                            put("version", StreamableHttpMcpClient.CLIENT_VERSION)
+                        },
+                    )
+                },
+            )
+            val result = when (init) {
+                is Outcome.Failure -> {
+                    session.stop()
+                    return init
+                }
+                is Outcome.Success -> init.value as? JsonObject ?: JsonObject(emptyMap())
             }
-            is Outcome.Success -> init.value as? JsonObject ?: JsonObject(emptyMap())
-        }
-        val version = result["protocolVersion"]?.jsonPrimitive?.contentOrNull
-        if (version != null && version !in StreamableHttpMcpClient.SUPPORTED_PROTOCOL_VERSIONS) {
+            val version = (result["protocolVersion"] as? JsonPrimitive)?.contentOrNull
+            if (version != null && version !in StreamableHttpMcpClient.SUPPORTED_PROTOCOL_VERSIONS) {
+                session.stop()
+                return Outcome.Failure(KiraError.InvalidRequest("unsupported MCP protocolVersion: $version"))
+            }
+            session.initializeResult = result
+            session.notify("notifications/initialized", JsonObject(emptyMap()))
+            sessions[server.serverId] = session
+            Outcome.Success(session)
+        } catch (t: Throwable) {
             session.stop()
-            return Outcome.Failure(KiraError.InvalidRequest("unsupported MCP protocolVersion: $version"))
+            throw t
         }
-        session.initializeResult = result
-        session.notify("notifications/initialized", JsonObject(emptyMap()))
-        sessions[server.serverId] = session
-        return Outcome.Success(session)
     }
 
     override suspend fun initialize(server: McpServerEndpoint): Outcome<JsonObject> =

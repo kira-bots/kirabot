@@ -49,7 +49,7 @@ RUN curl -fsSL https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/b
 COPY --from=builder /usr/local/bin/kira-daemon /usr/local/bin/kira-daemon
 
 RUN useradd -m -u 10001 -s /bin/sh kira && \
-    mkdir -p /data && chown -R kira:kira /data
+    mkdir -p /data && chown -R kira:kira /data && chmod 700 /data
 
 USER kira
 ENV KIRA_DAEMON_DATA_DIR=/data \

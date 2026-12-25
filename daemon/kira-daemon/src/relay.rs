@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex, Semaphore};
 use tokio_tungstenite::tungstenite::Message as ClientWsMsg;
 use tower::ServiceExt;
 use zeroize::Zeroizing;
@@ -42,6 +42,8 @@ const MAX_RELAY_BODY_BYTES: usize = 4 * 1024 * 1024;
 const RELAY_CLOCK_SKEW_SECS: i64 = 120;
 const RELAY_REQUEST_TIMEOUT_SECS: u64 = 35;
 const RELAY_IDLE_TIMEOUT_SECS: u64 = 70;
+const MAX_RELAY_PENDING_REQUESTS: usize = 1024;
+const MAX_CONCURRENT_RELAY_DISPATCHES: usize = 32;
 
 /// Inner plaintext HTTP-like request tunneled inside E2EE `sealedB64`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -475,8 +477,9 @@ async fn run_outbound_relay_session(state: Arc<AppState>, ws_url: &str) -> Resul
     tracing::info!(node_id = %state.identity.node_id, ws_url = %ws_url, "kira-link outbound relay connected");
 
     // 4. Process incoming opaque E2EE client envelopes concurrently with periodic keepalive pings,
-    //    enforcing a liveness/pong idle timeout and immediate reconnect if the writer task exits.
+    //    enforcing a liveness/pong idle timeout, bounded concurrency, and immediate reconnect if the writer task exits.
     let shared_router = build_router(state.clone());
+    let dispatch_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_RELAY_DISPATCHES));
     let (tx, mut rx) = mpsc::channel::<String>(64);
     let mut writer_task = tokio::spawn(async move {
         let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
@@ -537,15 +540,34 @@ async fn run_outbound_relay_session(state: Arc<AppState>, ws_url: &str) -> Resul
                 };
                 if val.get("type").and_then(Value::as_str) == Some("relay_req") {
                     if let Ok(env) = serde_json::from_value::<RelayClientEnvelope>(val) {
-                        let st = state.clone();
-                        let router = shared_router.clone();
-                        let reply_tx = tx.clone();
-                        tokio::spawn(async move {
-                            let resp = handle_relayed_envelope_with_router(st, router, env).await;
-                            if let Ok(encoded) = serde_json::to_string(&resp) {
-                                let _ = reply_tx.send(encoded).await;
+                        match dispatch_sem.clone().try_acquire_owned() {
+                            Ok(permit) => {
+                                let st = state.clone();
+                                let router = shared_router.clone();
+                                let reply_tx = tx.clone();
+                                tokio::spawn(async move {
+                                    let _permit = permit;
+                                    let resp =
+                                        handle_relayed_envelope_with_router(st, router, env).await;
+                                    if let Ok(encoded) = serde_json::to_string(&resp) {
+                                        let _ = reply_tx.send(encoded).await;
+                                    }
+                                });
                             }
-                        });
+                            Err(_) => {
+                                let overloaded = RelayDaemonResponse {
+                                    kind: "relay_resp".to_string(),
+                                    req_id: env.req_id,
+                                    node_id: state.identity.node_id.clone(),
+                                    sealed_b64: String::new(),
+                                    signature_hex: String::new(),
+                                    error: Some("daemon_overloaded".to_string()),
+                                };
+                                if let Ok(encoded) = serde_json::to_string(&overloaded) {
+                                    let _ = tx.try_send(encoded);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -678,7 +700,16 @@ async fn handle_relay_daemon_ws(state: Arc<RelayServerState>, node_id: String, m
         }
     });
 
-    while let Some(Ok(frame)) = ws_stream.next().await {
+    let idle_timeout = Duration::from_secs(RELAY_IDLE_TIMEOUT_SECS);
+    loop {
+        let frame = match tokio::time::timeout(idle_timeout, ws_stream.next()).await {
+            Ok(Some(Ok(f))) => f,
+            Ok(Some(Err(_))) | Ok(None) => break,
+            Err(_) => {
+                tracing::warn!(node_id = %node_id, "daemon relay websocket idle timeout; closing");
+                break;
+            }
+        };
         match frame {
             WsMessage::Text(text) => {
                 let Ok(v) = serde_json::from_str::<Value>(&text) else {
@@ -686,7 +717,7 @@ async fn handle_relay_daemon_ws(state: Arc<RelayServerState>, node_id: String, m
                 };
                 match v.get("type").and_then(Value::as_str) {
                     Some("ping") => {
-                        let _ = tx.send(json!({ "type": "pong" }).to_string()).await;
+                        let _ = tx.try_send(json!({ "type": "pong" }).to_string());
                     }
                     Some("relay_resp") => {
                         if let Ok(resp) = serde_json::from_value::<RelayDaemonResponse>(v) {
@@ -763,6 +794,13 @@ async fn relay_client_post(
             return (
                 StatusCode::CONFLICT,
                 Json(json!({ "error": "duplicate_req_id" })),
+            )
+                .into_response();
+        }
+        if pending.len() >= MAX_RELAY_PENDING_REQUESTS {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({ "error": "relay_overloaded" })),
             )
                 .into_response();
         }

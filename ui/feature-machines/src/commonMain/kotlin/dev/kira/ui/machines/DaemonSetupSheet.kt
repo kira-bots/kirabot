@@ -4,7 +4,6 @@ package dev.kira.ui.machines
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -236,7 +235,7 @@ fun DaemonSetupSheet(
     var sshPort by rememberSaveable { mutableStateOf("22") }
     var sshUser by rememberSaveable { mutableStateOf("ubuntu") }
     var sshAuthKind by rememberSaveable { mutableStateOf(DaemonSshAuthKind.SSH_KEY) }
-    var sshPrivateKey by rememberSaveable { mutableStateOf("") }
+    var sshPrivateKey by remember { mutableStateOf("") }
     var sshPassword by remember { mutableStateOf("") }
     var tofuConfirmed by remember { mutableStateOf(false) }
 
@@ -244,10 +243,10 @@ fun DaemonSetupSheet(
     var tsHost by rememberSaveable { mutableStateOf("") }
     var tsPort by rememberSaveable { mutableStateOf("8443") }
     var tsLabel by rememberSaveable { mutableStateOf("") }
-    var tsNonceOrUrl by rememberSaveable { mutableStateOf("") }
+    var tsNonceOrUrl by remember { mutableStateOf("") }
 
     // QR / URL tab state
-    var pairingUrl by rememberSaveable { mutableStateOf("") }
+    var pairingUrl by remember { mutableStateOf("") }
 
     // Copy feedback state
     var copiedBlock by remember { mutableStateOf<String?>(null) }
@@ -314,12 +313,11 @@ fun DaemonSetupSheet(
                 color = Kira.colors.onSurfaceVariant,
             )
 
-            // Single horizontal scrollable mode pill strip (zero 2nd-row wrap)
-            Row(
+            // Wrap transport mode chips cleanly so all 5 options stay visible without right-margin clipping
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 DaemonSetupTab.entries.forEach { tab ->
                     KiraChip(

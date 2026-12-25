@@ -27,6 +27,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -1145,7 +1146,7 @@ class WebDavSyncTransport(
 
     private val origin: Origin = requireNotNull(Origin.parse(endpointUrl)) { "invalid WebDAV URL: $baseUrl" }
 
-    override suspend fun listPeerDeviceDirs(hubId: String): Outcome<List<String>> = runCatching {
+    override suspend fun listPeerDeviceDirs(hubId: String): Outcome<List<String>> = try {
         val client = egress.client(EgressPurpose.SYNC, origin)
         val url = "$endpointUrl/devices/"
         val resp = client.request(url) {
@@ -1164,13 +1165,17 @@ class WebDavSyncTransport(
             .distinct()
             .sorted()
         Outcome.Success(dirs)
-    }.getOrElse { Outcome.Failure(KiraError.Network("WebDAV listPeerDeviceDirs failed: ${it.message}")) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Outcome.Failure(KiraError.Network("WebDAV listPeerDeviceDirs failed: ${t.message}"))
+    }
 
     override suspend fun listBatches(
         hubId: String,
         deviceDir: String,
         afterFileName: String?,
-    ): Outcome<List<RemoteBatchDescriptor>> = runCatching {
+    ): Outcome<List<RemoteBatchDescriptor>> = try {
         val safeDir = sanitizeSegment(deviceDir)
         val client = egress.client(EgressPurpose.SYNC, origin)
         val url = "$endpointUrl/devices/$safeDir/"
@@ -1191,14 +1196,18 @@ class WebDavSyncTransport(
             .filter { afterFileName == null || it > afterFileName }
             .map { RemoteBatchDescriptor(deviceDir = safeDir, fileName = it) }
         Outcome.Success(files)
-    }.getOrElse { Outcome.Failure(KiraError.Network("WebDAV listBatches failed: ${it.message}")) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Outcome.Failure(KiraError.Network("WebDAV listBatches failed: ${t.message}"))
+    }
 
     override suspend fun uploadBatch(
         hubId: String,
         deviceDir: String,
         fileName: String,
         envelopeBytes: ByteArray,
-    ): Outcome<Unit> = runCatching {
+    ): Outcome<Unit> = try {
         val safeDir = sanitizeSegment(deviceDir)
         val safeFile = sanitizeSegment(fileName)
         val client = egress.client(EgressPurpose.SYNC, origin)
@@ -1213,13 +1222,17 @@ class WebDavSyncTransport(
             return Outcome.Failure(KiraError.Network("WebDAV PUT batch failed: HTTP ${resp.status.value}"))
         }
         Outcome.Success(Unit)
-    }.getOrElse { Outcome.Failure(KiraError.Network("WebDAV uploadBatch failed: ${it.message}")) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Outcome.Failure(KiraError.Network("WebDAV uploadBatch failed: ${t.message}"))
+    }
 
     override suspend fun downloadBatch(
         hubId: String,
         deviceDir: String,
         fileName: String,
-    ): Outcome<ByteArray> = runCatching {
+    ): Outcome<ByteArray> = try {
         val safeDir = sanitizeSegment(deviceDir)
         val safeFile = sanitizeSegment(fileName)
         val client = egress.client(EgressPurpose.SYNC, origin)
@@ -1231,7 +1244,11 @@ class WebDavSyncTransport(
             return Outcome.Failure(KiraError.Network("WebDAV GET batch failed: HTTP ${resp.status.value}"))
         }
         Outcome.Success(resp.bodyAsBytes())
-    }.getOrElse { Outcome.Failure(KiraError.Network("WebDAV downloadBatch failed: ${it.message}")) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Outcome.Failure(KiraError.Network("WebDAV downloadBatch failed: ${t.message}"))
+    }
 
     private suspend fun ensureCollection(client: io.ktor.client.HttpClient, url: String) {
         client.request(url) {

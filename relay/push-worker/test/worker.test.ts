@@ -756,3 +756,157 @@ test("FCM 401 evicts cached OAuth2 token and retries once (plus UNREGISTERED and
   const badSaJson = (await badSaResp.json()) as { error: string };
   assert.equal(badSaJson.error, "fcm_misconfigured");
 });
+
+test("invalid_ip cooldown and aggregate IP limit reject with 429 before unsealPushHandle, and expired handles count against rate limit", async () => {
+  clearTokenCachesForTests();
+  const { apnsPem, handleKeyB64 } = await makeTestKeys();
+  const env: RelayEnv = {
+    RELAY_HANDLE_KEY_B64: handleKeyB64,
+    APNS_KEY_P8: apnsPem,
+    APNS_KEY_ID: "KEY1234567",
+    APNS_TEAM_ID: "TEAM123456",
+    RATE_LIMIT_MAX_PER_MIN: "2",
+  };
+  const now = 1_760_000_000;
+  const limiter = new InMemoryRateLimiter();
+  let fetchCount = 0;
+  const okFetch: typeof fetch = async () => {
+    fetchCount++;
+    return new Response("{}", { status: 200 });
+  };
+
+  const validHandle = await sealPushHandle(
+    { v: 1, platform: "apns", token: "fake-device-tok-valid-0001", sandbox: false, app_id: "dev.kira.app", exp: now + 3600 },
+    handleKeyB64,
+  );
+  const expiredHandle = await sealPushHandle(
+    { v: 1, platform: "apns", token: "fake-device-tok-expired-01", sandbox: false, app_id: "dev.kira.app", exp: now - 5 },
+    handleKeyB64,
+  );
+
+  // 1. Trigger invalid_ip cooldown on 203.0.113.77 with 2 invalid handles.
+  for (let i = 0; i < 2; i++) {
+    const r = await handleRequest(
+      new Request("https://push.kira.test/v1/push", {
+        method: "POST",
+        headers: { "cf-connecting-ip": "203.0.113.77" },
+        body: JSON.stringify({ push_handle: "tampered_bad", envelope_b64: "QUJD" }),
+      }),
+      env,
+      { fetchFn: okFetch, nowSeconds: () => now, rateLimiter: limiter },
+    );
+    assert.equal(r.status, 401);
+  }
+  // 3rd request from cooled-down IP is rejected with 429 BEFORE unsealing even a valid handle!
+  const cooledDown = await handleRequest(
+    new Request("https://push.kira.test/v1/push", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "203.0.113.77" },
+      body: JSON.stringify({ push_handle: validHandle, envelope_b64: "QUJD" }),
+    }),
+    env,
+    { fetchFn: okFetch, nowSeconds: () => now, rateLimiter: limiter },
+  );
+  assert.equal(cooledDown.status, 429);
+  assert.equal(fetchCount, 0);
+
+  // 2. Expired handles must count against per-token rate limit (2 x 410, 3rd -> 429).
+  for (let i = 0; i < 2; i++) {
+    const r = await handleRequest(
+      new Request("https://push.kira.test/v1/push", {
+        method: "POST",
+        body: JSON.stringify({ push_handle: expiredHandle, envelope_b64: "QUJD" }),
+      }),
+      env,
+      { fetchFn: okFetch, nowSeconds: () => now, rateLimiter: limiter },
+    );
+    assert.equal(r.status, 410);
+  }
+  const expiredLimited = await handleRequest(
+    new Request("https://push.kira.test/v1/push", {
+      method: "POST",
+      body: JSON.stringify({ push_handle: expiredHandle, envelope_b64: "QUJD" }),
+    }),
+    env,
+    { fetchFn: okFetch, nowSeconds: () => now, rateLimiter: limiter },
+  );
+  assert.equal(expiredLimited.status, 429);
+});
+
+test("streaming body > 16 KiB returns 413 early, upstream bodies are cancelled, and InMemoryRateLimiter prunes expired keys first", async () => {
+  clearTokenCachesForTests();
+  const { apnsPem, handleKeyB64 } = await makeTestKeys();
+  const env: RelayEnv = {
+    RELAY_HANDLE_KEY_B64: handleKeyB64,
+    APNS_KEY_P8: apnsPem,
+    APNS_KEY_ID: "KEY1234567",
+    APNS_TEAM_ID: "TEAM123456",
+  };
+  const now = 1_760_000_000;
+
+  // 1. Streaming body > 16 KiB without Content-Length returns 413 and cancels stream.
+  let reqCancelled = false;
+  let pulled = 0;
+  const oversizedStream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled++;
+      if (pulled <= 10) {
+        controller.enqueue(new Uint8Array(8 * 1024));
+      } else {
+        controller.close();
+      }
+    },
+    cancel() {
+      reqCancelled = true;
+    },
+  });
+  const resp413 = await handleRequest(
+    new Request("https://push.kira.test/v1/push", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: oversizedStream,
+      duplex: "half",
+    } as RequestInit),
+    env,
+    { nowSeconds: () => now, rateLimiter: new InMemoryRateLimiter() },
+  );
+  assert.equal(resp413.status, 413);
+  assert.equal(reqCancelled, true);
+  assert.ok(pulled <= 4);
+
+  // 2. Unconsumed 200 OK APNs response body is cancelled cleanly.
+  const handle = await sealPushHandle(
+    { v: 1, platform: "apns", token: "fake-device-tok-cancel-01", sandbox: false, app_id: "dev.kira.app", exp: now + 3600 },
+    handleKeyB64,
+  );
+  let upstreamBodyCancelled = false;
+  const cancelTrackingFetch: typeof fetch = async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("{}"));
+      },
+      cancel() {
+        upstreamBodyCancelled = true;
+      },
+    });
+    return new Response(body, { status: 200, headers: { "apns-id": "test-apns-id-1" } });
+  };
+  const okResp = await handleRequest(
+    new Request("https://push.kira.test/v1/push", {
+      method: "POST",
+      body: JSON.stringify({ push_handle: handle, envelope_b64: "QUJD" }),
+    }),
+    env,
+    { fetchFn: cancelTrackingFetch, nowSeconds: () => now, rateLimiter: new InMemoryRateLimiter() },
+  );
+  assert.equal(okResp.status, 200);
+  assert.equal(upstreamBodyCancelled, true, "unconsumed APNs 200 response body must be cancelled");
+
+  // 3. InMemoryRateLimiter refreshes LRU order and prunes expired buckets before evicting active keys.
+  const smallLimiter = new InMemoryRateLimiter(2);
+  assert.equal(smallLimiter.allow("tok_expired", 100, 1), true);
+  assert.equal(smallLimiter.allow("tok_active", 150, 1), true);
+  assert.equal(smallLimiter.allow("tok_active", 155, 1), false);
+  assert.equal(smallLimiter.allow("tok_new", 170, 1), true);
+  assert.equal(smallLimiter.allow("tok_active", 170, 1), false);
+});

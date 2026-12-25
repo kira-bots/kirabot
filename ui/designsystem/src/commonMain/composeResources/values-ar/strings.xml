@@ -523,7 +523,7 @@
     <string name="mcp_trusted_hint">تشغيل الأدوات المسموحة من هذا الخادم بسلاسة دون إيقاف لطلب الموافقة في الخطوات المتتالية.</string>
     <string name="machine_unquarantine">الوثوق وإعادة الاتصال</string>
     <string name="machine_mode_readonly">قراءة فقط</string>
-    <string name="machine_mode_supervised">بموافقتي</string>
+    <string name="machine_mode_supervised">تحت الإشراف</string>
     <string name="memory_search_placeholder">ابحث في الذكريات…</string>
     <string name="memory_add_action">إضافة ذكرى</string>
     <string name="memory_add_title">إضافة ذكرى جديدة</string>
@@ -727,7 +727,7 @@
     <string name="settings_browser_data_clear_failed">تعذر مسح بيانات جلسة المتصفح</string>
     <string name="skills_title">المهارات</string>
     <string name="memory_tab_skills">المهارات</string>
-    <string name="skills_subtitle">أدلة عمل Markdown خاصة بالمساحة تُحمَّل دائماً أو عند الطلب عبر /slug.</string>
+    <string name="skills_subtitle">أدلة عمل Markdown خاصة بالمساحة تُحمَّل دائماً أو عند الطلب عبر /&#8288;slug.</string>
     <string name="skills_empty_title">لا توجد مهارات بعد</string>
     <string name="skills_empty_subtitle">أنشئ دليل عمل قابلاً لإعادة الاستخدام أو استورد مهارة Markdown لهذه المساحة.</string>
     <string name="skills_add_action">مهارة جديدة</string>
@@ -831,11 +831,11 @@
     <string name="settings_group_models_title">النماذج والسياق</string>
     <string name="settings_group_models_subtitle">المزودون والنماذج الافتراضية والجهد وحجم السياق والميزانية</string>
     <string name="settings_group_voice_web_title">الصوت والبحث على الويب</string>
-    <string name="settings_group_voice_web_subtitle">الصوت المباشر والنسخ الصوتي والبحث والحزم المحلية</string>
+    <string name="settings_group_voice_web_subtitle">الصوت المباشر والنسخ الصوتي والبحث والمتصفح</string>
     <string name="settings_group_servers_title">الخوادم والعميل وأدوات MCP</string>
     <string name="settings_group_servers_subtitle">خوادم Kira Daemon والأجهزة المقترنة وخوادم الأدوات</string>
     <string name="settings_group_privacy_title">الذاكرة والخصوصية والنسخ الاحتياطي</string>
-    <string name="settings_group_privacy_subtitle">قفل التطبيق والذاكرة الدلالية والنسخ المشفر وسجل الشبكة</string>
+    <string name="settings_group_privacy_subtitle">قفل التطبيق والحذف التلقائي والنسخ المشفر وسجل الشبكة</string>
     <string name="settings_group_appearance_title">المظهر واللغة</string>
     <string name="settings_group_appearance_subtitle">السمة ولغة الواجهة وساعات الهدوء</string>
     <string name="settings_group_diagnostics_title">التشخيص وحول التطبيق</string>
@@ -1036,7 +1036,7 @@
     <string name="settings_execution_notify_title">إشعارات المحادثات بالخلفية</string>
     <string name="settings_execution_notify_subtitle">تحكّم في موعد إرسال الإشعار عند اكتمال محادثة على الخادم أثناء إغلاق التطبيق.</string>
     <string name="settings_execution_notify_every">كل محادثة</string>
-    <string name="settings_execution_notify_longer">أطول من N ث</string>
+    <string name="settings_execution_notify_longer">الردود الطويلة</string>
     <string name="settings_execution_notify_approvals">الموافقات والأخطاء</string>
     <string name="settings_execution_threshold_label_fmt">الحد الأدنى للإشعار: %1$d ث</string>
     <string name="settings_execution_security_section">المزامنة والمفاتيح</string>
@@ -1111,4 +1111,23 @@
     <string name="automations_script_source_placeholder">كود السكريبت (python3 / sh / node)…</string>
     <string name="automations_script_save">حفظ السكريبت</string>
     <string name="automations_script_saved_toast">تم الحفظ في مكتبة السكريبتات</string>
+    <string name="chat_private_badge">خاصة</string>
+    <string name="settings_execution_revoke_confirm_title">إلغاء مفاتيح API من الخادم؟</string>
+    <string name="settings_execution_revoke_confirm_body">سيؤدي هذا إلى إزالة مفاتيح المزوّد من خزنة الخادم المقترن. ستتوقف المحادثات بالخلفية على الخادم حتى تتم إعادة تزويد المفاتيح.</string>
+    <string name="settings_web_search_provider_plus_open_web">%1$s + الإنترنت المفتوح</string>
+    <string name="settings_debug_sink_sent_fmt">أُرسل %1$d</string>
+    <string name="settings_debug_sink_dropped_fmt">أُسقط %1$d</string>
+    <string name="settings_execution_notify_longer_fmt">أطول من %1$d ث</string>
+    <string name="inbox_status_succeeded">نجح</string>
+    <string name="inbox_status_denied">مرفوض</string>
+    <string name="inbox_status_unknown">غير مؤكد</string>
+    <string name="inbox_action_denied_fmt">تم رفض الإجراء: %1$s</string>
+    <string name="inbox_commitment_reminder_prompt">هل تريد تذكيراً لهذا الالتزام؟</string>
+    <string name="voice_speaker_you">أنت</string>
+    <string name="time_am">ص</string>
+    <string name="time_pm">م</string>
+    <string name="time_now">الآن</string>
+    <string name="time_min_short_fmt">%1$d د</string>
+    <string name="time_hour_short_fmt">%1$d س</string>
+    <string name="time_day_short_fmt">%1$d ي</string>
 </resources>

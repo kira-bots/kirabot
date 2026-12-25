@@ -335,12 +335,12 @@
       }
     },
     {
-      "summary": "Tap empty lower sheet area to dismiss any remaining iOS selection callout without closing the sheet.",
+      "summary": "Tap the non-interactive sheet title header to dismiss any remaining iOS selection callout without hitting Export rows.",
       "action": {
         "command": "pointer.click",
         "params": {
-          "x": 200,
-          "y": 740
+          "x": 120,
+          "y": 115
         }
       }
     },

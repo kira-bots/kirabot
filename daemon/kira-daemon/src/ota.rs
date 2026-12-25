@@ -333,25 +333,55 @@ pub async fn execute_github_self_update(
     })
 }
 
+fn exec_replacement_binary(binary_path: PathBuf, orig_args: Vec<std::ffi::OsString>) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(&binary_path).args(&orig_args).exec();
+        tracing::error!(error = %err, bin = %binary_path.display(), "daemon self-update exec failed");
+        std::process::exit(1);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::process::Command::new(&binary_path).args(&orig_args).spawn();
+        std::process::exit(0);
+    }
+}
+
 /// Replaces the current daemon process in-place with the newly swapped binary after a brief delay
 /// so the RPC response flushes cleanly back to the mobile client. Preserves PID, CLI args, and data dir.
 pub fn schedule_self_restart(binary_path: PathBuf) {
+    schedule_self_restart_with_cleanup(binary_path, || async {});
+}
+
+/// Replaces the current daemon process in-place after flushing the RPC response and executing a bounded
+/// graceful shutdown callback (stopping MCP children, hibernating/sealing browser profiles, and
+/// checkpointing SQLite WAL) before invoking `exec()`.
+pub fn schedule_self_restart_with_cleanup<F, Fut>(binary_path: PathBuf, cleanup: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
     let orig_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(650));
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            let err = std::process::Command::new(&binary_path).args(&orig_args).exec();
-            tracing::error!(error = %err, bin = %binary_path.display(), "daemon self-update exec failed");
-            std::process::exit(1);
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = std::process::Command::new(&binary_path).args(&orig_args).spawn();
-            std::process::exit(0);
-        }
-    });
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(650)).await;
+            if tokio::time::timeout(Duration::from_secs(15), cleanup())
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    "OTA pre-restart graceful shutdown timed out after 15s; proceeding with exec"
+                );
+            }
+            std::thread::spawn(move || exec_replacement_binary(binary_path, orig_args));
+        });
+    } else {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(650));
+            exec_replacement_binary(binary_path, orig_args);
+        });
+    }
 }
 
 /// Verifies the detached Ed25519 signature (`SHA256SUMS.sig` hex) over `sha256sums_bytes`.
@@ -413,11 +443,23 @@ pub async fn stage_verify_and_swap(
     write_executable(&new_path, artifact_bytes)?;
 
     // Run `<bin>.new --self-check` BEFORE replacing the live binary.
-    let check_res = tokio::time::timeout(
-        self_check_timeout,
-        Command::new(&new_path).arg("--self-check").output(),
-    )
-    .await;
+    // On Linux, concurrent fork/exec in another thread can transiently hold a write fd open
+    // on the newly-written executable (ETXTBSY / os error 26); retry briefly on that errno.
+    let mut attempt = 0u8;
+    let check_res = loop {
+        let res = tokio::time::timeout(
+            self_check_timeout,
+            Command::new(&new_path).arg("--self-check").output(),
+        )
+        .await;
+        match res {
+            Ok(Err(ref e)) if e.raw_os_error() == Some(26) && attempt < 5 => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(25 * u64::from(attempt))).await;
+            }
+            other => break other,
+        }
+    };
 
     match check_res {
         Ok(Ok(output)) if output.status.success() => {}

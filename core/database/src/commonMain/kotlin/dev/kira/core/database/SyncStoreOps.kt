@@ -580,7 +580,14 @@ class SyncApplyScope internal constructor(
                 }
             }
             "message" -> {
-                if (db.messageQueries.getMessage(ownerId).executeAsOneOrNull() != null) {
+                val msg = db.messageQueries.getMessage(ownerId).executeAsOneOrNull()
+                if (msg != null) {
+                    db.messageQueries.relinkChildrenParent(
+                        new_parent_id = msg.parent_id,
+                        now = now,
+                        old_parent_id = msg.id,
+                    )
+                    db.searchQueries.deleteDoc(ownerId)
                     db.messageQueries.deletePartsForMessage(ownerId)
                     db.messageQueries.deleteMessage(ownerId)
                     store.rawDriver().execute(null, "INSERT INTO message_fts(message_fts) VALUES ('rebuild')", 0)

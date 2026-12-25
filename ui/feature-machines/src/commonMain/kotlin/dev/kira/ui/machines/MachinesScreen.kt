@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -202,6 +205,7 @@ data class T3RawItemUi(val position: Long, val role: String, val text: String)
 private data class RawSelection(val machineId: String, val threadId: String, val position: Long? = null)
 
 private val citation = Regex("""^\s*[-•]?\s*\[pos:(\d+)\]""")
+private val wirePreviewPrefix = Regex("""^\[pos:\d+\]\s*(?:\([^)]+\):?\s*)?""")
 
 @Immutable
 data class MachinesScreenState(
@@ -256,7 +260,7 @@ fun MachinesScreen(
                 start = KiraSpacing.l,
                 end = KiraSpacing.l,
                 top = overlay.calculateTopPadding() + KiraSpacing.xs,
-                bottom = overlay.calculateBottomPadding() + KiraSpacing.xl,
+                bottom = overlay.calculateBottomPadding() + KiraSpacing.xl + 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -504,7 +508,7 @@ fun MachinesScreen(
                                 KiraPlainIconButton(
                                     contentDescription = stringResource(Res.string.machine_remove_named, d.label),
                                     onClick = { daemonToRemove = d.id },
-                                    modifier = Modifier.size(34.dp).testTag("machines.daemon.remove.${d.id}"),
+                                    modifier = Modifier.size(44.dp).testTag("machines.daemon.remove.${d.id}"),
                                 ) {
                                     KiraVectorIcon(kind = KiraIconKind.DELETE, tint = Kira.colors.onSurfaceVariant, size = 16.dp)
                                 }
@@ -586,7 +590,7 @@ fun MachinesScreen(
                             KiraPlainIconButton(
                                 contentDescription = stringResource(Res.string.machine_remove_named, m.label),
                                 onClick = { machineToRemove = m.id },
-                                modifier = Modifier.size(34.dp).testTag("machines.remove.${m.id}"),
+                                modifier = Modifier.size(44.dp).testTag("machines.remove.${m.id}"),
                             ) {
                                 KiraVectorIcon(kind = KiraIconKind.DELETE, tint = Kira.colors.onSurfaceVariant, size = 16.dp)
                             }
@@ -633,9 +637,11 @@ fun MachinesScreen(
                         }
                         t.citedDeltaBullets.forEach { bullet ->
                             val position = citation.find(bullet)?.groupValues?.get(1)?.toLongOrNull()
+                            val trimmed = bullet.trimStart('-', '•', ' ')
+                            val displayText = trimmed.replaceFirst(wirePreviewPrefix, "").trim().ifBlank { trimmed }
                             val readRaw = stringResource(Res.string.thread_read_raw)
                             Text(
-                                text = bullet.trimStart('-', ' '),
+                                text = displayText,
                                 style = Kira.typography.body.copy(textDirection = TextDirection.Content),
                                 color = Kira.colors.onSurface,
                                 modifier = if (position == null) Modifier else Modifier.fillMaxWidth()
@@ -782,6 +788,7 @@ fun MachinesScreen(
                 daemonToRemove = null
                 onRemoveDaemon?.invoke(daemonId)
             },
+            modifier = Modifier.testTag("machines.daemon.remove.dialog"),
         )
     }
     machineToRemove?.let { machineId ->
@@ -796,6 +803,7 @@ fun MachinesScreen(
                 machineToRemove = null
                 onRemoveMachine(machineId)
             },
+            modifier = Modifier.testTag("machines.remove.dialog"),
         )
     }
 }
@@ -815,6 +823,8 @@ private fun UpdateDaemonConnectionSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

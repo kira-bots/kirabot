@@ -8,12 +8,16 @@ import dev.kira.domain.mcp.McpAuthKind
 import dev.kira.domain.mcp.McpServerEndpoint
 import dev.kira.domain.mcp.McpStdioSpec
 import dev.kira.domain.mcp.McpTransportKind
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -104,6 +108,50 @@ class StdioMcpClientTest {
                 secretRef = null,
             )
             assertIs<KiraError.InvalidRequest>(assertIs<Outcome.Failure>(client.initialize(server)).error)
+        } finally {
+            client.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun cancellingInitializeKillsChildProcessInsteadOfLeakingIt() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("kira-mcp-stdio-cancel").toFile()
+        val pidFile = dir.resolve("child.pid")
+        val hangingScript = """
+            import os, sys, time
+            with open(${"\""}${pidFile.absolutePath.replace("\\", "\\\\")}${"\""}, "w") as f:
+                f.write(str(os.getpid()))
+            time.sleep(60)
+        """.trimIndent()
+        val script = dir.resolve("hang.py").apply { writeText(hangingScript) }
+        val client = StdioMcpClient(InMemorySecretStore(), requestTimeoutMillis = 20_000)
+        try {
+            val server = McpServerEndpoint(
+                serverId = "hanging",
+                transport = McpTransportKind.STDIO,
+                endpoint = McpStdioSpec("python3", listOf(script.absolutePath), dir.absolutePath).toJson(),
+                authKind = McpAuthKind.NONE,
+                secretRef = null,
+            )
+            val job = launch { client.initialize(server) }
+            var pid: Long? = null
+            repeat(50) {
+                if (pidFile.exists()) {
+                    pid = pidFile.readText().trim().toLongOrNull()
+                    if (pid != null) return@repeat
+                }
+                delay(50)
+            }
+            val childPid = requireNotNull(pid) { "child process never wrote PID file" }
+            job.cancelAndJoin()
+            repeat(20) {
+                if (!ProcessHandle.of(childPid).map { it.isAlive }.orElse(false)) return@repeat
+                delay(50)
+            }
+            assertFalse(
+                ProcessHandle.of(childPid).map { it.isAlive }.orElse(false),
+                "Cancelling initialize() must terminate the spawned child process",
+            )
         } finally {
             client.close()
             dir.deleteRecursively()

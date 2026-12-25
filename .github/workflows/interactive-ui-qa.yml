@@ -31,7 +31,7 @@ concurrency:
 
 env:
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # ui-test-actions v5.5.0
+  UI_HARNESS_REF: 9e494aa5b9c696e839c8f62d8c190d3be9f16efd # ui-test-actions v5.7.4
 
 jobs:
   android-live:
@@ -122,7 +122,7 @@ jobs:
           adb -s emulator-5554 reverse tcp:18080 tcp:18080
 
       - name: Open live interactive ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # v5.5.0
+        uses: ui-test-actions/ui-test-actions@9e494aa5b9c696e839c8f62d8c190d3be9f16efd # v5.7.4
         with:
           target: android
           device: emulator-5554

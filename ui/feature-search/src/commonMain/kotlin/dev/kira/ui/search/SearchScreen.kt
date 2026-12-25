@@ -136,7 +136,7 @@ fun SearchScreen(
                     )
                 }
             } else {
-                itemsIndexed(state.hits, key = { _, hit -> hit.messageId }) { idx, hit ->
+                itemsIndexed(state.hits, key = { idx, hit -> "${hit.messageId}:$idx" }) { idx, hit ->
                     val title = hit.chatTitle.ifBlank { stringResource(Res.string.conversation) }
                     val author = when (hit.roleLabel) {
                         "user" -> userRoleLabel

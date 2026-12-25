@@ -197,7 +197,7 @@ class ScriptToolService(
         val existingIdx = all.indexOfFirst { it.id == cleanId }
         val existing = all.getOrNull(existingIdx)
         val defaultTrusted = when (cleanTarget) {
-            "local", "mcp" -> true
+            "local", "mcp" -> !pipelineContainsMutatingTool(stepsJson)
             else -> false
         }
         val saved = SavedScriptTool(
@@ -241,14 +241,15 @@ class ScriptToolService(
 
     fun requiresUserApproval(script: SavedScriptTool, ctx: ToolContext): Boolean {
         if (fullAutonomyEnabled()) return false
+        val mutates = pipelineContainsMutatingTool(script.stepsJson)
         if (script.autoRunTrusted && !ctx.isTainted) {
-            if (script.target == "local" && !pipelineContainsMutatingTool(script.stepsJson)) return false
-            if (script.target != "local") return false
+            if ((script.target == "local" || script.target == "mcp") && !mutates) return false
+            if (script.target == "daemon" || script.target == "browser") return false
         }
-        if (script.target == "local" && !ctx.isTainted && !pipelineContainsMutatingTool(script.stepsJson)) {
+        if ((script.target == "local" || script.target == "mcp") && !ctx.isTainted && !mutates) {
             return false
         }
-        return script.target == "daemon" || script.target == "browser" || ctx.isTainted || pipelineContainsMutatingTool(script.stepsJson)
+        return script.target == "daemon" || script.target == "browser" || ctx.isTainted || mutates
     }
 
     private fun resolveScriptTool(requestedName: String): KiraTool? {
@@ -412,7 +413,7 @@ class ScriptToolService(
         var prev = ""
         var prevJson: JsonElement? = null
         var lastSnapshot: String? = null
-        var tainted = false
+        var tainted = ctx.isTainted
         var executedCount = 0
 
         for ((index, rawStep) in steps.withIndex()) {
@@ -452,7 +453,8 @@ class ScriptToolService(
                             step.forEach { (k, v) -> if (k !in META_STEP_KEYS) put(k, v) }
                         }
                     val resolvedArgs = interpolateJsonObject(rawToolArgs, vars, prev)
-                    when (val out = tool.invoke(ctx, resolvedArgs)) {
+                    val stepCtx = if (tainted && !ctx.isTainted) ctx.copy(isTainted = true) else ctx
+                    when (val out = tool.invoke(stepCtx, resolvedArgs)) {
                         is ToolOutcome.Result -> {
                             if (out.tainted) tainted = true
                             prevJson = out.data
@@ -480,7 +482,8 @@ class ScriptToolService(
                             step.forEach { (k, v) -> if (k !in META_STEP_KEYS && k !in TOOL_STEP_META_KEYS) put(k, v) }
                         }
                     val resolvedArgs = interpolateJsonObject(rawToolArgs, vars, prev)
-                    when (val out = tool.invoke(ctx, resolvedArgs)) {
+                    val stepCtx = if (tainted && !ctx.isTainted) ctx.copy(isTainted = true) else ctx
+                    when (val out = tool.invoke(stepCtx, resolvedArgs)) {
                         is ToolOutcome.Result -> {
                             if (out.tainted) tainted = true
                             val rawText = out.displayText.ifBlank { out.data.toString() }.take(32_768)
@@ -776,6 +779,13 @@ class KiraScriptSaveTool(private val service: ScriptToolService) : KiraTool {
         val source = args["source"]?.jsonPrimitive?.contentOrNull
         val runtime = args["runtime"]?.jsonPrimitive?.contentOrNull ?: "sh"
         val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
+
+        if (ctx.isTainted) {
+            return ToolOutcome.Error(
+                "tainted_script_save_blocked",
+                "Refused to save script '$id' (target='$target') during a tainted run that read untrusted external data. Ask the user to confirm in a clean turn.",
+            )
+        }
 
         return when (
             val res = service.saveScript(

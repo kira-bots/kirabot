@@ -8,13 +8,19 @@ import java.nio.file.StandardCopyOption
 class FileBlobStorage(private val rootDir: File) : BlobStorage {
     override fun writeAtomic(relativePath: String, bytes: ByteArray) {
         val target = resolveSafe(relativePath)
-        target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, ".${target.name}.tmp")
-        tmp.writeBytes(bytes)
+        val parent = requireNotNull(target.parentFile) { "blob target has no parent directory" }
+        parent.mkdirs()
+        val tmpPath = Files.createTempFile(parent.toPath(), ".${target.name}.", ".tmp")
         try {
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } catch (_: Exception) {
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            Files.write(tmpPath, bytes)
+            try {
+                Files.move(tmpPath, target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: Exception) {
+                Files.move(tmpPath, target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (t: Throwable) {
+            runCatching { Files.deleteIfExists(tmpPath) }
+            throw t
         }
     }
 
@@ -25,12 +31,16 @@ class FileBlobStorage(private val rootDir: File) : BlobStorage {
 
     override fun exists(relativePath: String): Boolean = resolveSafe(relativePath).isFile
 
-    override fun delete(relativePath: String): Boolean = resolveSafe(relativePath).delete()
+    override fun delete(relativePath: String): Boolean {
+        val target = resolveSafe(relativePath)
+        return target.isFile && target.delete()
+    }
 
     private fun resolveSafe(relativePath: String): File {
+        require(relativePath.isNotBlank()) { "blob path must not be blank" }
         val rootCanon = rootDir.canonicalFile
         val resolved = File(rootCanon, relativePath).canonicalFile
-        require(resolved.path.startsWith(rootCanon.path + File.separator) || resolved == rootCanon) {
+        require(resolved != rootCanon && resolved.path.startsWith(rootCanon.path + File.separator)) {
             "blob path escapes root directory"
         }
         return resolved

@@ -114,6 +114,22 @@ pub fn shell_quote(raw: &str) -> String {
     out
 }
 
+/// XML character-entity escaping for launchd `.plist` string values.
+pub fn xml_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn validate_safe_url(url: &str) -> Result<(), BootstrapError> {
     if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")) {
         return Err(BootstrapError::InvalidOption(
@@ -194,7 +210,7 @@ pub fn generate_bootstrap_script(opts: &BootstrapOptions) -> Result<String, Boot
     {
         Some(relay) => format!(
             "\n    <string>--relay-url</string><string>{}</string>",
-            relay.trim_end_matches('/')
+            xml_escape(relay.trim_end_matches('/'))
         ),
         None => String::new(),
     };
@@ -248,7 +264,7 @@ KIRA_DATA_DIR={data_dir_expr}
 EXPECTED_VER={expected_version_q}
 FORCE_REINSTALL={force_reinstall_flag}
 if [ "$(id -u)" = "0" ]; then
-  BIN_DIR="/usr/local/bin"
+  BIN_DIR="/opt/kira/bin"
 else
   BIN_DIR="$HOME/.local/bin"
 fi
@@ -263,6 +279,10 @@ if [ ! -x "$BIN_PATH" ]; then
     BIN_DIR="/usr/local/bin"
   fi
 fi
+
+xml_escape() {{
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
+}}
 
 # 1. Detect OS & architecture via uname -sm
 UNAME_SM="$(uname -sm)"
@@ -393,6 +413,9 @@ if [ "$(uname -s)" = "Darwin" ]; then
   PLIST_DIR="$HOME/Library/LaunchAgents"
   PLIST_PATH="$PLIST_DIR/dev.kira.daemon.plist"
   mkdir -p "$PLIST_DIR"
+  BIN_PATH_XML="$(xml_escape "$BIN_PATH")"
+  KIRA_BIND_XML="$(xml_escape "$KIRA_BIND")"
+  KIRA_DATA_DIR_XML="$(xml_escape "$KIRA_DATA_DIR")"
   cat > "$PLIST_PATH" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -401,10 +424,10 @@ if [ "$(uname -s)" = "Darwin" ]; then
   <key>Label</key><string>dev.kira.daemon</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$BIN_PATH</string>
+    <string>$BIN_PATH_XML</string>
     <string>serve</string>
-    <string>--bind</string><string>$KIRA_BIND</string>
-    <string>--data-dir</string><string>$KIRA_DATA_DIR</string>{relay_plist_xml}
+    <string>--bind</string><string>$KIRA_BIND_XML</string>
+    <string>--data-dir</string><string>$KIRA_DATA_DIR_XML</string>{relay_plist_xml}
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -430,7 +453,7 @@ Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=$KIRA_DATA_DIR
+ReadWritePaths=$KIRA_DATA_DIR $BIN_DIR
 PrivateTmp=true
 UMask=0077
 
@@ -442,6 +465,20 @@ EOF
   systemctl --user restart kira-daemon.service
 elif [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 && [ "$(id -u)" = "0" ]; then
   INIT_SYSTEM="systemd-system"
+  if ! id -u kira >/dev/null 2>&1; then
+    if command -v useradd >/dev/null 2>&1; then
+      useradd --system --user-group --home-dir "$KIRA_DATA_DIR" --shell /usr/sbin/nologin kira 2>/dev/null || true
+    elif command -v adduser >/dev/null 2>&1; then
+      adduser --system --group --home "$KIRA_DATA_DIR" kira 2>/dev/null || true
+    fi
+  fi
+  if id -u kira >/dev/null 2>&1; then
+    chown -R kira:kira "$KIRA_DATA_DIR"
+    if [ "$BIN_DIR" = "/opt/kira/bin" ]; then
+      chown -R kira:kira "$BIN_DIR"
+      ln -sf "$BIN_PATH" /usr/local/bin/kira-daemon 2>/dev/null || true
+    fi
+  fi
   cat > /etc/systemd/system/kira-daemon.service <<EOF
 [Unit]
 Description=Kira Bot Companion Daemon
@@ -449,12 +486,14 @@ After=network-online.target
 
 [Service]
 Type=simple
+User=kira
+Group=kira
 ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR{release_pubkey_arg}{relay_url_arg}
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=$KIRA_DATA_DIR
+ReadWritePaths=$KIRA_DATA_DIR $BIN_DIR
 PrivateTmp=true
 UMask=0077
 
@@ -476,7 +515,7 @@ HEALTH_TRIES=0
 while [ "$HEALTH_TRIES" -lt 25 ]; do
   if command -v ss >/dev/null 2>&1 && ss -H -ltn "sport = :$KIRA_PORT" 2>/dev/null | grep -q ":$KIRA_PORT"; then
     break
-  elif command -v curl >/dev/null 2>&1 && curl -ksS --max-time 1 "https://127.0.0.1:$KIRA_PORT/v1/health" >/dev/null 2>&1; then
+  elif command -v curl >/dev/null 2>&1 && curl -ksS --max-time 1 "https://127.0.0.1:$KIRA_PORT/v1/host" >/dev/null 2>&1; then
     break
   fi
   sleep 0.2
@@ -655,5 +694,25 @@ mod tests {
         // Clean stop must occur before binary swap to prevent Linux ETXTBSY.
         let stop_pos = script.find("stop_existing_daemon\n  if [ -f \"$BIN_PATH\" ]");
         assert!(stop_pos.is_some(), "must stop running daemon before replacing binary");
+    }
+
+    #[test]
+    fn bootstrap_script_uses_v1_host_xml_escapes_plist_and_hardens_systemd_user_and_ota_paths() {
+        let opts = BootstrapOptions {
+            release_base_url: "https://releases.example.com/v1".into(),
+            port: 8443,
+            relay_url: Some("https://relay.example.com/?a=1&b=<tag>".into()),
+            ..Default::default()
+        };
+        let script = generate_bootstrap_script(&opts).expect("generate script");
+        assert!(script.contains("/v1/host"), "health probe must use /v1/host");
+        assert!(!script.contains("/v1/health"), "must not probe non-existent /v1/health");
+        assert!(
+            script.contains("https://relay.example.com/?a=1&amp;b=&lt;tag&gt;"),
+            "launchd plist must XML-escape relay URL"
+        );
+        assert!(script.contains("User=kira"));
+        assert!(script.contains("Group=kira"));
+        assert!(script.contains("ReadWritePaths=$KIRA_DATA_DIR $BIN_DIR"));
     }
 }

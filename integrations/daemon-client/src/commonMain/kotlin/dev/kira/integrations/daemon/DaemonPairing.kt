@@ -48,6 +48,7 @@ data class DaemonPairingUri(
         const val TLS_MODE_CA: String = "ca"
         const val CA_SPKI_PREFIX: String = "ca:"
         private val HEX_64 = Regex("^[0-9a-f]{64}$")
+        internal val NODE_ID_REGEX = Regex("^[A-Za-z0-9._-]{1,64}$")
 
         fun encodeStoredSpkiPin(spkiSha256: String, tlsMode: String): String {
             val clean = spkiSha256.trim().lowercase().removePrefix(CA_SPKI_PREFIX)
@@ -82,6 +83,7 @@ data class DaemonPairingUri(
                 if (relayParsed.protocol.name.lowercase() !in setOf("https", "http")) return null
             }
             if ((endpoint.isEmpty() && rawRelay == null) || node.isEmpty() || nonce.isEmpty()) return null
+            if (!NODE_ID_REGEX.matches(node) || node.contains("..")) return null
             if (!HEX_64.matches(spki) || !HEX_64.matches(pubkey)) return null
             val epUrl = if (endpoint.isNotEmpty()) {
                 val u = runCatching { Url(endpoint) }.getOrNull() ?: return null
@@ -126,15 +128,18 @@ object DaemonInstallSnippets {
     const val DEFAULT_INSTALL_SCRIPT_URL: String =
         "https://raw.githubusercontent.com/kira-bots/kirabot/main/daemon/scripts/install.sh"
 
+    private fun shellQuote(value: String): String = "'${value.replace("'", "'\\''")}'"
+
     fun oneLineCurlCommand(
         installScriptUrl: String = DEFAULT_INSTALL_SCRIPT_URL,
         relayUrl: String? = null,
     ): String {
         val cleanRelay = relayUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        val quotedUrl = shellQuote(installScriptUrl)
         return if (cleanRelay != null) {
-            "KIRA_RELAY_URL=$cleanRelay curl -fsSL $installScriptUrl | sh"
+            "curl -fsSL $quotedUrl | KIRA_RELAY_URL=${shellQuote(cleanRelay)} sh"
         } else {
-            "curl -fsSL $installScriptUrl | sh"
+            "curl -fsSL $quotedUrl | sh"
         }
     }
 
@@ -142,7 +147,7 @@ object DaemonInstallSnippets {
         publicHttpsUrl: String = "https://<id>.preview.oblien.com",
         installScriptUrl: String = DEFAULT_INSTALL_SCRIPT_URL,
     ): String =
-        "KIRA_PUBLIC_HOST=$publicHttpsUrl KIRA_BEHIND_PROXY=1 curl -fsSL $installScriptUrl | sh"
+        "curl -fsSL ${shellQuote(installScriptUrl)} | KIRA_PUBLIC_HOST=${shellQuote(publicHttpsUrl)} KIRA_BEHIND_PROXY=1 sh"
 
     fun dockerComposeSnippet(port: Int = 8443): String =
         """

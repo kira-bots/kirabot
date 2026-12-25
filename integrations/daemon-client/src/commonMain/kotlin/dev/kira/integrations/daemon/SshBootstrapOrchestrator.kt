@@ -203,6 +203,14 @@ class SshBootstrapOrchestrator(
         if (spec.host.isBlank() || spec.username.isBlank()) {
             return Outcome.Failure(KiraError.InvalidRequest("SSH host and username are required"))
         }
+        if (spec.host.any { it == '\r' || it == '\n' || it == '\u0000' } ||
+            spec.username.any { it == '\r' || it == '\n' || it == '\u0000' }
+        ) {
+            return Outcome.Failure(KiraError.InvalidRequest("SSH host and username must not contain control characters"))
+        }
+        if (spec.port !in 1..65_535 || options.port !in 1..65_535) {
+            return Outcome.Failure(KiraError.InvalidRequest("SSH and daemon ports must be in 1..65535"))
+        }
         if (spec.expectedHostKeySha256.isBlank()) {
             return Outcome.Failure(KiraError.Policy("confirm the SSH server host key fingerprint before connecting"))
         }
@@ -275,9 +283,12 @@ class SshBootstrapOrchestrator(
         if (!spec.privateKeyPem.isNullOrBlank()) {
             return base.copy(password = null)
         }
-        val keypair = (ssh.generateEd25519Keypair("kira-${spec.username.trim()}") as? Outcome.Success)?.value
+        val safeComment = "kira-${spec.username.trim().filter { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }}"
+        val keypair = (ssh.generateEd25519Keypair(safeComment) as? Outcome.Success)?.value
             ?: return base
-        val escapedPub = keypair.publicKeyOpenSsh.replace("'", "'\\''")
+        val cleanPub = keypair.publicKeyOpenSsh.trim()
+        if (cleanPub.contains('\n') || cleanPub.contains('\r')) return base
+        val escapedPub = cleanPub.replace("'", "'\\''")
         val installCmd = "mkdir -p \"\$HOME/.ssh\" && chmod 700 \"\$HOME/.ssh\" && " +
             "touch \"\$HOME/.ssh/authorized_keys\" && chmod 600 \"\$HOME/.ssh/authorized_keys\" && " +
             "(grep -qxF '$escapedPub' \"\$HOME/.ssh/authorized_keys\" || printf '%s\\n' '$escapedPub' >> \"\$HOME/.ssh/authorized_keys\")"

@@ -114,6 +114,29 @@
       }
     },
     {
+      "summary": "Focus the composer and wait for UIKit first-responder focus before native text insert (workaround for ui-test-actions#159).",
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "chat.composer.input",
+            "properties": {
+              "focused": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Type the first prompt.",
       "action": {
         "command": "text.insert",
@@ -168,7 +191,7 @@
       }
     },
     {
-      "summary": "Dismiss any remaining keyboard with Escape and verify the system typing key is offscreen before using the reply actions.",
+      "summary": "Dismiss any remaining keyboard with Escape and wait for the bottom tab bar to settle before using the reply actions.",
       "action": {
         "command": "keyboard.press",
         "params": {
@@ -180,11 +203,11 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "q",
             "role": "button",
+            "label": "Settings",
             "visible": true
           },
-          "state": "absent"
+          "state": "present"
         },
         "timeout_ms": 8000
       }

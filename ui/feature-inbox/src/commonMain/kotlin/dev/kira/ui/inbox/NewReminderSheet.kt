@@ -89,7 +89,11 @@ internal fun NewReminderSheet(onSave: suspend (String, String, String) -> Boolea
     val time = LocalTime(hour, minute)
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    KiraSheet(onDismiss = { if (!saving || saved) onDismiss() }, modifier = Modifier.testTag("inbox.reminder.sheet")) { close ->
+    KiraSheet(
+        onDismiss = { if (!saving || saved) onDismiss() },
+        canDismiss = !saving || saved,
+        modifier = Modifier.testTag("inbox.reminder.sheet"),
+    ) { close ->
         Column(
             modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),

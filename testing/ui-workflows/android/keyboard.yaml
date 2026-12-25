@@ -147,6 +147,27 @@
         },
         "timeout_ms": 8000
       }
+    },
+    {
+      "summary": "Dismiss the software keyboard re-opened by text.clear so subsequent workflows see the bottom navigation bar.",
+      "action": {
+        "command": "keyboard.press",
+        "params": {
+          "keys": [
+            "back"
+          ]
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "nav.chat",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
     }
   ]
 }

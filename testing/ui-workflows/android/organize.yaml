@@ -141,9 +141,9 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "text": "Writing"
           },
-          "state": "present"
+          "state": "absent"
         },
         "timeout_ms": 10000
       },
@@ -155,6 +155,16 @@
           },
           "state": "present",
           "timeout_ms": 25000
+        }
+      }
+    },
+    {
+      "summary": "Wait for the settled reply screen before opening chat options.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 10000
         }
       }
     },

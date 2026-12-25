@@ -61,6 +61,7 @@ def _summarize_ips(path: Path) -> str:
 
 
 def main() -> int:
+    os.umask(0o077)
     validated_ip = _validate_ip(os.environ.get("IOS_DEVICE_IP", ""))
     bundle_id = os.environ.get("IOS_BUNDLE_ID", "dev.kira.app.debug").strip() or "dev.kira.app.debug"
     pairing_bundle = os.environ.get("UITA_IOS_PAIRING_BUNDLE", "").strip()
@@ -74,12 +75,13 @@ def main() -> int:
     from ios_physical_driver import RemotePhysicalIosDriver  # type: ignore[import-not-found]
     from pymobiledevice3.services.crash_reports import CrashReportsManager  # type: ignore[import-not-found]
 
+    # Leave target_bundle_id=None so pulling crash logs never launches the app on the physical iPhone.
     driver = RemotePhysicalIosDriver(
         remote_host=validated_ip,
         pairing_bundle=pairing_bundle,
         backend_mode="native",
         transport_label="tailscale",
-        target_bundle_id=bundle_id,
+        target_bundle_id=None,
         app_ids={bundle_id},
         wan_tuning=True,
     )

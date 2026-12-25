@@ -23,12 +23,14 @@ import json
 import os
 import re
 import ssl
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 PORT = int(os.environ.get("KIRA_RELAY_PORT", "8767"))
 LOG = os.environ.get("KIRA_RELAY_LOG")
+LOG_LOCK = threading.Lock()
 OPENCODE_BASE_PATH = os.environ.get("KIRA_RELAY_OPENCODE_PATH", "/inference/go/openai/v1").rstrip("/")
 UPSTREAMS = {
     "opencode": ("opencode.ai", OPENCODE_BASE_PATH, "KIRA_RELAY_OPENCODE_KEY"),
@@ -119,7 +121,7 @@ class RelayHandler(BaseHTTPRequestHandler):
 
     def log_row(self, row):
         if LOG:
-            with open(LOG, "a", encoding="utf-8") as log:
+            with LOG_LOCK, open(LOG, "a", encoding="utf-8") as log:
                 log.write(json.dumps({"t": round(time.time(), 3), **row}, ensure_ascii=False) + "\n")
 
     def route(self, method):

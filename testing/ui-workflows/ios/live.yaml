@@ -15,7 +15,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "onboarding.root"
+            "accessibility_id": "onboarding.skip"
           },
           "state": "present"
         },
@@ -26,14 +26,15 @@
       "summary": "Skip the guide for now.",
       "action": {
         "selector": {
-          "resource_id": "onboarding.skip",
+          "accessibility_id": "onboarding.skip",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "shell.more",
+            "role": "button",
+            "label": "More options",
             "visible": true
           },
           "state": "present"
@@ -45,7 +46,7 @@
       "summary": "Open the Settings tab.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Settings",
           "visible": true
         }
@@ -53,7 +54,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.group.models"
+            "accessibility_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -64,14 +65,14 @@
       "summary": "Open Models & Context.",
       "action": {
         "selector": {
-          "resource_id": "settings.group.models",
+          "accessibility_id": "settings.group.models",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.models"
+            "accessibility_id": "settings.models"
           },
           "state": "present"
         },
@@ -82,14 +83,14 @@
       "summary": "Open the provider setup form for the OpenCode Go relay.",
       "action": {
         "selector": {
-          "resource_id": "settings.models",
+          "accessibility_id": "settings.models",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.provider"
+            "accessibility_id": "model.provider"
           },
           "state": "present"
         },
@@ -100,7 +101,7 @@
       "summary": "Open the provider list.",
       "action": {
         "selector": {
-          "resource_id": "model.provider",
+          "accessibility_id": "model.provider",
           "visible": true
         }
       },
@@ -124,7 +125,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.endpoint"
+            "accessibility_id": "model.endpoint"
           },
           "state": "present"
         },
@@ -139,7 +140,7 @@
           "text": "http://127.0.0.1:8767/opencode/v1",
           "replace": false,
           "selector": {
-            "resource_id": "model.endpoint"
+            "accessibility_id": "model.endpoint"
           },
           "method": "native"
         }
@@ -147,8 +148,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.endpoint",
-            "text_contains": "http://127.0.0.1:8767/opencode/v1"
+            "accessibility_id": "model.endpoint",
+            "value_contains": "http://127.0.0.1:8767/opencode/v1"
           },
           "state": "present"
         },
@@ -163,7 +164,7 @@
           "text": "deepseek-v4.1-flash",
           "replace": false,
           "selector": {
-            "resource_id": "model.id"
+            "accessibility_id": "model.id"
           },
           "method": "native"
         }
@@ -171,8 +172,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.id",
-            "text_contains": "deepseek-v4.1-flash"
+            "accessibility_id": "model.id",
+            "value_contains": "deepseek-v4.1-flash"
           },
           "state": "present"
         },
@@ -188,7 +189,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.save",
+            "accessibility_id": "model.save",
             "visible": true,
             "enabled": true
           },
@@ -242,7 +243,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.save"
+            "accessibility_id": "model.save"
           },
           "state": "absent"
         },
@@ -277,14 +278,14 @@
       "summary": "Open the provider setup form for the Gemini relay.",
       "action": {
         "selector": {
-          "resource_id": "settings.models",
+          "accessibility_id": "settings.models",
           "visible": true
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.provider"
+            "accessibility_id": "model.provider"
           },
           "state": "present"
         },
@@ -295,7 +296,7 @@
       "summary": "Open the provider list.",
       "action": {
         "selector": {
-          "resource_id": "model.provider",
+          "accessibility_id": "model.provider",
           "visible": true
         }
       },
@@ -319,7 +320,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.endpoint"
+            "accessibility_id": "model.endpoint"
           },
           "state": "present"
         },
@@ -334,7 +335,7 @@
           "text": "http://127.0.0.1:8767/gemini/v1",
           "replace": false,
           "selector": {
-            "resource_id": "model.endpoint"
+            "accessibility_id": "model.endpoint"
           },
           "method": "native"
         }
@@ -342,8 +343,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.endpoint",
-            "text_contains": "http://127.0.0.1:8767/gemini/v1"
+            "accessibility_id": "model.endpoint",
+            "value_contains": "http://127.0.0.1:8767/gemini/v1"
           },
           "state": "present"
         },
@@ -358,7 +359,7 @@
           "text": "gemini-3.5-flash-lite",
           "replace": false,
           "selector": {
-            "resource_id": "model.id"
+            "accessibility_id": "model.id"
           },
           "method": "native"
         }
@@ -366,8 +367,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.id",
-            "text_contains": "gemini-3.5-flash-lite"
+            "accessibility_id": "model.id",
+            "value_contains": "gemini-3.5-flash-lite"
           },
           "state": "present"
         },
@@ -383,7 +384,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.save",
+            "accessibility_id": "model.save",
             "visible": true,
             "enabled": true
           },
@@ -437,7 +438,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "model.save"
+            "accessibility_id": "model.save"
           },
           "state": "absent"
         },
@@ -490,7 +491,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "settings.group.models"
+            "accessibility_id": "settings.group.models"
           },
           "state": "present"
         },
@@ -501,7 +502,7 @@
       "summary": "Return to Home chat.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Home",
           "visible": true
         }
@@ -509,7 +510,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -520,7 +521,8 @@
       "summary": "Open the Chats menu.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -546,7 +548,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },
@@ -563,7 +565,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "present"
         },
@@ -578,7 +580,7 @@
           "text": "deepseek-v4.1-flash",
           "replace": false,
           "selector": {
-            "resource_id": "picker.search"
+            "accessibility_id": "picker.search"
           },
           "method": "native"
         }
@@ -590,10 +592,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "picker.model.deepseek-v4.1-flash",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.deepseek-v4.1-flash"
           },
           "state": "present",
           "timeout_ms": 20000
@@ -602,10 +601,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.deepseek-v4.1-flash",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.deepseek-v4.1-flash"
           },
           "state": "present"
         },
@@ -621,10 +617,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.deepseek-v4.1-flash",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.deepseek-v4.1-flash"
           },
           "state": "present"
         },
@@ -635,16 +628,13 @@
       "summary": "Choose deepseek-v4.1-flash for this chat.",
       "action": {
         "selector": {
-          "resource_id": "picker.model.deepseek-v4.1-flash",
-          "within": {
-            "resource_id": "picker.list"
-          }
+          "accessibility_id": "picker.model.deepseek-v4.1-flash"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "absent"
         },
@@ -671,7 +661,7 @@
           "text": "What is 17 times 3? Reply with only the number.",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -679,8 +669,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.input",
-            "text_contains": "What is 17 times 3? Reply with only the number."
+            "accessibility_id": "chat.composer.input",
+            "value_contains": "What is 17 times 3? Reply with only the number."
           },
           "state": "present"
         },
@@ -691,7 +681,7 @@
       "summary": "Send it.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       }
@@ -723,7 +713,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.reply.route"
+            "accessibility_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -736,7 +726,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -745,7 +735,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -757,7 +747,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error"
           },
           "state": "absent"
         },
@@ -784,7 +774,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "present"
         },
@@ -799,7 +789,7 @@
           "text": "gemini-3.5-flash-lite",
           "replace": false,
           "selector": {
-            "resource_id": "picker.search"
+            "accessibility_id": "picker.search"
           },
           "method": "native"
         }
@@ -811,10 +801,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "picker.model.gemini-3.5-flash-lite",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.gemini-3.5-flash-lite"
           },
           "state": "present",
           "timeout_ms": 20000
@@ -823,10 +810,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.gemini-3.5-flash-lite",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.gemini-3.5-flash-lite"
           },
           "state": "present"
         },
@@ -842,10 +826,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.gemini-3.5-flash-lite",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.gemini-3.5-flash-lite"
           },
           "state": "present"
         },
@@ -856,16 +837,13 @@
       "summary": "Choose gemini-3.5-flash-lite for this chat.",
       "action": {
         "selector": {
-          "resource_id": "picker.model.gemini-3.5-flash-lite",
-          "within": {
-            "resource_id": "picker.list"
-          }
+          "accessibility_id": "picker.model.gemini-3.5-flash-lite"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "absent"
         },
@@ -892,7 +870,7 @@
           "text": "What is the capital of Japan? Reply with only the city name.",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -900,8 +878,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.input",
-            "text_contains": "What is the capital of Japan? Reply with only the city name."
+            "accessibility_id": "chat.composer.input",
+            "value_contains": "What is the capital of Japan? Reply with only the city name."
           },
           "state": "present"
         },
@@ -912,7 +890,7 @@
       "summary": "Send it.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       }
@@ -944,7 +922,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.reply.route"
+            "accessibility_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -957,7 +935,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -966,7 +944,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -978,7 +956,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error"
           },
           "state": "absent"
         },
@@ -1055,7 +1033,8 @@
       "summary": "Open the Chats menu.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -1081,7 +1060,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },
@@ -1096,7 +1075,7 @@
           "text": "Please remember two things. My favorite color is teal. I am also allergic to penicillin.",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -1104,8 +1083,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.input",
-            "text_contains": "Please remember two things. My favorite color is teal. I am also allergic to penicillin."
+            "accessibility_id": "chat.composer.input",
+            "value_contains": "Please remember two things. My favorite color is teal. I am also allergic to penicillin."
           },
           "state": "present"
         },
@@ -1116,7 +1095,7 @@
       "summary": "Send it.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       }
@@ -1127,7 +1106,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.reply.route"
+            "accessibility_id": "chat.reply.route"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -1136,7 +1115,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.reply.route"
+            "accessibility_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -1149,7 +1128,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -1158,7 +1137,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -1170,7 +1149,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error"
           },
           "state": "absent"
         },
@@ -1181,7 +1160,8 @@
       "summary": "Open the Chats menu.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -1207,7 +1187,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },
@@ -1224,7 +1204,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "present"
         },
@@ -1239,7 +1219,7 @@
           "text": "deepseek-v4.1-flash",
           "replace": false,
           "selector": {
-            "resource_id": "picker.search"
+            "accessibility_id": "picker.search"
           },
           "method": "native"
         }
@@ -1251,10 +1231,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "picker.model.deepseek-v4.1-flash",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.deepseek-v4.1-flash"
           },
           "state": "present",
           "timeout_ms": 20000
@@ -1263,10 +1240,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.deepseek-v4.1-flash",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.deepseek-v4.1-flash"
           },
           "state": "present"
         },
@@ -1282,10 +1256,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.model.deepseek-v4.1-flash",
-            "within": {
-              "resource_id": "picker.list"
-            }
+            "accessibility_id": "picker.model.deepseek-v4.1-flash"
           },
           "state": "present"
         },
@@ -1296,16 +1267,13 @@
       "summary": "Choose deepseek-v4.1-flash for this chat.",
       "action": {
         "selector": {
-          "resource_id": "picker.model.deepseek-v4.1-flash",
-          "within": {
-            "resource_id": "picker.list"
-          }
+          "accessibility_id": "picker.model.deepseek-v4.1-flash"
         }
       },
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "picker.sheet"
+            "accessibility_id": "picker.auto"
           },
           "state": "absent"
         },
@@ -1332,7 +1300,7 @@
           "text": "Write a 1,200-word story about a lighthouse keeper.",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -1340,8 +1308,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.input",
-            "text_contains": "Write a 1,200-word story about a lighthouse keeper."
+            "accessibility_id": "chat.composer.input",
+            "value_contains": "Write a 1,200-word story about a lighthouse keeper."
           },
           "state": "present"
         },
@@ -1352,7 +1320,7 @@
       "summary": "Send it.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       }
@@ -1363,7 +1331,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.composer.stop"
+            "accessibility_id": "chat.composer.stop"
           },
           "state": "present",
           "timeout_ms": 20000
@@ -1372,7 +1340,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.stop"
+            "accessibility_id": "chat.composer.stop"
           },
           "state": "present"
         },
@@ -1383,7 +1351,7 @@
       "summary": "Stop the reply while it streams.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.stop"
+          "accessibility_id": "chat.composer.stop"
         }
       }
     },
@@ -1393,7 +1361,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present",
           "timeout_ms": 15000
@@ -1402,7 +1370,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -1436,7 +1404,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.regenerate"
+            "accessibility_id": "chat.message.regenerate"
           },
           "state": "present"
         },
@@ -1447,7 +1415,7 @@
       "summary": "Regenerate the stopped reply.",
       "action": {
         "selector": {
-          "resource_id": "chat.message.regenerate",
+          "accessibility_id": "chat.message.regenerate",
           "visible": true
         }
       }
@@ -1480,7 +1448,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -1489,7 +1457,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -1502,7 +1470,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.message.reply.previous",
+            "accessibility_id": "chat.message.reply.previous",
             "visible": true,
             "enabled": true
           },
@@ -1513,7 +1481,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.message.reply.previous",
+            "accessibility_id": "chat.message.reply.previous",
             "visible": true,
             "enabled": true
           },
@@ -1536,7 +1504,7 @@
       "summary": "Open Memory.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Memory",
           "visible": true
         }
@@ -1544,7 +1512,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "memory.root"
+            "accessibility_id": "memory.filter.preferences"
           },
           "state": "present"
         },
@@ -1579,10 +1547,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "text_contains": "teal",
-            "within": {
-              "resource_id": "memory.list"
-            }
+            "text_contains": "teal"
           },
           "state": "present",
           "timeout_ms": 15000
@@ -1591,10 +1556,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "teal",
-            "within": {
-              "resource_id": "memory.list"
-            }
+            "text_contains": "teal"
           },
           "state": "present"
         },
@@ -1668,10 +1630,7 @@
       "expect": {
         "element": {
           "selector": {
-            "text_contains": "enicillin",
-            "within": {
-              "resource_id": "memory.list"
-            }
+            "text_contains": "enicillin"
           },
           "state": "present"
         },
@@ -1692,7 +1651,7 @@
       "summary": "Go back to Home.",
       "action": {
         "selector": {
-          "role": "radio",
+          "role": "button",
           "label": "Home",
           "visible": true
         }
@@ -1700,7 +1659,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.root"
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
@@ -1711,7 +1670,8 @@
       "summary": "Open the Chats menu.",
       "action": {
         "selector": {
-          "resource_id": "shell.more",
+          "role": "button",
+          "label": "More options",
           "visible": true
         }
       },
@@ -1737,7 +1697,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.empty"
+            "accessibility_id": "chat.shortcut.0"
           },
           "state": "present"
         },
@@ -1752,7 +1712,7 @@
           "text": "What is my favorite color? Answer in one word.",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -1760,8 +1720,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.input",
-            "text_contains": "What is my favorite color? Answer in one word."
+            "accessibility_id": "chat.composer.input",
+            "value_contains": "What is my favorite color? Answer in one word."
           },
           "state": "present"
         },
@@ -1772,7 +1732,7 @@
       "summary": "Send it.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       }
@@ -1804,7 +1764,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.reply.route"
+            "accessibility_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -1817,7 +1777,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -1826,7 +1786,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -1838,7 +1798,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error"
           },
           "state": "absent"
         },
@@ -1859,7 +1819,7 @@
       "summary": "Open the space menu.",
       "action": {
         "selector": {
-          "resource_id": "chat.space",
+          "accessibility_id": "chat.space",
           "visible": true
         }
       },
@@ -1883,7 +1843,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "space.new.sheet"
+            "accessibility_id": "space.new.name"
           },
           "state": "present"
         },
@@ -1898,7 +1858,7 @@
           "text": "Work",
           "replace": false,
           "selector": {
-            "resource_id": "space.new.name"
+            "accessibility_id": "space.new.name"
           },
           "method": "native"
         }
@@ -1906,8 +1866,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "space.new.name",
-            "text_contains": "Work"
+            "accessibility_id": "space.new.name",
+            "value_contains": "Work"
           },
           "state": "present"
         },
@@ -1925,7 +1885,7 @@
       "summary": "Keep this space's memories separate.",
       "action": {
         "selector": {
-          "resource_id": "space.new.isolated",
+          "accessibility_id": "space.new.isolated",
           "visible": true
         }
       }
@@ -1944,7 +1904,7 @@
       "summary": "Create the space.",
       "action": {
         "selector": {
-          "resource_id": "space.new.create",
+          "accessibility_id": "space.new.create",
           "visible": true
         }
       }
@@ -1955,7 +1915,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "space.new.sheet"
+            "accessibility_id": "space.new.name"
           },
           "state": "absent",
           "timeout_ms": 10000
@@ -1964,7 +1924,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "space.new.sheet"
+            "accessibility_id": "space.new.name"
           },
           "state": "absent"
         },
@@ -1976,8 +1936,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.space",
-            "text_contains": "Work"
+            "accessibility_id": "chat.space",
+            "label_contains": "Work"
           },
           "state": "present"
         },
@@ -1992,7 +1952,7 @@
           "text": "What is my favorite color? If you do not know, reply with exactly: UNKNOWN",
           "replace": false,
           "selector": {
-            "resource_id": "chat.composer.input"
+            "accessibility_id": "chat.composer.input"
           },
           "method": "native"
         }
@@ -2000,8 +1960,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.input",
-            "text_contains": "What is my favorite color? If you do not know, reply with exactly: UNKNOWN"
+            "accessibility_id": "chat.composer.input",
+            "value_contains": "What is my favorite color? If you do not know, reply with exactly: UNKNOWN"
           },
           "state": "present"
         },
@@ -2012,7 +1972,7 @@
       "summary": "Send it.",
       "action": {
         "selector": {
-          "resource_id": "chat.composer.send",
+          "accessibility_id": "chat.composer.send",
           "visible": true
         }
       }
@@ -2023,7 +1983,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.reply.route"
+            "accessibility_id": "chat.reply.route"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -2032,7 +1992,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.reply.route"
+            "accessibility_id": "chat.reply.route"
           },
           "state": "present"
         },
@@ -2045,7 +2005,7 @@
         "command": "element.wait",
         "params": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present",
           "timeout_ms": 30000
@@ -2054,7 +2014,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.composer.voice"
+            "accessibility_id": "chat.composer.voice"
           },
           "state": "present"
         },
@@ -2066,7 +2026,7 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.error"
+            "accessibility_id": "chat.error"
           },
           "state": "absent"
         },
@@ -2111,7 +2071,7 @@
       "summary": "Open the space menu again.",
       "action": {
         "selector": {
-          "resource_id": "chat.space",
+          "accessibility_id": "chat.space",
           "visible": true
         }
       },
@@ -2135,8 +2095,8 @@
       "expect": {
         "element": {
           "selector": {
-            "resource_id": "chat.space",
-            "text_contains": "Personal"
+            "accessibility_id": "chat.space",
+            "label_contains": "Personal"
           },
           "state": "present"
         },

@@ -28,16 +28,27 @@ import dev.kira.platform.notifications.IosLocalNotifier
 import dev.kira.platform.oauth.IosOAuthBrowser
 import kotlin.coroutines.resume
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.readBytes
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import platform.AVFAudio.AVAudioSession
 import platform.Foundation.NSBundle
+import platform.Foundation.NSData
+import platform.Foundation.NSFileManager
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
+import platform.Foundation.dataWithContentsOfFile
 import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
@@ -161,9 +172,72 @@ private val iosOAuthBrowser = IosOAuthBrowser(
     httpsCallbackHost = NSBundle.mainBundle.objectForInfoDictionaryKey("KiraOAuthCallbackHost") as? String,
 )
 
-/** Routes an inbound `kira://` deep link (`kira://voice/start`, `kira://chat/new`, etc.) into [KiraApp]. */
+private val iosBackgroundScope = CoroutineScope(
+    SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, _ -> },
+)
+private val SHARE_INTAKE_UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+/** Routes an inbound `kira://` deep link (`kira://voice/start`, `kira://chat/new`, `kira://share-intake/<uuid>`, etc.) into [KiraApp]. */
 @Suppress("unused")
-fun handleDeepLinkUrl(url: String): Boolean = publishIosDeepLink(url)
+fun handleDeepLinkUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    val sharePrefix = "kira://share-intake/"
+    if (trimmed.startsWith(sharePrefix, ignoreCase = true)) {
+        val intakeId = trimmed.substring(sharePrefix.length).substringBefore('?').substringBefore('#').trim()
+        if (SHARE_INTAKE_UUID_REGEX.matches(intakeId)) {
+            iosBackgroundScope.launch { ingestIosShareIntake(intakeId) }
+        }
+    }
+    return publishIosDeepLink(url)
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun ingestIosShareIntake(intakeId: String) {
+    val groupId = (NSBundle.mainBundle.objectForInfoDictionaryKey("KiraAppGroupIdentifier") as? String)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: "group.dev.kira.app"
+    val fm = NSFileManager.defaultManager
+    val containerUrl = fm.containerURLForSecurityApplicationGroupIdentifier(groupId) ?: return
+    val basePath = containerUrl.path ?: return
+    val intakeDir = "$basePath/shared-intake/$intakeId"
+    val manifestPath = "$intakeDir/manifest.json"
+    try {
+        val manifestData = NSData.dataWithContentsOfFile(manifestPath) ?: return
+        val manifestLen = manifestData.length.toInt()
+        if (manifestLen <= 0 || manifestLen > 1024 * 1024) return
+        val manifestBytes = manifestData.bytes?.readBytes(manifestLen) ?: return
+        val root = runCatching { Json.parseToJsonElement(manifestBytes.decodeToString()) as? JsonObject }.getOrNull() ?: return
+        val items = root["items"] as? JsonArray ?: return
+        val payloads = mutableListOf<dev.kira.platform.sharein.SharedPayload>()
+        for (el in items) {
+            val obj = el as? JsonObject ?: continue
+            val kind = (obj["kind"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            when (kind) {
+                "text", "url" -> {
+                    val text = ((obj["text"] ?: obj["url"]) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                    if (text != null) payloads += dev.kira.platform.sharein.SharedPayload.Text(text)
+                }
+                "file" -> {
+                    val fileName = (obj["fileName"] as? JsonPrimitive)?.contentOrNull?.takeIf {
+                        it.isNotBlank() && '/' !in it && ".." !in it
+                    } ?: continue
+                    val mime = (obj["mimeType"] as? JsonPrimitive)?.contentOrNull ?: "application/octet-stream"
+                    val fileData = NSData.dataWithContentsOfFile("$intakeDir/$fileName") ?: continue
+                    val len = fileData.length.toInt()
+                    if (len <= 0 || len > 50 * 1024 * 1024) continue
+                    val fileBytes = fileData.bytes?.readBytes(len) ?: continue
+                    payloads += dev.kira.platform.sharein.SharedPayload.Binary(mime, fileName, fileBytes)
+                }
+            }
+        }
+        if (payloads.isNotEmpty()) {
+            dev.kira.app.di.currentKiraKoinOrNull()?.getOrNull<dev.kira.platform.sharein.ShareIntakeBridge>()?.submitAll(payloads)
+        }
+    } finally {
+        runCatching { fm.removeItemAtPath(intakeDir, error = null) }
+    }
+}
 
 /** Arms one-shot shell route restoration right before SwiftUI recreates `ComposeUIViewController` on iOS Metal recovery. */
 @Suppress("unused")
@@ -265,7 +339,7 @@ private fun registerResumeObservers() {
             }
         }
         KiraAppEvents.notifyBackground()
-        CoroutineScope(Dispatchers.Default).launch {
+        iosBackgroundScope.launch {
             try {
                 withTimeoutOrNull(3_000L) {
                     processKiraControllerOrNull()?.flushDebugLogs() ?: KiraLog.flush(1_500L)

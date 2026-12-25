@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds Kira's iOS app (KiraShared.framework + Compose resources + Kira.app)
-# on ubuntu-24.04 using ios-linux/darwinkit v1.1.5 and our private GHCR Apple SDK package.
+# on ubuntu-24.04 using ios-linux/darwinkit v1.1.11 and our private GHCR Apple SDK package.
 # Set IOS_TARGET_MODE=device for arm64-apple-ios (physical iPhone .app ready for signing),
 # or leave default IOS_TARGET_MODE=simulator for arm64-apple-ios-simulator (x86sim).
 set -euo pipefail
@@ -26,7 +26,7 @@ case "$IOS_TARGET_MODE" in
     BUNDLE_ID="${IOS_BUNDLE_ID:-dev.kira.app.uitest}"
     DISPLAY_NAME="${IOS_DISPLAY_NAME:-Kira}"
     SWIFT_DEFINES='["DEBUG", "UI_TEST"]'
-    UITEST_SEED_XML="<true/>"
+    IOS_UITEST_SEED="${IOS_UITEST_SEED:-true}"
     ;;
   device)
     KONAN_TARGET="ios_arm64"
@@ -38,7 +38,7 @@ case "$IOS_TARGET_MODE" in
     BUNDLE_ID="${IOS_BUNDLE_ID:-dev.kira.app.debug}"
     DISPLAY_NAME="${IOS_DISPLAY_NAME:-KiraBot Debug}"
     SWIFT_DEFINES='["DEBUG"]'
-    UITEST_SEED_XML="<false/>"
+    IOS_UITEST_SEED="${IOS_UITEST_SEED:-false}"
     ;;
   *)
     echo "Unsupported IOS_TARGET_MODE: $IOS_TARGET_MODE (expected simulator or device)" >&2
@@ -253,6 +253,11 @@ EOF
 )
 fi
 
+UITEST_SEED_PLIST_LINE=""
+if [[ "$IOS_UITEST_SEED" == "true" ]]; then
+  UITEST_SEED_PLIST_LINE="  <key>KiraUiTestSeed</key><true/>"
+fi
+
 cat > "$INFO_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -267,7 +272,7 @@ cat > "$INFO_PLIST" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0.0-rc.2</string>
   <key>CFBundleVersion</key><string>1</string>
-  <key>KiraUiTestSeed</key>${UITEST_SEED_XML}
+${UITEST_SEED_PLIST_LINE}
   <key>KiraVisualTour</key><false/>
   <key>KiraOAuthCallbackHost</key><string>links.kira.invalid</string>
   <key>LSRequiresIPhoneOS</key><true/>

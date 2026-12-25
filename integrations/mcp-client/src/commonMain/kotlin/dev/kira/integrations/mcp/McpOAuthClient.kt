@@ -8,16 +8,22 @@ import dev.kira.core.net.Origin
 import dev.kira.core.net.toKiraError
 import dev.kira.domain.providers.OpenRouterAuth
 import dev.kira.domain.providers.PkceSession
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.forms.FormDataContent
 import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.Parameters
+import io.ktor.http.Url
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLParameter
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
+import kotlinx.io.Buffer
+import kotlinx.io.readByteArray
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -69,11 +75,18 @@ class McpOAuthClient(
     suspend fun discoverProtectedResource(metadataUrl: String): Outcome<ProtectedResourceMetadata> {
         val origin = Origin.parse(metadataUrl) ?: return Outcome.Failure(KiraError.InvalidRequest("invalid metadata URL"))
         return try {
-            val resp = broker.client(purpose, origin).get(metadataUrl)
+            val resp = broker.client(purpose, origin).get(metadataUrl) {
+                timeout {
+                    requestTimeoutMillis = OAUTH_HTTP_TIMEOUT_MS
+                    socketTimeoutMillis = OAUTH_HTTP_TIMEOUT_MS
+                }
+            }
             if (resp.status.value !in 200..299) {
                 return Outcome.Failure(KiraError.ProviderUnavailable("RFC 9728 HTTP ${resp.status.value}"))
             }
-            val obj = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+            val body = readBoundedBody(resp)
+                ?: return Outcome.Failure(KiraError.Policy("RFC 9728 metadata exceeded size limit"))
+            val obj = json.parseToJsonElement(body).jsonObject
             val resource = obj["resource"]?.jsonPrimitive?.contentOrNull ?: metadataUrl
             val servers = obj["authorization_servers"]?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
             if (servers.isEmpty()) return Outcome.Failure(KiraError.InvalidRequest("no authorization_servers in metadata"))
@@ -126,22 +139,38 @@ class McpOAuthClient(
         for (wellKnown in candidates) {
             val origin = Origin.parse(wellKnown) ?: continue
             val attempt = try {
-                val resp = broker.client(purpose, origin).get(wellKnown)
+                val resp = broker.client(purpose, origin).get(wellKnown) {
+                    timeout {
+                        requestTimeoutMillis = OAUTH_HTTP_TIMEOUT_MS
+                        socketTimeoutMillis = OAUTH_HTTP_TIMEOUT_MS
+                    }
+                }
                 if (resp.status.value !in 200..299) {
                     Outcome.Failure(KiraError.ProviderUnavailable("RFC 8414 HTTP ${resp.status.value}"))
                 } else {
-                    val obj = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+                    val body = readBoundedBody(resp)
+                        ?: return Outcome.Failure(KiraError.Policy("RFC 8414 metadata exceeded size limit"))
+                    val obj = json.parseToJsonElement(body).jsonObject
                     val authEp = obj["authorization_endpoint"]?.jsonPrimitive?.contentOrNull
                     val tokenEp = obj["token_endpoint"]?.jsonPrimitive?.contentOrNull
+                    val regEp = obj["registration_endpoint"]?.jsonPrimitive?.contentOrNull
+                    val challengeMethods = (obj["code_challenge_methods_supported"] as? JsonArray)
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }
                     if (authEp == null || tokenEp == null) {
                         Outcome.Failure(KiraError.InvalidRequest("missing authorization_endpoint or token_endpoint"))
+                    } else if (!isValidOAuthEndpointUrl(authEp) || !isValidOAuthEndpointUrl(tokenEp) ||
+                        (regEp != null && !isValidOAuthEndpointUrl(regEp))
+                    ) {
+                        Outcome.Failure(KiraError.Policy("unsafe OAuth endpoint URL scheme"))
+                    } else if (challengeMethods != null && "S256" !in challengeMethods) {
+                        Outcome.Failure(KiraError.Policy("OAuth server does not advertise PKCE S256 support"))
                     } else {
                         Outcome.Success(
                             AuthServerMetadata(
                                 issuer = obj["issuer"]?.jsonPrimitive?.contentOrNull ?: clean,
                                 authorizationEndpoint = authEp,
                                 tokenEndpoint = tokenEp,
-                                registrationEndpoint = obj["registration_endpoint"]?.jsonPrimitive?.contentOrNull,
+                                registrationEndpoint = regEp,
                             ),
                         )
                     }
@@ -196,13 +225,19 @@ class McpOAuthClient(
         }.toString()
         return try {
             val resp = broker.client(purpose, origin).post(registrationEndpoint) {
+                timeout {
+                    requestTimeoutMillis = OAUTH_HTTP_TIMEOUT_MS
+                    socketTimeoutMillis = OAUTH_HTTP_TIMEOUT_MS
+                }
                 contentType(ContentType.Application.Json)
                 setBody(body)
             }
             if (resp.status.value !in 200..299) {
                 return Outcome.Failure(KiraError.ProviderUnavailable("DCR HTTP ${resp.status.value}"))
             }
-            val obj = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+            val respBody = readBoundedBody(resp)
+                ?: return Outcome.Failure(KiraError.Policy("DCR response exceeded size limit"))
+            val obj = json.parseToJsonElement(respBody).jsonObject
             val cid = obj["client_id"]?.jsonPrimitive?.contentOrNull
                 ?: return Outcome.Failure(KiraError.InvalidRequest("missing client_id from DCR"))
             Outcome.Success(RegisteredOAuthClient(cid, obj["client_secret"]?.jsonPrimitive?.contentOrNull))
@@ -221,6 +256,7 @@ class McpOAuthClient(
         resource: String? = null,
         scope: String? = null,
     ): Pair<PkceSession, String> {
+        require(isValidOAuthEndpointUrl(authEndpoint)) { "unsafe OAuth authorization_endpoint: $authEndpoint" }
         val pkce = OpenRouterAuth.createPkceSession(redirectUri)
         val params = buildList {
             add("response_type=code")
@@ -246,12 +282,16 @@ class McpOAuthClient(
         pkceVerifier: String,
         resource: String? = null,
     ): Outcome<OAuthTokenResponse> {
-        if (expectedState != receivedState) {
+        if (expectedState.isBlank() || receivedState.isBlank() || !constantTimeEquals(expectedState, receivedState)) {
             return Outcome.Failure(KiraError.Auth("OAuth state mismatch"))
         }
         val origin = Origin.parse(tokenEndpoint) ?: return Outcome.Failure(KiraError.InvalidRequest("invalid token URL"))
         return try {
             val resp = broker.client(purpose, origin).post(tokenEndpoint) {
+                timeout {
+                    requestTimeoutMillis = OAUTH_HTTP_TIMEOUT_MS
+                    socketTimeoutMillis = OAUTH_HTTP_TIMEOUT_MS
+                }
                 setBody(
                     FormDataContent(
                         Parameters.build {
@@ -265,7 +305,9 @@ class McpOAuthClient(
                     ),
                 )
             }
-            parseTokenResponse(resp.status.value, resp.bodyAsText())
+            val body = readBoundedBody(resp)
+                ?: return Outcome.Failure(KiraError.Policy("OAuth token response exceeded size limit"))
+            parseTokenResponse(resp.status.value, body)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -282,6 +324,10 @@ class McpOAuthClient(
         val origin = Origin.parse(tokenEndpoint) ?: return Outcome.Failure(KiraError.InvalidRequest("invalid token URL"))
         return try {
             val resp = broker.client(purpose, origin).post(tokenEndpoint) {
+                timeout {
+                    requestTimeoutMillis = OAUTH_HTTP_TIMEOUT_MS
+                    socketTimeoutMillis = OAUTH_HTTP_TIMEOUT_MS
+                }
                 setBody(
                     FormDataContent(
                         Parameters.build {
@@ -293,7 +339,9 @@ class McpOAuthClient(
                     ),
                 )
             }
-            parseTokenResponse(resp.status.value, resp.bodyAsText())
+            val body = readBoundedBody(resp)
+                ?: return Outcome.Failure(KiraError.Policy("OAuth refresh response exceeded size limit"))
+            parseTokenResponse(resp.status.value, body)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -303,6 +351,14 @@ class McpOAuthClient(
 
     private fun parseTokenResponse(status: Int, body: String): Outcome<OAuthTokenResponse> {
         if (status == 401 || status == 403) return Outcome.Failure(KiraError.Auth("OAuth token HTTP $status"))
+        if (status == 400) {
+            val oauthErr = runCatching {
+                json.parseToJsonElement(body).jsonObject["error"]?.jsonPrimitive?.contentOrNull?.lowercase()
+            }.getOrNull()
+            if (oauthErr in AUTH_ERROR_CODES) {
+                return Outcome.Failure(KiraError.Auth("OAuth token HTTP 400: $oauthErr"))
+            }
+        }
         if (status !in 200..299) return Outcome.Failure(KiraError.ProviderUnavailable("OAuth token HTTP $status"))
         val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
             ?: return Outcome.Failure(KiraError.Unknown("invalid token JSON"))
@@ -317,8 +373,55 @@ class McpOAuthClient(
         )
     }
 
+    private suspend fun readBoundedBody(response: HttpResponse): String? {
+        val channel = response.bodyAsChannel()
+        val buf = ByteArray(8 * 1024)
+        val out = Buffer()
+        while (true) {
+            val n = channel.readAvailable(buf, 0, buf.size)
+            if (n == -1) break
+            if (out.size + n > MAX_OAUTH_BODY_BYTES) return null
+            out.write(buf, 0, n)
+        }
+        return out.readByteArray().decodeToString()
+    }
+
+    private fun isValidOAuthEndpointUrl(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || '#' in trimmed) return false
+        val parsed = runCatching { Url(trimmed) }.getOrNull() ?: return false
+        if (parsed.user != null || parsed.password != null) return false
+        val scheme = parsed.protocol.name.lowercase()
+        if (scheme == "https") return parsed.host.isNotBlank()
+        if (scheme == "http") {
+            val host = parsed.host.lowercase().trim('[', ']')
+            return host == "127.0.0.1" || host == "localhost" || host == "::1"
+        }
+        return false
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        val ab = a.encodeToByteArray()
+        val bb = b.encodeToByteArray()
+        var diff = ab.size xor bb.size
+        val len = minOf(ab.size, bb.size)
+        for (i in 0 until len) {
+            diff = diff or (ab[i].toInt() xor bb[i].toInt())
+        }
+        return diff == 0
+    }
+
     companion object {
         private const val WELL_KNOWN_RESOURCE = "/.well-known/oauth-protected-resource"
+        private const val OAUTH_HTTP_TIMEOUT_MS = 20_000L
+        private const val MAX_OAUTH_BODY_BYTES = 64L * 1024L
+        private val AUTH_ERROR_CODES = setOf(
+            "invalid_grant",
+            "invalid_client",
+            "unauthorized_client",
+            "invalid_token",
+            "access_denied",
+        )
         private val RESOURCE_META_REGEX = Regex("""resource_metadata="([^"]+)"""")
     }
 }

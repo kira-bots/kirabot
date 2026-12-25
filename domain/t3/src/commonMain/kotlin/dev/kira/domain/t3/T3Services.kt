@@ -275,6 +275,7 @@ class MachineService(
     private val tokenRefresher: T3TokenRefresher? = null,
     private val clock: KiraClock = KiraClock.System,
 ) {
+    private val verifiedLock = dev.kira.core.common.SimpleLock()
     private val verifiedAtMillis = mutableMapOf<String, Long>()
 
     suspend fun pairMachine(
@@ -369,7 +370,7 @@ class MachineService(
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown machine $machineId"))
         if (m.quarantined != 0L) {
             store.t3.updateStatus(machineId, T3ConnectionStatus.SIGNED_OUT.wire)
-            verifiedAtMillis.remove(machineId)
+            verifiedLock.withLock { verifiedAtMillis.remove(machineId) }
             syncDestinations()
             return Outcome.Success(T3ConnectionStatus.SIGNED_OUT)
         }
@@ -381,16 +382,16 @@ class MachineService(
                     else -> T3ConnectionStatus.UNREACHABLE
                 }
                 store.t3.updateStatus(machineId, nextStatus.wire)
-                verifiedAtMillis.remove(machineId)
+                verifiedLock.withLock { verifiedAtMillis.remove(machineId) }
                 syncDestinations()
                 Outcome.Success(nextStatus)
             }
             is Outcome.Success -> {
                 val status = if (env.value.environmentId != m.environment_id) {
-                    verifiedAtMillis.remove(machineId)
+                    verifiedLock.withLock { verifiedAtMillis.remove(machineId) }
                     T3ConnectionStatus.IDENTITY_MISMATCH
                 } else {
-                    verifiedAtMillis[machineId] = clock.nowMillis()
+                    verifiedLock.withLock { verifiedAtMillis[machineId] = clock.nowMillis() }
                     T3ConnectionStatus.CONNECTED
                 }
                 store.t3.updateStatus(machineId, status.wire)
@@ -413,7 +414,7 @@ class MachineService(
         if (m.status == T3ConnectionStatus.IDENTITY_MISMATCH.wire) {
             return Outcome.Failure(KiraError.Policy("machine $machineId failed identity verification"))
         }
-        val lastOk = verifiedAtMillis[machineId]
+        val lastOk = verifiedLock.withLock { verifiedAtMillis[machineId] }
         if (lastOk == null || clock.nowMillis() - lastOk > IDENTITY_VERIFY_TTL_MS) {
             when (val h = checkHealth(machineId)) {
                 is Outcome.Failure -> return h
@@ -440,7 +441,7 @@ class MachineService(
             secrets.delete(accessRef)
         }
         secrets.delete(SecretRef("t3/$machineId/refresh"))
-        verifiedAtMillis.remove(machineId)
+        verifiedLock.withLock { verifiedAtMillis.remove(machineId) }
         store.t3.removeMachine(machineId)
         syncDestinations()
     }

@@ -93,8 +93,8 @@ class AndroidKeystoreSecretStore(
             sessionCache.remove(ref)
         }
         if (bytes.size < 2 || bytes[0] != FORMAT_VERSION) throw SecretStoreException(Kind.CORRUPTED, "unknown secret format")
-        val ivLength = bytes[1].toInt()
-        if (bytes.size < 2 + ivLength + TAG_BYTES) throw SecretStoreException(Kind.CORRUPTED, "truncated secret")
+        val ivLength = bytes[1].toInt() and 0xFF
+        if (ivLength <= 0 || bytes.size < 2 + ivLength + TAG_BYTES) throw SecretStoreException(Kind.CORRUPTED, "truncated secret")
         val iv = bytes.copyOfRange(2, 2 + ivLength)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         initOrThrow { cipher.init(Cipher.DECRYPT_MODE, wrappingKey(), GCMParameterSpec(TAG_BYTES * 8, iv)) }

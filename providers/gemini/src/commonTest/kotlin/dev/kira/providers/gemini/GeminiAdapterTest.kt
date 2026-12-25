@@ -344,6 +344,29 @@ class GeminiAdapterTest {
             "## Vision Extraction Hint" in visionTurnBody["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content,
         )
 
+        // Consecutive MessageRole.TOOL turns must merge into one "user" content entry, and cachedContent must omit systemInstruction/tools.
+        val parallelToolsBody = adapter.buildGenerateRequestBody(
+            InferenceRequest(
+                route = route,
+                account = account,
+                systemPrompt = "System prompt",
+                messages = listOf(
+                    InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Check both"))),
+                    InferenceMessage(MessageRole.ASSISTANT, listOf(InferencePart.ToolCall("c1", "t1", "{}"), InferencePart.ToolCall("c2", "t2", "{}"))),
+                    InferenceMessage(MessageRole.TOOL, listOf(InferencePart.ToolResult("c1", "t1", "ok1"))),
+                    InferenceMessage(MessageRole.TOOL, listOf(InferencePart.ToolResult("c2", "t2", "ok2"))),
+                ),
+                tools = listOf(ToolDefinition("t1", "d1", buildJsonObject { put("type", "object") })),
+                options = buildJsonObject { put("cachedContent", "cachedContents/abc123") },
+            ),
+        )
+        assertEquals("cachedContents/abc123", parallelToolsBody["cachedContent"]!!.jsonPrimitive.content)
+        assertFalse(parallelToolsBody.containsKey("systemInstruction"), "cachedContent must omit systemInstruction")
+        assertFalse(parallelToolsBody.containsKey("tools"), "cachedContent must omit tools")
+        val mergedContents = parallelToolsBody["contents"]!!.jsonArray
+        assertEquals(3, mergedContents.size, "adjacent TOOL messages must merge into a single user turn")
+        assertEquals(2, mergedContents[2].jsonObject["parts"]!!.jsonArray.size)
+
         broker.close()
     }
 

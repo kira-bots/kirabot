@@ -92,6 +92,29 @@
       }
     },
     {
+      "summary": "Focus the search field and wait for UIKit first-responder focus before native text insert (workaround for ui-test-actions#159).",
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "search.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "search.input",
+            "properties": {
+              "focused": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Search English by prefix: Nativ must match NativeCmpKit.",
       "action": {
         "command": "text.insert",

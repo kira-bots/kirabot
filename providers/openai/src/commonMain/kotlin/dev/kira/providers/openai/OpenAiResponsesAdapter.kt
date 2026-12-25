@@ -124,6 +124,8 @@ class OpenAiResponsesAdapter(
         }
         val payload = buildResponsesRequestBody(request).toString()
         val callIdByItemId = mutableMapOf<String, String>()
+        val argsDeltaSeen = mutableSetOf<String>()
+        val endedCalls = mutableSetOf<String>()
         var sawToolCall = false
         var completedEmitted = false
 
@@ -170,12 +172,19 @@ class OpenAiResponsesAdapter(
                             val itemId = obj["item_id"]?.jsonPrimitive?.contentOrNull
                             val callId = obj["call_id"]?.jsonPrimitive?.contentOrNull ?: itemId?.let(callIdByItemId::get) ?: return@collect
                             val delta = obj["delta"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (delta.isNotEmpty()) send(InferenceEvent.ToolCallArgsDelta(callId, delta))
+                            if (delta.isNotEmpty()) {
+                                argsDeltaSeen += callId
+                                send(InferenceEvent.ToolCallArgsDelta(callId, delta))
+                            }
                         }
                         "response.function_call_arguments.done" -> {
                             val itemId = obj["item_id"]?.jsonPrimitive?.contentOrNull
                             val callId = obj["call_id"]?.jsonPrimitive?.contentOrNull ?: itemId?.let(callIdByItemId::get) ?: return@collect
-                            send(InferenceEvent.ToolCallEnd(callId))
+                            if (callId !in argsDeltaSeen) {
+                                val fullArgs = obj["arguments"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                if (fullArgs.isNotEmpty()) send(InferenceEvent.ToolCallArgsDelta(callId, fullArgs))
+                            }
+                            if (endedCalls.add(callId)) send(InferenceEvent.ToolCallEnd(callId))
                         }
                         "response.output_item.done" -> {
                             val item = obj["item"] as? JsonObject ?: return@collect
@@ -198,6 +207,9 @@ class OpenAiResponsesAdapter(
                             }
                         }
                         "response.completed", "response.incomplete" -> {
+                            callIdByItemId.values.forEach { cid ->
+                                if (endedCalls.add(cid)) send(InferenceEvent.ToolCallEnd(cid))
+                            }
                             val resp = obj["response"] as? JsonObject
                             parseUsage(resp?.get("usage") as? JsonObject)?.let { send(InferenceEvent.Usage(it)) }
                             val stopReason = when {
@@ -220,11 +232,18 @@ class OpenAiResponsesAdapter(
                             val errObj = (obj["error"] as? JsonObject)
                                 ?: ((obj["response"] as? JsonObject)?.get("error") as? JsonObject)
                             val code = errObj?.get("code")?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val msg = errObj?.get("message")?.jsonPrimitive?.contentOrNull?.take(300).orEmpty()
+                            val detail = when {
+                                code.isNotEmpty() && msg.isNotEmpty() -> "$code: $msg"
+                                msg.isNotEmpty() -> msg
+                                code.isNotEmpty() -> code
+                                else -> type
+                            }
                             val mapped = when {
-                                "insufficient_quota" in code -> KiraError.Quota(code)
-                                "rate_limit" in code -> KiraError.RateLimit(detail = code)
-                                "invalid" in code -> KiraError.InvalidRequest(code)
-                                else -> KiraError.ProviderUnavailable(code.ifEmpty { type })
+                                "insufficient_quota" in code -> KiraError.Quota(detail)
+                                "rate_limit" in code -> KiraError.RateLimit(detail = detail)
+                                "invalid" in code -> KiraError.InvalidRequest(detail)
+                                else -> KiraError.ProviderUnavailable(detail)
                             }
                             completedEmitted = true
                             send(InferenceEvent.Failed(mapped))

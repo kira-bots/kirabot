@@ -63,7 +63,7 @@ class EgressBroker(
     )
 
     private var allowlistedEngineInstance: HttpClientEngine? = null
-    private val guardedEngine by lazy { engines.create(guard = guard) }
+    private var guardedEngineInstance: HttpClientEngine? = null
     private val cachedClients = mutableMapOf<Pair<EgressPurpose, Origin>, HttpClient>()
     private val dedicatedOriginEngines = mutableMapOf<Pair<EgressPurpose, Origin>, HttpClientEngine>()
     private val cachedSpkiClients = mutableMapOf<SpkiClientKey, Pair<HttpClient, HttpClientEngine>>()
@@ -73,6 +73,9 @@ class EgressBroker(
 
     private fun getOrCreateAllowlistedEngineLocked(): HttpClientEngine =
         allowlistedEngineInstance ?: engines.create(guard = null).also { allowlistedEngineInstance = it }
+
+    private fun getOrCreateGuardedEngineLocked(): HttpClientEngine =
+        guardedEngineInstance ?: engines.create(guard = guard).also { guardedEngineInstance = it }
 
     /**
      * Flushes cached allowlisted HTTP clients and recycles the underlying platform engine (e.g. Darwin
@@ -106,12 +109,9 @@ class EgressBroker(
             val matchingKeys = cachedClients.keys.filter { it.second == origin }
             val clients = matchingKeys.mapNotNull { cachedClients.remove(it) }
             val engs = matchingKeys.mapNotNull { dedicatedOriginEngines.remove(it) }
-            // Pre-bind a fresh dedicated engine for each matching purpose so the very next retry gets a brand-new session.
+            // Pre-bind a fresh dedicated engine only for matching active keys (bounded to avoid unbounded leaks).
             matchingKeys.forEach { key ->
                 dedicatedOriginEngines[key] = engines.create(guard = null)
-            }
-            if (matchingKeys.isEmpty()) {
-                dedicatedOriginEngines[EgressPurpose.PROVIDER to origin] = engines.create(guard = null)
             }
             clients to engs
         }
@@ -205,7 +205,7 @@ class EgressBroker(
             return client(EgressPurpose.WEBHOOK, origin)
         }
         return lock.withLock {
-            cachedWebhookClient ?: HttpClient(guardedEngine) {
+            cachedWebhookClient ?: HttpClient(getOrCreateGuardedEngineLocked()) {
                 configureCommon(streaming = false)
                 install(
                     egressPlugin(EgressPurpose.WEBHOOK) { target ->
@@ -223,6 +223,46 @@ class EgressBroker(
         }
     }
 
+    /**
+     * Cross-platform SSRF-guarded HTTPS webhook sender. Uses [pinnedTransport] on iOS when the destination is not
+     * allowlisted so non-allowlisted webhooks work without triggering iOS's fail-closed guarded Ktor engine (#122).
+     */
+    suspend fun sendWebhook(
+        url: String,
+        body: String,
+        contentType: String = "application/json",
+        headers: Map<String, String> = emptyMap(),
+        maxBodyBytes: Long = 512L * 1024L,
+    ): dev.kira.core.model.Outcome<UrlReadResult> {
+        val origin = Origin.parse(url)
+            ?: return dev.kira.core.model.Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("malformed webhook URL"))
+        val allowlisted = policy.decide(EgressPurpose.WEBHOOK, origin) is EgressDecision.Allowed
+        if (!allowlisted && origin.isCleartext) {
+            log.record(
+                EgressLogEntry(
+                    nowMillis(), EgressPurpose.WEBHOOK, origin.toString(), "POST",
+                    EgressResult.BLOCKED, status = null, denialReason = DenialReason.CLEARTEXT_NOT_ALLOWED,
+                ),
+            )
+            return dev.kira.core.model.Outcome.Failure(dev.kira.core.model.KiraError.Policy("${DenialReason.CLEARTEXT_NOT_ALLOWED}"))
+        }
+        if (!allowlisted && pinnedTransport != null) {
+            val hops = UrlReader.PinnedHops(guard, PinnedHttpFetcher(pinnedTransport)) { orig, method, result, status, reason ->
+                log.record(
+                    EgressLogEntry(
+                        nowMillis(), EgressPurpose.WEBHOOK, orig, method, result,
+                        status = status, denialReason = reason,
+                    ),
+                )
+            }
+            return UrlReader(client = null, maxRedirects = 0, maxBodyBytes = maxBodyBytes, pinned = hops)
+                .post(url, body, contentType, headers)
+        }
+        val client = webhookClient(origin)
+        return UrlReader(client = client, maxRedirects = 0, maxBodyBytes = maxBodyBytes)
+            .post(url, body, contentType, headers)
+    }
+
     /** The SSRF-guarded reader for the `url_read` tool, reusing one shared guarded [HttpClient]. */
     fun urlReader(maxRedirects: Int = 5, maxBodyBytes: Long = 2L * 1024 * 1024): UrlReader {
         if (pinnedTransport != null) {
@@ -237,7 +277,7 @@ class EgressBroker(
             return UrlReader(client = null, maxRedirects, maxBodyBytes, hops)
         }
         val client = lock.withLock {
-            cachedUrlReaderClient ?: HttpClient(guardedEngine) {
+            cachedUrlReaderClient ?: HttpClient(getOrCreateGuardedEngineLocked()) {
                 configureCommon(streaming = false)
                 install(
                     egressPlugin(EgressPurpose.URL_READ) { origin ->
@@ -266,9 +306,11 @@ class EgressBroker(
             val engs = mutableListOf<HttpClientEngine>()
             if (engines === PlatformEngines) {
                 allowlistedEngineInstance?.let { engs += it }
+                guardedEngineInstance?.let { engs += it }
                 engs += dedicatedOriginEngines.values
             }
             allowlistedEngineInstance = null
+            guardedEngineInstance = null
             dedicatedOriginEngines.clear()
             cachedSpkiClients.values.forEach { (client, engine) ->
                 all += client

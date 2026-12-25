@@ -316,11 +316,32 @@ class AnthropicMessagesAdapter(
         var remainingBreakpoints = MAX_CACHE_BREAKPOINTS
         put("model", request.route.modelId)
         put("stream", true)
-        put("max_tokens", request.maxOutputTokens ?: DEFAULT_MAX_TOKENS)
-        val thinkingBudget = request.options["thinking_budget_tokens"]?.jsonPrimitive?.intOrNull
-        val thinkingEnabled = thinkingBudget != null && thinkingBudget >= 1024
-        if (thinkingEnabled) {
-            put("thinking", buildJsonObject { put("type", "enabled"); put("budget_tokens", thinkingBudget) })
+        val structuredSchema = request.responseSchema?.takeIf { request.tools.isEmpty() }
+        val forcedToolChoice = structuredSchema != null ||
+            request.toolChoice is ToolChoice.Required ||
+            request.toolChoice is ToolChoice.Specific
+        val requestedThinkingBudget = request.options["thinking_budget_tokens"]?.jsonPrimitive?.intOrNull
+        val requestedMaxTokens = request.maxOutputTokens ?: DEFAULT_MAX_TOKENS
+        val modelCap = request.route.capabilityOverrides.maxOutputTokens?.takeIf { it > 0 } ?: 64_000
+        // Anthropic rejects extended thinking when tool_choice forces tool use (any/tool/structured schema)
+        // and strictly requires max_tokens > thinking.budget_tokens.
+        val effectiveThinkingBudget = if (!forcedToolChoice && requestedThinkingBudget != null && requestedThinkingBudget >= 1024) {
+            val desiredMax = maxOf(requestedMaxTokens, requestedThinkingBudget + MIN_THINKING_OUTPUT_HEADROOM)
+                .coerceAtMost(modelCap)
+            val maxAllowedBudget = desiredMax - MIN_THINKING_OUTPUT_HEADROOM
+            if (maxAllowedBudget >= 1024) minOf(requestedThinkingBudget, maxAllowedBudget) else null
+        } else {
+            null
+        }
+        val effectiveMaxTokens = if (effectiveThinkingBudget != null) {
+            maxOf(requestedMaxTokens, effectiveThinkingBudget + MIN_THINKING_OUTPUT_HEADROOM)
+                .coerceAtMost(modelCap)
+        } else {
+            requestedMaxTokens
+        }
+        put("max_tokens", effectiveMaxTokens)
+        if (effectiveThinkingBudget != null) {
+            put("thinking", buildJsonObject { put("type", "enabled"); put("budget_tokens", effectiveThinkingBudget) })
         } else {
             // Anthropic rejects explicit temperature != 1.0 when extended thinking is enabled.
             request.temperature?.let { put("temperature", it) }
@@ -362,7 +383,6 @@ class AnthropicMessagesAdapter(
             )
         }
 
-        val structuredSchema = request.responseSchema?.takeIf { request.tools.isEmpty() }
         val emittedTools = if (request.enableWebSearch) {
             request.tools.filterNot { it.name == "web_search" }
         } else {
@@ -527,6 +547,7 @@ class AnthropicMessagesAdapter(
     companion object {
         const val ANTHROPIC_VERSION: String = "2023-06-01"
         private const val DEFAULT_MAX_TOKENS: Int = 4_096
+        private const val MIN_THINKING_OUTPUT_HEADROOM: Int = 1_024
         private const val MAX_CACHE_BREAKPOINTS: Int = 4
         private val EPHEMERAL_CACHE: JsonElement = buildJsonObject { put("type", "ephemeral") }
         private val VOLATILE_MARKERS = listOf(

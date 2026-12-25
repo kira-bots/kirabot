@@ -80,6 +80,11 @@ pub fn expected_release_asset_name() -> Option<&'static str> {
 pub fn validate_official_release_url(url_str: &str, allow_loopback: bool) -> Result<url::Url, OtaError> {
     let parsed = url::Url::parse(url_str)
         .map_err(|e| OtaError::UntrustedReleaseUrl(format!("invalid url: {e}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(OtaError::UntrustedReleaseUrl(
+            "release URL must not embed userinfo credentials".into(),
+        ));
+    }
     let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
     if allow_loopback && (host == "127.0.0.1" || host == "localhost") {
         return Ok(parsed);
@@ -95,9 +100,41 @@ pub fn validate_official_release_url(url_str: &str, allow_loopback: bool) -> Res
                 Err(OtaError::UntrustedReleaseUrl(format!("unexpected github path: {}", parsed.path())))
             }
         }
-        "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => Ok(parsed),
+        "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => {
+            if parsed.path().len() > 1 {
+                Ok(parsed)
+            } else {
+                Err(OtaError::UntrustedReleaseUrl(format!(
+                    "unexpected asset path on '{host}'"
+                )))
+            }
+        }
         _ => Err(OtaError::UntrustedReleaseUrl(format!("disallowed host '{host}'"))),
     }
+}
+
+fn build_official_ota_http_client(
+    user_agent: Option<String>,
+    allow_loopback: bool,
+) -> Result<reqwest::Client, OtaError> {
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many OTA redirects");
+        }
+        match validate_official_release_url(attempt.url().as_str(), allow_loopback) {
+            Ok(_) => attempt.follow(),
+            Err(err) => attempt.error(err),
+        }
+    });
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .redirect(policy);
+    if let Some(ua) = user_agent {
+        builder = builder.user_agent(ua);
+    }
+    builder
+        .build()
+        .map_err(|e| OtaError::Download(e.to_string()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -114,17 +151,24 @@ struct GithubAssetDto {
 }
 
 /// Signed-RPC self-update from official `kira-bots/kirabot` GitHub Releases:
-/// 1. Queries GitHub Release metadata (latest or explicit `requested_tag`).
-/// 2. Validates official release asset URLs (`github.com/kira-bots/kirabot/releases/download/...`).
-/// 3. Fetches `SHA256SUMS` + host-arch binary, verifies SHA-256 digest & `--self-check`,
-///    and atomically swaps `<current_bin>` while preserving `<current_bin>.prev` and all data.
+/// 1. Requires a configured Ed25519 `release_pubkey_hex`.
+/// 2. Queries GitHub Release metadata (latest or explicit `requested_tag`).
+/// 3. Validates official release asset URLs (`github.com/kira-bots/kirabot/releases/download/...`)
+///    and re-validates every HTTP redirect hop against the HTTPS host allowlist.
+/// 4. Fetches `SHA256SUMS` + `SHA256SUMS.sig`, verifies Ed25519 signature BEFORE downloading or
+///    executing `--self-check`, verifies SHA-256 digest & `--self-check`, and atomically swaps
+///    `<current_bin>` while preserving `<current_bin>.prev` and all data.
 pub async fn execute_github_self_update(
+    release_pubkey_hex: &str,
     current_bin: &Path,
     current_version: &str,
     requested_tag: Option<&str>,
     api_base_override: Option<&str>,
     asset_name_override: Option<&str>,
 ) -> Result<GithubSelfUpdateReport, OtaError> {
+    if release_pubkey_hex.trim().is_empty() {
+        return Err(OtaError::ReleaseKeyMissing);
+    }
     let asset_name: String = asset_name_override
         .map(str::to_string)
         .or_else(|| expected_release_asset_name().map(str::to_string))
@@ -149,11 +193,10 @@ pub async fn execute_github_self_update(
         None => format!("{api_base}/repos/{OFFICIAL_GITHUB_REPO}/releases/latest"),
     };
 
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .user_agent(format!("kira-daemon/{current_version}"))
-        .build()
-        .map_err(|e| OtaError::Download(e.to_string()))?;
+    let http = build_official_ota_http_client(
+        Some(format!("kira-daemon/{current_version}")),
+        allow_loopback,
+    )?;
 
     let meta_resp = http
         .get(&meta_url)
@@ -200,9 +243,20 @@ pub async fn execute_github_self_update(
         .iter()
         .find(|a| a.name == "SHA256SUMS")
         .ok_or_else(|| OtaError::Download(format!("release {} missing SHA256SUMS", release.tag_name)))?;
+    let sig_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS.sig")
+        .ok_or_else(|| {
+            OtaError::InvalidSignature(format!(
+                "release {} missing SHA256SUMS.sig Ed25519 signature",
+                release.tag_name
+            ))
+        })?;
 
     let bin_url = validate_official_release_url(&bin_asset.browser_download_url, allow_loopback)?;
     let sums_url = validate_official_release_url(&sums_asset.browser_download_url, allow_loopback)?;
+    let sig_url = validate_official_release_url(&sig_asset.browser_download_url, allow_loopback)?;
 
     let sums_resp = http
         .get(sums_url)
@@ -212,10 +266,38 @@ pub async fn execute_github_self_update(
     if !sums_resp.status().is_success() {
         return Err(OtaError::Download(format!("fetch SHA256SUMS HTTP {}", sums_resp.status())));
     }
-    let manifest_text = sums_resp
-        .text()
+    let manifest_bytes = sums_resp
+        .bytes()
         .await
         .map_err(|e| OtaError::Download(format!("read SHA256SUMS: {e}")))?;
+
+    let sig_resp = http
+        .get(sig_url)
+        .send()
+        .await
+        .map_err(|e| OtaError::Download(format!("fetch SHA256SUMS.sig: {e}")))?;
+    if !sig_resp.status().is_success() {
+        return Err(OtaError::Download(format!(
+            "fetch SHA256SUMS.sig HTTP {}",
+            sig_resp.status()
+        )));
+    }
+    let sig_bytes = sig_resp
+        .bytes()
+        .await
+        .map_err(|e| OtaError::Download(format!("read SHA256SUMS.sig: {e}")))?;
+    let sig_hex = if sig_bytes.len() == 64 {
+        hex::encode(&sig_bytes)
+    } else {
+        String::from_utf8_lossy(&sig_bytes).trim().to_string()
+    };
+
+    // Cryptographic gate: verify detached Ed25519 signature over raw SHA256SUMS bytes BEFORE
+    // downloading or executing `--self-check` on any release binary.
+    verify_sha256sums_signature(release_pubkey_hex, &manifest_bytes, &sig_hex)?;
+
+    let manifest_text = String::from_utf8(manifest_bytes.to_vec())
+        .map_err(|e| OtaError::Download(format!("invalid UTF-8 in SHA256SUMS: {e}")))?;
     let expected_sha = lookup_checksum_in_manifest(&manifest_text, &asset_name)?;
 
     let bin_resp = http
@@ -360,18 +442,18 @@ pub async fn stage_verify_and_swap(
         }
     }
 
-    // Preserve previous binary as `<bin>.prev`, then atomically rename `<bin>.new` -> `<bin>`.
+    // Preserve previous binary as `<bin>.prev` first (without unlinking `<bin>`), then perform
+    // a single atomic POSIX rename `<bin>.new` -> `<bin>` with zero missing-binary window.
     if current_bin.exists() {
-        if prev_path.exists() {
-            let _ = std::fs::remove_file(&prev_path);
+        let prev_tmp = sibling_with_suffix(current_bin, ".prev.tmp");
+        let _ = std::fs::remove_file(&prev_tmp);
+        if std::fs::hard_link(current_bin, &prev_tmp).is_err() {
+            std::fs::copy(current_bin, &prev_tmp)?;
         }
-        std::fs::rename(current_bin, &prev_path)?;
+        std::fs::rename(&prev_tmp, &prev_path)?;
     }
     if let Err(err) = std::fs::rename(&new_path, current_bin) {
-        // Best-effort restore if the final rename failed.
-        if prev_path.exists() && !current_bin.exists() {
-            let _ = std::fs::rename(&prev_path, current_bin);
-        }
+        let _ = std::fs::remove_file(&new_path);
         return Err(OtaError::Io(err));
     }
 
@@ -427,16 +509,10 @@ pub async fn execute_ota_update(
         return Err(OtaError::ReleaseKeyMissing);
     }
 
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|e| OtaError::Download(e.to_string()))?;
+    let allow_loopback = cfg!(test);
+    let http = build_official_ota_http_client(None, allow_loopback)?;
 
-    let artifact_url = url::Url::parse(&req.artifact_url)
-        .map_err(|e| OtaError::Download(format!("invalid artifact_url: {e}")))?;
-    if artifact_url.scheme() != "https" && artifact_url.host_str() != Some("127.0.0.1") && artifact_url.host_str() != Some("localhost") {
-        return Err(OtaError::Download("OTA artifact_url must use https".into()));
-    }
+    let artifact_url = validate_official_release_url(&req.artifact_url, allow_loopback)?;
     let artifact_name = artifact_url
         .path_segments()
         .and_then(|mut s| s.next_back())
@@ -449,15 +525,7 @@ pub async fn execute_ota_update(
         _ => {
             let sums_url = match &req.sha256sums_url {
                 Some(u) if !u.trim().is_empty() => {
-                    let parsed = url::Url::parse(u)
-                        .map_err(|e| OtaError::Download(format!("invalid sha256sums_url: {e}")))?;
-                    if parsed.scheme() != "https"
-                        && parsed.host_str() != Some("127.0.0.1")
-                        && parsed.host_str() != Some("localhost")
-                    {
-                        return Err(OtaError::Download("OTA sha256sums_url must use https".into()));
-                    }
-                    u.clone()
+                    validate_official_release_url(u, allow_loopback)?.to_string()
                 }
                 _ => {
                     let mut base = artifact_url.clone();
@@ -653,7 +721,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn github_self_update_verifies_sha256_self_check_and_swaps_atomically() {
+    async fn github_self_update_verifies_ed25519_sig_sha256_self_check_and_swaps_atomically() {
         use axum::{routing::get, Router};
         use tokio::net::TcpListener;
 
@@ -662,9 +730,13 @@ mod tests {
         let v1 = b"#!/bin/sh\necho old-v0.2.1\nexit 0\n";
         write_executable(&bin, v1).unwrap();
 
+        let signing_key = SigningKey::from_bytes(&[77u8; 32]);
+        let pubkey_hex = hex::encode(signing_key.verifying_key().to_bytes());
+
         let v2: &'static [u8] = b"#!/bin/sh\necho new-v0.2.2\nexit 0\n";
         let v2_sha = sha256_hex(v2);
         let sums = format!("{v2_sha}  kira-daemon-test-bin\n");
+        let sums_sig_hex = hex::encode(signing_key.sign(sums.as_bytes()).to_bytes());
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -673,7 +745,8 @@ mod tests {
             "tag_name": "daemon-v0.2.2",
             "assets": [
                 { "name": "kira-daemon-test-bin", "browser_download_url": format!("{base}/dl/bin") },
-                { "name": "SHA256SUMS", "browser_download_url": format!("{base}/dl/SHA256SUMS") }
+                { "name": "SHA256SUMS", "browser_download_url": format!("{base}/dl/SHA256SUMS") },
+                { "name": "SHA256SUMS.sig", "browser_download_url": format!("{base}/dl/SHA256SUMS.sig") }
             ]
         })
         .to_string();
@@ -693,13 +766,50 @@ mod tests {
                     move || async move { s }
                 }),
             )
+            .route(
+                "/dl/SHA256SUMS.sig",
+                get({
+                    let sig = sums_sig_hex.clone();
+                    move || async move { sig }
+                }),
+            )
             .route("/dl/bin", get(move || async move { v2 }));
 
         let srv = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
 
+        // Empty release pubkey must fail immediately before network/execution.
+        let missing_key_err = execute_github_self_update(
+            "",
+            &bin,
+            "0.2.1",
+            None,
+            Some(&base),
+            Some("kira-daemon-test-bin"),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(missing_key_err, OtaError::ReleaseKeyMissing));
+
+        // Wrong pubkey must reject signature BEFORE executing --self-check or swapping.
+        let wrong_key = SigningKey::from_bytes(&[99u8; 32]);
+        let wrong_pk_hex = hex::encode(wrong_key.verifying_key().to_bytes());
+        let bad_sig_err = execute_github_self_update(
+            &wrong_pk_hex,
+            &bin,
+            "0.2.1",
+            None,
+            Some(&base),
+            Some("kira-daemon-test-bin"),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(bad_sig_err, OtaError::InvalidSignature(_)));
+        assert_eq!(std::fs::read(&bin).unwrap(), v1);
+
         let report = execute_github_self_update(
+            &pubkey_hex,
             &bin,
             "0.2.1",
             None,
@@ -718,6 +828,7 @@ mod tests {
 
         // Calling again when already on 0.2.2 returns already_latest=true without swapping.
         let second = execute_github_self_update(
+            &pubkey_hex,
             &bin,
             "0.2.2",
             None,

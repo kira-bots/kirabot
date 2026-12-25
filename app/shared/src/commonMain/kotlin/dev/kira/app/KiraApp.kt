@@ -204,22 +204,30 @@ fun KiraApp(
         val ctrl = controller ?: return
         attachScope.launch {
             ctrl.setAttachmentBusy(true)
-            when (val picked = picker()) {
-                is FilePickResult.Picked -> ctrl.addAttachment(picked.file)
-                is FilePickResult.PickedMany -> ctrl.addAttachments(picked.files)
-                FilePickResult.PermissionDenied -> {
-                    ctrl.setAttachmentBusy(false)
-                    ctrl.reportCameraPermissionDenied()
+            try {
+                when (val picked = picker()) {
+                    is FilePickResult.Picked -> ctrl.addAttachment(picked.file)
+                    is FilePickResult.PickedMany -> ctrl.addAttachments(picked.files)
+                    FilePickResult.PermissionDenied -> {
+                        ctrl.setAttachmentBusy(false)
+                        ctrl.reportCameraPermissionDenied()
+                    }
+                    FilePickResult.Unavailable -> {
+                        ctrl.setAttachmentBusy(false)
+                        ctrl.reportCameraUnavailable()
+                    }
+                    FilePickResult.Unreadable -> {
+                        ctrl.setAttachmentBusy(false)
+                        ctrl.reportUnreadableAttachment()
+                    }
+                    FilePickResult.Cancelled -> ctrl.setAttachmentBusy(false)
                 }
-                FilePickResult.Unavailable -> {
-                    ctrl.setAttachmentBusy(false)
-                    ctrl.reportCameraUnavailable()
-                }
-                FilePickResult.Unreadable -> {
-                    ctrl.setAttachmentBusy(false)
-                    ctrl.reportUnreadableAttachment()
-                }
-                FilePickResult.Cancelled -> ctrl.setAttachmentBusy(false)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                ctrl.setAttachmentBusy(false)
+                throw e
+            } catch (_: Throwable) {
+                ctrl.setAttachmentBusy(false)
+                ctrl.reportUnreadableAttachment()
             }
         }
     }
@@ -422,17 +430,6 @@ fun KiraApp(
     }
     DisposableEffect(controller) {
         onDispose { controller?.endVoiceSession() }
-    }
-    // Retry a failed store open when the app comes back to the foreground, e.g. after the device's first unlock (#37).
-    LaunchedEffect(controller) {
-        KiraAppEvents.resumed.collect { controller?.onAppResumed() }
-    }
-    // App lock timer (T-R1-SEC-02): background and foreground transitions from the platform host.
-    LaunchedEffect(controller) {
-        KiraAppEvents.background.collect { controller?.onAppBackgrounded() }
-    }
-    LaunchedEffect(controller) {
-        KiraAppEvents.foreground.collect { controller?.onAppForegrounded() }
     }
 
     KiraTheme(dark = ui.darkTheme) {

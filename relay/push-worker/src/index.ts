@@ -2,12 +2,14 @@
  * Kira Bot — Stateless Zero-Knowledge Push Relay (Cloudflare Worker).
  *
  * Security invariants:
- * - Holds ZERO database (no KV, D1, R2, Durable Objects) and ZERO user plaintext.
- * - POST /v1/register seals `{ platform, token, sandbox, app_id, exp }` with RELAY_HANDLE_KEY (AES-256-GCM)
+ * - Holds ZERO database (no KV, D1, R2, Durable Objects) and ZERO user plaintext in storage.
+ * - POST /v1/register validates token & app_id (plus optional ALLOWED_APNS_TOPICS allowlist),
+ *   seals `{ platform, token, sandbox, app_id, exp }` with RELAY_HANDLE_KEY (AES-256-GCM),
  *   and returns an opaque `push_handle`.
- * - POST /v1/push unseals `push_handle` in RAM, rate-limits by SHA-256(push_handle), forwards ONLY the
- *   opaque `envelope_b64` to APNs HTTP/2 (`mutable-content: 1`, ES256 JWT) or FCM HTTP v1 (data-only
- *   `HIGH` priority, RS256 OAuth2), and discards the unsealed token immediately.
+ * - POST /v1/push unseals `push_handle` in RAM, enforces ALLOWED_APNS_TOPICS post-unseal,
+ *   rate-limits by SHA-256("${platform}:${token}"), forwards the opaque `envelope_b64` to
+ *   APNs HTTP/2 (`mutable-content: 1`, ES256 JWT) or FCM HTTP v1 (data-only `HIGH` priority,
+ *   RS256 OAuth2), and discards the unsealed token immediately.
  */
 
 export interface RelayEnv {
@@ -15,6 +17,7 @@ export interface RelayEnv {
   APNS_KEY_P8?: string;
   APNS_KEY_ID?: string;
   APNS_TEAM_ID?: string;
+  ALLOWED_APNS_TOPICS?: string;
   FCM_SERVICE_ACCOUNT_JSON?: string;
   RATE_LIMIT_MAX_PER_MIN?: string;
   DEFAULT_HANDLE_TTL_SECONDS?: string;
@@ -35,11 +38,20 @@ export interface RelayDependencies {
   rateLimiter?: InMemoryRateLimiter;
 }
 
-const HANDLE_AAD = new TextEncoder().encode("kira-push-handle-v1");
+const UTF8_ENCODER = new TextEncoder();
+const HANDLE_AAD = UTF8_ENCODER.encode("kira-push-handle-v1");
+const MAX_REQUEST_BODY_BYTES = 16 * 1024;
 const MAX_ENVELOPE_B64_CHARS = 4096;
+const MAX_APNS_PAYLOAD_BYTES = 4096;
 const MAX_HANDLE_TTL_SECONDS = 180 * 24 * 60 * 60; // 180 days
 const DEFAULT_HANDLE_TTL_SECONDS = 90 * 24 * 60 * 60; // 90 days
 const DEFAULT_RATE_LIMIT_PER_MIN = 60;
+const UPSTREAM_TIMEOUT_MS = 10_000;
+
+const APP_ID_RE = /^[A-Za-z0-9._-]{1,200}$/;
+const APNS_TOKEN_RE = /^[0-9a-fA-F]{64,200}$/;
+const FCM_TOKEN_RE = /^[A-Za-z0-9:_-]{16,512}$/;
+const COLLAPSE_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 interface CachedToken {
   value: string;
@@ -48,25 +60,102 @@ interface CachedToken {
 
 const apnsJwtCache = new Map<string, CachedToken>();
 const fcmAccessTokenCache = new Map<string, CachedToken>();
+const fcmTokenRefreshInFlight = new Map<string, Promise<string>>();
+
+function logEvent(
+  level: "warn" | "error",
+  event: string,
+  details: Record<string, string | number | boolean>,
+): void {
+  const entry = JSON.stringify({
+    ts: new Date().toISOString(),
+    component: "push-worker",
+    level,
+    event,
+    ...details,
+  });
+  if (level === "error") {
+    console.error(entry);
+  } else {
+    console.warn(entry);
+  }
+}
+
+function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw === "") return fallback;
+  const v = Number(raw);
+  if (!Number.isFinite(v) || v <= 0) return fallback;
+  const floored = Math.floor(v);
+  return floored > 0 ? floored : fallback;
+}
+
+function parseAllowedTopics(raw: string | undefined): Set<string> | null {
+  if (!raw) return null;
+  const items = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  return items.length > 0 ? new Set(items) : null;
+}
+
+function getClientIp(request: Request): string | null {
+  const ip = request.headers.get("cf-connecting-ip")?.trim();
+  return ip ? ip : null;
+}
+
+function utf8ByteLength(text: string): number {
+  return UTF8_ENCODER.encode(text).byteLength;
+}
+
+function fetchWithTimeout(fetchFn: typeof fetch, input: string, init: RequestInit): Promise<Response> {
+  if (!init.signal && typeof AbortSignal !== "undefined") {
+    const abortSignalCtor = AbortSignal as typeof AbortSignal & {
+      timeout?: (ms: number) => AbortSignal;
+    };
+    if (typeof abortSignalCtor.timeout === "function") {
+      return fetchFn(input, { ...init, signal: abortSignalCtor.timeout(UPSTREAM_TIMEOUT_MS) });
+    }
+  }
+  return fetchFn(input, init);
+}
+
+function isTimeoutError(err: unknown): boolean {
+  return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+}
+
+function allowInMap(
+  buckets: Map<string, number[]>,
+  key: string,
+  nowSec: number,
+  limitPerMinute: number,
+): boolean {
+  const effectiveLimit = Number.isFinite(limitPerMinute) && limitPerMinute > 0 ? Math.floor(limitPerMinute) : 1;
+  const cutoff = nowSec - 60;
+  const recent = (buckets.get(key) ?? []).filter((ts) => ts > cutoff);
+  if (recent.length >= effectiveLimit) {
+    buckets.set(key, recent);
+    return false;
+  }
+  recent.push(nowSec);
+  buckets.set(key, recent);
+  // Keep RAM bounded on long-lived worker isolates.
+  if (buckets.size > 10_000) {
+    const oldestKey = buckets.keys().next().value;
+    if (oldestKey !== undefined) buckets.delete(oldestKey);
+  }
+  return true;
+}
 
 export class InMemoryRateLimiter {
   private readonly buckets = new Map<string, number[]>();
+  private readonly secondaryBuckets = new Map<string, number[]>();
 
   allow(key: string, nowSec: number, limitPerMinute: number): boolean {
-    const cutoff = nowSec - 60;
-    const recent = (this.buckets.get(key) ?? []).filter((ts) => ts > cutoff);
-    if (recent.length >= limitPerMinute) {
-      this.buckets.set(key, recent);
-      return false;
-    }
-    recent.push(nowSec);
-    this.buckets.set(key, recent);
-    // Keep RAM bounded on long-lived worker isolates.
-    if (this.buckets.size > 10_000) {
-      const oldestKey = this.buckets.keys().next().value;
-      if (oldestKey !== undefined) this.buckets.delete(oldestKey);
-    }
-    return true;
+    return allowInMap(this.buckets, key, nowSec, limitPerMinute);
+  }
+
+  allowSecondary(key: string, nowSec: number, limitPerMinute: number): boolean {
+    return allowInMap(this.secondaryBuckets, key, nowSec, limitPerMinute);
   }
 }
 
@@ -113,7 +202,7 @@ async function importHandleKey(keyB64: string): Promise<CryptoKey> {
 export async function sealPushHandle(payload: SealedHandlePayload, keyB64: string): Promise<string> {
   const key = await importHandleKey(keyB64);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const plain = new TextEncoder().encode(JSON.stringify(payload));
+  const plain = UTF8_ENCODER.encode(JSON.stringify(payload));
   const ctBuf = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: HANDLE_AAD, tagLength: 128 },
     key,
@@ -144,9 +233,12 @@ export async function unsealPushHandle(handle: string, keyB64: string): Promise<
       (parsed.platform !== "apns" && parsed.platform !== "fcm") ||
       typeof parsed.token !== "string" ||
       parsed.token.length < 16 ||
+      parsed.token.length > 512 ||
+      /[\s/\\]/.test(parsed.token) ||
       typeof parsed.app_id !== "string" ||
-      parsed.app_id.length === 0 ||
-      typeof parsed.exp !== "number"
+      !APP_ID_RE.test(parsed.app_id) ||
+      typeof parsed.exp !== "number" ||
+      !Number.isFinite(parsed.exp)
     ) {
       return null;
     }
@@ -181,13 +273,13 @@ export async function signApnsJwt(
     false,
     ["sign"],
   );
-  const header = toBase64Url(new TextEncoder().encode(JSON.stringify({ alg: "ES256", kid: keyId })));
-  const claims = toBase64Url(new TextEncoder().encode(JSON.stringify({ iss: teamId, iat: nowSec })));
+  const header = toBase64Url(UTF8_ENCODER.encode(JSON.stringify({ alg: "ES256", kid: keyId })));
+  const claims = toBase64Url(UTF8_ENCODER.encode(JSON.stringify({ iss: teamId, iat: nowSec })));
   const signingInput = `${header}.${claims}`;
   const sigBuf = await crypto.subtle.sign(
     { name: "ECDSA", hash: "SHA-256" },
     key,
-    new TextEncoder().encode(signingInput),
+    UTF8_ENCODER.encode(signingInput),
   );
   const jwt = `${signingInput}.${toBase64Url(new Uint8Array(sigBuf))}`;
   // APNs tokens remain valid up to 60 minutes; rotate at 50 minutes.
@@ -206,9 +298,9 @@ export async function signFcmJwt(
     false,
     ["sign"],
   );
-  const header = toBase64Url(new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
+  const header = toBase64Url(UTF8_ENCODER.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
   const claims = toBase64Url(
-    new TextEncoder().encode(
+    UTF8_ENCODER.encode(
       JSON.stringify({
         iss: serviceAccount.client_email,
         scope: "https://www.googleapis.com/auth/firebase.messaging",
@@ -222,7 +314,7 @@ export async function signFcmJwt(
   const sigBuf = await crypto.subtle.sign(
     { name: "RSASSA-PKCS1-v1_5" },
     key,
-    new TextEncoder().encode(signingInput),
+    UTF8_ENCODER.encode(signingInput),
   );
   return `${signingInput}.${toBase64Url(new Uint8Array(sigBuf))}`;
 }
@@ -232,36 +324,52 @@ async function getFcmAccessToken(
   nowSec: number,
   fetchFn: typeof fetch,
 ): Promise<string> {
-  const cached = fcmAccessTokenCache.get(serviceAccount.client_email);
+  const cacheKey = serviceAccount.client_email;
+  const cached = fcmAccessTokenCache.get(cacheKey);
   if (cached && cached.expiresAtSec > nowSec + 60) {
     return cached.value;
   }
-  const assertion = await signFcmJwt(serviceAccount, nowSec);
-  const resp = await fetchFn("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion,
-    }).toString(),
-  });
-  if (!resp.ok) {
-    throw new Error(`FCM OAuth2 token exchange failed: HTTP ${resp.status}`);
+  const inFlight = fcmTokenRefreshInFlight.get(cacheKey);
+  if (inFlight) {
+    return inFlight;
   }
-  const data = (await resp.json()) as { access_token?: string; expires_in?: number };
-  if (!data.access_token) {
-    throw new Error("FCM OAuth2 token response missing access_token");
+  const refreshPromise = (async () => {
+    const assertion = await signFcmJwt(serviceAccount, nowSec);
+    const resp = await fetchWithTimeout(fetchFn, "https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion,
+      }).toString(),
+    });
+    if (!resp.ok) {
+      throw new Error(`FCM OAuth2 token exchange failed: HTTP ${resp.status}`);
+    }
+    const data = (await resp.json()) as { access_token?: string; expires_in?: number };
+    if (!data.access_token) {
+      throw new Error("FCM OAuth2 token response missing access_token");
+    }
+    const rawExpires = Number(data.expires_in ?? 3000);
+    const ttl = Number.isFinite(rawExpires) ? Math.min(Math.max(rawExpires, 60), 3500) : 3000;
+    fcmAccessTokenCache.set(cacheKey, {
+      value: data.access_token,
+      expiresAtSec: nowSec + ttl,
+    });
+    return data.access_token;
+  })();
+  fcmTokenRefreshInFlight.set(cacheKey, refreshPromise);
+  try {
+    return await refreshPromise;
+  } finally {
+    if (fcmTokenRefreshInFlight.get(cacheKey) === refreshPromise) {
+      fcmTokenRefreshInFlight.delete(cacheKey);
+    }
   }
-  const ttl = Math.min(Math.max(Number(data.expires_in ?? 3000), 60), 3500);
-  fcmAccessTokenCache.set(serviceAccount.client_email, {
-    value: data.access_token,
-    expiresAtSec: nowSec + ttl,
-  });
-  return data.access_token;
 }
 
 async function sha256Hex(input: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  const digest = await crypto.subtle.digest("SHA-256", UTF8_ENCODER.encode(input));
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
@@ -278,9 +386,46 @@ function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, 
   });
 }
 
+async function readBoundedJsonObject(
+  request: Request,
+): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; response: Response }> {
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const declaredBytes = Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > MAX_REQUEST_BODY_BYTES) {
+      return { ok: false, response: jsonResponse({ error: "payload_too_large" }, 413) };
+    }
+  }
+  const rawText = await request.text();
+  if (utf8ByteLength(rawText) > MAX_REQUEST_BODY_BYTES) {
+    return { ok: false, response: jsonResponse({ error: "payload_too_large" }, 413) };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, response: jsonResponse({ error: "invalid_json" }, 400) };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, response: jsonResponse({ error: "invalid_json" }, 400) };
+  }
+  return { ok: true, body: parsed as Record<string, unknown> };
+}
+
+async function parseApnsErrorReason(resp: Response): Promise<string | undefined> {
+  try {
+    const errJson = (await resp.json()) as { reason?: unknown };
+    if (typeof errJson.reason === "string") return errJson.reason;
+  } catch {
+    // ignore non-JSON upstream error body
+  }
+  return undefined;
+}
+
 export function clearTokenCachesForTests(): void {
   apnsJwtCache.clear();
   fcmAccessTokenCache.clear();
+  fcmTokenRefreshInFlight.clear();
 }
 
 export async function handleRequest(
@@ -305,43 +450,83 @@ export async function handleRequest(
     return jsonResponse({ error: "relay_misconfigured" }, 500);
   }
 
+  const maxPerMin = parsePositiveIntEnv(env.RATE_LIMIT_MAX_PER_MIN, DEFAULT_RATE_LIMIT_PER_MIN);
+  const allowedTopics = parseAllowedTopics(env.ALLOWED_APNS_TOPICS);
+  const clientIp = getClientIp(request);
+
   if (url.pathname === "/v1/register") {
-    let body: Record<string, unknown>;
-    try {
-      body = (await request.json()) as Record<string, unknown>;
-    } catch {
-      return jsonResponse({ error: "invalid_json" }, 400);
+    if (clientIp && !rateLimiter.allowSecondary(`reg_ip:${clientIp}`, nowSec, maxPerMin)) {
+      return jsonResponse({ error: "rate_limited" }, 429, { "retry-after": "60" });
     }
+    const parsedBody = await readBoundedJsonObject(request);
+    if (!parsedBody.ok) {
+      return parsedBody.response;
+    }
+    const body = parsedBody.body;
     const platform = body.platform;
     const token = typeof body.token === "string" ? body.token.trim() : "";
     const appId = typeof body.app_id === "string" ? body.app_id.trim() : "";
     const sandbox = Boolean(body.sandbox);
-    if ((platform !== "apns" && platform !== "fcm") || token.length < 16 || token.length > 512 || !appId || appId.length > 200) {
+    if (platform !== "apns" && platform !== "fcm") {
       return jsonResponse({ error: "invalid_registration_params" }, 400);
     }
-    const configuredDefault = Number(env.DEFAULT_HANDLE_TTL_SECONDS ?? DEFAULT_HANDLE_TTL_SECONDS);
-    const requestedTtl = typeof body.ttl_seconds === "number" ? body.ttl_seconds : configuredDefault;
+    if (!APP_ID_RE.test(appId)) {
+      return jsonResponse({ error: "invalid_app_id" }, 400);
+    }
+    const tokenValid = platform === "apns" ? APNS_TOKEN_RE.test(token) : FCM_TOKEN_RE.test(token);
+    if (!tokenValid) {
+      return jsonResponse({ error: "invalid_registration_params" }, 400);
+    }
+    if (platform === "apns" && allowedTopics && !allowedTopics.has(appId)) {
+      logEvent("warn", "register_topic_denied", { platform });
+      return jsonResponse({ error: "app_id_not_allowed" }, 403);
+    }
+    const configuredDefault = parsePositiveIntEnv(env.DEFAULT_HANDLE_TTL_SECONDS, DEFAULT_HANDLE_TTL_SECONDS);
+    const requestedTtl =
+      typeof body.ttl_seconds === "number" && Number.isFinite(body.ttl_seconds)
+        ? body.ttl_seconds
+        : configuredDefault;
     const ttlSec = Math.min(Math.max(Math.floor(requestedTtl), 60), MAX_HANDLE_TTL_SECONDS);
     const exp = nowSec + ttlSec;
 
-    const pushHandle = await sealPushHandle(
-      { v: 1, platform, token, sandbox, app_id: appId, exp },
-      env.RELAY_HANDLE_KEY_B64,
-    );
-    return jsonResponse({ push_handle: pushHandle, expires_at: exp }, 200);
+    try {
+      const pushHandle = await sealPushHandle(
+        { v: 1, platform, token, sandbox, app_id: appId, exp },
+        env.RELAY_HANDLE_KEY_B64,
+      );
+      return jsonResponse({ push_handle: pushHandle, expires_at: exp }, 200);
+    } catch {
+      logEvent("error", "seal_handle_failed", {});
+      return jsonResponse({ error: "relay_misconfigured" }, 500);
+    }
   }
 
   if (url.pathname === "/v1/push") {
-    let body: Record<string, unknown>;
-    try {
-      body = (await request.json()) as Record<string, unknown>;
-    } catch {
-      return jsonResponse({ error: "invalid_json" }, 400);
+    const parsedBody = await readBoundedJsonObject(request);
+    if (!parsedBody.ok) {
+      return parsedBody.response;
     }
+    const body = parsedBody.body;
     const pushHandle = typeof body.push_handle === "string" ? body.push_handle.trim() : "";
     const envelopeB64 = typeof body.envelope_b64 === "string" ? body.envelope_b64.trim() : "";
-    const ttlSeconds = typeof body.ttl_seconds === "number" ? Math.min(Math.max(Math.floor(body.ttl_seconds), 0), 86_400) : 3600;
-    const collapseId = typeof body.collapse_id === "string" ? body.collapse_id.trim().slice(0, 64) : undefined;
+    const ttlSeconds =
+      typeof body.ttl_seconds === "number" && Number.isFinite(body.ttl_seconds)
+        ? Math.min(Math.max(Math.floor(body.ttl_seconds), 0), 86_400)
+        : 3600;
+
+    let collapseId: string | undefined;
+    if (body.collapse_id !== undefined && body.collapse_id !== null) {
+      if (typeof body.collapse_id !== "string") {
+        return jsonResponse({ error: "invalid_collapse_id" }, 400);
+      }
+      if (body.collapse_id.length > 0) {
+        if (!COLLAPSE_ID_RE.test(body.collapse_id) || utf8ByteLength(body.collapse_id) > 64) {
+          return jsonResponse({ error: "invalid_collapse_id" }, 400);
+        }
+        collapseId = body.collapse_id;
+      }
+    }
+
     const rawSound = typeof body.sound === "string" ? body.sound.trim() : "";
     const sound = /^[A-Za-z0-9._-]{1,64}$/.test(rawSound) ? rawSound : "kira_chime.caf";
     const rawLevel = typeof body.interruption_level === "string" ? body.interruption_level.trim() : "";
@@ -375,35 +560,34 @@ export async function handleRequest(
       return jsonResponse({ error: "invalid_envelope_encoding" }, 400);
     }
 
-    const handleHash = await sha256Hex(pushHandle);
-    const maxPerMin = Math.max(1, Number(env.RATE_LIMIT_MAX_PER_MIN ?? DEFAULT_RATE_LIMIT_PER_MIN));
-    if (!rateLimiter.allow(handleHash, nowSec, maxPerMin)) {
-      return jsonResponse({ error: "rate_limited" }, 429, { "retry-after": "60" });
-    }
-
     const unsealed = await unsealPushHandle(pushHandle, env.RELAY_HANDLE_KEY_B64);
     if (!unsealed) {
+      if (clientIp && !rateLimiter.allowSecondary(`invalid_ip:${clientIp}`, nowSec, maxPerMin)) {
+        return jsonResponse({ error: "rate_limited" }, 429, { "retry-after": "60" });
+      }
       return jsonResponse({ error: "invalid_push_handle" }, 401);
     }
     if (unsealed.exp <= nowSec) {
       return jsonResponse({ error: "expired_push_handle" }, 410);
     }
+    if (!APP_ID_RE.test(unsealed.app_id)) {
+      return jsonResponse({ error: "invalid_app_id" }, 400);
+    }
+    if (unsealed.platform === "apns" && allowedTopics && !allowedTopics.has(unsealed.app_id)) {
+      logEvent("warn", "push_topic_denied", { platform: unsealed.platform });
+      return jsonResponse({ error: "app_id_not_allowed" }, 403);
+    }
+
+    const tokenBucketKey = await sha256Hex(`${unsealed.platform}:${unsealed.token}`);
+    if (!rateLimiter.allow(tokenBucketKey, nowSec, maxPerMin)) {
+      return jsonResponse({ error: "rate_limited" }, 429, { "retry-after": "60" });
+    }
 
     if (unsealed.platform === "apns") {
-      if (!env.APNS_KEY_P8 || !env.APNS_KEY_ID || !env.APNS_TEAM_ID) {
+      const { APNS_KEY_P8: apnsKeyP8, APNS_KEY_ID: apnsKeyId, APNS_TEAM_ID: apnsTeamId } = env;
+      if (!apnsKeyP8 || !apnsKeyId || !apnsTeamId) {
         return jsonResponse({ error: "apns_not_configured" }, 503);
       }
-      const jwt = await signApnsJwt(env.APNS_KEY_P8, env.APNS_KEY_ID, env.APNS_TEAM_ID, nowSec);
-      const apnsHost = unsealed.sandbox ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
-      const headers: Record<string, string> = {
-        authorization: `bearer ${jwt}`,
-        "apns-topic": unsealed.app_id,
-        "apns-push-type": "alert",
-        "apns-priority": "10",
-        "apns-expiration": String(nowSec + ttlSeconds),
-        "content-type": "application/json",
-      };
-      if (collapseId) headers["apns-collapse-id"] = collapseId;
 
       const apsPayload: Record<string, unknown> = {
         "mutable-content": 1,
@@ -422,21 +606,74 @@ export async function handleRequest(
       if (deepLink) apnsBody.kira_deep_link = deepLink;
       if (eventId) apnsBody.kira_event_id = eventId;
 
-      const apnsResp = await fetchFn(`${apnsHost}/3/device/${encodeURIComponent(unsealed.token)}`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(apnsBody),
-      });
+      const apnsBodyJson = JSON.stringify(apnsBody);
+      if (utf8ByteLength(apnsBodyJson) > MAX_APNS_PAYLOAD_BYTES) {
+        return jsonResponse({ error: "apns_payload_too_large" }, 413);
+      }
+
+      const apnsHost = unsealed.sandbox ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
+      const apnsUrl = `${apnsHost}/3/device/${encodeURIComponent(unsealed.token)}`;
+      const sendApns = async (): Promise<Response> => {
+        const jwt = await signApnsJwt(apnsKeyP8, apnsKeyId, apnsTeamId, nowSec);
+        const headers: Record<string, string> = {
+          authorization: `bearer ${jwt}`,
+          "apns-topic": unsealed.app_id,
+          "apns-push-type": "alert",
+          "apns-priority": "10",
+          "apns-expiration": ttlSeconds === 0 ? "0" : String(nowSec + ttlSeconds),
+          "content-type": "application/json",
+        };
+        if (collapseId) headers["apns-collapse-id"] = collapseId;
+        return fetchWithTimeout(fetchFn, apnsUrl, {
+          method: "POST",
+          headers,
+          body: apnsBodyJson,
+        });
+      };
+
+      let apnsResp: Response;
+      try {
+        apnsResp = await sendApns();
+      } catch (err) {
+        const timeout = isTimeoutError(err);
+        logEvent("error", "apns_request_failed", { timeout });
+        return jsonResponse({ error: timeout ? "apns_timeout" : "apns_request_failed" }, timeout ? 504 : 502);
+      }
+
+      let apnsReason: string | undefined;
       if (!apnsResp.ok) {
-        let apnsReason: string | undefined;
-        try {
-          const errJson = (await apnsResp.json()) as { reason?: unknown };
-          if (typeof errJson.reason === "string") apnsReason = errJson.reason;
-        } catch {
-          // ignore non-JSON upstream error body
+        apnsReason = await parseApnsErrorReason(apnsResp);
+        if (
+          apnsResp.status === 403 &&
+          (apnsReason === "ExpiredProviderToken" || apnsReason === "InvalidProviderToken")
+        ) {
+          apnsJwtCache.delete(`${apnsTeamId}:${apnsKeyId}`);
+          logEvent("warn", "apns_jwt_evicted_retrying", { reason: apnsReason });
+          try {
+            apnsResp = await sendApns();
+          } catch (err) {
+            const timeout = isTimeoutError(err);
+            logEvent("error", "apns_retry_failed", { timeout });
+            return jsonResponse({ error: timeout ? "apns_timeout" : "apns_request_failed" }, timeout ? 504 : 502);
+          }
+          apnsReason = apnsResp.ok ? undefined : await parseApnsErrorReason(apnsResp);
         }
+      }
+
+      if (!apnsResp.ok) {
+        const unregistered = apnsResp.status === 410 || apnsReason === "Unregistered";
+        logEvent("warn", "apns_rejected", {
+          upstream_status: apnsResp.status,
+          ...(apnsReason ? { apns_reason: apnsReason } : {}),
+          unregistered,
+        });
         return jsonResponse(
-          { error: "apns_rejected", upstream_status: apnsResp.status, ...(apnsReason ? { apns_reason: apnsReason } : {}) },
+          {
+            error: "apns_rejected",
+            upstream_status: apnsResp.status,
+            ...(apnsReason ? { apns_reason: apnsReason } : {}),
+            ...(unregistered ? { unregistered: true } : {}),
+          },
           502,
         );
       }
@@ -447,12 +684,36 @@ export async function handleRequest(
     if (!env.FCM_SERVICE_ACCOUNT_JSON) {
       return jsonResponse({ error: "fcm_not_configured" }, 503);
     }
-    const sa = JSON.parse(env.FCM_SERVICE_ACCOUNT_JSON) as {
-      client_email: string;
-      private_key: string;
-      project_id: string;
-    };
-    const accessToken = await getFcmAccessToken(sa, nowSec, fetchFn);
+    let sa: { client_email: string; private_key: string; project_id: string };
+    try {
+      const parsedSa = JSON.parse(env.FCM_SERVICE_ACCOUNT_JSON) as Partial<{
+        client_email: unknown;
+        private_key: unknown;
+        project_id: unknown;
+      }>;
+      if (
+        !parsedSa ||
+        typeof parsedSa !== "object" ||
+        typeof parsedSa.client_email !== "string" ||
+        !parsedSa.client_email ||
+        typeof parsedSa.private_key !== "string" ||
+        !parsedSa.private_key ||
+        typeof parsedSa.project_id !== "string" ||
+        !parsedSa.project_id
+      ) {
+        logEvent("error", "fcm_misconfigured", { reason: "missing_service_account_fields" });
+        return jsonResponse({ error: "fcm_misconfigured" }, 500);
+      }
+      sa = {
+        client_email: parsedSa.client_email,
+        private_key: parsedSa.private_key,
+        project_id: parsedSa.project_id,
+      };
+    } catch {
+      logEvent("error", "fcm_misconfigured", { reason: "invalid_service_account_json" });
+      return jsonResponse({ error: "fcm_misconfigured" }, 500);
+    }
+
     const fcmMessage: Record<string, unknown> = {
       token: unsealed.token,
       android: {
@@ -464,19 +725,81 @@ export async function handleRequest(
         kira_e2ee: envelopeB64,
       },
     };
-    const fcmResp = await fetchFn(
-      `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`,
-      {
+    const fcmUrl = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
+    const fcmBodyJson = JSON.stringify({ message: fcmMessage });
+
+    const sendFcm = async (): Promise<Response> => {
+      const accessToken = await getFcmAccessToken(sa, nowSec, fetchFn);
+      return fetchWithTimeout(fetchFn, fcmUrl, {
         method: "POST",
         headers: {
           authorization: `Bearer ${accessToken}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({ message: fcmMessage }),
-      },
-    );
+        body: fcmBodyJson,
+      });
+    };
+
+    let fcmResp: Response;
+    try {
+      fcmResp = await sendFcm();
+    } catch (err) {
+      const timeout = isTimeoutError(err);
+      logEvent("error", "fcm_request_failed", { timeout });
+      return jsonResponse({ error: timeout ? "fcm_timeout" : "fcm_request_failed" }, timeout ? 504 : 502);
+    }
+
+    if (fcmResp.status === 401) {
+      fcmAccessTokenCache.delete(sa.client_email);
+      logEvent("warn", "fcm_token_evicted_retrying", {});
+      try {
+        fcmResp = await sendFcm();
+      } catch (err) {
+        const timeout = isTimeoutError(err);
+        logEvent("error", "fcm_retry_failed", { timeout });
+        return jsonResponse({ error: timeout ? "fcm_timeout" : "fcm_request_failed" }, timeout ? 504 : 502);
+      }
+    }
+
     if (!fcmResp.ok) {
-      return jsonResponse({ error: "fcm_rejected", upstream_status: fcmResp.status }, 502);
+      let fcmErrorCode: string | undefined;
+      let fcmStatus: string | undefined;
+      try {
+        const errJson = (await fcmResp.json()) as {
+          error?: {
+            status?: unknown;
+            details?: Array<{ errorCode?: unknown }>;
+          };
+        };
+        if (typeof errJson.error?.status === "string") {
+          fcmStatus = errJson.error.status;
+        }
+        if (Array.isArray(errJson.error?.details)) {
+          for (const detail of errJson.error.details) {
+            if (detail && typeof detail.errorCode === "string") {
+              fcmErrorCode = detail.errorCode;
+              break;
+            }
+          }
+        }
+      } catch {
+        // ignore non-JSON upstream error body
+      }
+      const unregistered = fcmErrorCode === "UNREGISTERED" || (fcmResp.status === 404 && fcmStatus === "NOT_FOUND");
+      logEvent("warn", "fcm_rejected", {
+        upstream_status: fcmResp.status,
+        ...(fcmErrorCode ? { fcm_error_code: fcmErrorCode } : {}),
+        unregistered,
+      });
+      return jsonResponse(
+        {
+          error: "fcm_rejected",
+          upstream_status: fcmResp.status,
+          ...(fcmErrorCode ? { fcm_error_code: fcmErrorCode } : {}),
+          ...(unregistered ? { unregistered: true } : {}),
+        },
+        502,
+      );
     }
     return jsonResponse({ ok: true, platform: "fcm" }, 200);
   }

@@ -107,13 +107,24 @@ sh dumpsys notification --noredact | grep -A12 "NotificationRecord(.*pkg=$APP" >
 say "exactly one Kira notification after the reboot"
 
 # 4. Tap the real notification: Kira opens on the Inbox.
+locked() { grep -qE '(mKeyguardShowing|isKeyguardShowing)=true' <<<"$(sh 'dumpsys window; dumpsys activity activities')"; }
 sh input keyevent KEYCODE_WAKEUP
 sh wm dismiss-keyguard || true
 sleep 1
-if grep -qE 'mKeyguardShowing=true|isKeyguardShowing=true' <<<"$(sh 'dumpsys window')"; then
+for attempt in 1 2 3 4; do
+  locked || break
+  say "keyguard showing; unlock attempt $attempt"
+  sh input keyevent KEYCODE_WAKEUP
+  sh input swipe 540 1900 540 500 300
+  sleep 2
+  for _ in 1 2 3 4 5 6; do sh input keyevent KEYCODE_DEL; done
   sh input text 1234
   sh input keyevent KEYCODE_ENTER
-  sleep 2
+  sleep 3
+done
+if locked; then
+  adb -s "$DEV" exec-out screencap -p > "$out/android-reminders-locked.png" 2>/dev/null || true
+  fail "the emulator is still locked after reboot"
 fi
 sh cmd statusbar expand-notifications
 sleep 2

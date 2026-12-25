@@ -6,7 +6,13 @@ set -eu
 RELEASE_BASE="${KIRA_RELEASE_BASE:-https://github.com/kira-bots/kirabot/releases/latest/download}"
 KIRA_PORT="${KIRA_PORT:-8443}"
 KIRA_BIND="${KIRA_BIND:-0.0.0.0:${KIRA_PORT}}"
-KIRA_DATA_DIR="${KIRA_DATA_DIR:-$HOME/.kira-daemon}"
+if [ -n "${KIRA_DATA_DIR:-}" ]; then
+  KIRA_DATA_DIR="$KIRA_DATA_DIR"
+elif [ "$(id -u)" = "0" ]; then
+  KIRA_DATA_DIR="/var/lib/kira-daemon"
+else
+  KIRA_DATA_DIR="$HOME/.kira-daemon"
+fi
 DEFAULT_LABEL="$(hostname 2>/dev/null || echo kira-daemon)"
 case "$DEFAULT_LABEL" in
   ""|"(none)"|"localhost"|"localhost.localdomain") DEFAULT_LABEL="kira-daemon" ;;
@@ -15,11 +21,28 @@ KIRA_LABEL="${KIRA_LABEL:-$DEFAULT_LABEL}"
 if [ -n "${KIRA_BIN_DIR:-}" ]; then
   BIN_DIR="$KIRA_BIN_DIR"
 elif [ "$(id -u)" = "0" ]; then
-  BIN_DIR="/usr/local/bin"
+  BIN_DIR="/opt/kira/bin"
 else
   BIN_DIR="$HOME/.local/bin"
 fi
 BIN_PATH="$BIN_DIR/kira-daemon"
+
+xml_escape() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
+}
+
+ensure_kira_user() {
+  if [ "$(id -u)" != "0" ] || [ "$(uname -s)" != "Linux" ]; then
+    return 0
+  fi
+  if ! id -u kira >/dev/null 2>&1; then
+    if command -v useradd >/dev/null 2>&1; then
+      useradd --system --user-group --home-dir "$KIRA_DATA_DIR" --shell /usr/sbin/nologin kira 2>/dev/null || true
+    elif command -v adduser >/dev/null 2>&1; then
+      adduser --system --group --home "$KIRA_DATA_DIR" kira 2>/dev/null || true
+    fi
+  fi
+}
 
 UNAME_SM="$(uname -sm)"
 case "$UNAME_SM" in
@@ -168,40 +191,50 @@ if [ -z "$PUBLIC_HOST" ] && [ -z "$TS_IP" ] && [ "${KIRA_DETECT_PUBLIC_IP:-1}" !
   fi
 fi
 
-INIT_HOST_ARGS=""
+set -- init --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" --label "$KIRA_LABEL"
 SERVE_SAN_ARGS=""
 PLIST_SAN_XML=""
+if [ -n "$TS_IP" ]; then
+  set -- "$@" --san "$TS_IP"
+fi
+if [ -n "$TS_DNS" ]; then
+  set -- "$@" --san "$TS_DNS"
+fi
 if [ -n "$PUBLIC_HOST" ]; then
   SAN_HOST="$(printf '%s' "$PUBLIC_HOST" | sed -E 's#^https?://##; s#/.*$##; s#:[0-9]+$##')"
-  INIT_HOST_ARGS="--public-host $PUBLIC_HOST --san $SAN_HOST"
+  set -- "$@" --public-host "$PUBLIC_HOST" --san "$SAN_HOST"
   SERVE_SAN_ARGS="--san $SAN_HOST"
-  PLIST_SAN_XML="    <string>--san</string><string>$SAN_HOST</string>"
+  SAN_HOST_XML="$(xml_escape "$SAN_HOST")"
+  PLIST_SAN_XML="    <string>--san</string><string>${SAN_HOST_XML}</string>"
 fi
 if [ "$BEHIND_PROXY" = "1" ]; then
-  INIT_HOST_ARGS="$INIT_HOST_ARGS --behind-proxy"
+  set -- "$@" --behind-proxy
   SERVE_SAN_ARGS="$SERVE_SAN_ARGS --behind-proxy"
   PLIST_SAN_XML="${PLIST_SAN_XML}
     <string>--behind-proxy</string>"
 fi
 if [ -n "$RELAY_URL" ]; then
-  INIT_HOST_ARGS="$INIT_HOST_ARGS --relay-url $RELAY_URL"
+  set -- "$@" --relay-url "$RELAY_URL"
   SERVE_SAN_ARGS="$SERVE_SAN_ARGS --relay-url $RELAY_URL"
+  RELAY_URL_XML="$(xml_escape "$RELAY_URL")"
   PLIST_SAN_XML="${PLIST_SAN_XML}
-    <string>--relay-url</string><string>$RELAY_URL</string>"
+    <string>--relay-url</string><string>${RELAY_URL_XML}</string>"
 else
-  INIT_HOST_ARGS="$INIT_HOST_ARGS --no-relay"
+  set -- "$@" --no-relay
   SERVE_SAN_ARGS="$SERVE_SAN_ARGS --no-relay"
   PLIST_SAN_XML="${PLIST_SAN_XML}
     <string>--no-relay</string>"
 fi
 
-# shellcheck disable=SC2086
-"$BIN_PATH" init --bind "$KIRA_BIND" --data-dir "$KIRA_DATA_DIR" --label "$KIRA_LABEL" $TS_ARGS $INIT_HOST_ARGS
+"$BIN_PATH" "$@"
 
 if [ "$(uname -s)" = "Darwin" ]; then
   PLIST_DIR="$HOME/Library/LaunchAgents"
   PLIST_PATH="$PLIST_DIR/dev.kira.daemon.plist"
   mkdir -p "$PLIST_DIR"
+  BIN_PATH_XML="$(xml_escape "$BIN_PATH")"
+  KIRA_BIND_XML="$(xml_escape "$KIRA_BIND")"
+  KIRA_DATA_DIR_XML="$(xml_escape "$KIRA_DATA_DIR")"
   cat > "$PLIST_PATH" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -210,10 +243,10 @@ if [ "$(uname -s)" = "Darwin" ]; then
   <key>Label</key><string>dev.kira.daemon</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$BIN_PATH</string>
+    <string>$BIN_PATH_XML</string>
     <string>serve</string>
-    <string>--bind</string><string>$KIRA_BIND</string>
-    <string>--data-dir</string><string>$KIRA_DATA_DIR</string>
+    <string>--bind</string><string>$KIRA_BIND_XML</string>
+    <string>--data-dir</string><string>$KIRA_DATA_DIR_XML</string>
 ${PLIST_SAN_XML}
   </array>
   <key>RunAtLoad</key><true/>
@@ -226,6 +259,17 @@ EOF
   launchctl load -w "$PLIST_PATH" 2>/dev/null || true
   echo "Installed launchd service: $PLIST_PATH"
 elif [ "$(id -u)" = "0" ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+  ensure_kira_user
+  SYSTEMD_USER_LINES=""
+  if id -u kira >/dev/null 2>&1; then
+    chown -R kira:kira "$KIRA_DATA_DIR"
+    if [ "$BIN_DIR" = "/opt/kira/bin" ]; then
+      chown -R kira:kira "$BIN_DIR"
+      ln -sf "$BIN_PATH" /usr/local/bin/kira-daemon 2>/dev/null || true
+    fi
+    SYSTEMD_USER_LINES="User=kira
+Group=kira"
+  fi
   UNIT_PATH="/etc/systemd/system/kira-daemon.service"
   cat > "$UNIT_PATH" <<EOF
 [Unit]
@@ -235,12 +279,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+${SYSTEMD_USER_LINES}
 ExecStart=$BIN_PATH serve --bind $KIRA_BIND --data-dir $KIRA_DATA_DIR${SERVE_SAN_ARGS:+ $SERVE_SAN_ARGS}
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=$KIRA_DATA_DIR
+ReadWritePaths=$KIRA_DATA_DIR $BIN_DIR
 PrivateTmp=true
 UMask=0077
 
@@ -265,7 +310,7 @@ Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=$KIRA_DATA_DIR
+ReadWritePaths=$KIRA_DATA_DIR $BIN_DIR
 PrivateTmp=true
 UMask=0077
 
@@ -284,6 +329,11 @@ else
 fi
 
 open_firewall_port() {
+  # When Kira Link E2EE Relay is active, outbound connectivity needs zero inbound ports;
+  # skip opening host firewall ports unless the user explicitly sets KIRA_OPEN_FIREWALL=1.
+  if [ -n "$RELAY_URL" ] && [ "${KIRA_OPEN_FIREWALL:-0}" != "1" ]; then
+    return 0
+  fi
   if [ "${KIRA_OPEN_FIREWALL:-1}" = "0" ] || [ "$(uname -s)" != "Linux" ]; then
     return 0
   fi

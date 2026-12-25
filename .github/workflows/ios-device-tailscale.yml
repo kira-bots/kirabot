@@ -1,5 +1,5 @@
 # Build, sign, and install KiraBot Debug (dev.kira.app.debug) onto a physical iPhone over Tailscale
-# strictly on ubuntu-24.04 using ios-linux/darwinkit v1.1.5 + rcodesign + ui-test-actions v5.5.0.
+# strictly on ubuntu-24.04 using ios-linux/darwinkit v1.1.11 + rcodesign + ui-test-actions v5.7.3.
 name: ios-device-tailscale
 
 on:
@@ -30,8 +30,8 @@ concurrency:
 env:
   DARWINKIT_SDK_OCI_REF: ghcr.io/kira-bots/darwinkit-apple-sdk:xcode-26
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # ui-test-actions v5.5.0
-  DARWINKIT_REF: cfa7e602f811fa6ac20380a2e46a3b4559918b57 # ios-linux/darwinkit v1.1.5
+  UI_HARNESS_REF: 9e494aa5b9c696e839c8f62d8c190d3be9f16efd # ui-test-actions v5.7.4
+  DARWINKIT_REF: 17d4155f1be9043c0e4f6b07ebeb45ac95ad543d # ios-linux/darwinkit v1.1.11
 
 jobs:
   install-ios-debug:
@@ -111,7 +111,7 @@ jobs:
 
       - name: Setup darwinkit toolchain (xtool + rcodesign)
         if: ${{ !inputs.pull_crash_logs_only }}
-        uses: ios-linux/darwinkit/actions/setup-toolchain@cfa7e602f811fa6ac20380a2e46a3b4559918b57 # v1.1.5
+        uses: ios-linux/darwinkit/actions/setup-toolchain@17d4155f1be9043c0e4f6b07ebeb45ac95ad543d # v1.1.11
         with:
           install_xtool: "true"
           install_x86sim: "false"
@@ -188,3 +188,7 @@ jobs:
           path: ${{ runner.temp }}/iphone-launch.png
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Scrub temporary Apple SDK and build artifacts
+        if: always()
+        run: rm -rf /mnt/darwinkit "$RUNNER_TEMP/kira-ios-linux" "$RUNNER_TEMP/KiraBot-Debug.ipa" || true

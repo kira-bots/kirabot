@@ -66,18 +66,21 @@ internal object NetworkPinnedTransport : PinnedTransport {
         nw_connection_set_queue(connection, queue)
         try {
             suspendCancellableCoroutine<Unit> { cont ->
+                val settleLock = dev.kira.core.common.SimpleLock()
                 var settled = false
+                fun trySettle(): Boolean = settleLock.withLock {
+                    if (settled || !cont.isActive) false else { settled = true; true }
+                }
                 nw_connection_set_state_changed_handler(connection) { state, error ->
-                    if (settled || !cont.isActive) return@nw_connection_set_state_changed_handler
                     when (state) {
                         nw_connection_state_ready -> {
-                            settled = true
+                            if (!trySettle()) return@nw_connection_set_state_changed_handler
                             nw_connection_set_state_changed_handler(connection, null)
                             cont.resume(Unit)
                         }
                         // Waiting means the path to the address is unusable now; fail rather than wait for it.
                         nw_connection_state_failed, nw_connection_state_waiting, nw_connection_state_cancelled -> {
-                            settled = true
+                            if (!trySettle()) return@nw_connection_set_state_changed_handler
                             nw_connection_set_state_changed_handler(connection, null)
                             cont.resumeWithException(ioError(error, "connection failed"))
                         }
@@ -85,7 +88,7 @@ internal object NetworkPinnedTransport : PinnedTransport {
                     }
                 }
                 cont.invokeOnCancellation {
-                    settled = true
+                    settleLock.withLock { settled = true }
                     nw_connection_set_state_changed_handler(connection, null)
                     nw_connection_cancel(connection)
                 }
@@ -106,14 +109,17 @@ internal object NetworkPinnedTransport : PinnedTransport {
             if (bytes.isEmpty()) return
             val data = bytes.usePinned { dispatch_data_create(it.addressOf(0), bytes.size.convert(), null, null) }
             suspendCancellableCoroutine<Unit> { cont ->
+                val settleLock = dev.kira.core.common.SimpleLock()
                 var settled = false
                 cont.invokeOnCancellation {
-                    settled = true
+                    settleLock.withLock { settled = true }
                     nw_connection_cancel(connection)
                 }
                 nw_connection_send(connection, data, nw_content_context_create("request"), true) { error ->
-                    if (settled || !cont.isActive) return@nw_connection_send
-                    settled = true
+                    val claimed = settleLock.withLock {
+                        if (settled || !cont.isActive) false else { settled = true; true }
+                    }
+                    if (!claimed) return@nw_connection_send
                     if (error == null) cont.resume(Unit) else cont.resumeWithException(ioError(error, "send failed"))
                 }
             }
@@ -122,14 +128,17 @@ internal object NetworkPinnedTransport : PinnedTransport {
         override suspend fun read(max: Int): ByteArray? {
             if (ended) return null
             return suspendCancellableCoroutine<ByteArray?> { cont ->
+                val settleLock = dev.kira.core.common.SimpleLock()
                 var settled = false
                 cont.invokeOnCancellation {
-                    settled = true
+                    settleLock.withLock { settled = true }
                     nw_connection_cancel(connection)
                 }
                 nw_connection_receive(connection, 1u, max.convert()) { content, _, isComplete, error ->
-                    if (settled || !cont.isActive) return@nw_connection_receive
-                    settled = true
+                    val claimed = settleLock.withLock {
+                        if (settled || !cont.isActive) false else { settled = true; true }
+                    }
+                    if (!claimed) return@nw_connection_receive
                     val bytes = mutableListOf<ByteArray>()
                     if (content != null) {
                         dispatch_data_apply(content) { _, _, buffer, size ->

@@ -91,6 +91,13 @@ class TourDriver:
         return False
 
     def dismiss_keyboard(self) -> None:
+        if self.target == "ios":
+            chevron = {"accessibility_id": "chat.composer.dismiss-keyboard", "visible": True}
+            if self.wait_for(chevron, timeout_ms=400):
+                self.cmd("element.perform_action", {"action": "click", "selector": chevron})
+                self.wait_for(chevron, timeout_ms=3000, state="absent")
+                self.settle(300)
+                return
         self.cmd("keyboard.dismiss", {})
 
     def insert_text(self, selectors: list[dict], text: str, clear_first: bool = True) -> bool:
@@ -240,8 +247,12 @@ class TourDriver:
             if self.target == "ios"
             else [{"accessibility_id": "shell.more", "visible": True}]
         )
-        if not self.click_any(more_selectors, timeout_ms=5000, step="open_more_for_inbox"):
-            return False
+        if not self.click_any(more_selectors, timeout_ms=3000):
+            # Scrolled sub-tabs (such as Memory after scrolling down) may collapse the top bar on iOS;
+            # switch back to Home where More options is always visible.
+            self.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input")
+            if not self.click_any(more_selectors, timeout_ms=5000, step="open_more_for_inbox"):
+                return False
         self.settle(350)
         item_selectors = (
             [
@@ -425,7 +436,7 @@ def run_tour(tour: TourDriver) -> None:
         if not tour.scroll_into_view({"label_contains": "t3.launch"}, direction="down"):
             tour.scroll_any([{"accessibility_id": "inbox.root"}], direction="down", distance=0.75, repeats=2)
         tour.capture("10-inbox-activity-feed.png", "Inbox Activity Feed & Recent Actions")
-        tour.go_back("memory.root", step="back_from_inbox")
+        tour.go_back(step="back_from_inbox")
 
     # 11. Workspaces & T3 Code Bridge (header layout verified against crushed-column regression)
     if tour.tap_tab("nav.machines", "Workspaces", "المساحات", "machines.add"):
@@ -650,7 +661,7 @@ def main() -> int:
     parser.add_argument("--target", choices=["android", "ios"], required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", default=None)
-    parser.add_argument("--locale", choices=["en", "ar"], default="en")
+    parser.add_argument("--locale", choices=["en", "ar", "both"], default="en")
     parser.add_argument("--wait-seconds", type=int, default=900)
     args = parser.parse_args()
 
@@ -666,7 +677,11 @@ def main() -> int:
     exit_code = 0
     error_text = None
     try:
-        if args.locale == "ar":
+        if args.locale == "both":
+            run_tour(tour)
+            run_arabic_rtl_tour(tour)
+            min_shots = 28
+        elif args.locale == "ar":
             run_arabic_rtl_tour(tour)
             min_shots = 10
         else:

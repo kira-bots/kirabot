@@ -57,7 +57,9 @@ import platform.Security.errSecInteractionNotAllowed
 import platform.Security.errSecItemNotFound
 import platform.Security.errSecMissingEntitlement
 import platform.Security.errSecSuccess
+import platform.Security.kSecAttrAccessGroup
 import platform.Security.kSecAttrAccessible
+import platform.Security.kSecAttrAccessGroup
 import platform.Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 import platform.Security.kSecAttrAccount
 import platform.Security.kSecAttrService
@@ -80,6 +82,7 @@ import platform.posix.uint8_tVar
 class KeychainSecretStore(
     private val service: String = DEFAULT_SERVICE,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val accessGroup: String? = null,
 ) : SecretStore {
     private val mutex = Mutex()
 
@@ -159,11 +162,13 @@ class KeychainSecretStore(
     private fun <T> withQuery(ref: SecretRef?, vararg extra: Pair<CFStringRef?, CFTypeRef?>, block: (CFMutableDictionaryRef) -> T): T {
         val serviceRef = cfString(service)
         val accountRef = ref?.let { cfString(it.value) }
+        val accessGroupRef = accessGroup?.trim()?.takeIf { it.isNotEmpty() }?.let(::cfString)
         val entries = buildList {
             add(kSecClass to kSecClassGenericPassword)
             add(kSecAttrService to serviceRef)
             add(kSecAttrSynchronizable to kCFBooleanFalse)
             if (accountRef != null) add(kSecAttrAccount to accountRef)
+            if (accessGroupRef != null) add(kSecAttrAccessGroup to accessGroupRef)
             addAll(extra)
         }
         val query = dict(entries)
@@ -173,6 +178,7 @@ class KeychainSecretStore(
             CFRelease(query)
             CFRelease(serviceRef)
             accountRef?.let(::CFRelease)
+            accessGroupRef?.let(::CFRelease)
         }
     }
 

@@ -114,6 +114,29 @@
       }
     },
     {
+      "summary": "Focus the composer and wait for UIKit first-responder focus before native text insert (workaround for ui-test-actions#159).",
+      "action": {
+        "command": "element.focus",
+        "params": {
+          "selector": {
+            "accessibility_id": "chat.composer.input"
+          }
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "accessibility_id": "chat.composer.input",
+            "properties": {
+              "focused": true
+            }
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Type the first prompt.",
       "action": {
         "command": "text.insert",
@@ -308,17 +331,6 @@
           "wait_stable_ms": 400,
           "timeout_ms": 6000,
           "bind_snapshot": false
-        }
-      }
-    },
-    {
-      "summary": "Press Return to clear text field focus via ImeAction.Done.",
-      "action": {
-        "command": "keyboard.press",
-        "params": {
-          "keys": [
-            "return"
-          ]
         }
       }
     },

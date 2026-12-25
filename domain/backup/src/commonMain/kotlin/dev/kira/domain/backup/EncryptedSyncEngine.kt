@@ -466,21 +466,31 @@ class EncryptedSyncEngine(
         var upsertsApplied = 0
         var tombstonesApplied = 0
         var ignored = 0
+        var firstFailure: Outcome.Failure? = null
 
         for (peerDir in peerDirs) {
             val afterFile = updatedPeerCursors[peerDir]
             val descriptors = when (val listed = transport.listBatches(hubId, peerDir, afterFile)) {
-                is Outcome.Failure -> return listed
+                is Outcome.Failure -> {
+                    if (firstFailure == null) firstFailure = listed
+                    continue
+                }
                 is Outcome.Success -> listed.value.sortedBy { it.fileName }
             }
             for (desc in descriptors) {
                 if (afterFile != null && desc.fileName <= afterFile) continue
                 val bytes = when (val dl = transport.downloadBatch(hubId, peerDir, desc.fileName)) {
-                    is Outcome.Failure -> return dl
+                    is Outcome.Failure -> {
+                        if (firstFailure == null) firstFailure = dl
+                        break
+                    }
                     is Outcome.Success -> dl.value
                 }
                 val batch = when (val opened = verifyAndDecryptBatch(bytes, kBatch)) {
-                    is Outcome.Failure -> return opened
+                    is Outcome.Failure -> {
+                        if (firstFailure == null) firstFailure = opened
+                        break
+                    }
                     is Outcome.Success -> opened.value
                 }
                 if (batch.deviceId == deviceId) {
@@ -498,13 +508,16 @@ class EncryptedSyncEngine(
             }
         }
 
+        // Persist all verified peer cursors & entity HLCs even if another peer failed verification/download,
+        // preventing one corrupt peer from starving healthy peers or losing applied progress.
         persistState(
             lastPushedSeq = state.last_pushed_seq,
             cursorDoc = SyncCursorDocument(peerLastBatch = updatedPeerCursors, entityHlcs = updatedEntityHlcs),
             hlcLast = hlcClock.current().toWireString(),
-            lastSyncedAt = clock.nowMillis(),
-            lastError = null,
+            lastSyncedAt = if (firstFailure == null) clock.nowMillis() else state.last_synced_at,
+            lastError = firstFailure?.error?.detail ?: firstFailure?.error?.messageKey,
         )
+        if (firstFailure != null) return firstFailure
         return Outcome.Success(
             SyncPullReport(
                 batchesProcessed = batchesProcessed,

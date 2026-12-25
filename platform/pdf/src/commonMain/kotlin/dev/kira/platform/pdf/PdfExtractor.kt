@@ -51,8 +51,12 @@ object PdfExtractor {
         val pageCount = PAGE_TYPE_REGEX.findAll(latin1).count().coerceAtLeast(1)
 
         val streamPages = mutableListOf<String>()
-        extractStreams(bytes).forEach { streamBytes ->
+        var totalInflatedBytes = 0L
+        for (streamBytes in extractStreams(bytes)) {
+            if (totalInflatedBytes >= MAX_TOTAL_INFLATED_BYTES) break
             val inflated = inflatePdfStream(streamBytes) ?: streamBytes
+            totalInflatedBytes += inflated.size.toLong()
+            if (totalInflatedBytes > MAX_TOTAL_INFLATED_BYTES) break
             val text = extractTextOperators(bytesToLatin1(inflated))
             if (text.isNotEmpty()) streamPages += text
         }
@@ -97,6 +101,7 @@ object PdfExtractor {
             }
             if (dataEnd > dataStart && (dataEnd - dataStart) <= MAX_RAW_STREAM_BYTES) {
                 out += bytes.copyOfRange(dataStart, dataEnd)
+                if (out.size >= MAX_STREAMS) break
             }
             cursor = endIdx + markerEnd.size
         }
@@ -205,4 +210,6 @@ object PdfExtractor {
     }
 
     private const val MAX_RAW_STREAM_BYTES = 4 * 1024 * 1024
+    private const val MAX_TOTAL_INFLATED_BYTES = 16L * 1024 * 1024
+    private const val MAX_STREAMS = 256
 }

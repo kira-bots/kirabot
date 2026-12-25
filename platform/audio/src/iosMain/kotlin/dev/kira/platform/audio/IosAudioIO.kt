@@ -38,6 +38,7 @@ import platform.AVFAudio.AVAudioSessionPortDescription
 import platform.AVFAudio.AVAudioSessionPortHeadphones
 import platform.AVFAudio.AVAudioSessionPortHeadsetMic
 import platform.AVFAudio.AVAudioSessionRouteChangeNotification
+import platform.AVFAudio.AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
 import platform.AVFAudio.currentRoute
 import platform.AVFAudio.setActive
 import platform.Foundation.NSNotificationCenter
@@ -56,6 +57,7 @@ import platform.darwin.dispatch_queue_create
 @OptIn(ExperimentalForeignApi::class)
 class IosAudioIO : AudioIOPort {
     private val lock = SimpleLock()
+    private val sessionLock = SimpleLock()
     private val completionQueue = dispatch_queue_create("dev.kira.audio.completion", null)
     private val _route = MutableStateFlow(AudioRoute.BUILT_IN_SPEAKER)
     override val route: StateFlow<AudioRoute> = _route.asStateFlow()
@@ -68,62 +70,85 @@ class IosAudioIO : AudioIOPort {
     private var voiceProcessingActive = false
     private var playerFormat: AVAudioFormat? = null
     private var tapInstalled = false
-    private var sessionActive = false
     private val playbackTracker = BufferedPlaybackTracker()
     private var playbackIdleDeferred: CompletableDeferred<Unit>? = null
     private var interruptionObserver: NSObjectProtocol? = null
     private var routeObserver: NSObjectProtocol? = null
     private var configChangeObserver: NSObjectProtocol? = null
 
-    private lateinit var owners: AudioOwners
-
-    init {
-        owners = AudioOwners {
+    private val lifecycle: AudioSessionLifecycle = AudioSessionLifecycle(
+        stateLock = lock,
+        sessionLock = sessionLock,
+        onActivate = {
+            val session = AVAudioSession.sharedInstance()
+            val okCategory = session.setCategory(
+                AVAudioSessionCategoryPlayAndRecord,
+                mode = AVAudioSessionModeVoiceChat,
+                options = AVAudioSessionCategoryOptionDefaultToSpeaker or AVAudioSessionCategoryOptionAllowBluetooth,
+                error = null,
+            ) || session.setCategory(
+                AVAudioSessionCategoryPlayAndRecord,
+                mode = AVAudioSessionModeDefault,
+                options = AVAudioSessionCategoryOptionDefaultToSpeaker,
+                error = null,
+            )
+            val okActive = okCategory && session.setActive(true, error = null)
+            if (!okActive) {
+                KiraLog.w("IosAudioIO", "configureSession failed okCategory=$okCategory okActive=$okActive")
+            }
+            okActive
+        },
+        onBeforeDeactivateLocked = {
+            if (!tapInstalled) {
+                removeSessionObserversLocked()
+            }
+        },
+        onDeactivate = {
+            // Stop player & engine outside `lock` (still serialized by `sessionLock`) so CoreAudio
+            // callbacks cannot deadlock against `lock`, and notify other apps on deactivation (#102).
+            val shouldStopPlayer = lock.withLock { playerNode.playing }
+            if (shouldStopPlayer) {
+                playerNode.stop()
+            }
+            if (engine.running) {
+                engine.stop()
+            }
+            AVAudioSession.sharedInstance().setActive(
+                false,
+                withOptions = AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation,
+                error = null,
+            )
+        },
+        onScheduleTeardown = { _, runTeardown ->
             // Defer teardown onto completionQueue so hardware stops never run synchronously inside an
             // AVAudioPlayerNode scheduleBuffer completion handler (which deadlocks CoreAudio's internal mutex).
             dispatch_async(completionQueue) {
-                var shouldDeactivate = false
+                var deferredToComplete: CompletableDeferred<Unit>? = null
+                runTeardown()
+                // After teardown check, complete any orphaned deferred if playback was invalidated.
                 lock.withLock {
-                    if (owners.isIdle && !tapInstalled) {
-                        if (playerNode.playing) playerNode.stop()
-                        if (engine.running) engine.stop()
-                        removeSessionObserversLocked()
-                        sessionActive = false
-                        shouldDeactivate = true
+                    if (lifecycle.isIdleLocked && !tapInstalled && playbackTracker.isIdle) {
+                        deferredToComplete = playbackIdleDeferred
+                        playbackIdleDeferred = null
                     }
                 }
-                if (shouldDeactivate) {
-                    AVAudioSession.sharedInstance().setActive(false, error = null)
-                }
+                deferredToComplete?.complete(Unit)
             }
-        }
-    }
+        },
+    )
 
     private fun ensureSessionConfigured(): Boolean {
-        if (lock.withLock { sessionActive }) return true
-        val session = AVAudioSession.sharedInstance()
-        val okCategory = session.setCategory(
-            AVAudioSessionCategoryPlayAndRecord,
-            mode = AVAudioSessionModeVoiceChat,
-            options = AVAudioSessionCategoryOptionDefaultToSpeaker or AVAudioSessionCategoryOptionAllowBluetooth,
-            error = null,
-        ) || session.setCategory(
-            AVAudioSessionCategoryPlayAndRecord,
-            mode = AVAudioSessionModeDefault,
-            options = AVAudioSessionCategoryOptionDefaultToSpeaker,
-            error = null,
+        val ok = lifecycle.ensureActive(
+            onActivatedLocked = { installSessionObserversLocked() },
         )
-        val okActive = okCategory && session.setActive(true, error = null)
-        if (!okActive) {
-            KiraLog.w("IosAudioIO", "configureSession failed okCategory=$okCategory okActive=$okActive")
-            return false
+        if (ok) {
+            refreshRoute()
         }
-        lock.withLock {
-            sessionActive = true
-            installSessionObserversLocked()
-        }
-        refreshRoute()
-        return true
+        return ok
+    }
+
+    private fun releaseSessionIfIdle() {
+        lifecycle.rollbackIfIdle()
     }
 
     private fun installSessionObserversLocked() {
@@ -151,14 +176,24 @@ class IosAudioIO : AudioIOPort {
             engine,
             NSOperationQueue.mainQueue,
         ) { _ ->
-            // iOS stops AVAudioEngine on hardware/route resets; invalidate cached node state so playPcm
-            // safely re-attaches and restarts the engine before calling playerNode.play().
+            // iOS stops AVAudioEngine on hardware/route resets; invalidate cached node state and release
+            // any suspended awaitPlaybackComplete() caller without calling playerNode.stop() under lock.
             KiraLog.i("IosAudioIO", "AVAudioEngine configuration changed; invalidating cached graph")
-            lock.withLock {
-                if (playerNode.playing) playerNode.stop()
+            var deferredToComplete: CompletableDeferred<Unit>? = null
+            val shouldStopPlayer = lock.withLock {
+                val playing = playerNode.playing
                 attached = false
                 playerFormat = null
                 voiceProcessingActive = false
+                playbackTracker.onStopped()
+                deferredToComplete = playbackIdleDeferred
+                playbackIdleDeferred = null
+                lifecycle.markPlaybackStoppedLocked()
+                playing
+            }
+            deferredToComplete?.complete(Unit)
+            if (shouldStopPlayer) {
+                playerNode.stop()
             }
         }
     }
@@ -257,15 +292,22 @@ class IosAudioIO : AudioIOPort {
         var inputNode = engine.inputNode
         var hwFormat = inputNode.outputFormatForBus(0u)
         if (hwFormat.sampleRate <= 0.0 || hwFormat.channelCount == 0u) {
+            var deferredToComplete: CompletableDeferred<Unit>? = null
             lock.withLock {
                 if (engine.running) engine.stop()
+                playbackTracker.onStopped()
+                deferredToComplete = playbackIdleDeferred
+                playbackIdleDeferred = null
+                lifecycle.markPlaybackStoppedLocked()
                 engine.reset()
                 attached = false
                 voiceProcessingActive = false
                 playerFormat = null
                 tapInstalled = false
-                sessionActive = false
+                removeSessionObserversLocked()
+                lifecycle.invalidateSessionLocked()
             }
+            deferredToComplete?.complete(Unit)
             if (!ensureSessionConfigured()) {
                 close()
                 return@callbackFlow
@@ -276,6 +318,7 @@ class IosAudioIO : AudioIOPort {
         }
         if (hwFormat.sampleRate <= 0.0 || hwFormat.channelCount == 0u) {
             KiraLog.w("IosAudioIO", "startCapture invalid hwFormat sr=${hwFormat.sampleRate} ch=${hwFormat.channelCount} after reset")
+            releaseSessionIfIdle()
             close()
             return@callbackFlow
         }
@@ -351,7 +394,7 @@ class IosAudioIO : AudioIOPort {
                 }
             }
             tapInstalled = true
-            owners.captureStarted()
+            lifecycle.markCaptureStartedLocked()
             startEngineIfNeededLocked("startCapture")
         }
         if (!started) {
@@ -373,7 +416,10 @@ class IosAudioIO : AudioIOPort {
             PcmResampler.resampleMonoPcm16(frame.pcm16Le, frame.sampleRateHz, PLAYER_SAMPLE_RATE_HZ)
         }
         val sampleCount = pcm24k.size / 2
-        if (sampleCount <= 0) return
+        if (sampleCount <= 0) {
+            releaseSessionIfIdle()
+            return
+        }
         val durMs = frame.durationMillis.coerceAtLeast(1L)
 
         // Check if player clock needs resetting outside the lock so playerNode.stop() never blocks
@@ -383,6 +429,7 @@ class IosAudioIO : AudioIOPort {
             playerNode.stop()
         }
 
+        var scheduledBuffer = false
         lock.withLock {
             val format = ensurePlayerAttachedLocked()
             if (!startEngineIfNeededLocked("playPcm")) return@withLock
@@ -399,7 +446,8 @@ class IosAudioIO : AudioIOPort {
                 val sample = ((hi shl 8) or lo).toShort()
                 dst[i] = (sample.toFloat() / 32768f).coerceIn(-1f, 1f)
             }
-            owners.playbackStarted()
+            lifecycle.markPlaybackStartedLocked()
+            scheduledBuffer = true
             val scheduled = playbackTracker.onScheduled(durMs)
             if (playbackIdleDeferred == null || playbackIdleDeferred?.isCompleted == true) {
                 playbackIdleDeferred = CompletableDeferred()
@@ -413,7 +461,7 @@ class IosAudioIO : AudioIOPort {
                         if (playbackTracker.isIdle) {
                             finishedDeferred = playbackIdleDeferred
                             playbackIdleDeferred = null
-                            owners.playbackStopped()
+                            lifecycle.markPlaybackStoppedLocked()
                         }
                     }
                     finishedDeferred?.complete(Unit)
@@ -426,6 +474,9 @@ class IosAudioIO : AudioIOPort {
                     }
                 }
             }
+        }
+        if (!scheduledBuffer) {
+            releaseSessionIfIdle()
         }
     }
 
@@ -464,7 +515,7 @@ class IosAudioIO : AudioIOPort {
             playerNode.stop()
         }
         lock.withLock {
-            owners.playbackStopped()
+            lifecycle.markPlaybackStoppedLocked()
         }
     }
 
@@ -475,7 +526,7 @@ class IosAudioIO : AudioIOPort {
                 engine.inputNode.removeTapOnBus(0u)
                 tapInstalled = false
             }
-            owners.captureStopped()
+            lifecycle.markCaptureStoppedLocked()
         }
     }
 

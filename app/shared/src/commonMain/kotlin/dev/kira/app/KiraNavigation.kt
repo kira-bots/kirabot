@@ -100,6 +100,7 @@ object DeepLinkRouter {
             "settings" -> ResolvedLink(KiraRoute.Settings)
             "onboarding" -> ResolvedLink(KiraRoute.Onboarding)
             "gallery" -> ResolvedLink(KiraRoute.Gallery)
+            "share-intake" -> ResolvedLink(KiraRoute.Chat(), action = "share-intake")
             else -> ResolvedLink(KiraRoute.Chat(), "Unknown destination '${segments.first()}'; opened Home.")
         }
     }

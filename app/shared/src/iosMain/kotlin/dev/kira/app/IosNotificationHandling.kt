@@ -4,8 +4,10 @@ import dev.kira.app.di.processKiraControllerOrNull
 import dev.kira.core.secrets.SecretRef
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.platform.keystore.KeychainSecretStore
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -41,7 +43,16 @@ private const val ACTION_SNOOZE_1H = "KIRA_SNOOZE_1H"
 private const val ACTION_SNOOZE_CUSTOM = "KIRA_SNOOZE_CUSTOM"
 private const val ACTION_MARK_DONE = "KIRA_MARK_DONE"
 
-private val pushKeychainStore by lazy { KeychainSecretStore(service = PUSH_KEYCHAIN_SERVICE) }
+private val iosPushScope = CoroutineScope(
+    SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, _ -> },
+)
+
+private val pushKeychainStore by lazy {
+    val accessGroup = (NSBundle.mainBundle.objectForInfoDictionaryKey("KiraKeychainAccessGroup") as? String)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+    KeychainSecretStore(service = PUSH_KEYCHAIN_SERVICE, accessGroup = accessGroup)
+}
 
 private fun sharedPushDefaults(): NSUserDefaults {
     val configuredGroup = (NSBundle.mainBundle.objectForInfoDictionaryKey("KiraAppGroupIdentifier") as? String)
@@ -75,8 +86,12 @@ internal fun syncIosPushExtensionState(
     val cleanKid = kid?.trim().orEmpty()
     if (cleanKid.isNotEmpty() && keyBytes != null && keyBytes.size == 32) {
         val copy = keyBytes.copyOf()
-        CoroutineScope(Dispatchers.Default).launch {
-            runCatching { pushKeychainStore.put(SecretRef(cleanKid), copy) }
+        iosPushScope.launch {
+            try {
+                runCatching { pushKeychainStore.put(SecretRef(cleanKid), copy) }
+            } finally {
+                copy.fill(0)
+            }
         }
     }
 }

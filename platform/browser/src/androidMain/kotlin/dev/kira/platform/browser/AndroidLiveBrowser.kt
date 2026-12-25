@@ -344,6 +344,41 @@ class AndroidLiveBrowser(
             settings.cacheMode = if (incognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): android.webkit.WebResourceResponse? {
+                    val targetUrl = request?.url?.toString().orEmpty()
+                    if (targetUrl.isEmpty() || targetUrl == "about:blank" || targetUrl.startsWith("blob:", ignoreCase = true)) {
+                        return super.shouldInterceptRequest(view, request)
+                    }
+                    if (targetUrl.startsWith("data:", ignoreCase = true)) {
+                        val lower = targetUrl.lowercase()
+                        if (lower.startsWith("data:image/") && !lower.startsWith("data:image/svg")) {
+                            return super.shouldInterceptRequest(view, request)
+                        }
+                        return android.webkit.WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            403,
+                            "Forbidden",
+                            emptyMap(),
+                            java.io.ByteArrayInputStream(ByteArray(0)),
+                        )
+                    }
+                    return when (BrowserUrlGuard.validate(targetUrl)) {
+                        is BrowserUrlCheck.Allowed -> super.shouldInterceptRequest(view, request)
+                        is BrowserUrlCheck.Blocked -> android.webkit.WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            403,
+                            "Forbidden",
+                            emptyMap(),
+                            java.io.ByteArrayInputStream(ByteArray(0)),
+                        )
+                    }
+                }
+
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val targetUrl = request?.url?.toString().orEmpty()
                     return when (val check = BrowserUrlGuard.validate(targetUrl)) {
@@ -577,6 +612,9 @@ class AndroidLiveBrowser(
 
     override suspend fun exportSessionForSync(domainOverride: String?): Outcome<ExportedBrowserSession> {
         val current = _session.value
+        if (current?.incognito == true || currentIncognito) {
+            return Outcome.Failure(KiraError.Policy("Cannot export incognito browser session"))
+        }
         val targetDomain = domainOverride?.trim()?.trimStart('.')?.lowercase()?.takeIf { it.isNotEmpty() }
             ?: current?.domain?.takeIf { it.isNotBlank() }
             ?: return Outcome.Failure(KiraError.InvalidRequest("No active browser domain to export"))

@@ -11,6 +11,7 @@ request content are read into the log. Prompts named in fixture_faults.py get a 
 
 import json
 import os
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -19,6 +20,7 @@ import fixture_reminders
 
 PORT = int(os.environ.get("KIRA_FIXTURE_PORT", "8766"))
 LOG = os.environ.get("KIRA_FIXTURE_LOG")
+LOG_LOCK = threading.Lock()
 CHAT_MODELS = ("kira-fixture-alpha", "kira-fixture-beta")
 ALL_MODELS = CHAT_MODELS + ("text-embedding-fixture",)
 # Written into the document the attachment workflow picks (ui.yml); its presence proves the file reached the model.
@@ -52,7 +54,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
     def log_row(self, row):
         if LOG:
-            with open(LOG, "a", encoding="utf-8") as log:
+            with LOG_LOCK, open(LOG, "a", encoding="utf-8") as log:
                 log.write(json.dumps({"t": round(time.time(), 3), **row}) + "\n")
 
     def read_body(self, limit):

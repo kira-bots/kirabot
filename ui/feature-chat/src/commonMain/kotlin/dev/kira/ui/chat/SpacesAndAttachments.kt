@@ -158,19 +158,37 @@ data class MessageAttachmentUi(
 
 private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "gif")
 
-/** Bounded in-memory LRU cache of decoded attachment ImageBitmaps so chat scrolling stays silky smooth. */
-private object AttachmentBitmapCache {
+/** Bounded in-memory LRU cache of decoded attachment ImageBitmaps with a 32 MB byte budget. */
+internal object AttachmentBitmapCache {
     private const val MAX_ENTRIES = 48
+    private const val MAX_BYTES = 32L * 1024L * 1024L
     private val map = LinkedHashMap<String, ImageBitmap>()
+    private var totalBytes = 0L
 
-    fun get(key: String): ImageBitmap? = map[key]
+    private fun estimatedBytes(bitmap: ImageBitmap): Long =
+        bitmap.width.toLong().coerceAtLeast(1L) * bitmap.height.toLong().coerceAtLeast(1L) * 4L
+
+    fun get(key: String): ImageBitmap? {
+        val existing = map.remove(key) ?: return null
+        map[key] = existing
+        return existing
+    }
 
     fun put(key: String, bitmap: ImageBitmap) {
-        if (map.size >= MAX_ENTRIES && key !in map) {
-            val oldest = map.keys.firstOrNull()
-            if (oldest != null) map.remove(oldest)
+        map.remove(key)?.let { prev -> totalBytes = (totalBytes - estimatedBytes(prev)).coerceAtLeast(0L) }
+        val size = estimatedBytes(bitmap)
+        while ((map.size >= MAX_ENTRIES || totalBytes + size > MAX_BYTES) && map.isNotEmpty()) {
+            val oldestKey = map.keys.first()
+            val removed = map.remove(oldestKey) ?: break
+            totalBytes = (totalBytes - estimatedBytes(removed)).coerceAtLeast(0L)
         }
         map[key] = bitmap
+        totalBytes += size
+    }
+
+    fun clear() {
+        map.clear()
+        totalBytes = 0L
     }
 }
 
@@ -392,10 +410,12 @@ internal fun MessageAttachmentsGallery(
                 images.forEach { img ->
                     var rawBytes by remember(img.sha256) { mutableStateOf(img.inlinePreviewBytes) }
                     var bitmap by remember(img.sha256) { mutableStateOf(AttachmentBitmapCache.get(img.sha256)) }
+                    var decodeFailed by remember(img.sha256) { mutableStateOf(false) }
                     LaunchedEffect(img.sha256, img.inlinePreviewBytes, hasLoader) {
                         val cached = AttachmentBitmapCache.get(img.sha256)
                         if (cached != null) {
                             bitmap = cached
+                            decodeFailed = false
                         }
                         if (rawBytes == null && img.inlinePreviewBytes != null) {
                             rawBytes = img.inlinePreviewBytes
@@ -411,7 +431,12 @@ internal fun MessageAttachmentsGallery(
                                 if (decoded != null) {
                                     AttachmentBitmapCache.put(img.sha256, decoded)
                                     bitmap = decoded
+                                    decodeFailed = false
+                                } else {
+                                    decodeFailed = true
                                 }
+                            } else if (loader != null || img.inlinePreviewBytes != null) {
+                                decodeFailed = true
                             }
                         }
                     }
@@ -454,6 +479,25 @@ internal fun MessageAttachmentsGallery(
                                     contentScale = if (multi) ContentScale.Crop else ContentScale.Fit,
                                     modifier = if (multi) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(ratio),
                                 )
+                            } else if (decodeFailed) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = fileBadgeLabel(img.name, img.mimeType),
+                                        style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold),
+                                        color = colors.primary,
+                                    )
+                                    Text(
+                                        text = img.name,
+                                        style = Kira.typography.caption,
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             } else {
                                 KiraProgress(modifier = Modifier.size(20.dp))
                             }
@@ -542,9 +586,17 @@ internal fun FullscreenImageViewerSheet(
     val colors = Kira.colors
     val scope = rememberCoroutineScope()
     var savedStatus by remember { mutableStateOf(false) }
-    val bitmap = remember(attachment.sha256, bytes.size) {
-        AttachmentBitmapCache.get(attachment.sha256)
-            ?: decodeJpegToImageBitmap(bytes)?.also { AttachmentBitmapCache.put(attachment.sha256, it) }
+    var bitmap by remember(attachment.sha256, bytes.size) {
+        mutableStateOf(AttachmentBitmapCache.get(attachment.sha256))
+    }
+    LaunchedEffect(attachment.sha256, bytes.size) {
+        if (bitmap == null && bytes.isNotEmpty()) {
+            val decoded = withContext(Dispatchers.Default) { decodeJpegToImageBitmap(bytes) }
+            if (decoded != null) {
+                AttachmentBitmapCache.put(attachment.sha256, decoded)
+                bitmap = decoded
+            }
+        }
     }
     KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("chat.image.viewer")) { close ->
         Column(
@@ -580,8 +632,9 @@ internal fun FullscreenImageViewerSheet(
                     modifier = Modifier.testTag("chat.image.viewer.close"),
                 )
             }
-            if (bitmap != null) {
-                val ratio = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()).coerceIn(0.5f, 2.0f)
+            val currentBitmap = bitmap
+            if (currentBitmap != null) {
+                val ratio = (currentBitmap.width.toFloat() / currentBitmap.height.coerceAtLeast(1).toFloat()).coerceIn(0.5f, 2.0f)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -591,7 +644,7 @@ internal fun FullscreenImageViewerSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
-                        bitmap = bitmap,
+                        bitmap = currentBitmap,
                         contentDescription = attachment.name,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxWidth().aspectRatio(ratio),

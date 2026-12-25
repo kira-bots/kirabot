@@ -86,14 +86,21 @@ class IosLiveBrowser : BrowserSessionPort {
     private val json = Json { ignoreUnknownKeys = true }
     private val _session = MutableStateFlow<BrowserSessionState?>(null)
     override val session: StateFlow<BrowserSessionState?> = _session.asStateFlow()
+    private val eventListener: (String) -> Unit = ::handleNativeEvent
 
     override val supported: Boolean
         get() = bridgeLock.withLock { registeredBridge != null }
 
     init {
         bridgeLock.withLock {
-            eventListeners += ::handleNativeEvent
+            eventListeners += eventListener
             attachSinkLocked()
+        }
+    }
+
+    fun dispose() {
+        bridgeLock.withLock {
+            eventListeners.remove(eventListener)
         }
     }
 
@@ -274,6 +281,9 @@ class IosLiveBrowser : BrowserSessionPort {
     }
 
     override suspend fun exportSessionForSync(domainOverride: String?): Outcome<ExportedBrowserSession> {
+        if (_session.value?.incognito == true) {
+            return Outcome.Failure(KiraError.Policy("Cannot export incognito browser session"))
+        }
         val cmd = buildJsonObject {
             put("op", "export_session")
             domainOverride?.trim()?.takeIf { it.isNotEmpty() }?.let { put("domain", it) }

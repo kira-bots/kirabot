@@ -247,6 +247,7 @@ class Orchestrator(
         } else {
             limits.maxWallClockMillis
         }
+        val preconfiguredCache = mutableMapOf<String, Map<String, kotlinx.serialization.json.JsonElement>>()
 
         fun persistPartialUsage() {
             if (totalUsage.inputTokens > 0L || totalUsage.outputTokens > 0L || totalUsage.audioInputSeconds > 0.0 || totalUsage.audioOutputSeconds > 0.0) {
@@ -494,30 +495,56 @@ class Orchestrator(
                 val stepPrivateDataAccessed = stateLock.withLock { privateDataState.accessed }
                 val stepAllowedWebUrls = stateLock.withLock { allowedWebUrls.toSet() }
                 val callsList = pendingCalls.values.toList()
-                val results = coroutineScope {
-                    callsList.map { tc ->
-                        async {
-                            executeOneToolCall(
-                                spaceId = spaceId,
-                                chatId = chatId,
-                                runId = runId,
-                                userMessage = userMessage,
-                                assistantMessageId = assistantMessageId,
-                                call = tc,
-                                stepTainted = stepTainted,
-                                stepPrivateDataAccessed = stepPrivateDataAccessed,
-                                stepAllowedWebUrls = stepAllowedWebUrls,
-                                stateLock = stateLock,
-                                callCache = callCache,
-                                failedCallKeys = failedCallKeys,
-                                toolErrors = toolErrors,
-                                unknownWriteTools = unknownWriteTools,
-                                allowedWebUrls = allowedWebUrls,
-                                privateDataState = privateDataState,
-                                untrustedWrapper = untrustedWrapper,
-                            )
-                        }
-                    }.awaitAll()
+                val results = if (callsList.size == 1) {
+                    listOf(
+                        executeOneToolCall(
+                            spaceId = spaceId,
+                            chatId = chatId,
+                            runId = runId,
+                            userMessage = userMessage,
+                            assistantMessageId = assistantMessageId,
+                            call = callsList[0],
+                            stepTainted = stepTainted,
+                            stepPrivateDataAccessed = stepPrivateDataAccessed,
+                            stepAllowedWebUrls = stepAllowedWebUrls,
+                            stateLock = stateLock,
+                            callCache = callCache,
+                            failedCallKeys = failedCallKeys,
+                            toolErrors = toolErrors,
+                            unknownWriteTools = unknownWriteTools,
+                            allowedWebUrls = allowedWebUrls,
+                            privateDataState = privateDataState,
+                            untrustedWrapper = untrustedWrapper,
+                            preconfiguredCache = preconfiguredCache,
+                        ),
+                    )
+                } else {
+                    coroutineScope {
+                        callsList.map { tc ->
+                            async {
+                                executeOneToolCall(
+                                    spaceId = spaceId,
+                                    chatId = chatId,
+                                    runId = runId,
+                                    userMessage = userMessage,
+                                    assistantMessageId = assistantMessageId,
+                                    call = tc,
+                                    stepTainted = stepTainted,
+                                    stepPrivateDataAccessed = stepPrivateDataAccessed,
+                                    stepAllowedWebUrls = stepAllowedWebUrls,
+                                    stateLock = stateLock,
+                                    callCache = callCache,
+                                    failedCallKeys = failedCallKeys,
+                                    toolErrors = toolErrors,
+                                    unknownWriteTools = unknownWriteTools,
+                                    allowedWebUrls = allowedWebUrls,
+                                    privateDataState = privateDataState,
+                                    untrustedWrapper = untrustedWrapper,
+                                    preconfiguredCache = preconfiguredCache,
+                                )
+                            }
+                        }.awaitAll()
+                    }
                 }
 
                 // Feed tool results back as data (untrusted outputs wrapped) and mark as cache breakpoint for next step.
@@ -601,6 +628,7 @@ class Orchestrator(
         allowedWebUrls: MutableSet<String>,
         privateDataState: PrivateDataFlag,
         untrustedWrapper: UntrustedDataWrapper,
+        preconfiguredCache: MutableMap<String, Map<String, kotlinx.serialization.json.JsonElement>>,
     ): ToolExecResult {
         val rawArgs = call.args.toString().ifBlank { "{}" }
         val tool = registry.get(call.name)
@@ -638,7 +666,10 @@ class Orchestrator(
                 wrappedContent = errorJson("invalid_args", "Tool arguments must be a JSON object"),
                 isError = true,
             )
-        val defaults = preconfiguredToolParams(spaceId, call.name)
+        val defaults = stateLock.withLock { preconfiguredCache[call.name] }
+            ?: preconfiguredToolParams(spaceId, call.name).also { loaded ->
+                stateLock.withLock { preconfiguredCache[call.name] = loaded }
+            }
         val parsedArgs = if (defaults.isEmpty()) rawParsedArgs else JsonObject(defaults + rawParsedArgs)
         val guardrailReason = ToolGuardrail.checkArgs(
             toolName = call.name,

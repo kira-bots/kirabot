@@ -60,8 +60,8 @@ env:
   VISUAL_TOUR_ONLY: ${{ inputs.visual_tour && 'true' || 'false' }}
   DARWINKIT_SDK_OCI_REF: ghcr.io/kira-bots/darwinkit-apple-sdk:xcode-26
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # ui-test-actions v5.5.0
-  DARWINKIT_REF: cfa7e602f811fa6ac20380a2e46a3b4559918b57 # ios-linux/darwinkit v1.1.5
+  UI_HARNESS_REF: 9e494aa5b9c696e839c8f62d8c190d3be9f16efd # ui-test-actions v5.7.4
+  DARWINKIT_REF: 17d4155f1be9043c0e4f6b07ebeb45ac95ad543d # ios-linux/darwinkit v1.1.11
 
 jobs:
   android:
@@ -227,7 +227,7 @@ jobs:
           fi
       - name: ui-test-actions session
         if: ${{ env.VISUAL_TOUR_ONLY != 'true' }}
-        uses: ui-test-actions/ui-test-actions@d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # v5.5.0
+        uses: ui-test-actions/ui-test-actions@9e494aa5b9c696e839c8f62d8c190d3be9f16efd # v5.7.4
         with:
           target: android
           device: emulator-5554
@@ -305,7 +305,7 @@ jobs:
           ) > "$RUNNER_TEMP/kira-visual-tour/android.log" 2>&1 &
       - name: ui-test-actions session (Android Visual Tour)
         if: ${{ success() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.tour_session.outcome == 'success' }}
-        uses: ui-test-actions/ui-test-actions@d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # v5.5.0
+        uses: ui-test-actions/ui-test-actions@9e494aa5b9c696e839c8f62d8c190d3be9f16efd # v5.7.4
         with:
           target: android
           device: emulator-5554
@@ -326,7 +326,7 @@ jobs:
       - name: Verify Android Visual Screenshot Tour
         if: ${{ !cancelled() && env.LAYOUT_LOCALE == 'off' && !inputs.audit && steps.tour_session.outcome == 'success' }}
         run: |
-          for _ in $(seq 1 30); do [[ -f "$RUNNER_TEMP/kira-visual-tour/android.exit" ]] && break; sleep 1; done
+          for _ in $(seq 1 90); do [[ -f "$RUNNER_TEMP/kira-visual-tour/android.exit" ]] && break; sleep 1; done
           cat "$RUNNER_TEMP/kira-visual-tour/android.log" || true
           test "$(cat "$RUNNER_TEMP/kira-visual-tour/android.exit" 2>/dev/null || echo 1)" = "0"
       - name: Capture Android crash diagnostics
@@ -443,7 +443,7 @@ jobs:
             sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
           fi
       - name: Setup darwinkit toolchain (xtool + x86sim + rcodesign)
-        uses: ios-linux/darwinkit/actions/setup-toolchain@cfa7e602f811fa6ac20380a2e46a3b4559918b57 # v1.1.5
+        uses: ios-linux/darwinkit/actions/setup-toolchain@17d4155f1be9043c0e4f6b07ebeb45ac95ad543d # v1.1.11
         with:
           install_xtool: "true"
           install_x86sim: "true"
@@ -499,7 +499,7 @@ jobs:
             testing/ui-workflows/ios/sim-e2e.yaml
       - name: ui-test-actions session (Linux x86sim)
         if: ${{ env.VISUAL_TOUR_ONLY != 'true' && env.LAYOUT_LOCALE == 'off' }}
-        uses: ui-test-actions/ui-test-actions@d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # v5.5.0
+        uses: ui-test-actions/ui-test-actions@9e494aa5b9c696e839c8f62d8c190d3be9f16efd # v5.7.4
         env:
           UI_TEST_IOS_SECURE_FIELD_IDS: settings.backup.passphrase
         with:
@@ -518,8 +518,14 @@ jobs:
           ready: |
             x86sim --phone "$UI_DEVICE" app-state dev.kira.app.uitest --json | grep -Eq '"running" *: *true'
       - name: Check the observer result
-        if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && env.LAYOUT_LOCALE == 'off' }}
+        if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && env.LAYOUT_LOCALE == 'off' && steps.ios_observer.outcome == 'success' }}
         run: testing/ci/ui-session.sh verify
+      - name: Check which model served the picker workflow
+        if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && env.LAYOUT_LOCALE == 'off' && steps.ios_observer.outcome == 'success' }}
+        run: python3 testing/ci/check-fixture-log.py "$RUNNER_TEMP/kira-provider-requests.jsonl" kira-fixture-beta
+      - name: Check each recovery prompt reached the provider twice (the fault, then the user's retry)
+        if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && env.LAYOUT_LOCALE == 'off' && steps.ios_observer.outcome == 'success' }}
+        run: python3 testing/ci/check-recovery-log.py "$RUNNER_TEMP/kira-chat-requests.jsonl"
       - name: Verify kira-sim-backend recorded real iOS GUI traffic
         if: ${{ !cancelled() && env.VISUAL_TOUR_ONLY != 'true' && env.LAYOUT_LOCALE == 'off' && steps.ios_observer.outcome == 'success' }}
         run: |
@@ -555,7 +561,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/kira-visual-tour/ios"
           TOUR_LOCALE="en"
           if [[ "$LAYOUT_LOCALE" == "ar" || "$LAYOUT_LOCALE" == "both" ]]; then
-            TOUR_LOCALE="ar"
+            TOUR_LOCALE="$LAYOUT_LOCALE"
           fi
           (
             set +e
@@ -570,14 +576,14 @@ jobs:
           ) > "$RUNNER_TEMP/kira-visual-tour/ios.log" 2>&1 &
       - name: ui-test-actions session (iOS Visual Tour on Linux x86sim)
         if: ${{ success() && steps.ios_tour_session.outcome == 'success' }}
-        uses: ui-test-actions/ui-test-actions@d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # v5.5.0
+        uses: ui-test-actions/ui-test-actions@9e494aa5b9c696e839c8f62d8c190d3be9f16efd # v5.7.4
         with:
           target: ios
           ios-backend: x86sim
           device: ${{ env.UI_DEVICE }}
           transport: local
           token-sha256: ${{ steps.ios_tour_session.outputs.digest }}
-          duration-minutes: "20"
+          duration-minutes: ${{ env.LAYOUT_LOCALE == 'both' && '30' || '20' }}
           startup-timeout-seconds: "600"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_TOUR_APP }}"}'
@@ -590,14 +596,14 @@ jobs:
       - name: Verify iOS Visual Screenshot Tour
         if: ${{ !cancelled() && steps.ios_tour_session.outcome == 'success' }}
         run: |
-          for _ in $(seq 1 30); do [[ -f "$RUNNER_TEMP/kira-visual-tour/ios.exit" ]] && break; sleep 1; done
+          for _ in $(seq 1 90); do [[ -f "$RUNNER_TEMP/kira-visual-tour/ios.exit" ]] && break; sleep 1; done
           cat "$RUNNER_TEMP/kira-visual-tour/ios.log" || true
           test "$(cat "$RUNNER_TEMP/kira-visual-tour/ios.exit" 2>/dev/null || echo 1)" = "0"
       - name: Stop x86sim and scrub temporary Apple inputs
         if: always()
         run: |
           timeout 30 x86sim stop "$UI_DEVICE" >/dev/null 2>&1 || true
-          rm -rf /mnt/darwinkit /mnt/x86sim || true
+          rm -rf /mnt/darwinkit /mnt/x86sim "$RUNNER_TEMP/kira-ios-linux" || true
           if [[ "${X86SIM_RESTORE_USERNS:-0}" == "1" ]]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
           fi
@@ -677,16 +683,13 @@ jobs:
         run: |
           ./gradlew :app:desktop:packageDistributionForCurrentOS
           python3 testing/ci/desktop-launcher-icon.py linux
-      - name: Install the Java ATK Wrapper (Linux)
-        continue-on-error: true
+      - name: Install Java ATK Wrapper and Linux Secret Service
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libatk-wrapper-java libatk-wrapper-java-jni
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            libatk-wrapper-java libatk-wrapper-java-jni gnome-keyring libsecret-1-0 dbus-x11
           dpkg -L libatk-wrapper-java libatk-wrapper-java-jni | grep -E '\.jar$|\.so'
-      - name: Install the Linux Secret Service
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gnome-keyring libsecret-1-0 dbus-x11
       - name: Prepare the session bearer
         id: session
         run: testing/ci/ui-session.sh prepare
@@ -705,12 +708,13 @@ jobs:
           echo "$apps"
           echo "json=$apps" >> "$GITHUB_OUTPUT"
       - name: Start the observer
+        id: desktop_observer
         run: |
           flows=("testing/ui-workflows/linux/smoke.yaml")
           for f in testing/ui-workflows/linux/*.yaml; do [[ "$f" == */smoke.yaml ]] || flows+=("$f"); done
           testing/ci/ui-session.sh observe "${flows[@]}"
       - name: ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@d2ba59a3ea6955bf77d08a72dd0a3012ab75a26a # v5.5.0
+        uses: ui-test-actions/ui-test-actions@9e494aa5b9c696e839c8f62d8c190d3be9f16efd # v5.7.4
         env:
           UI_TEST_LINUX_ATSPI_ACTION_CLICK: "1"
         with:
@@ -721,10 +725,10 @@ jobs:
           desktop-apps: ${{ steps.apps.outputs.json }}
           launch: testing/ci/launch-desktop.sh linux
       - name: Check the observer result
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.desktop_observer.outcome == 'success' }}
         run: testing/ci/ui-session.sh verify
       - name: Check Kira really restarted
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.desktop_observer.outcome == 'success' }}
         run: |
           log="$RUNNER_TEMP/kira-desktop.log.restart"
           cat "$log"
@@ -739,10 +743,10 @@ jobs:
             if grep -qx "$pid" <<<"$before"; then echo "::error::Kira pid $pid was running before the restart"; exit 1; fi
           done
       - name: Check the chat request reached the fixture model once
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.desktop_observer.outcome == 'success' }}
         run: python3 testing/ci/check-chat-log.py "$RUNNER_TEMP/kira-chat-requests.jsonl" "Summarize the release notes." kira-ui-fixture
       - name: Verify kira-sim-backend recorded real Desktop GUI traffic
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.desktop_observer.outcome == 'success' }}
         run: |
           python3 - <<'PY'
           import json, urllib.request

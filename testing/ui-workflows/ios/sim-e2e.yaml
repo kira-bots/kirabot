@@ -230,11 +230,27 @@
       }
     },
     {
+      "summary": "Let the UI settle after keyboard dismissal before tapping Save provider.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Save kira-sim-backend as the active provider.",
       "action": {
-        "selector": {
-          "accessibility_id": "model.save",
-          "visible": true
+        "command": "element.perform_action",
+        "params": {
+          "action": "click",
+          "selector": {
+            "accessibility_id": "model.save",
+            "visible": true,
+            "enabled": true
+          }
         }
       },
       "expect": {
@@ -640,19 +656,43 @@
       }
     },
     {
+      "summary": "Dismiss the keyboard via the composer bar chevron before sending so the full HITL approval card will be visible.",
+      "action": {
+        "selector": {
+          "accessibility_id": "chat.composer.dismiss-keyboard",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Settings",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Wait for the keyboard slide-down animation to settle before tapping Send.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 8000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Send the MCP tool prompt.",
       "action": {
         "selector": {
           "accessibility_id": "chat.composer.send",
           "visible": true
         }
-      }
-    },
-    {
-      "summary": "Dismiss the keyboard so the full HITL approval card is visible.",
-      "action": {
-        "command": "keyboard.dismiss",
-        "params": {}
       }
     },
     {

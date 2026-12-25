@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -51,7 +52,8 @@ internal class KiraLiveVoice(
         chatId: ChatId,
         requestMicrophone: suspend () -> Boolean,
     ) {
-        if (sessionJob?.isCompleted == false) return
+        if (sessionJob?.isActive == true) return
+        val previousJob = sessionJob
         val existingResolved = runtime.routeSelector.resolveAll()
             .filter { it.route.role == ModelRole.VOICE_LIVE && it.account.dialect in voiceDialects }
             .minByOrNull { it.route.priority }
@@ -80,6 +82,7 @@ internal class KiraLiveVoice(
             )
         }
         sessionJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            previousJob?.cancelAndJoin()
             var issue: VoiceIssue? = null
             var transport: VoiceTransport? = null
             try {

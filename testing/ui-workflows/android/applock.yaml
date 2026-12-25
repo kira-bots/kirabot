@@ -208,19 +208,16 @@
       }
     },
     {
-      "summary": "Bring the backup warning into view while the lock is on.",
+      "summary": "Wait for the backup warning to appear while the lock is on.",
       "action": {
-        "command": "element.scroll_into_view",
+        "command": "element.wait",
         "params": {
           "selector": {
             "resource_id": "settings.applock.warning",
             "visible": true
           },
-          "container_selector": {
-            "resource_id": "settings.list"
-          },
-          "direction": "down",
-          "max_scrolls": 4
+          "state": "present",
+          "timeout_ms": 8000
         }
       },
       "expect": {

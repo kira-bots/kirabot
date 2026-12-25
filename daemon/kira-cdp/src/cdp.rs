@@ -87,6 +87,9 @@ pub fn is_fetch_request_scheme_allowed(raw_url: &str) -> bool {
             return false;
         }
     }
+    if lower.starts_with("data:image/svg") {
+        return false;
+    }
     lower.starts_with("http://")
         || lower.starts_with("https://")
         || lower.starts_with("about:blank")
@@ -177,6 +180,7 @@ pub struct ViewportClip {
 }
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, CdpError>>>>>;
+type FetchEventSlot = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<CdpEvent>>>>;
 
 /// Multiplexed async CDP client usable over Unix `--remote-debugging-pipe` or WebSocket.
 pub struct CdpClient {
@@ -185,6 +189,7 @@ pub struct CdpClient {
     outbound_tx: mpsc::Sender<String>,
     pending: PendingMap,
     events_tx: broadcast::Sender<CdpEvent>,
+    fetch_tx: FetchEventSlot,
     command_timeout: Duration,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -205,10 +210,12 @@ impl CdpClient {
         let (outbound_tx, mut outbound_rx) = mpsc::channel::<String>(256);
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let (events_tx, _) = broadcast::channel::<CdpEvent>(512);
+        let fetch_tx: FetchEventSlot = Arc::new(std::sync::Mutex::new(None));
         let closed = Arc::new(AtomicBool::new(false));
 
         let pending_reader = Arc::clone(&pending);
         let events_reader = events_tx.clone();
+        let fetch_reader = Arc::clone(&fetch_tx);
         let closed_writer = Arc::clone(&closed);
         let closed_reader = Arc::clone(&closed);
 
@@ -230,6 +237,7 @@ impl CdpClient {
 
         let reader_task = tokio::spawn(async move {
             let mut buf = Vec::with_capacity(64 * 1024);
+            let mut scan_offset = 0usize;
             let mut chunk = [0u8; 16 * 1024];
             loop {
                 match pipe_rx.read(&mut chunk).await {
@@ -240,15 +248,24 @@ impl CdpClient {
                             warn!("CDP pipe frame exceeded max size; dropping connection");
                             break;
                         }
-                        while let Some(nul_pos) = buf.iter().position(|&b| b == 0) {
+                        while let Some(rel_nul) = buf[scan_offset..].iter().position(|&b| b == 0) {
+                            let nul_pos = scan_offset + rel_nul;
                             let frame: Vec<u8> = buf.drain(..=nul_pos).collect();
+                            scan_offset = 0;
                             let payload = &frame[..frame.len() - 1];
                             if !payload.is_empty() {
                                 if let Ok(text) = std::str::from_utf8(payload) {
-                                    dispatch_incoming(text, &pending_reader, &events_reader).await;
+                                    dispatch_incoming(
+                                        text,
+                                        &pending_reader,
+                                        &events_reader,
+                                        &fetch_reader,
+                                    )
+                                    .await;
                                 }
                             }
                         }
+                        scan_offset = buf.len();
                     }
                     Err(err) => {
                         debug!("CDP pipe reader exited: {err}");
@@ -266,6 +283,7 @@ impl CdpClient {
             outbound_tx,
             pending,
             events_tx,
+            fetch_tx,
             command_timeout: DEFAULT_COMMAND_TIMEOUT,
             tasks: Mutex::new(vec![writer_task, reader_task]),
         }))
@@ -281,10 +299,12 @@ impl CdpClient {
         let (outbound_tx, mut outbound_rx) = mpsc::channel::<String>(256);
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let (events_tx, _) = broadcast::channel::<CdpEvent>(512);
+        let fetch_tx: FetchEventSlot = Arc::new(std::sync::Mutex::new(None));
         let closed = Arc::new(AtomicBool::new(false));
 
         let pending_reader = Arc::clone(&pending);
         let events_reader = events_tx.clone();
+        let fetch_reader = Arc::clone(&fetch_tx);
         let closed_writer = Arc::clone(&closed);
         let closed_reader = Arc::clone(&closed);
 
@@ -301,7 +321,13 @@ impl CdpClient {
             while let Some(item) = ws_rx.next().await {
                 match item {
                     Ok(Message::Text(text)) => {
-                        dispatch_incoming(text.as_str(), &pending_reader, &events_reader).await;
+                        dispatch_incoming(
+                            text.as_str(),
+                            &pending_reader,
+                            &events_reader,
+                            &fetch_reader,
+                        )
+                        .await;
                     }
                     Ok(Message::Close(_)) | Err(_) => break,
                     _ => {}
@@ -317,6 +343,7 @@ impl CdpClient {
             outbound_tx,
             pending,
             events_tx,
+            fetch_tx,
             command_timeout: DEFAULT_COMMAND_TIMEOUT,
             tasks: Mutex::new(vec![writer_task, reader_task]),
         }))
@@ -725,37 +752,42 @@ impl CdpClient {
         .await
     }
 
-    /// Enables `Fetch.enable` and spawns a background scheme-guard task that fails any paused
-    /// request targeting `file://`, `chrome://`, `javascript:`, or other non-web schemes.
+    /// Enables `Fetch.enable` and spawns a background scheme-guard task backed by a dedicated
+    /// lossless unbounded channel so `Fetch.requestPaused` events are never dropped on broadcast lag.
     pub async fn fetch_enable_scheme_guard(
         self: &Arc<Self>,
         session_id: Option<String>,
     ) -> Result<(), CdpError> {
-        self.send_with_session(
-            "Fetch.enable",
-            json!({
-                "patterns": [{ "urlPattern": "*", "requestStage": "Request" }]
-            }),
-            session_id.as_deref(),
-        )
-        .await?;
+        let (tx, mut rx) = mpsc::unbounded_channel::<CdpEvent>();
+        {
+            let mut slot = self.fetch_tx.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = Some(tx);
+        }
+
+        if let Err(err) = self
+            .send_with_session(
+                "Fetch.enable",
+                json!({
+                    "patterns": [{ "urlPattern": "*", "requestStage": "Request" }]
+                }),
+                session_id.as_deref(),
+            )
+            .await
+        {
+            let mut slot = self.fetch_tx.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = None;
+            return Err(err);
+        }
 
         let client = Arc::clone(self);
-        let mut rx = self.subscribe();
         let guard_task = tokio::spawn(async move {
-            loop {
-                let evt = match rx.recv().await {
-                    Ok(e) => e,
-                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        warn!("Fetch scheme guard lagged by {skipped} CDP events; continuing");
-                        continue;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                };
-                if evt.method != "Fetch.requestPaused" {
-                    continue;
-                }
-                let Some(request_id) = evt.params.get("requestId").and_then(Value::as_str) else {
+            while let Some(evt) = rx.recv().await {
+                let Some(request_id) = evt
+                    .params
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                else {
                     continue;
                 };
                 let url = evt
@@ -763,22 +795,30 @@ impl CdpClient {
                     .get("request")
                     .and_then(|r| r.get("url"))
                     .and_then(Value::as_str)
-                    .unwrap_or("");
-                let sid = evt.session_id.as_deref().or(session_id.as_deref());
-                if is_fetch_request_scheme_allowed(url) {
-                    let _ = client
-                        .send_with_session("Fetch.continueRequest", json!({ "requestId": request_id }), sid)
-                        .await;
-                } else {
-                    warn!("Fetch scheme guard blocked request: {url}");
-                    let _ = client
-                        .send_with_session(
-                            "Fetch.failRequest",
-                            json!({ "requestId": request_id, "errorReason": "BlockedByClient" }),
-                            sid,
-                        )
-                        .await;
-                }
+                    .unwrap_or("")
+                    .to_string();
+                let sid = evt.session_id.or_else(|| session_id.clone());
+                let client_clone = Arc::clone(&client);
+                tokio::spawn(async move {
+                    if is_fetch_request_scheme_allowed(&url) {
+                        let _ = client_clone
+                            .send_with_session(
+                                "Fetch.continueRequest",
+                                json!({ "requestId": request_id }),
+                                sid.as_deref(),
+                            )
+                            .await;
+                    } else {
+                        warn!("Fetch scheme guard blocked request: {url}");
+                        let _ = client_clone
+                            .send_with_session(
+                                "Fetch.failRequest",
+                                json!({ "requestId": request_id, "errorReason": "BlockedByClient" }),
+                                sid.as_deref(),
+                            )
+                            .await;
+                    }
+                });
             }
         });
         self.tasks.lock().await.push(guard_task);
@@ -797,6 +837,10 @@ impl CdpClient {
     }
 
     pub async fn shutdown(&self) {
+        {
+            let mut slot = self.fetch_tx.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = None;
+        }
         let mut tasks = self.tasks.lock().await;
         for handle in tasks.drain(..) {
             handle.abort();
@@ -815,7 +859,12 @@ fn set_nonblocking(fd: &OwnedFd) -> Result<(), CdpError> {
     Ok(())
 }
 
-async fn dispatch_incoming(text: &str, pending: &PendingMap, events: &broadcast::Sender<CdpEvent>) {
+async fn dispatch_incoming(
+    text: &str,
+    pending: &PendingMap,
+    events: &broadcast::Sender<CdpEvent>,
+    fetch_tx: &FetchEventSlot,
+) {
     let Ok(val) = serde_json::from_str::<Value>(text) else {
         return;
     };
@@ -844,11 +893,21 @@ async fn dispatch_incoming(text: &str, pending: &PendingMap, events: &broadcast:
             .get("sessionId")
             .and_then(Value::as_str)
             .map(ToString::to_string);
-        let _ = events.send(CdpEvent {
+        let evt = CdpEvent {
             method: method.to_string(),
             params,
             session_id,
-        });
+        };
+        if method == "Fetch.requestPaused" {
+            let sender = fetch_tx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(tx) = sender {
+                let _ = tx.send(evt.clone());
+            }
+        }
+        let _ = events.send(evt);
     }
 }
 
@@ -883,6 +942,16 @@ mod tests {
             assert!(!is_scheme_allowed(bad), "should block {bad}");
             assert!(!is_fetch_request_scheme_allowed(bad), "fetch should block {bad}");
         }
+        // SVG data URLs can execute embedded script and must be blocked, while raster images remain allowed.
+        assert!(!is_fetch_request_scheme_allowed(
+            "data:image/svg+xml,<svg onload=alert(1)>"
+        ));
+        assert!(!is_fetch_request_scheme_allowed(
+            "DATA:IMAGE/SVG+XML;base64,PHN2Zz4="
+        ));
+        assert!(is_fetch_request_scheme_allowed(
+            "data:image/png;base64,iVBORw0KGgo="
+        ));
     }
 
     #[tokio::test]

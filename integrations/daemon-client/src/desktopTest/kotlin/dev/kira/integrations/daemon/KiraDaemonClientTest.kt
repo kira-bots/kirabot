@@ -334,4 +334,63 @@ class KiraDaemonClientTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun installSnippetsScopeEnvToShAndSecurityGuardsBlockTraversalAndOverwrite() = runTest {
+        val relayCmd = DaemonInstallSnippets.oneLineCurlCommand(
+            installScriptUrl = "https://example.com/install.sh",
+            relayUrl = "https://relay.example.com;id",
+        )
+        assertTrue(relayCmd.contains("| KIRA_RELAY_URL='https://relay.example.com;id' sh"), relayCmd)
+        val proxyCmd = DaemonInstallSnippets.behindProxyCurlCommand("https://host.example.com", "https://example.com/install.sh")
+        assertTrue(proxyCmd.contains("| KIRA_PUBLIC_HOST='https://host.example.com' KIRA_BEHIND_PROXY=1 sh"), proxyCmd)
+
+        val spki = "a".repeat(64)
+        val pk = Ed25519.generateKeyPair().publicKey.toHex()
+        assertNull(DaemonPairingUri.parse("kira://pair?url=https://a&node=../escape&spki=$spki&pubkey=$pk&nonce=x"))
+
+        val dir = Files.createTempDirectory("kira-daemon-sec-test").toFile()
+        val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        val policy = DestinationPolicy()
+        var mutatingAttempts = 0
+        val mockEngine = MockEngine { request ->
+            if (request.url.encodedPath == "/v1/rpc") {
+                mutatingAttempts++
+                throw java.io.IOException("Connection reset after send")
+            }
+            respond("{}", HttpStatusCode.NotFound)
+        }
+        val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { mockEngine })
+        val client = KiraDaemonClient(store, secrets, broker, policy, KiraClock { 1_750_000_000_000L })
+        try {
+            store.daemons.upsert(
+                id = "node_existing1234",
+                label = "Existing",
+                endpointUrl = "https://existing.ts.net:8443",
+                spkiSha256 = spki,
+                hostPubkeyHex = pk,
+                status = "online",
+                version = "0.1.0",
+                osArch = "linux-x86_64",
+                lastSeenAt = 1_750_000_000_000L,
+                enabled = true,
+            )
+            client.syncDestinations()
+            val badEffect = client.submitApprovalDecision("node_existing1234", "../evil\ninject", true)
+            assertIs<Outcome.Failure>(badEffect)
+            assertIs<KiraError.InvalidRequest>(badEffect.error)
+
+            // Non-idempotent RPC must NOT retry after a post-send socket drop.
+            val mutOut = client.callRpc("node_existing1234", "mcp.call_tool", JsonObject(emptyMap()))
+            assertIs<Outcome.Failure>(mutOut)
+            assertEquals(1, mutatingAttempts, "non-idempotent POST RPC must never auto-retry")
+        } finally {
+            client.close()
+            broker.close()
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

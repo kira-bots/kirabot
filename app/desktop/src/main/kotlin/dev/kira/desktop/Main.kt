@@ -101,12 +101,19 @@ fun main() {
         }
         val tray = isTraySupported
         if (tray) {
+            val reopenFromTray: () -> Unit = {
+                val wasHidden = !visible
+                visible = true
+                if (wasHidden) {
+                    KiraAppEvents.notifyForeground()
+                }
+            }
             Tray(
                 icon = appIcon,
                 tooltip = "Kira",
-                onAction = { visible = true },
+                onAction = reopenFromTray,
                 menu = {
-                    Item("Open Kira", onClick = { visible = true })
+                    Item("Open Kira", onClick = reopenFromTray)
                     Item("Quit", onClick = ::exitApplication)
                 },
             )

@@ -51,6 +51,7 @@ class UrlReader internal constructor(
     suspend fun read(url: String, headers: Map<String, String> = emptyMap()): Outcome<UrlReadResult> {
         var current = runCatching { Url(url) }.getOrNull()
             ?: return Outcome.Failure(KiraError.InvalidRequest("malformed URL"))
+        var currentHeaders = headers
         var redirects = 0
         while (true) {
             if (current.user != null || current.password != null) {
@@ -58,9 +59,9 @@ class UrlReader internal constructor(
             }
             val outcome = try {
                 if (pinned != null) {
-                    pinnedHop(pinned, current, redirects, method = "GET", body = null, contentType = null, headers = headers)
+                    pinnedHop(pinned, current, redirects, method = "GET", body = null, contentType = null, headers = currentHeaders)
                 } else {
-                    clientHop(checkNotNull(client), current, redirects, method = "GET", body = null, contentType = null, headers = headers)
+                    clientHop(checkNotNull(client), current, redirects, method = "GET", body = null, contentType = null, headers = currentHeaders)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -74,6 +75,9 @@ class UrlReader internal constructor(
                     if (redirects > maxRedirects) {
                         return Outcome.Failure(KiraError.Policy("${DenialReason.TOO_MANY_REDIRECTS}"))
                     }
+                    if (Origin.of(outcome.target) != Origin.of(current)) {
+                        currentHeaders = stripSensitiveHeaders(currentHeaders)
+                    }
                     current = outcome.target
                 }
             }
@@ -82,7 +86,7 @@ class UrlReader internal constructor(
 
     /**
      * SSRF-guarded HTTP POST (for public search endpoints such as DuckDuckGo Lite or BYOK search APIs).
-     * Never forwards request bodies across redirects; redirect hops degrade to GET.
+     * Never forwards request bodies or cross-origin credentials across redirects; redirect hops degrade to GET.
      */
     suspend fun post(
         url: String,
@@ -92,6 +96,7 @@ class UrlReader internal constructor(
     ): Outcome<UrlReadResult> {
         var current = runCatching { Url(url) }.getOrNull()
             ?: return Outcome.Failure(KiraError.InvalidRequest("malformed URL"))
+        var currentHeaders = headers
         var redirects = 0
         var activeMethod = "POST"
         var activeBody: ByteArray? = body.encodeToByteArray()
@@ -102,9 +107,9 @@ class UrlReader internal constructor(
             }
             val outcome = try {
                 if (pinned != null) {
-                    pinnedHop(pinned, current, redirects, activeMethod, activeBody, activeContentType, headers)
+                    pinnedHop(pinned, current, redirects, activeMethod, activeBody, activeContentType, currentHeaders)
                 } else {
-                    clientHop(checkNotNull(client), current, redirects, activeMethod, activeBody, activeContentType, headers)
+                    clientHop(checkNotNull(client), current, redirects, activeMethod, activeBody, activeContentType, currentHeaders)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -118,12 +123,30 @@ class UrlReader internal constructor(
                     if (redirects > maxRedirects) {
                         return Outcome.Failure(KiraError.Policy("${DenialReason.TOO_MANY_REDIRECTS}"))
                     }
+                    if (Origin.of(outcome.target) != Origin.of(current)) {
+                        currentHeaders = stripSensitiveHeaders(currentHeaders)
+                    }
                     current = outcome.target
                     activeMethod = "GET"
                     activeBody = null
                     activeContentType = null
                 }
             }
+        }
+    }
+
+    private fun stripSensitiveHeaders(headers: Map<String, String>): Map<String, String> {
+        if (headers.isEmpty()) return headers
+        return headers.filterKeys { key ->
+            val lower = key.lowercase()
+            lower != "authorization" &&
+                lower != "proxy-authorization" &&
+                lower != "cookie" &&
+                "token" !in lower &&
+                "secret" !in lower &&
+                "api-key" !in lower &&
+                "apikey" !in lower &&
+                "auth" !in lower
         }
     }
 

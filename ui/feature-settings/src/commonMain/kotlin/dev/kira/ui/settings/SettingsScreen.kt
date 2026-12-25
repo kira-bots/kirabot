@@ -16,9 +16,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -2368,7 +2371,11 @@ private fun SettingsDebugSinkSheet(
     var sinkTokenDraft by remember { mutableStateOf("") }
     KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("settings.debug.sink.sheet")) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -2575,7 +2582,11 @@ private fun SettingsWebSearchSheet(
     val hasExistingConfig = keyConfigured || (currentProvider == "searxng" && !currentBaseUrl.isNullOrBlank())
     KiraSheet(onDismiss = onDismiss, modifier = Modifier.testTag("settings.web-search.sheet")) { close ->
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
@@ -2658,6 +2669,8 @@ private fun SettingsWebSearchSheet(
                     onValueChange = { apiKey = it },
                     placeholder = stringResource(Res.string.settings_web_search_key_placeholder),
                     singleLine = true,
+                    password = true,
+                    textDirection = TextDirection.Ltr,
                     inputModifier = Modifier.testTag("settings.web-search.key"),
                 )
             }
@@ -2709,6 +2722,8 @@ private fun BrowserSecretsVaultSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

@@ -92,6 +92,7 @@
     <string name="dark_mode">المظهر الداكن</string>
     <string name="diagnostics_title">التشخيص</string>
     <string name="disconnect">فصل الخادم</string>
+    <string name="close">إغلاق</string>
     <string name="dismiss">إخفاء</string>
     <string name="done">تم</string>
     <string name="encrypted_local_first_vault">تخزين محلي مشفّر بالكامل</string>

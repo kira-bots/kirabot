@@ -6,6 +6,7 @@ import dev.kira.app.di.SEVEN_DAY_TRASH_MILLIS
 import dev.kira.app.di.isCleartextAllowedForSearchOrigin
 import dev.kira.core.net.Origin
 import kotlinx.coroutines.awaitAll
+import dev.kira.core.common.SimpleLock
 import dev.kira.core.crypto.Sha256
 import dev.kira.core.database.AttachmentStore
 import dev.kira.core.database.SearchQuery
@@ -327,6 +328,15 @@ class KiraAppController(
     /** All of the controller's work runs under [work], a child of [parentScope], so [shutdown] can stop it. */
     private val work = SupervisorJob(parentScope.coroutineContext[Job])
     private val scope = CoroutineScope(parentScope.coroutineContext + work)
+
+    init {
+        // Observe host lifecycle on the controller's process-scoped scope rather than Compose composition so
+        // iOS Metal surface rebuilds (which unmount/remount KiraApp during willEnterForeground) never drop
+        // foreground transitions, freeze refreshAll(), or bypass App Lock.
+        scope.launch { KiraAppEvents.resumed.collect { onAppResumed() } }
+        scope.launch { KiraAppEvents.background.collect { onAppBackgrounded() } }
+        scope.launch { KiraAppEvents.foreground.collect { onAppForegrounded() } }
+    }
 
     /**
      * An orderly exit: stops the controller's work (store observers, the outbox worker, memory windows), then closes
@@ -819,10 +829,11 @@ class KiraAppController(
             refreshAll()
         }
 
+        val lastChangeLock = SimpleLock()
         var lastChangeAtMs = 0L
         scope.launch {
             rt.store.changes.drop(1).collect {
-                lastChangeAtMs = rt.clock.nowMillis()
+                lastChangeLock.withLock { lastChangeAtMs = rt.clock.nowMillis() }
                 refreshSignals.trySend(Unit)
             }
         }
@@ -835,7 +846,8 @@ class KiraAppController(
                     rt.conversationEngine.streamingChats.value.isNotEmpty() &&
                     _ui.value.chat.messages.any { it.stateLabel == "streaming" && !it.id.startsWith("optimistic-") }
                 ) {
-                    val remaining = 90L - (rt.clock.nowMillis() - lastChangeAtMs)
+                    val lastAt = lastChangeLock.withLock { lastChangeAtMs }
+                    val remaining = 90L - (rt.clock.nowMillis() - lastAt)
                     if (remaining <= 0L) break
                     delay(remaining)
                 }
@@ -2258,7 +2270,7 @@ class KiraAppController(
 
     fun selectSpace(spaceName: String) {
         val rt = runtime ?: return
-        val match = rt.store.spaces.list().firstOrNull { it.name == spaceName } ?: return
+        val match = rt.store.spaces.list().firstOrNull { it.id == spaceName || it.name == spaceName } ?: return
         val homeChat = rt.store.chats.ensureHomeChat(match.id)
         val savedId = rt.store.settings.get(lastActiveChatSettingKey(match.id))
         val activeInSpace = rt.store.chats.list(match.id, state = "active", limit = 50)
@@ -3430,9 +3442,13 @@ class KiraAppController(
                 _ui.update { it.copy(chat = it.chat.copy(pendingAttachments = it.chat.pendingAttachments.filter { a -> a.id !in sent })) }
             }
             // A provider failure can still leave the first prompt safely persisted.
-            val firstPrompt = rt.store.messages.list(cid.value).firstOrNull { it.role == "user" }
-            if (firstPrompt != null) {
-                autoTitle(rt, cid, firstPrompt.toModel(rt.store.messages.parts(firstPrompt.id)).text)
+            // Check chat metadata first so already-titled chats skip scanning every message on every turn (#182).
+            val chatMeta = rt.store.chats.get(cid.value)
+            if (chatMeta != null && chatMeta.title_source == "none" && chatMeta.title.isNullOrBlank()) {
+                val firstPrompt = rt.store.messages.list(cid.value).firstOrNull { it.role == "user" }
+                if (firstPrompt != null) {
+                    autoTitle(rt, cid, firstPrompt.toModel(rt.store.messages.parts(firstPrompt.id)).text)
+                }
             }
             when (res) {
                 is Outcome.Success -> {
@@ -3443,9 +3459,12 @@ class KiraAppController(
                         modelPicker?.explicitRoute(cid.value)?.let { manualRoute ->
                             modelPicker?.selections?.set(res.value.spawnedThreadId!!.value, ModelSelection.Manual(manualRoute))
                         }
+                        refreshAll()
+                    } else {
+                        // Signal the conflated refresh loop instead of forcing a duplicate synchronous refreshAll()
+                        // while local tool calls are executing on the same SQLite store (#182).
+                        refreshSignals.trySend(Unit)
                     }
-                    // Project the persisted user bubble + live streaming assistant row immediately before awaiting turn completion.
-                    refreshAll()
                     rt.conversationEngine.awaitTurn(activeTurnChatId)
                     reportFailedReply(rt, activeTurnChatId)
                     memoryExtraction?.schedule(activeTurnChatId)
@@ -6386,7 +6405,8 @@ class KiraAppController(
     fun openLiveBrowser(url: String = "https://www.google.com") {
         val rt = runtime ?: return
         if (!rt.browser.supported) return
-        KiraLog.trace(LogCategory.BROWSER, "Browser", "slash_open") { mapOf("url" to url) }
+        val redactedUrl = url.substringBefore('?').substringBefore('#')
+        KiraLog.trace(LogCategory.BROWSER, "Browser", "slash_open") { mapOf("url" to redactedUrl) }
         val activeChatId = conversationSelection.value.chatId?.value
         scope.launch {
             when (val opened = rt.browser.open(url)) {
@@ -9089,6 +9109,7 @@ class KiraAppController(
             val userIdsWithReply = visibleMessages.mapNotNull { msg ->
                 if (msg.role.wire == "assistant") msg.parentId?.value else null
             }.toSet()
+            val excludedFromContextIds = rt.conversationEngine.excludedContextMessageIds()
             visibleMessages.map { m ->
                 val citations = m.parts.filter { it.kind.wire == "citation" }.map { it.ref ?: it.body }
                 val attParts = m.parts.filter { it.kind.wire == "attachment" }
@@ -9150,7 +9171,7 @@ class KiraAppController(
                     } else {
                         m.parentId?.value?.let(surfacedByTriggerMsg::get)
                     },
-                    excludedFromContext = rt.conversationEngine.isMessageExcludedFromContext(m.id),
+                    excludedFromContext = m.id.value in excludedFromContextIds,
                     hasPairedReply = m.role.wire == "user" && m.id.value in userIdsWithReply,
                     canContinue = m.role.wire == "assistant" &&
                         m.state == MessageState.COMPLETE &&
@@ -9640,6 +9661,12 @@ class KiraAppController(
         // until the next piece: take the newest live text as this state is published.
         _ui.update { prev ->
             if (conversationSelection.value != resolved) return@update prev
+            val latestProjectedMsgs = withLiveTurnOverlay(
+                messages = projectedMsgs,
+                liveText = rt.conversationEngine.liveReplies.value + daemonTurnLiveReplies.value,
+                liveTools = daemonTurnLiveTools.value,
+                liveThinking = daemonTurnLiveThinking.value,
+            )
             prev.copy(
                 chat = prev.chat.copy(
                     spaceNames = spaces.map { it.name }.ifEmpty { listOf("Personal") },
@@ -9653,11 +9680,11 @@ class KiraAppController(
                     },
                     activeRouteLabel = activeRouteLabel.orEmpty(),
                     modelConfigured = anyRoute,
-                    messages = projectedMsgs,
+                    messages = latestProjectedMsgs,
                     streaming = pendingOptimistic != null ||
                         hasActiveDaemonTurn ||
                         cid in rt.conversationEngine.streamingChats.value ||
-                        projectedMsgs.any { it.stateLabel == "streaming" || it.stateLabel?.startsWith("running_on_workspace") == true },
+                        latestProjectedMsgs.any { it.stateLabel == "streaming" || it.stateLabel?.startsWith("running_on_workspace") == true },
                     pendingApprovals = chatApprovals,
                     pendingMemoryConfirmations = chatMemConfirms,
                     queuedFollowUp = queuedFollowUp,
@@ -9785,8 +9812,8 @@ class KiraAppController(
                     showMessageCost = showMessageCost,
                     usage = usageOverview,
                     darkTheme = prev.darkTheme,
-                    appLockEnabled = appLockEnabled,
-                    appLockSupport = appLockSupport,
+                    appLockEnabled = cachedAppLockEnabled ?: appLockEnabled,
+                    appLockSupport = cachedAppLockSupport ?: appLockSupport,
                     quietHoursEnabled = quietPolicy.enabled,
                     voiceDirectSend = voiceDirectSend,
                     memorySearchOn = rt.memorySearchRoute() != null,

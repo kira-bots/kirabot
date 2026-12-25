@@ -20,10 +20,12 @@ RUN set -eu; \
     esac; \
     cargo build --release --locked --bin kira-daemon --target "$TARGET"; \
     cp "target/$TARGET/release/kira-daemon" /usr/local/bin/kira-daemon; \
-    /usr/local/bin/kira-daemon --self-check
+    /usr/local/bin/kira-daemon --self-check; \
+    mkdir -p /data && chown 65532:65532 /data && chmod 700 /data
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /usr/local/bin/kira-daemon /usr/local/bin/kira-daemon
+COPY --from=builder --chown=65532:65532 /data /data
 
 ENV KIRA_DAEMON_DATA_DIR=/data \
     KIRA_DAEMON_BIND=0.0.0.0:8443

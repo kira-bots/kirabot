@@ -27,6 +27,7 @@ import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.StopReason
+import dev.kira.domain.providers.ToolChoice
 import dev.kira.domain.providers.ToolDefinition
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -280,6 +281,37 @@ class AnthropicMessagesAdapterTest {
         assertNotNull(noUserSys[0].jsonObject["cache_control"])
         assertEquals(null, noUserSys[1].jsonObject["cache_control"])
         assertTrue("## Current Time" in noUserSys[1].jsonObject["text"]!!.jsonPrimitive.content)
+        broker.close()
+    }
+
+    @Test fun extendedThinkingEnsuresMaxTokensHeadroomAndOmitsOnForcedToolChoice() = runTest {
+        val engine = MockEngine { respond("", HttpStatusCode.OK) }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = AnthropicMessagesAdapter(broker, creds)
+
+        val highThinking = adapter.buildMessagesRequestBody(
+            InferenceRequest(
+                route = route,
+                account = account,
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Solve this")))),
+                options = buildJsonObject { put("thinking_budget_tokens", 10_000) },
+            ),
+        )
+        val maxTokens = highThinking["max_tokens"]!!.jsonPrimitive.content.toInt()
+        val budgetTokens = highThinking["thinking"]!!.jsonObject["budget_tokens"]!!.jsonPrimitive.content.toInt()
+        assertTrue(maxTokens > budgetTokens, "Anthropic requires max_tokens ($maxTokens) > budget_tokens ($budgetTokens)")
+
+        val forcedTool = adapter.buildMessagesRequestBody(
+            InferenceRequest(
+                route = route,
+                account = account,
+                messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Call tool")))),
+                tools = listOf(ToolDefinition("search", "Search", buildJsonObject { put("type", "object") })),
+                toolChoice = ToolChoice.Required,
+                options = buildJsonObject { put("thinking_budget_tokens", 4_096) },
+            ),
+        )
+        assertEquals(null, forcedTool["thinking"], "Anthropic forbids thinking when tool_choice is forced")
         broker.close()
     }
 }

@@ -51,9 +51,13 @@ class FileBlobStorage(
     }
 
     private fun resolveSafe(relativePath: String): String {
-        val clean = relativePath.trimStart('/')
-        require(!clean.contains("..")) { "blob path escapes root directory" }
-        return "${rootPath.trimEnd('/')}/$clean"
+        val segments = relativePath.split('/').filter { it.isNotEmpty() }
+        require(segments.isNotEmpty()) { "blob path must not be empty" }
+        require(segments.none { it == "." || it == ".." || it.contains('\u0000') }) {
+            "blob path escapes root directory"
+        }
+        val cleanRoot = rootPath.trimEnd('/')
+        return "$cleanRoot/${segments.joinToString("/")}"
     }
 
     companion object {

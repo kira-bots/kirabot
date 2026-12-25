@@ -498,6 +498,14 @@ class ConversationEngine(
     fun isMessageExcludedFromContext(messageId: MessageId): Boolean =
         store.settings.get(excludedContextKey(messageId)) == "true"
 
+    /** Loads all message IDs excluded from LLM context in a single indexed prefix query (Issue #182). */
+    fun excludedContextMessageIds(): Set<String> =
+        store.settings.listByPrefix(EXCLUDED_CONTEXT_PREFIX)
+            .asSequence()
+            .filter { (_, v) -> v == "true" }
+            .map { (k, _) -> k.removePrefix(EXCLUDED_CONTEXT_PREFIX) }
+            .toHashSet()
+
     /**
      * Toggles "Exclude from AI context only" for [messageId] (and its paired assistant reply when
      * [includePairedReply] is true and [messageId] is a user message).
@@ -570,10 +578,11 @@ class ConversationEngine(
         if (chat.incognito != 0L) {
             return@withContext Outcome.Failure(KiraError.Policy("Incognito chats cannot persist compaction summaries"))
         }
+        val excludedIds = excludedContextMessageIds()
         val all = store.read {
             val partsByMessage = store.messages.partsForChat(chatId.value).groupBy { it.message_id }
             store.messages.list(chatId.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
-        }.filter { it.state == MessageState.COMPLETE && !isMessageExcludedFromContext(it.id) }
+        }.filter { it.state == MessageState.COMPLETE && it.id.value !in excludedIds }
         val leaf = all.lastOrNull()
             ?: return@withContext Outcome.Failure(KiraError.InvalidRequest("No messages to compact"))
         val branch = ActiveBranchResolver.resolve(all, leaf.id)
@@ -1259,17 +1268,17 @@ class ConversationEngine(
     private fun loadActiveBranch(spaceId: SpaceId, chatId: ChatId, leafUserMessageId: MessageId): List<Message> {
         // One parts query for the whole chat, not one per message: the per-message reads made every turn slower as
         // the chat grew, before the provider saw the request (AT-ORCH-06).
-        val (all, childBySourceMsgId) = store.read {
+        val (all, childBySourceMsgId, excludedIds) = store.read {
             val partsByMessage = store.messages.partsForChat(chatId.value).groupBy { it.message_id }
             val messages = store.messages.list(chatId.value).map { it.toModel(partsByMessage[it.id].orEmpty()) }
             val children = store.chats.listChildThreads(spaceId.value, chatId.value)
                 .mapNotNull { child -> child.spawn_source_message_id?.let { it to child } }
                 .toMap()
-            messages to children
+            Triple(messages, children, excludedContextMessageIds())
         }
         val filteredAll = all.filter { it.state == MessageState.COMPLETE || it.id == leafUserMessageId }
         val branch = ActiveBranchResolver.resolve(filteredAll, leafUserMessageId)
-            .filter { m -> m.id == leafUserMessageId || !isMessageExcludedFromContext(m.id) }
+            .filter { m -> m.id == leafUserMessageId || m.id.value !in excludedIds }
         if (childBySourceMsgId.isEmpty()) return branch
         // Pair any unanswered Main Kira prompt that branched into a child thread with a synthetic assistant handoff
         // receipt so later unrelated prompts never re-execute the spawned thread's task in Main Kira.

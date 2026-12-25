@@ -120,13 +120,17 @@ class T3McpTransport(
                 is Outcome.Failure -> parsed
                 is Outcome.Success -> {
                     val obj = parsed.value
-                    val projects = obj["projects"]?.jsonArray.orEmpty().mapNotNull { el ->
+                    val projects = (obj["projects"] as? JsonArray).orEmpty().mapNotNull { el ->
                         val p = el as? JsonObject ?: return@mapNotNull null
-                        val id = p["projectId"]?.jsonPrimitive?.contentOrNull ?: p["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        val id = (p["projectId"] as? JsonPrimitive)?.contentOrNull
+                            ?: (p["id"] as? JsonPrimitive)?.contentOrNull
+                            ?: return@mapNotNull null
                         T3ProjectDto(
                             projectId = id,
-                            name = p["title"]?.jsonPrimitive?.contentOrNull ?: p["name"]?.jsonPrimitive?.contentOrNull ?: id,
-                            workspaceRoot = p["workspaceRoot"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            name = (p["title"] as? JsonPrimitive)?.contentOrNull
+                                ?: (p["name"] as? JsonPrimitive)?.contentOrNull
+                                ?: id,
+                            workspaceRoot = (p["workspaceRoot"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
                         )
                     }
                     Outcome.Success(projects)
@@ -141,18 +145,20 @@ class T3McpTransport(
                 is Outcome.Failure -> parsed
                 is Outcome.Success -> {
                     val obj = parsed.value
-                    val threads = obj["threads"]?.jsonArray.orEmpty().mapNotNull { el ->
+                    val threads = (obj["threads"] as? JsonArray).orEmpty().mapNotNull { el ->
                         val t = el as? JsonObject ?: return@mapNotNull null
-                        val id = t["threadId"]?.jsonPrimitive?.contentOrNull ?: t["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        val id = (t["threadId"] as? JsonPrimitive)?.contentOrNull
+                            ?: (t["id"] as? JsonPrimitive)?.contentOrNull
+                            ?: return@mapNotNull null
                         T3ThreadDto(
                             threadId = id,
-                            projectId = t["projectId"]?.jsonPrimitive?.contentOrNull,
-                            title = t["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                            status = t["status"]?.jsonPrimitive?.contentOrNull ?: "idle",
-                            lastPosition = t["lastPosition"]?.jsonPrimitive?.longOrNull ?: 0L,
-                            activeRunId = t["activeRunId"]?.jsonPrimitive?.contentOrNull,
-                            clientRequestId = t["clientRequestId"]?.jsonPrimitive?.contentOrNull,
-                            runStatus = t["runStatus"]?.jsonPrimitive?.contentOrNull,
+                            projectId = (t["projectId"] as? JsonPrimitive)?.contentOrNull,
+                            title = (t["title"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                            status = (t["status"] as? JsonPrimitive)?.contentOrNull ?: "idle",
+                            lastPosition = (t["lastPosition"] as? JsonPrimitive)?.longOrNull ?: 0L,
+                            activeRunId = (t["activeRunId"] as? JsonPrimitive)?.contentOrNull,
+                            clientRequestId = (t["clientRequestId"] as? JsonPrimitive)?.contentOrNull,
+                            runStatus = (t["runStatus"] as? JsonPrimitive)?.contentOrNull,
                         )
                     }
                     Outcome.Success(threads)
@@ -193,22 +199,23 @@ class T3McpTransport(
                     // T3 0.1.13 (OrchestratorMcpThreadReadResult): `{thread, recentRuns, items, nextPosition}`. Older
                     // test fixtures put the thread fields at the top level, so those stay the fallback.
                     val thread = obj["thread"] as? JsonObject ?: obj
-                    fun field(name: String) = (thread[name] ?: obj[name])?.jsonPrimitive?.contentOrNull
-                    val runs = obj["recentRuns"]?.jsonArray.orEmpty().mapNotNull { el ->
+                    fun field(name: String) = ((thread[name] ?: obj[name]) as? JsonPrimitive)?.contentOrNull
+                    val runs = (obj["recentRuns"] as? JsonArray).orEmpty().mapNotNull { el ->
                         val run = el as? JsonObject ?: return@mapNotNull null
-                        val id = run["runId"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                        val status = run["status"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        val id = (run["runId"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                        val status = (run["status"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
                         id to status
                     }.toMap()
                     val activeRunId = field("activeRunId")
                     val latestRunId = field("latestRunId")
-                    val items = obj["items"]?.jsonArray.orEmpty().mapIndexedNotNull { idx, el ->
+                    val items = (obj["items"] as? JsonArray).orEmpty().mapIndexedNotNull { idx, el ->
                         val it = el as? JsonObject ?: return@mapIndexedNotNull null
                         T3ThreadItem(
-                            position = it["position"]?.jsonPrimitive?.longOrNull ?: idx.toLong(),
+                            position = (it["position"] as? JsonPrimitive)?.longOrNull ?: idx.toLong(),
                             role = itemRole(it),
-                            text = it["text"]?.jsonPrimitive?.contentOrNull ?: it["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                            clientRequestId = it["clientRequestId"]?.jsonPrimitive?.contentOrNull,
+                            text = (it["text"] as? JsonPrimitive)?.contentOrNull
+                                ?: (it["title"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                            clientRequestId = (it["clientRequestId"] as? JsonPrimitive)?.contentOrNull,
                             at = parseTimestampMillis(it["createdAt"] ?: it["updatedAt"]),
                         )
                     }
@@ -218,11 +225,13 @@ class T3McpTransport(
                             projectId = field("projectId"),
                             title = field("title").orEmpty(),
                             status = field("status") ?: "idle",
-                            lastPosition = obj["nextPosition"]?.jsonPrimitive?.longOrNull ?: items.maxOfOrNull { it.position } ?: 0L,
+                            lastPosition = (obj["nextPosition"] as? JsonPrimitive)?.longOrNull
+                                ?: items.maxOfOrNull { it.position }
+                                ?: afterPosition.coerceAtLeast(0L),
                             activeRunId = activeRunId,
                             items = items,
                             clientRequestId = field("clientRequestId"),
-                            runStatus = obj["runStatus"]?.jsonPrimitive?.contentOrNull
+                            runStatus = (obj["runStatus"] as? JsonPrimitive)?.contentOrNull
                                 ?: (activeRunId ?: latestRunId)?.let { runs[it] }
                                 ?: runs.values.firstOrNull(),
                             runStatuses = runs,
@@ -255,9 +264,13 @@ class T3McpTransport(
                 is Outcome.Success -> res.value as? JsonObject
                     ?: return Outcome.Failure(KiraError.Unknown("invalid events/poll response"))
             }
-            obj["cursor"]?.jsonPrimitive?.contentOrNull?.let { next[name] = it } ?: cursors[name]?.let { next[name] = it }
-            if (obj["truncated"]?.jsonPrimitive?.booleanOrNull == true) truncated = true
-            obj["events"]?.jsonArray.orEmpty().mapNotNullTo(events) { el -> milestoneOf(el as? JsonObject) }
+            (obj["cursor"] as? JsonPrimitive)?.contentOrNull?.let { next[name] = it } ?: cursors[name]?.let { next[name] = it }
+            if ((obj["truncated"] as? JsonPrimitive)?.booleanOrNull == true ||
+                (obj["hasMore"] as? JsonPrimitive)?.booleanOrNull == true
+            ) {
+                truncated = true
+            }
+            (obj["events"] as? JsonArray).orEmpty().mapNotNullTo(events) { el -> milestoneOf(el as? JsonObject) }
         }
         return Outcome.Success(
             T3PollResult(
@@ -453,25 +466,30 @@ class T3McpTransport(
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed
                 is Outcome.Success -> {
-                    val direct = parsed.value["requests"]?.jsonArray.orEmpty().mapNotNull { el ->
+                    val direct = (parsed.value["requests"] as? JsonArray).orEmpty().mapNotNull { el ->
                         parsePendingRequest(threadId, el as? JsonObject)
                     }
                     if (direct.isNotEmpty()) {
                         return Outcome.Success(direct)
                     }
-                    // Real T3 Code `/mcp` returns `{ requestIds: [...] }`; hydrate each pending request via action="read".
-                    val ids = parsed.value["requestIds"]?.jsonArray.orEmpty()
+                    // Real T3 Code `/mcp` returns `{ requestIds: [...] }`; hydrate up to 25 pending requests via action="read".
+                    val ids = (parsed.value["requestIds"] as? JsonArray).orEmpty()
                         .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+                        .take(MAX_PENDING_REQUEST_HYDRATION)
                     if (ids.isEmpty()) return Outcome.Success(emptyList())
-                    val hydrated = ids.map { reqId ->
+                    val hydrated = mutableListOf<T3PendingRequestDto>()
+                    for (reqId in ids) {
                         val readArgs = buildJsonObject {
                             put("action", "read")
                             put("threadId", threadId)
                             put("requestId", reqId)
                         }
                         val readRes = mcp.callTool(target.toMcpEndpoint(), "t3_pending_request", readArgs)
+                        if (readRes is Outcome.Failure && (readRes.error is KiraError.Auth || readRes.error is KiraError.Policy)) {
+                            return readRes
+                        }
                         val parsedRead = (readRes as? Outcome.Success)?.let { parseSuccessPayload(it.value) as? Outcome.Success }?.value
-                        parsePendingRequest(threadId, (parsedRead?.get("request") as? JsonObject) ?: parsedRead, fallbackId = reqId)
+                        hydrated += parsePendingRequest(threadId, (parsedRead?.get("request") as? JsonObject) ?: parsedRead, fallbackId = reqId)
                             ?: T3PendingRequestDto(requestId = reqId, threadId = threadId, kind = "question", summary = reqId)
                     }
                     Outcome.Success(hydrated)
@@ -544,17 +562,17 @@ class T3McpTransport(
             ?: obj["id"]?.jsonPrimitive?.contentOrNull
             ?: fallbackId
             ?: return null
-        val questionsSummary = obj["questions"]?.jsonArray.orEmpty()
-            .mapNotNull { (it as? JsonObject)?.get("question")?.jsonPrimitive?.contentOrNull }
+        val questionsSummary = (obj["questions"] as? JsonArray).orEmpty()
+            .mapNotNull { ((it as? JsonObject)?.get("question") as? JsonPrimitive)?.contentOrNull }
             .joinToString("; ")
-        val summary = obj["summary"]?.jsonPrimitive?.contentOrNull
-            ?: obj["question"]?.jsonPrimitive?.contentOrNull
-            ?: obj["prompt"]?.jsonPrimitive?.contentOrNull
+        val summary = (obj["summary"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["question"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["prompt"] as? JsonPrimitive)?.contentOrNull
             ?: questionsSummary
         return T3PendingRequestDto(
             requestId = id,
             threadId = threadId,
-            kind = obj["kind"]?.jsonPrimitive?.contentOrNull ?: "question",
+            kind = (obj["kind"] as? JsonPrimitive)?.contentOrNull ?: "question",
             summary = summary,
         )
     }
@@ -563,6 +581,7 @@ class T3McpTransport(
         /** The milestone types Kira acts on: a run ended, an agent waits on the user, a wait was answered. */
         val POLLED_EVENTS = listOf("thread.run_settled", "thread.needs_input", "thread.input_resolved")
         const val MAX_EVENTS_PER_POLL = 100
+        const val MAX_PENDING_REQUEST_HYDRATION = 25
         const val EVENTS_EXTENSION = "io.modelcontextprotocol/events"
         val PERMISSION_REFUSALS = setOf(
             "capability_denied",

@@ -541,9 +541,13 @@ fun ChatScreen(
     var draft by rememberSaveable(state.activeChatId, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(state.savedDraft, TextRange(state.savedDraft.length)))
     }
+    var draftHydrated by remember(state.activeChatId) { mutableStateOf(state.savedDraft.isNotEmpty()) }
     LaunchedEffect(state.activeChatId, state.savedDraft) {
-        if (draft.text.isEmpty() && state.savedDraft.isNotEmpty()) {
+        if (!draftHydrated && draft.text.isEmpty() && state.savedDraft.isNotEmpty()) {
             draft = TextFieldValue(state.savedDraft, TextRange(state.savedDraft.length))
+            draftHydrated = true
+        } else if (draft.text.isNotEmpty()) {
+            draftHydrated = true
         }
     }
     DisposableEffect(state.activeChatId) {
@@ -1352,7 +1356,7 @@ fun ChatScreen(
                             modifier = Modifier.padding(top = 6.dp).testTag("chat.inline.approval"),
                         )
                     }
-                } ?: state.pendingMemoryConfirmations.takeUnless { state.isIncognito }?.firstOrNull()?.let { mem ->
+                } ?: state.pendingMemoryConfirmations.takeUnless { state.isIncognito || keyboardVisible }?.firstOrNull()?.let { mem ->
                     KiraCard(
                         modifier = Modifier.padding(top = 6.dp).testTag("chat.inline.memory"),
                         containerColor = colors.surfaceElevated,

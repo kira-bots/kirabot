@@ -417,14 +417,22 @@ fun KiraSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     preferHalfHeight: Boolean = true,
+    canDismiss: Boolean = true,
     content: @Composable ColumnScope.(close: () -> Unit) -> Unit,
 ) {
     RegisterKiraModal()
     val state = rememberAdaptiveSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val latestDismiss by rememberUpdatedState(onDismiss)
+    val latestCanDismiss by rememberUpdatedState(canDismiss)
     var dismissed by remember { mutableStateOf(false) }
-    val dismissOnce: () -> Unit = {
+    val dismissIfAllowed: () -> Unit = {
+        if (!dismissed && latestCanDismiss) {
+            dismissed = true
+            latestDismiss()
+        }
+    }
+    val forceDismissOnce: () -> Unit = {
         if (!dismissed) {
             dismissed = true
             latestDismiss()
@@ -462,12 +470,14 @@ fun KiraSheet(
         }
     val close: () -> Unit = {
         dismissSheetKeyboard()
-        scope.launch { state.hide() }.invokeOnCompletion { dismissOnce() }
+        scope.launch { state.hide() }.invokeOnCompletion { forceDismissOnce() }
     }
     AdaptiveBottomSheet(
         onDismissRequest = {
-            dismissSheetKeyboard()
-            dismissOnce()
+            if (latestCanDismiss) {
+                dismissSheetKeyboard()
+                dismissIfAllowed()
+            }
         },
         // UIKit's page sheet is taller than the form; Material keeps wrapping short content (#150).
         modifier = modifier

@@ -12,6 +12,7 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -778,170 +779,246 @@ fn parse_host_port(raw: &str, default_port: u16) -> Result<(String, u16), SsrfEr
     }
 }
 
+const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const UPSTREAM_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn percent_decode_bytes(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+fn format_pinned_authority(addr: SocketAddr) -> String {
+    match addr.ip() {
+        IpAddr::V4(v4) => format!("{v4}:{}", addr.port()),
+        IpAddr::V6(v6) => format!("[{v6}]:{}", addr.port()),
+    }
+}
+
 async fn connect_target(
     pinned: &PinnedTarget,
     upstream_proxy: Option<&str>,
 ) -> std::io::Result<TcpStream> {
     if let Some(raw_proxy) = upstream_proxy.map(str::trim).filter(|s| !s.is_empty()) {
-        return connect_via_upstream_proxy(raw_proxy, &pinned.host, pinned.port).await;
+        let mut last_err = None;
+        for &addr in &pinned.pinned_addrs {
+            match connect_via_upstream_proxy(raw_proxy, addr).await {
+                Ok(stream) => return Ok(stream),
+                Err(err) => last_err = Some(err),
+            }
+        }
+        return Err(last_err.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no pinned addresses")
+        }));
     }
     connect_pinned(&pinned.pinned_addrs).await
 }
 
 async fn connect_via_upstream_proxy(
     raw_proxy: &str,
-    target_host: &str,
-    target_port: u16,
+    target_addr: SocketAddr,
 ) -> std::io::Result<TcpStream> {
     let parsed = validate_upstream_proxy_url(raw_proxy)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let proxy_host = parsed.host_str().unwrap_or_default();
+    let proxy_host = parsed.host_str().unwrap_or_default().to_string();
     let proxy_port = parsed.port_or_known_default().unwrap_or(8080);
-    let mut stream = TcpStream::connect((proxy_host, proxy_port)).await?;
+    let mut stream = tokio::time::timeout(
+        UPSTREAM_CONNECT_TIMEOUT,
+        TcpStream::connect((proxy_host.as_str(), proxy_port)),
+    )
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "upstream proxy connect timed out"))??;
 
-    match parsed.scheme() {
-        "http" => {
-            let mut req = format!(
-                "CONNECT {target_host}:{target_port} HTTP/1.1\r\nHost: {target_host}:{target_port}\r\nProxy-Connection: Keep-Alive\r\n"
-            );
-            if !parsed.username().is_empty() || parsed.password().is_some() {
-                let creds = format!("{}:{}", parsed.username(), parsed.password().unwrap_or(""));
-                let encoded = BASE64.encode(creds.as_bytes());
-                req.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
-            }
-            req.push_str("\r\n");
-            stream.write_all(req.as_bytes()).await?;
+    let handshake = async {
+        match parsed.scheme() {
+            "http" => {
+                let target_authority = format_pinned_authority(target_addr);
+                let mut req = format!(
+                    "CONNECT {target_authority} HTTP/1.1\r\nHost: {target_authority}\r\nProxy-Connection: Keep-Alive\r\n"
+                );
+                if !parsed.username().is_empty() || parsed.password().is_some() {
+                    let mut creds = percent_decode_bytes(parsed.username());
+                    creds.push(b':');
+                    creds.extend_from_slice(&percent_decode_bytes(parsed.password().unwrap_or("")));
+                    let encoded = BASE64.encode(&creds);
+                    req.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
+                }
+                req.push_str("\r\n");
+                stream.write_all(req.as_bytes()).await?;
 
-            let mut buf = Vec::with_capacity(512);
-            let mut byte = [0u8; 1];
-            while buf.len() < 8192 {
-                let n = stream.read(&mut byte).await?;
-                if n == 0 {
+                let mut buf = Vec::with_capacity(512);
+                let mut byte = [0u8; 1];
+                while buf.len() < 8192 {
+                    let n = stream.read(&mut byte).await?;
+                    if n == 0 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "upstream HTTP proxy closed during CONNECT",
+                        ));
+                    }
+                    buf.push(byte[0]);
+                    if buf.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                if !buf.ends_with(b"\r\n\r\n") {
                     return Err(std::io::Error::new(
-                        std::io::ErrorKind::UnexpectedEof,
-                        "upstream HTTP proxy closed during CONNECT",
+                        std::io::ErrorKind::InvalidData,
+                        "upstream HTTP proxy CONNECT header exceeded limit",
                     ));
                 }
-                buf.push(byte[0]);
-                if buf.ends_with(b"\r\n\r\n") {
-                    break;
-                }
-            }
-            let status_line = String::from_utf8_lossy(&buf)
-                .lines()
-                .next()
-                .unwrap_or("")
-                .to_string();
-            if !status_line.contains(" 200") {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!("upstream HTTP proxy CONNECT rejected: {status_line}"),
-                ));
-            }
-            Ok(stream)
-        }
-        "socks5" | "socks5h" => {
-            let has_auth = !parsed.username().is_empty() || parsed.password().is_some();
-            if has_auth {
-                stream.write_all(&[0x05, 0x02, 0x00, 0x02]).await?;
-            } else {
-                stream.write_all(&[0x05, 0x01, 0x00]).await?;
-            }
-            let mut greet = [0u8; 2];
-            stream.read_exact(&mut greet).await?;
-            if greet[0] != 0x05 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "invalid SOCKS5 server greeting",
-                ));
-            }
-            match greet[1] {
-                0x00 => {}
-                0x02 if has_auth => {
-                    let user = parsed.username().as_bytes();
-                    let pass = parsed.password().unwrap_or("").as_bytes();
-                    if user.len() > 255 || pass.len() > 255 {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            "SOCKS5 credentials exceed 255 bytes",
-                        ));
-                    }
-                    let mut auth_msg = Vec::with_capacity(3 + user.len() + pass.len());
-                    auth_msg.push(0x01);
-                    auth_msg.push(user.len() as u8);
-                    auth_msg.extend_from_slice(user);
-                    auth_msg.push(pass.len() as u8);
-                    auth_msg.extend_from_slice(pass);
-                    stream.write_all(&auth_msg).await?;
-                    let mut auth_resp = [0u8; 2];
-                    stream.read_exact(&mut auth_resp).await?;
-                    if auth_resp[1] != 0x00 {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            "SOCKS5 authentication failed",
-                        ));
-                    }
-                }
-                other => {
+                let status_line = String::from_utf8_lossy(&buf)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let mut parts = status_line.split_whitespace();
+                let proto = parts.next().unwrap_or("");
+                let code = parts.next().unwrap_or("");
+                if !proto.starts_with("HTTP/") || code != "200" {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
-                        format!("unsupported SOCKS5 auth method: 0x{other:02x}"),
+                        format!("upstream HTTP proxy CONNECT rejected: {status_line}"),
                     ));
                 }
+                Ok(stream)
             }
-            let host_bytes = target_host.as_bytes();
-            if host_bytes.len() > 255 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "target host exceeds SOCKS5 domain limit",
-                ));
-            }
-            let mut req = Vec::with_capacity(7 + host_bytes.len());
-            req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, host_bytes.len() as u8]);
-            req.extend_from_slice(host_bytes);
-            req.extend_from_slice(&target_port.to_be_bytes());
-            stream.write_all(&req).await?;
+            "socks5" | "socks5h" => {
+                let has_auth = !parsed.username().is_empty() || parsed.password().is_some();
+                if has_auth {
+                    stream.write_all(&[0x05, 0x02, 0x00, 0x02]).await?;
+                } else {
+                    stream.write_all(&[0x05, 0x01, 0x00]).await?;
+                }
+                let mut greet = [0u8; 2];
+                stream.read_exact(&mut greet).await?;
+                if greet[0] != 0x05 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "invalid SOCKS5 server greeting",
+                    ));
+                }
+                match greet[1] {
+                    0x00 => {}
+                    0x02 if has_auth => {
+                        let user = percent_decode_bytes(parsed.username());
+                        let pass = percent_decode_bytes(parsed.password().unwrap_or(""));
+                        if user.len() > 255 || pass.len() > 255 {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                "SOCKS5 credentials exceed 255 bytes",
+                            ));
+                        }
+                        let mut auth_msg = Vec::with_capacity(3 + user.len() + pass.len());
+                        auth_msg.push(0x01);
+                        auth_msg.push(user.len() as u8);
+                        auth_msg.extend_from_slice(&user);
+                        auth_msg.push(pass.len() as u8);
+                        auth_msg.extend_from_slice(&pass);
+                        stream.write_all(&auth_msg).await?;
+                        let mut auth_resp = [0u8; 2];
+                        stream.read_exact(&mut auth_resp).await?;
+                        if auth_resp[1] != 0x00 {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::PermissionDenied,
+                                "SOCKS5 authentication failed",
+                            ));
+                        }
+                    }
+                    other => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            format!("unsupported SOCKS5 auth method: 0x{other:02x}"),
+                        ));
+                    }
+                }
+                // Send validated pinned IP directly (ATYP 0x01 IPv4 / 0x04 IPv6) so the upstream
+                // proxy cannot perform a second DNS lookup susceptible to DNS rebinding.
+                let mut req = Vec::with_capacity(22);
+                match target_addr.ip() {
+                    IpAddr::V4(v4) => {
+                        req.extend_from_slice(&[0x05, 0x01, 0x00, 0x01]);
+                        req.extend_from_slice(&v4.octets());
+                    }
+                    IpAddr::V6(v6) => {
+                        req.extend_from_slice(&[0x05, 0x01, 0x00, 0x04]);
+                        req.extend_from_slice(&v6.octets());
+                    }
+                }
+                req.extend_from_slice(&target_addr.port().to_be_bytes());
+                stream.write_all(&req).await?;
 
-            let mut head = [0u8; 4];
-            stream.read_exact(&mut head).await?;
-            if head[0] != 0x05 || head[1] != 0x00 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::ConnectionRefused,
-                    format!("SOCKS5 CONNECT failed with reply code 0x{:02x}", head[1]),
-                ));
+                let mut head = [0u8; 4];
+                stream.read_exact(&mut head).await?;
+                if head[0] != 0x05 || head[1] != 0x00 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionRefused,
+                        format!("SOCKS5 CONNECT failed with reply code 0x{:02x}", head[1]),
+                    ));
+                }
+                match head[3] {
+                    0x01 => {
+                        let mut skip = [0u8; 6];
+                        stream.read_exact(&mut skip).await?;
+                    }
+                    0x03 => {
+                        let mut len = [0u8; 1];
+                        stream.read_exact(&mut len).await?;
+                        let mut skip = vec![0u8; len[0] as usize + 2];
+                        stream.read_exact(&mut skip).await?;
+                    }
+                    0x04 => {
+                        let mut skip = [0u8; 18];
+                        stream.read_exact(&mut skip).await?;
+                    }
+                    _ => {}
+                }
+                Ok(stream)
             }
-            match head[3] {
-                0x01 => {
-                    let mut skip = [0u8; 6];
-                    stream.read_exact(&mut skip).await?;
-                }
-                0x03 => {
-                    let mut len = [0u8; 1];
-                    stream.read_exact(&mut len).await?;
-                    let mut skip = vec![0u8; len[0] as usize + 2];
-                    stream.read_exact(&mut skip).await?;
-                }
-                0x04 => {
-                    let mut skip = [0u8; 18];
-                    stream.read_exact(&mut skip).await?;
-                }
-                _ => {}
-            }
-            Ok(stream)
+            other => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("unsupported upstream proxy scheme: {other}"),
+            )),
         }
-        other => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("unsupported upstream proxy scheme: {other}"),
-        )),
-    }
+    };
+
+    tokio::time::timeout(UPSTREAM_HANDSHAKE_TIMEOUT, handshake)
+        .await
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "upstream proxy handshake timed out",
+            )
+        })?
 }
 
 async fn connect_pinned(addrs: &[SocketAddr]) -> std::io::Result<TcpStream> {
     let mut last_err = None;
     for &addr in addrs {
-        match TcpStream::connect(addr).await {
-            Ok(stream) => return Ok(stream),
-            Err(err) => last_err = Some(err),
+        match tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(err)) => last_err = Some(err),
+            Err(_) => {
+                last_err = Some(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "upstream connect timed out",
+                ))
+            }
         }
     }
     Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no pinned addresses")))

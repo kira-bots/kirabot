@@ -27,46 +27,14 @@ pub const SUPPORTED_ROUTINE_STEP_KINDS: &[&str] = &[
 ];
 
 /// Returns true only for globally routable public IP addresses (blocks loopback, RFC1918, CGNAT/Tailscale,
-/// link-local, metadata, unspecified, multicast, IPv6 ULA, and IPv4-mapped private addresses).
+/// link-local, metadata, unspecified, multicast, IPv6 ULA, site-local, NAT64, 6to4, Teredo/IETF special,
+/// and IPv4-mapped addresses) by delegating to `kira_cdp::ssrf_proxy::classify_ip`.
 pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => {
-            let o = v4.octets();
-            let is_cgnat = o[0] == 100 && (o[1] & 0xc0) == 64;
-            let is_zero_net = o[0] == 0;
-            let is_benchmark = o[0] == 198 && (o[1] == 18 || o[1] == 19);
-            let is_reserved = o[0] >= 240;
-            !(v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || is_cgnat
-                || is_zero_net
-                || is_benchmark
-                || is_reserved)
-        }
-        std::net::IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_public_ip(std::net::IpAddr::V4(mapped));
-            }
-            let segs = v6.segments();
-            let is_ula = (segs[0] & 0xfe00) == 0xfc00;
-            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
-            let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || is_ula
-                || is_link_local
-                || is_doc)
-        }
-    }
+    kira_cdp::ssrf_proxy::classify_ip(ip).is_public()
 }
 
-/// Validates a static `http_fetch` URL (HTTPS only, blocks localhost / internal suffixes / non-public IP literals).
+/// Validates a static `http_fetch` URL (HTTPS only, blocks localhost / internal suffixes / single-label
+/// hosts / obfuscated numeric hosts / non-public IP literals).
 pub fn validate_http_fetch_url_static(raw_url: &str) -> Result<reqwest::Url, SchedulerError> {
     let parsed = reqwest::Url::parse(raw_url.trim())
         .map_err(|e| SchedulerError::InvalidSteps(format!("invalid http_fetch url: {e}")))?;
@@ -80,27 +48,94 @@ pub fn validate_http_fetch_url_static(raw_url: &str) -> Result<reqwest::Url, Sch
             "http_fetch URLs must not embed userinfo credentials".into(),
         ));
     }
-    let host = parsed.host_str().unwrap_or_default().trim().to_ascii_lowercase();
-    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    if host_unbracketed.is_empty()
-        || host_unbracketed == "localhost"
-        || host_unbracketed.ends_with(".localhost")
-        || host_unbracketed.ends_with(".local")
-        || host_unbracketed.ends_with(".internal")
-        || host_unbracketed.ends_with(".home.arpa")
-    {
-        return Err(SchedulerError::InvalidSteps(format!(
-            "blocked private host '{host_unbracketed}'"
-        )));
+    let host_raw = parsed.host_str().unwrap_or_default();
+    let canonical = kira_cdp::ssrf_proxy::canonical_host(host_raw);
+    if canonical.is_empty() {
+        return Err(SchedulerError::InvalidSteps("blocked private host ''".into()));
     }
-    if let Ok(ip) = host_unbracketed.parse::<std::net::IpAddr>() {
+    if let Some(ip) = kira_cdp::ssrf_proxy::parse_strict_ip(&canonical)
+        .or_else(|| canonical.parse::<std::net::IpAddr>().ok())
+    {
         if !is_public_ip(ip) {
             return Err(SchedulerError::InvalidSteps(format!(
                 "blocked non-public IP '{ip}'"
             )));
         }
+    } else if let Some(reason) = kira_cdp::ssrf_proxy::blocked_host_name(&canonical) {
+        return Err(SchedulerError::InvalidSteps(format!(
+            "blocked private host '{canonical}' ({reason})"
+        )));
     }
     Ok(parsed)
+}
+
+/// Validates an LLM provider `base_url`: enforces HTTPS + public/non-internal host unless
+/// `allow_localhost` is true AND the host is explicitly loopback (`127.0.0.1`, `localhost`, `::1`).
+pub fn validate_llm_base_url(raw_url: &str, allow_localhost: bool) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(raw_url.trim())
+        .map_err(|e| format!("invalid LLM base_url: {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("LLM base_url must not embed userinfo credentials".into());
+    }
+    let host_raw = parsed
+        .host_str()
+        .ok_or_else(|| "LLM base_url missing host".to_string())?;
+    let canonical = kira_cdp::ssrf_proxy::canonical_host(host_raw);
+    if canonical.is_empty() {
+        return Err("LLM base_url has empty host".into());
+    }
+    let is_loopback = matches!(canonical.as_str(), "127.0.0.1" | "localhost" | "::1");
+    if allow_localhost && is_loopback {
+        if matches!(parsed.scheme(), "http" | "https") {
+            return Ok(parsed);
+        }
+        return Err("LLM base_url must use http:// or https://".into());
+    }
+    if parsed.scheme() != "https" {
+        return Err("LLM base_url must use https:// for non-localhost endpoints".into());
+    }
+    if let Some(ip) = kira_cdp::ssrf_proxy::parse_strict_ip(&canonical)
+        .or_else(|| canonical.parse::<std::net::IpAddr>().ok())
+    {
+        if !is_public_ip(ip) {
+            return Err(format!("blocked non-public LLM base_url IP '{ip}'"));
+        }
+    } else if let Some(reason) = kira_cdp::ssrf_proxy::blocked_host_name(&canonical) {
+        return Err(format!("blocked LLM base_url host '{canonical}' ({reason})"));
+    }
+    Ok(parsed)
+}
+
+/// Validates an LLM `base_url` and resolves DNS for non-localhost endpoints to block private/internal IPs.
+pub async fn resolve_and_validate_llm_base_url(
+    raw_url: &str,
+    allow_localhost: bool,
+) -> Result<(reqwest::Url, Option<(String, std::net::SocketAddr)>), String> {
+    let parsed = validate_llm_base_url(raw_url, allow_localhost)?;
+    let host_raw = parsed.host_str().unwrap_or_default().to_string();
+    let canonical = kira_cdp::ssrf_proxy::canonical_host(&host_raw);
+    let is_loopback = matches!(canonical.as_str(), "127.0.0.1" | "localhost" | "::1");
+    if allow_localhost && is_loopback {
+        return Ok((parsed, None));
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((canonical.as_str(), port))
+        .await
+        .map_err(|e| format!("LLM base_url DNS lookup failed for '{canonical}': {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("LLM base_url DNS returned no addresses for '{canonical}'"));
+    }
+    for addr in &addrs {
+        if !is_public_ip(addr.ip()) {
+            return Err(format!(
+                "blocked non-public resolved IP {} for LLM host '{}'",
+                addr.ip(),
+                canonical
+            ));
+        }
+    }
+    Ok((parsed, Some((host_raw, addrs[0]))))
 }
 
 /// Validates a routine schedule (`cron_expr`, `timezone`, `missed_policy`) and every step definition at
@@ -835,6 +870,7 @@ impl RoutineScheduler {
     ) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(90))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("reqwest rustls scheduler client");
         let http_fetch_client = reqwest::Client::builder()
@@ -855,6 +891,84 @@ impl RoutineScheduler {
             stale_grace_ms: DEFAULT_STALE_GRACE_MS,
             deferred_grace_ms: 12_000,
         }
+    }
+
+    /// Atomically registers/updates a push subscription while holding `push_lock` so concurrent
+    /// `dispatch_event_push` calls can NEVER race and reuse a ChaCha20-Poly1305 `(epoch, counter)` nonce.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn register_push_subscription(
+        &self,
+        device_id: String,
+        relay_url: String,
+        push_handle: String,
+        kid: String,
+        key_b64: String,
+        epoch: u32,
+        redact_lock_screen: bool,
+        sound: Option<String>,
+    ) -> Result<usize, String> {
+        let _guard = self.push_lock.lock().await;
+        let mut subs = load_push_subscriptions(&self.db).await?;
+        let mut prev_delivered_seqs: Vec<i64> = subs
+            .get(&device_id)
+            .map(|s| s.delivered_seqs.clone())
+            .unwrap_or_default();
+        let mut prev_counter = subs
+            .get(&device_id)
+            .filter(|existing| existing.kid == kid && existing.epoch == epoch)
+            .map(|existing| existing.counter)
+            .unwrap_or(0);
+        let duplicate_ids: Vec<String> = subs
+            .iter()
+            .filter(|(id, rec)| *id != &device_id && rec.push_handle.trim() == push_handle.trim())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for dup_id in duplicate_ids {
+            if let Some(removed) = subs.remove(&dup_id) {
+                if removed.kid == kid && removed.epoch == epoch {
+                    prev_counter = prev_counter.max(removed.counter);
+                }
+                for s in removed.delivered_seqs {
+                    if !prev_delivered_seqs.contains(&s) {
+                        prev_delivered_seqs.push(s);
+                    }
+                }
+            }
+        }
+        if prev_delivered_seqs.len() > 128 {
+            let excess = prev_delivered_seqs.len() - 128;
+            prev_delivered_seqs.drain(0..excess);
+        }
+        subs.insert(
+            device_id.clone(),
+            PushSubscriptionRecord {
+                device_id,
+                relay_url,
+                push_handle,
+                kid,
+                key_b64,
+                epoch,
+                counter: prev_counter,
+                updated_at: now_unix_millis(),
+                redact_lock_screen,
+                sound,
+                delivered_seqs: prev_delivered_seqs,
+            },
+        );
+        save_push_subscriptions(&self.db, &subs).await?;
+        Ok(subs.len())
+    }
+
+    /// Atomically unregisters a push subscription while holding `push_lock`.
+    pub async fn unregister_push_subscription(
+        &self,
+        device_id: &str,
+    ) -> Result<(bool, usize), String> {
+        let _guard = self.push_lock.lock().await;
+        let mut subs = load_push_subscriptions(&self.db).await?;
+        let removed = subs.remove(device_id).is_some();
+        save_push_subscriptions(&self.db, &subs).await?;
+        Ok((removed, subs.len()))
     }
 
     #[cfg(test)]
@@ -1104,7 +1218,11 @@ impl RoutineScheduler {
 
         for (idx, step) in steps.iter().enumerate().skip(start_step) {
             let is_write_kind = matches!(step.kind.as_str(), "mcp_write" | "webhook");
-            let requires_hitl = is_write_kind || step.consequential || (tainted && step.kind != "template" && step.kind != "llm" && step.kind != "http_fetch" && step.kind != "script");
+            // When untrusted external data has tainted the routine pipeline, scripts as well as writes
+            // must pause for explicit human approval before executing.
+            let requires_hitl = is_write_kind
+                || step.consequential
+                || (tainted && !matches!(step.kind.as_str(), "template" | "llm" | "http_fetch"));
 
             if requires_hitl {
                 let effect_id = format!("eff_{}", random_hex(12));
@@ -1667,8 +1785,14 @@ impl RoutineScheduler {
                 )));
             }
         }
-        let resp = self
-            .http_fetch_client
+        // Pin the validated resolved IP to eliminate DNS rebinding TOCTOU between check and connect.
+        let pinned_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve(&host, addrs[0])
+            .build()
+            .map_err(|e| SchedulerError::Execution(format!("http_fetch client build: {e}")))?;
+        let mut resp = pinned_client
             .get(parsed)
             .header("user-agent", "kira-daemon/0.2")
             .send()
@@ -1683,12 +1807,48 @@ impl RoutineScheduler {
         if !resp.status().is_success() {
             return Err(SchedulerError::Execution(format!("http_fetch HTTP {}", resp.status())));
         }
-        let text = resp
-            .text()
+        // Stream-bound response reads so an adversarial upstream cannot OOM the daemon.
+        const MAX_HTTP_FETCH_BODY_BYTES: usize = 1024 * 1024; // 1 MiB
+        let mut body_bytes = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
-            .map_err(|e| SchedulerError::Execution(format!("http_fetch body: {e}")))?;
+            .map_err(|e| SchedulerError::Execution(format!("http_fetch body: {e}")))?
+        {
+            let remaining = MAX_HTTP_FETCH_BODY_BYTES.saturating_sub(body_bytes.len());
+            if remaining == 0 {
+                break;
+            }
+            let take = chunk.len().min(remaining);
+            body_bytes.extend_from_slice(&chunk[..take]);
+            if body_bytes.len() >= MAX_HTTP_FETCH_BODY_BYTES {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&body_bytes);
         let formatted = format_http_fetch_output(&text, json_path, raw_json);
         Ok(formatted.chars().take(8_192).collect())
+    }
+
+    async fn llm_client_for_base(
+        &self,
+        base_url: &str,
+        allow_localhost: bool,
+    ) -> Result<(reqwest::Client, String), SchedulerError> {
+        let (parsed, pinned) = resolve_and_validate_llm_base_url(base_url, allow_localhost)
+            .await
+            .map_err(SchedulerError::Execution)?;
+        let client = if let Some((host, addr)) = pinned {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(90))
+                .redirect(reqwest::redirect::Policy::none())
+                .resolve(&host, addr)
+                .build()
+                .map_err(|e| SchedulerError::Execution(format!("llm client build: {e}")))?
+        } else {
+            self.http.clone()
+        };
+        Ok((client, parsed.as_str().trim_end_matches('/').to_string()))
     }
 
     async fn run_llm_step(&self, step: &RoutineStep, prompt: &str) -> Result<String, SchedulerError> {
@@ -1696,14 +1856,13 @@ impl RoutineScheduler {
         let model = step.model.as_deref().unwrap_or("llama3.2");
 
         if provider.eq_ignore_ascii_case("ollama") {
-            let base = step
+            let raw_base = step
                 .base_url
                 .as_deref()
-                .unwrap_or(&self.ollama_base_url)
-                .trim_end_matches('/');
+                .unwrap_or(&self.ollama_base_url);
+            let (client, base) = self.llm_client_for_base(raw_base, true).await?;
             let url = format!("{base}/api/chat");
-            let resp = self
-                .http
+            let resp = client
                 .post(&url)
                 .json(&json!({
                     "model": model,
@@ -1749,18 +1908,17 @@ impl RoutineScheduler {
         let api_key = String::from_utf8_lossy(&key_bytes).trim().to_string();
 
         if provider.eq_ignore_ascii_case("gemini") {
-            let base = step
+            let raw_base = step
                 .base_url
                 .as_deref()
-                .unwrap_or("https://generativelanguage.googleapis.com")
-                .trim_end_matches('/');
+                .unwrap_or("https://generativelanguage.googleapis.com");
+            let (client, base) = self.llm_client_for_base(raw_base, cfg!(test)).await?;
             let model_path = if model.starts_with("models/") {
                 model.to_string()
             } else {
                 format!("models/{model}")
             };
-            let resp = self
-                .http
+            let resp = client
                 .post(format!("{base}/v1beta/{model_path}:generateContent"))
                 .header("x-goog-api-key", api_key)
                 .json(&json!({
@@ -1798,13 +1956,12 @@ impl RoutineScheduler {
         }
 
         if provider.eq_ignore_ascii_case("anthropic") {
-            let base = step
+            let raw_base = step
                 .base_url
                 .as_deref()
-                .unwrap_or("https://api.anthropic.com")
-                .trim_end_matches('/');
-            let resp = self
-                .http
+                .unwrap_or("https://api.anthropic.com");
+            let (client, base) = self.llm_client_for_base(raw_base, cfg!(test)).await?;
+            let resp = client
                 .post(format!("{base}/v1/messages"))
                 .header("x-api-key", api_key)
                 .header("anthropic-version", "2023-06-01")
@@ -1837,13 +1994,12 @@ impl RoutineScheduler {
         }
 
         // OpenAI / OpenAI-compatible chat completions endpoint.
-        let base = step
+        let raw_base = step
             .base_url
             .as_deref()
-            .unwrap_or("https://api.openai.com/v1")
-            .trim_end_matches('/');
-        let resp = self
-            .http
+            .unwrap_or("https://api.openai.com/v1");
+        let (client, base) = self.llm_client_for_base(raw_base, cfg!(test)).await?;
+        let resp = client
             .post(format!("{base}/chat/completions"))
             .bearer_auth(api_key)
             .json(&json!({
@@ -1878,6 +2034,7 @@ impl RoutineScheduler {
     pub fn spawn_background(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(2));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
                 if let Err(err) = self.tick_at(now_unix_millis()).await {
@@ -2909,5 +3066,198 @@ mod tests {
         assert_eq!(second.delivered, 0, "second dispatch for same seq must be skipped idempotently");
         assert_eq!(received.lock().await.len(), 1);
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_push_register_and_dispatch_never_reuses_chacha20_nonce() {
+        use axum::{extract::Json, routing::post, Router};
+        use base64::Engine as _;
+
+        let seen_nonces = Arc::new(tokio::sync::Mutex::new(Vec::<(u64, u64)>::new()));
+        let nonces_srv = Arc::clone(&seen_nonces);
+        let app = Router::new().route(
+            "/v1/push",
+            post(move |Json(body): Json<Value>| {
+                let bag = Arc::clone(&nonces_srv);
+                async move {
+                    if let Some(env_b64) = body["envelope_b64"].as_str() {
+                        if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(env_b64) {
+                            if let Ok(env) = serde_json::from_slice::<Value>(&raw) {
+                                let ep = env["epoch"].as_u64().unwrap_or(0);
+                                let ctr = env["counter"].as_u64().unwrap_or(0);
+                                bag.lock().await.push((ep, ctr));
+                            }
+                        }
+                    }
+                    axum::http::StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let db = DaemonDb::open_in_memory().unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked("node_nonce".into(), [0x22u8; 32]));
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let sched = Arc::new(
+            RoutineScheduler::new(db.clone(), vault, mcp, "http://127.0.0.1:11434".into())
+                .with_node_id("node-nonce".to_string()),
+        );
+        let key_b64 = base64::engine::general_purpose::STANDARD.encode([0x55u8; 32]);
+        sched
+            .register_push_subscription(
+                "dev-race".into(),
+                format!("http://{addr}"),
+                "handle-race-123".into(),
+                "k1".into(),
+                key_b64.clone(),
+                1,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let mut handles = Vec::new();
+        for i in 1u64..=12 {
+            let s = Arc::clone(&sched);
+            let k = key_b64.clone();
+            let u = format!("http://{addr}");
+            handles.push(tokio::spawn(async move {
+                if i % 3 == 0 {
+                    let _ = s
+                        .register_push_subscription(
+                            "dev-race".into(),
+                            u,
+                            "handle-race-123".into(),
+                            "k1".into(),
+                            k,
+                            1,
+                            false,
+                            None,
+                        )
+                        .await;
+                }
+                let _ = s
+                    .dispatch_event_push(DaemonPushEvent {
+                        seq: i,
+                        kind: "routine".into(),
+                        title: format!("Msg {i}"),
+                        body: "Body".into(),
+                        category: "KIRA_GENERAL".into(),
+                        thread_id: None,
+                        space_id: None,
+                        chat_id: None,
+                        effect_id: None,
+                        deep_link: "kira://home".into(),
+                        force_immediate: true,
+                    })
+                    .await;
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+
+        let nonces = seen_nonces.lock().await;
+        assert_eq!(nonces.len(), 12);
+        let unique: std::collections::HashSet<(u64, u64)> = nonces.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            nonces.len(),
+            "ChaCha20-Poly1305 (epoch, counter) nonce must NEVER be reused: {nonces:?}"
+        );
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn ssrf_blocks_nat64_6to4_sitelocal_single_label_and_tainted_script_requires_hitl() {
+        for bad in [
+            "https://[64:ff9b::10.0.0.1]/secret",
+            "https://[2002:7f00:0001::1]/secret",
+            "https://[fec0::1]/secret",
+            "https://intranet/secret",
+            "https://router.lan/secret",
+        ] {
+            assert!(
+                validate_http_fetch_url_static(bad).is_err(),
+                "expected SSRF guard to block {bad}"
+            );
+        }
+
+        // LLM base_url validation blocks non-https / metadata / private IPs and localhost when disallowed
+        assert!(validate_llm_base_url("https://api.openai.com/v1", false).is_ok());
+        assert!(validate_llm_base_url("http://127.0.0.1:11434", true).is_ok());
+        assert!(validate_llm_base_url("http://127.0.0.1:11434", false).is_err());
+        assert!(validate_llm_base_url("http://api.openai.com/v1", false).is_err());
+        assert!(validate_llm_base_url("https://169.254.169.254/latest", true).is_err());
+        assert!(validate_llm_base_url("https://metadata.google.internal", true).is_err());
+
+        // Tainted pipeline followed by `script` step MUST pause for HITL approval
+        let db = DaemonDb::open_in_memory().unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked("node_taint".into(), [4u8; 32]));
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let sched = RoutineScheduler::new(db.clone(), vault, mcp, "http://127.0.0.1:11434".into());
+        let now = now_unix_millis();
+        let routine = RoutineRow {
+            routine_id: "rt_tainted_script".into(),
+            space_id: "sp_1".into(),
+            origin_chat_id: None,
+            name: "Tainted Script".into(),
+            cron_expr: "0 9 * * *".into(),
+            timezone: "UTC".into(),
+            missed_policy: "coalesce_latest".into(),
+            steps_json: json!([
+                { "kind": "template", "prompt": "fetched untrusted data" },
+                { "kind": "script", "script_id": "run_me", "arguments": { "x": "{{prev}}" } }
+            ])
+            .to_string(),
+            enabled: true,
+            updated_at: now,
+            last_run_at: None,
+            last_status: None,
+            last_error: None,
+            notify_policy: "every_run".into(),
+            run_count: 0,
+            noop_count: 0,
+            action_count: 0,
+            last_noop_at: None,
+            last_noop_summary: None,
+            last_action_at: None,
+            last_action_summary: None,
+            last_output_summary: None,
+        };
+        db.upsert_routine(routine.clone()).await.unwrap();
+        let occ_id = deterministic_occurrence_id("rt_tainted_script", now);
+        db.ensure_occurrence(ScheduledOccurrenceRow {
+            occurrence_id: occ_id.clone(),
+            routine_id: "rt_tainted_script".into(),
+            scheduled_for_ms: now,
+            status: "pending".into(),
+            started_at: None,
+            finished_at: None,
+            last_error: None,
+        })
+        .await
+        .unwrap();
+        // Pre-seed checkpoint 0 as tainted (simulating prior http_fetch / mcp_read)
+        db.upsert_checkpoint(RoutineCheckpointRow {
+            occurrence_id: occ_id.clone(),
+            step_index: 0,
+            output_text: "untrusted payload".into(),
+            tainted: true,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+
+        let outcome = sched.execute_occurrence(&routine, &occ_id).await.unwrap();
+        assert!(
+            matches!(outcome, StepExecutionOutcome::AwaitingApproval { step_index: 1, .. }),
+            "tainted script step must require HITL approval, got {outcome:?}"
+        );
     }
 }

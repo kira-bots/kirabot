@@ -169,17 +169,30 @@ class TourDriver:
 
     def dismiss_sheet(self, sheet_id: str, close_selectors: list[dict]) -> None:
         self.dismiss_keyboard()
-        self.click_any(close_selectors, timeout_ms=4000)
+        expanded = list(close_selectors)
+        for fallback in (
+            {"label": "Close", "visible": True},
+            {"label": "Dismiss", "visible": True},
+            {"label": "Cancel", "visible": True},
+            {"label": "إغلاق", "visible": True},
+        ):
+            if fallback not in expanded:
+                expanded.append(fallback)
+        self.click_any(expanded, timeout_ms=4500)
         if self.wait_for({"accessibility_id": sheet_id}, timeout_ms=2200, state="absent"):
             self.settle(350)
             return
-        self.cmd("pointer.click", {"x": 200, "y": 90})
-        if self.wait_for({"accessibility_id": sheet_id}, timeout_ms=1800, state="absent"):
-            self.settle(350)
-            return
-        if self.target != "ios":
-            self.cmd("keyboard.press", {"keys": ["escape"]})
-        self.wait_for({"accessibility_id": sheet_id}, timeout_ms=1800, state="absent")
+        if self.target == "android":
+            self.cmd("keyboard.press", {"keys": ["back"]})
+            if self.wait_for({"accessibility_id": sheet_id}, timeout_ms=2200, state="absent"):
+                self.settle(350)
+                return
+            self.cmd("pointer.click", {"x": 540, "y": 320})
+        else:
+            self.cmd("pointer.click", {"x": 200, "y": 90})
+            if not self.wait_for({"accessibility_id": sheet_id}, timeout_ms=1800, state="absent"):
+                self.cmd("pointer.swipe", {"x": 200, "y": 340, "end_x": 200, "end_y": 780, "duration_ms": 350})
+        self.wait_for({"accessibility_id": sheet_id}, timeout_ms=2000, state="absent")
         self.settle(350)
 
     def dismiss_popover(self) -> None:
@@ -530,17 +543,24 @@ def run_tour(tour: TourDriver) -> None:
         tour.capture("12-memory-brain-list.png", "Memory Hub: Memories (Search, Filters, Pending & Active)")
 
         # 13. Memory Detail & History Sheet
-        if tour.click_any([{"accessibility_id": "memory.details", "visible": True}, {"label": "Details", "visible": True}], timeout_ms=2500):
-            if tour.wait_for({"accessibility_id": "memory.detail.sheet"}, timeout_ms=4000):
+        if tour.click_any(
+            [
+                {"label_contains": "Details", "visible": True},
+                {"label_contains": "Share the Q4", "visible": True},
+            ],
+            timeout_ms=3500,
+            step="open_memory_detail",
+        ):
+            if tour.wait_for({"accessibility_id": "memory.detail.sheet"}, timeout_ms=4500):
                 tour.capture("13-memory-detail-sheet.png", "Memory Detail & History Sheet")
-                tour.dismiss_sheet("memory.detail.sheet", [{"accessibility_id": "memory.detail.close", "visible": True}, {"label": "Close", "visible": True}])
+                tour.dismiss_sheet("memory.detail.sheet", [{"accessibility_id": "memory.detail.close", "visible": True}])
 
         # 14. Add Memory Sheet
         if tour.click_any([{"accessibility_id": "memory.add", "visible": True}], timeout_ms=3500, step="open_add_memory"):
             tour.wait_for({"accessibility_id": "memory.add.input"}, timeout_ms=4000)
             tour.dismiss_keyboard()
             tour.capture("14-memory-add-sheet.png", "Add Memory Sheet")
-            tour.dismiss_sheet("memory.add.input", [{"label": "Cancel", "visible": True}, {"label": "Close", "visible": True}])
+            tour.dismiss_sheet("memory.add.sheet", [{"label": "Dismiss", "visible": True}])
 
         # 15. Life Hub sub-tab
         if tour.select_memory_subtab("memory.tab.life_hub", "Life Hub"):

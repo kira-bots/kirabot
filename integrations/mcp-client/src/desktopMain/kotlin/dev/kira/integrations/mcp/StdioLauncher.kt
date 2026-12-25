@@ -9,14 +9,7 @@ import java.io.File
  */
 object StdioLauncher {
     private val SAFE_INHERITED_VARS = setOf("PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM", "TMPDIR")
-    private val BLOCKED_LINKER_VARS = setOf(
-        "LD_PRELOAD",
-        "LD_LIBRARY_PATH",
-        "LD_AUDIT",
-        "DYLD_INSERT_LIBRARIES",
-        "DYLD_LIBRARY_PATH",
-        "DYLD_FRAMEWORK_PATH",
-    )
+    private val BLOCKED_LINKER_PREFIXES = listOf("LD_", "DYLD_")
 
     fun buildScrubbedEnvironment(
         parentEnv: Map<String, String> = System.getenv(),
@@ -27,7 +20,8 @@ object StdioLauncher {
             parentEnv[key]?.let { scrubbed[key] = it }
         }
         for ((k, v) in explicitEnv) {
-            if (k.uppercase() !in BLOCKED_LINKER_VARS) {
+            val upper = k.uppercase()
+            if (BLOCKED_LINKER_PREFIXES.none { upper.startsWith(it) }) {
                 scrubbed[k] = v
             }
         }

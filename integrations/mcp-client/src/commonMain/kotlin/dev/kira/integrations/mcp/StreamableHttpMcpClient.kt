@@ -31,10 +31,9 @@ import kotlinx.io.readByteArray
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
@@ -123,7 +122,18 @@ class StreamableHttpMcpClient(
                         put("version", CLIENT_VERSION)
                     })
                 }
-                when (val res = rpc(server, "initialize", params, allowReinit = false, requestTimeoutMs = INIT_TIMEOUT_MS, expectedGen = startGen)) {
+                var pendingSessionId: String? = null
+                when (
+                    val res = rpc(
+                        server = server,
+                        method = "initialize",
+                        params = params,
+                        allowReinit = false,
+                        requestTimeoutMs = INIT_TIMEOUT_MS,
+                        expectedGen = startGen,
+                        onSessionId = { pendingSessionId = it },
+                    )
+                ) {
                     is Outcome.Failure -> {
                         if (res.error is KiraError.ProviderUnavailable || res.error is KiraError.Network) {
                             val until = kotlin.time.TimeSource.Monotonic.markNow() +
@@ -138,13 +148,14 @@ class StreamableHttpMcpClient(
                     }
                     is Outcome.Success -> {
                         val obj = res.value as? JsonObject ?: JsonObject(emptyMap())
-                        val serverVersion = obj["protocolVersion"]?.jsonPrimitive?.contentOrNull
+                        val serverVersion = (obj["protocolVersion"] as? JsonPrimitive)?.contentOrNull
                         if (serverVersion != null && serverVersion !in SUPPORTED_PROTOCOL_VERSIONS) {
                             Outcome.Failure(KiraError.InvalidRequest("unsupported MCP protocolVersion: $serverVersion"))
                         } else {
                             val negotiated = serverVersion ?: PROTOCOL_VERSION
                             val stillCurrent = lock.withLock {
                                 if ((generations[server.serverId] ?: 0L) == startGen) {
+                                    pendingSessionId?.let { sessions[server.serverId] = it }
                                     negotiatedVersions[server.serverId] = negotiated
                                     initFailedUntil.remove(server.serverId)
                                     true
@@ -308,13 +319,15 @@ class StreamableHttpMcpClient(
         stateless: StatelessForm? = null,
         requestTimeoutMs: Long = RPC_TIMEOUT_MS,
         expectedGen: Long? = null,
+        onSessionId: ((String) -> Unit)? = null,
     ): Outcome<JsonElement> {
         val origin = Origin.parse(server.endpoint)
             ?: return Outcome.Failure(KiraError.InvalidRequest("invalid MCP endpoint"))
         val token = readSecretToken(server)
         val reqId = lock.withLock { nextId++ }
         val genAtStart = expectedGen ?: lock.withLock { generations[server.serverId] ?: 0L }
-        val sessionId = if (stateless != null) null else lock.withLock { sessions[server.serverId] }
+        val isInitialize = method == "initialize"
+        val sessionId = if (stateless != null || isInitialize) null else lock.withLock { sessions[server.serverId] }
         val protocolVersion = if (stateless != null) {
             STATELESS_PROTOCOL_VERSION
         } else {
@@ -355,15 +368,7 @@ class StreamableHttpMcpClient(
                 }
                 setBody(payload)
             }.execute { response ->
-                if (stateless == null) {
-                    response.headers["Mcp-Session-Id"]?.let { newSid ->
-                        lock.withLock {
-                            if ((generations[server.serverId] ?: 0L) == genAtStart) {
-                                sessions[server.serverId] = newSid
-                            }
-                        }
-                    }
-                }
+                val responseSessionId = if (stateless == null) response.headers["Mcp-Session-Id"] else null
                 val status = response.status.value
                 if (status == 401 || status == 403) {
                     val wwwAuth = response.headers[HttpHeaders.WWWAuthenticate].orEmpty()
@@ -387,24 +392,26 @@ class StreamableHttpMcpClient(
                         Outcome.Failure(KiraError.ProviderUnavailable(detail))
                     }
                 }
-                val rawBytes = when (val read = readBoundedBody(response, maxResponseBytes)) {
-                    is Outcome.Failure -> return@execute read
-                    is Outcome.Success -> read.value
-                }
-                val bodyText = rawBytes.decodeToString()
                 val ct = response.headers[HttpHeaders.ContentType].orEmpty()
                 val bodyJson: JsonObject? = if (ct.contains("text/event-stream", ignoreCase = true)) {
-                    parseLastJsonRpcFromSse(bodyText, reqId)
+                    when (val sse = readSseJsonRpc(response, reqId, maxResponseBytes)) {
+                        is Outcome.Failure -> return@execute sse
+                        is Outcome.Success -> sse.value
+                    }
                 } else {
-                    runCatching { json.parseToJsonElement(bodyText).jsonObject }.getOrNull()
+                    val rawBytes = when (val read = readBoundedBody(response, maxResponseBytes)) {
+                        is Outcome.Failure -> return@execute read
+                        is Outcome.Success -> read.value
+                    }
+                    runCatching { json.parseToJsonElement(rawBytes.decodeToString()) as? JsonObject }.getOrNull()
                 }
                 if (bodyJson == null) {
                     return@execute Outcome.Failure(KiraError.Unknown("invalid JSON-RPC response"))
                 }
                 val rpcError = bodyJson["error"] as? JsonObject
                 if (rpcError != null) {
-                    val msg = rpcError["message"]?.jsonPrimitive?.contentOrNull ?: "JSON-RPC error"
-                    val code = rpcError["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val msg = (rpcError["message"] as? JsonPrimitive)?.contentOrNull ?: "JSON-RPC error"
+                    val code = (rpcError["code"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                     val dataSnippet = rpcError["data"]?.toString()?.trim()?.takeIf { it.isNotEmpty() && it != "null" }?.take(600)
                     val fullDetail = buildString {
                         append("MCP error ")
@@ -421,6 +428,17 @@ class StreamableHttpMcpClient(
                         Outcome.Failure(KiraError.InvalidRequest(fullDetail))
                     } else {
                         Outcome.Failure(KiraError.ProviderUnavailable(fullDetail))
+                    }
+                }
+                if (responseSessionId != null) {
+                    if (onSessionId != null) {
+                        onSessionId(responseSessionId)
+                    } else {
+                        lock.withLock {
+                            if ((generations[server.serverId] ?: 0L) == genAtStart) {
+                                sessions[server.serverId] = responseSessionId
+                            }
+                        }
                     }
                 }
                 Outcome.Success(bodyJson["result"] ?: JsonObject(emptyMap()))
@@ -474,6 +492,7 @@ class StreamableHttpMcpClient(
             val n = channel.readAvailable(buf, 0, buf.size)
             if (n == -1) break
             if (out.size + n > maxBytes) {
+                channel.cancel(null)
                 return Outcome.Failure(KiraError.Policy("MCP response exceeded $maxBytes byte limit"))
             }
             out.write(buf, 0, n)
@@ -481,34 +500,82 @@ class StreamableHttpMcpClient(
         return Outcome.Success(out.readByteArray())
     }
 
-    private fun parseLastJsonRpcFromSse(sseText: String, expectedId: Long): JsonObject? {
-        var matched: JsonObject? = null
+    private suspend fun readSseJsonRpc(
+        response: HttpResponse,
+        expectedId: Long,
+        maxBytes: Long,
+    ): Outcome<JsonObject?> {
+        val channel = response.bodyAsChannel()
+        val buf = ByteArray(8 * 1024)
+        val lineBuf = Buffer()
+        var totalBytes = 0L
         var fallback: JsonObject? = null
         val dataLines = mutableListOf<String>()
-        fun flush() {
-            if (dataLines.isEmpty()) return
+
+        fun flushEvent(): JsonObject? {
+            if (dataLines.isEmpty()) return null
             val raw = dataLines.joinToString("\n").trim()
             dataLines.clear()
-            val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
+            val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
             if (obj.containsKey("result") || obj.containsKey("error")) {
-                val idVal = obj["id"]?.jsonPrimitive?.longOrNull
+                val idVal = (obj["id"] as? JsonPrimitive)?.longOrNull
                 if (idVal == expectedId) {
-                    matched = obj
+                    return obj
                 } else {
                     fallback = obj
                 }
             }
+            return null
         }
-        for (rawLine in sseText.lines()) {
+
+        fun processLine(rawLine: String): JsonObject? {
             val line = rawLine.trimEnd('\r')
-            if (line.isEmpty()) {
-                flush()
-            } else if (line.startsWith("data:")) {
-                dataLines += line.removePrefix("data:").trimStart()
+            return when {
+                line.isEmpty() -> flushEvent()
+                line.startsWith("data:") -> {
+                    val value = line.removePrefix("data:")
+                    dataLines += if (value.startsWith(" ")) value.substring(1) else value
+                    null
+                }
+                else -> null
             }
         }
-        flush()
-        return matched ?: fallback
+
+        while (true) {
+            val remaining = maxBytes - totalBytes
+            val toRead = minOf(buf.size.toLong(), remaining + 1L).toInt().coerceAtLeast(1)
+            val n = channel.readAvailable(buf, 0, toRead)
+            if (n == -1) break
+            var start = 0
+            for (i in 0 until n) {
+                totalBytes++
+                if (totalBytes > maxBytes) {
+                    channel.cancel(null)
+                    return Outcome.Failure(KiraError.Policy("MCP response exceeded $maxBytes byte limit"))
+                }
+                if (buf[i] == '\n'.code.toByte()) {
+                    if (i > start) {
+                        lineBuf.write(buf, startIndex = start, endIndex = i)
+                    }
+                    val lineStr = lineBuf.readByteArray().decodeToString()
+                    val matched = processLine(lineStr)
+                    if (matched != null) {
+                        channel.cancel(null)
+                        return Outcome.Success(matched)
+                    }
+                    start = i + 1
+                }
+            }
+            if (start < n) {
+                lineBuf.write(buf, startIndex = start, endIndex = n)
+            }
+        }
+        if (lineBuf.size > 0L) {
+            val matched = processLine(lineBuf.readByteArray().decodeToString())
+            if (matched != null) return Outcome.Success(matched)
+        }
+        val finalMatched = flushEvent()
+        return Outcome.Success(finalMatched ?: fallback)
     }
 
     companion object {

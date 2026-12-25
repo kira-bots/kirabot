@@ -35,6 +35,7 @@ import kotlinx.serialization.json.put
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -392,5 +393,28 @@ class KiraDaemonClientTest {
             store.close()
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun isLocalOrTailscaleHostRejectsSpoofedSubdomainsAndInvalidOctets() {
+        assertTrue(KiraDaemonClient.isLocalOrTailscaleHost("localhost"))
+        assertTrue(KiraDaemonClient.isLocalOrTailscaleHost("127.0.0.1"))
+        assertTrue(KiraDaemonClient.isLocalOrTailscaleHost("::1"))
+        assertTrue(KiraDaemonClient.isLocalOrTailscaleHost("[::1]"))
+        assertTrue(KiraDaemonClient.isLocalOrTailscaleHost("daemon.ts.net"))
+        assertTrue(KiraDaemonClient.isLocalOrTailscaleHost("a.b.ts.net"))
+        assertTrue(KiraDaemonClient.isLocalOrTailscaleHost("100.64.0.1"))
+        assertTrue(KiraDaemonClient.isLocalOrTailscaleHost("100.127.255.255"))
+
+        assertFalse(KiraDaemonClient.isLocalOrTailscaleHost("100.64.attacker.com"))
+        assertFalse(KiraDaemonClient.isLocalOrTailscaleHost("100.64.256.1"))
+        assertFalse(KiraDaemonClient.isLocalOrTailscaleHost("100.64.0.999"))
+        assertFalse(KiraDaemonClient.isLocalOrTailscaleHost("100.63.0.1"))
+        assertFalse(KiraDaemonClient.isLocalOrTailscaleHost("100.128.0.1"))
+        assertFalse(KiraDaemonClient.isLocalOrTailscaleHost("100.64.+1.1"))
+        assertFalse(KiraDaemonClient.isLocalOrTailscaleHost("100.64.0.1.evil.com"))
+        assertFalse(KiraDaemonClient.isLocalOrTailscaleHost(".ts.net"))
+        assertFalse(KiraDaemonClient.isLocalOrTailscaleHost("..ts.net"))
+        assertFalse(KiraDaemonClient.isLocalOrTailscaleHost("evil.com"))
     }
 }

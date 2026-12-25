@@ -2249,12 +2249,12 @@ fun KiraMessageBubble(
                     }
 
                     if (citations.isNotEmpty()) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(end = 52.dp, bottom = 4.dp)
-                                .horizontalScroll(rememberScrollState()),
+                                .padding(bottom = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             citations.forEachIndexed { cIdx, cite ->
                                 if (onCitationClick != null) {

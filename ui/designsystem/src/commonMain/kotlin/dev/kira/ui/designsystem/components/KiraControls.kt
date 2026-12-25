@@ -187,7 +187,7 @@ fun KiraButton(
         }
         Row(
             modifier = modifier
-                .heightIn(min = 40.dp)
+                .heightIn(min = 44.dp)
                 .clip(shape)
                 .background(bg, shape)
                 .then(buttonBorder)
@@ -198,7 +198,7 @@ fun KiraButton(
                     enabled = interactive,
                     onClick = onClick,
                 )
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         ) {
@@ -212,11 +212,11 @@ fun KiraButton(
         return
     }
     val disabledBg = if (colors.isDark) {
-        lerp(colors.surfaceElevated, colors.onSurface, 0.14f)
+        lerp(colors.surfaceElevated, colors.onSurface, 0.16f)
     } else {
         lerp(colors.surfaceVariant, colors.onSurface, 0.06f)
     }
-    val disabledFg = colors.onSurface.copy(alpha = if (colors.isDark) 0.72f else 0.64f)
+    val disabledFg = colors.onSurface.copy(alpha = if (colors.isDark) 0.76f else 0.64f)
     val buttonColors = when (style) {
         KiraButtonStyle.Primary -> ButtonDefaults.buttonColors(
             containerColor = colors.navPill,
@@ -239,11 +239,11 @@ fun KiraButton(
     }
     AdaptiveButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 40.dp),
+        modifier = modifier.heightIn(min = 44.dp),
         enabled = enabled && !busy,
         shape = RoundedCornerShape(999.dp),
         colors = buttonColors,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -272,14 +272,14 @@ fun KiraPrimaryPillButton(
 ) {
     val colors = Kira.colors
     val disabledBg = if (colors.isDark) {
-        lerp(colors.surfaceElevated, colors.onSurface, 0.14f)
+        lerp(colors.surfaceElevated, colors.onSurface, 0.16f)
     } else {
         lerp(colors.surfaceVariant, colors.onSurface, 0.06f)
     }
-    val disabledFg = colors.onSurface.copy(alpha = if (colors.isDark) 0.72f else 0.64f)
+    val disabledFg = colors.onSurface.copy(alpha = if (colors.isDark) 0.76f else 0.64f)
     AdaptiveButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 40.dp),
+        modifier = modifier.heightIn(min = 44.dp),
         enabled = enabled,
         shape = RoundedCornerShape(999.dp),
         colors = ButtonDefaults.buttonColors(
@@ -288,7 +288,7 @@ fun KiraPrimaryPillButton(
             disabledContainerColor = disabledBg,
             disabledContentColor = disabledFg,
         ),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

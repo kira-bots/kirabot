@@ -607,7 +607,7 @@ fun ChatScreen(
         val viewportMaxHeight = maxHeight
         val scrollControls = viewportMaxHeight < 320.dp || LocalDensity.current.fontScale >= 1.45f
         val attachmentTrayLimit = viewportMaxHeight * 0.30f
-        val popoverMaxHeight = (viewportMaxHeight * 0.42f).coerceIn(140.dp, 260.dp)
+        val popoverMaxHeight = (viewportMaxHeight * 0.45f).coerceIn(140.dp, 304.dp)
         val overlayInsets = LocalKiraOverlayInsets.current
         val chromeHidden = LocalKiraChromeHidden.current
         val statusBarTop = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
@@ -926,7 +926,7 @@ fun ChatScreen(
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
                             .heightIn(min = viewportHeight)
-                            .padding(top = effectiveTopClearance + 8.dp, bottom = bottomDockHeight + 38.dp),
+                            .padding(top = effectiveTopClearance + 8.dp, bottom = bottomDockHeight + 56.dp),
                         verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
                     ) {
                         if (scrollControls) controls()

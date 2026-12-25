@@ -392,11 +392,13 @@ def run_tour(tour: TourDriver) -> None:
     # Wait until Kira finishes seeding the full visual tour workspace (including HITL card).
     tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=25000)
     tour.dismiss_system_alerts()
-    if not tour.wait_for({"label": "Deny", "visible": True}, timeout_ms=30000):
+    if not tour.wait_for({"label": "Deny", "visible": True}, timeout_ms=20000):
         # If the app landed on the empty welcome chat while seeding finished, select KMP Architecture Review.
-        if tour.wait_for({"accessibility_id": "chat.empty", "visible": True}, timeout_ms=1500):
+        if tour.wait_for({"accessibility_id": "chat.empty", "visible": True}, timeout_ms=2000):
             tour.select_seeded_chat()
-        tour.wait_for({"label": "Deny", "visible": True}, timeout_ms=12000)
+        elif not tour.wait_for({"label": "Approve once", "visible": True}, timeout_ms=2000):
+            tour.select_seeded_chat()
+        tour.wait_for({"label": "Deny", "visible": True}, timeout_ms=15000)
     tour.dismiss_system_alerts()
     time.sleep(0.5)
 
@@ -566,21 +568,30 @@ def run_tour(tour: TourDriver) -> None:
         tour.capture("12-memory-brain-list.png", "Memory Hub: Memories (Search, Filters, Pending & Active)")
 
         # 13. Memory Detail & History Sheet
-        if tour.click_any(
-            [
-                {"label_contains": "Details:", "visible": True},
-                {"label_contains": "Prefers concise", "visible": True},
-                {"text_contains": "Prefers concise", "visible": True},
-                {"label_contains": "Primary development", "visible": True},
-                {"text_contains": "Primary development", "visible": True},
-                {"text_contains": "Share the Q4", "visible": True},
-            ],
-            timeout_ms=3500,
-            step="open_memory_detail",
-        ):
+        detail_selectors = [
+            {"label_contains": "Details:", "visible": True},
+            {"label_contains": "Prefers concise", "visible": True},
+            {"text_contains": "Prefers concise", "visible": True},
+            {"label_contains": "Primary development", "visible": True},
+            {"text_contains": "Primary development", "visible": True},
+        ]
+        if not tour.wait_for({"label_contains": "Details:", "visible": True}, timeout_ms=1200):
+            tour.scroll_any(
+                [{"accessibility_id": "memory.list"}, {"accessibility_id": "memory.root"}],
+                direction="down",
+                distance=0.55,
+                repeats=2,
+            )
+        if tour.click_any(detail_selectors, timeout_ms=3500, step="open_memory_detail"):
             if tour.wait_for({"accessibility_id": "memory.detail.sheet"}, timeout_ms=4500):
                 tour.capture("13-memory-detail-sheet.png", "Memory Detail & History Sheet")
                 tour.dismiss_sheet("memory.detail.sheet", [{"accessibility_id": "memory.detail.close", "visible": True}])
+            tour.scroll_any(
+                [{"accessibility_id": "memory.list"}, {"accessibility_id": "memory.root"}],
+                direction="up",
+                distance=0.7,
+                repeats=2,
+            )
 
         # 14. Add Memory Sheet
         if tour.click_any([{"accessibility_id": "memory.add", "visible": True}], timeout_ms=3500, step="open_add_memory"):
@@ -687,16 +698,15 @@ def run_tour(tour: TourDriver) -> None:
 
         # 31 & 32. Models & Context + Model Provider Setup Sheet
         if tour.open_settings_group("settings.group.models", "settings.models"):
+            if tour.click_any([{"accessibility_id": "settings.models", "visible": True}], timeout_ms=4000, step="open_model_setup"):
+                if tour.wait_for({"accessibility_id": "model.provider"}, timeout_ms=5000):
+                    tour.capture("32-model-provider-setup-sheet.png", "Model Provider Setup Sheet")
+                    tour.dismiss_sheet(
+                        "model.provider",
+                        [{"accessibility_id": "model.cancel", "visible": True}, {"label": "Cancel", "visible": True}],
+                    )
             tour.scroll_into_view({"accessibility_id": "settings.usage.card"}, direction="down")
             tour.capture("31-settings-models-context.png", "Settings -> Models, Context Size & Usage Budget")
-            tour.scroll_into_view({"accessibility_id": "settings.models"}, direction="up")
-            if tour.click_any([{"accessibility_id": "settings.models", "visible": True}], timeout_ms=4000, step="open_model_setup"):
-                tour.wait_for({"accessibility_id": "model.provider"}, timeout_ms=5000)
-                tour.capture("32-model-provider-setup-sheet.png", "Model Provider Setup Sheet")
-                tour.dismiss_sheet(
-                    "model.provider",
-                    [{"accessibility_id": "model.cancel", "visible": True}, {"label": "Cancel", "visible": True}],
-                )
             tour.go_back("settings.group.models", step="back_from_models")
 
         # 33 & 34. Voice, Web & Offline Packs + Web Search Sheet

@@ -291,7 +291,7 @@ fun KiraMobileScaffold(
                     )
                     if (nativeBarsAreUIKit) {
                         SizeNativeBarActions(leadingItems, trailingItems, barKey = title to colors.isDark)
-                        SyncNativeBarHidden(collapse && hiddenOnScroll)
+                        SyncNativeBarHidden(false)
                     }
                 }
             },

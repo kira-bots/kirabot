@@ -547,47 +547,34 @@ fun ChatActionsSheet(
                 )
             }
             KiraCard(containerColor = Kira.colors.surfaceVariant) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    KiraButton(
-                        text = stringResource(Res.string.chat_actions_export_md),
-                        icon = KiraIconKind.COPY,
-                        style = KiraButtonStyle.Secondary,
-                        onClick = { actions.export(markdown = true) },
-                        modifier = Modifier.weight(1f).fillMaxHeight().testTag("chat.actions.export.md"),
-                    )
-                    KiraButton(
-                        text = stringResource(Res.string.chat_actions_export_json),
-                        icon = KiraIconKind.COPY,
-                        style = KiraButtonStyle.Secondary,
-                        onClick = { actions.export(markdown = false) },
-                        modifier = Modifier.weight(1f).fillMaxHeight().testTag("chat.actions.export.json"),
-                    )
-                }
+                SheetActionRow(
+                    label = stringResource(Res.string.chat_actions_export_md),
+                    icon = KiraIconKind.COPY,
+                    onClick = { actions.export(markdown = true) },
+                    modifier = Modifier.testTag("chat.actions.export.md"),
+                )
+                KiraDivider()
+                SheetActionRow(
+                    label = stringResource(Res.string.chat_actions_export_json),
+                    icon = KiraIconKind.COPY,
+                    onClick = { actions.export(markdown = false) },
+                    modifier = Modifier.testTag("chat.actions.export.json"),
+                )
                 if (fileSaver != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        KiraButton(
-                            text = stringResource(Res.string.chat_actions_save_md),
-                            icon = KiraIconKind.DOWNLOAD,
-                            style = KiraButtonStyle.Secondary,
-                            onClick = { actions.export(markdown = true, toFile = true) },
-                            modifier = Modifier.weight(1f).fillMaxHeight().testTag("chat.actions.save.md"),
-                        )
-                        KiraButton(
-                            text = stringResource(Res.string.chat_actions_save_json),
-                            icon = KiraIconKind.DOWNLOAD,
-                            style = KiraButtonStyle.Secondary,
-                            onClick = { actions.export(markdown = false, toFile = true) },
-                            modifier = Modifier.weight(1f).fillMaxHeight().testTag("chat.actions.save.json"),
-                        )
-                    }
+                    KiraDivider()
+                    SheetActionRow(
+                        label = stringResource(Res.string.chat_actions_save_md),
+                        icon = KiraIconKind.DOWNLOAD,
+                        onClick = { actions.export(markdown = true, toFile = true) },
+                        modifier = Modifier.testTag("chat.actions.save.md"),
+                    )
+                    KiraDivider()
+                    SheetActionRow(
+                        label = stringResource(Res.string.chat_actions_save_json),
+                        icon = KiraIconKind.DOWNLOAD,
+                        onClick = { actions.export(markdown = false, toFile = true) },
+                        modifier = Modifier.testTag("chat.actions.save.json"),
+                    )
                 }
             }
 

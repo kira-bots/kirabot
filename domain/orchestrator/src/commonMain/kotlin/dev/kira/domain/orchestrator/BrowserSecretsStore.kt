@@ -7,6 +7,7 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.secrets.SecretRef
 import dev.kira.core.secrets.SecretStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,14 +73,16 @@ class BrowserSecretsStore(
             label = label.trim().ifBlank { key },
             createdAt = clock.nowMillis(),
         )
-        return runCatching {
+        return try {
             secrets.put(secretRef(key), secretValue.encodeToByteArray())
             lock.withLock {
                 val updated = readIndex().filterNot { it.key.equals(key, ignoreCase = true) } + entry
                 store.settings.put(INDEX_SETTING_KEY, json.encodeToString(updated))
             }
             Outcome.Success(entry)
-        }.getOrElse { err ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Throwable) {
             Outcome.Failure(KiraError.Storage(err.message ?: "Failed to store browser secret"))
         }
     }
@@ -109,13 +112,18 @@ class BrowserSecretsStore(
                 ),
             )
         }
-        return runCatching {
+        return try {
             val bytes = secrets.get(secretRef(entry.key))
                 ?: return Outcome.Failure(KiraError.Storage("Secret '${entry.key}' missing from device vault"))
-            val decoded = bytes.decodeToString()
-            bytes.fill(0)
+            val decoded = try {
+                bytes.decodeToString()
+            } finally {
+                bytes.fill(0)
+            }
             Outcome.Success(decoded)
-        }.getOrElse { err ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Throwable) {
             Outcome.Failure(KiraError.Storage(err.message ?: "Failed to read browser secret"))
         }
     }
@@ -123,7 +131,13 @@ class BrowserSecretsStore(
     suspend fun delete(rawKey: String) {
         val key = normalizeKey(rawKey)
         if (key.isEmpty()) return
-        runCatching { secrets.delete(secretRef(key)) }
+        try {
+            secrets.delete(secretRef(key))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Proceed to remove index entry even if platform keystore already lacked the key.
+        }
         lock.withLock {
             val updated = readIndex().filterNot { it.key.equals(key, ignoreCase = true) }
             store.settings.put(INDEX_SETTING_KEY, json.encodeToString(updated))

@@ -67,6 +67,16 @@ class PinnedHttpFetcher(
         extraHeaders: Map<String, String> = emptyMap(),
     ): PinnedResponse = request("POST", url, addresses, maxBodyBytes, body = body, contentType = contentType, extraHeaders = extraHeaders)
 
+    suspend fun send(
+        method: String,
+        url: Url,
+        addresses: List<IpAddress>,
+        maxBodyBytes: Long,
+        body: ByteArray? = null,
+        contentType: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): PinnedResponse = request(method, url, addresses, maxBodyBytes, body = body, contentType = contentType, extraHeaders = extraHeaders)
+
     private suspend fun request(
         method: String,
         url: Url,
@@ -165,7 +175,7 @@ class PinnedHttpFetcher(
             headers["transfer-encoding"]?.lowercase()?.contains("chunked") == true -> {
                 while (true) {
                     val sizeLine = reader.line(1024) ?: throw IOException("chunked body ended early")
-                    val size = sizeLine.substringBefore(';').trim().toLongOrNull(16)
+                    val size = sizeLine.substringBefore(';').trim().toLongOrNull(16)?.takeIf { it >= 0L }
                         ?: throw IOException("malformed chunk size")
                     if (size == 0L) break
                     var left = size
@@ -204,7 +214,7 @@ class PinnedHttpFetcher(
         extraHeaders: Map<String, String>,
     ): ByteArray {
         val target = url.encodedPath.ifEmpty { "/" } + url.encodedQuery.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
-        if (method.any { it == '\r' || it == '\n' || it == ' ' }) throw IOException("malformed HTTP method")
+        if (!isRfc7230Token(method)) throw IOException("malformed HTTP method")
         if (target.any { it == '\r' || it == '\n' || it == ' ' }) throw IOException("malformed request target")
         val safeContentType = contentType?.takeIf { it.isNotBlank() }?.also { ct ->
             if (ct.any { it == '\r' || it == '\n' }) throw IOException("malformed content-type header")
@@ -212,10 +222,11 @@ class PinnedHttpFetcher(
         val defaultPort = if (url.protocol.name == "https") 443 else 80
         val hostHeader = (if (':' in url.host) "[${url.host}]" else url.host) +
             if (url.port != defaultPort) ":${url.port}" else ""
-        val sanitizedExtra = extraHeaders.entries.filter { (k, v) ->
-            k.none { it == '\r' || it == '\n' || it == ':' } && v.none { it == '\r' || it == '\n' }
+        for ((k, v) in extraHeaders) {
+            if (!isRfc7230Token(k)) throw IOException("malformed header name")
+            if (v.any { it == '\r' || it == '\n' }) throw IOException("malformed header value")
         }
-        val extraLowerKeys = sanitizedExtra.mapTo(mutableSetOf()) { it.key.lowercase() }
+        val extraLowerKeys = extraHeaders.keys.mapTo(mutableSetOf()) { it.lowercase() }
         return buildString {
             append(method).append(' ').append(target).append(" HTTP/1.1\r\n")
             append("Host: ").append(hostHeader).append("\r\n")
@@ -228,14 +239,24 @@ class PinnedHttpFetcher(
                 }
                 append("Content-Length: ").append(body.size).append("\r\n")
             }
-            sanitizedExtra.forEach { (k, v) ->
+            extraHeaders.forEach { (k, v) ->
                 val low = k.lowercase()
-                if (low !in setOf("host", "connection", "accept-encoding", "content-length")) {
+                if (low !in BLOCKED_REQUEST_HEADERS) {
                     append(k).append(": ").append(v).append("\r\n")
                 }
             }
             append("Connection: close\r\n\r\n")
         }.encodeToByteArray()
+    }
+
+    private fun isRfc7230Token(value: String): Boolean {
+        if (value.isEmpty()) return false
+        return value.all { ch ->
+            ch in '0'..'9' ||
+                ch in 'A'..'Z' ||
+                ch in 'a'..'z' ||
+                ch in "!#\$%&'*+-.^_`|~"
+        }
     }
 
     private fun parseStatus(line: String): Int {
@@ -286,5 +307,9 @@ class PinnedHttpFetcher(
             offset += n
             return out
         }
+    }
+
+    private companion object {
+        val BLOCKED_REQUEST_HEADERS = setOf("host", "connection", "accept-encoding", "content-length", "transfer-encoding")
     }
 }

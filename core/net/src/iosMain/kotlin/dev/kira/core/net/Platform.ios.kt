@@ -84,6 +84,12 @@ actual object PlatformEngines : EngineFactory {
                     timeoutIntervalForRequest = 20.0
                     timeoutIntervalForResource = 25.0
                 }
+                URLCache = null
+                HTTPCookieStorage = null
+                URLCredentialStorage = null
+            }
+            configureRequest {
+                setAssumesHTTP3Capable(false)
             }
             handleChallenge { _, _, challenge, completionHandler ->
                 if (challenge.protectionSpace.authenticationMethod != NSURLAuthenticationMethodServerTrust) {

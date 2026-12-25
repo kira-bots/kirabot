@@ -229,38 +229,43 @@ class EgressBroker(
      */
     suspend fun sendWebhook(
         url: String,
-        body: String,
+        body: String?,
         contentType: String = "application/json",
         headers: Map<String, String> = emptyMap(),
         maxBodyBytes: Long = 512L * 1024L,
+        method: String = "POST",
     ): dev.kira.core.model.Outcome<UrlReadResult> {
+        val normalizedMethod = method.trim().uppercase()
+        if (normalizedMethod !in setOf("GET", "POST", "PUT", "PATCH")) {
+            return dev.kira.core.model.Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("unsupported webhook HTTP method: $method"))
+        }
         val origin = Origin.parse(url)
             ?: return dev.kira.core.model.Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("malformed webhook URL"))
         val allowlisted = policy.decide(EgressPurpose.WEBHOOK, origin) is EgressDecision.Allowed
         if (!allowlisted && origin.isCleartext) {
             log.record(
                 EgressLogEntry(
-                    nowMillis(), EgressPurpose.WEBHOOK, origin.toString(), "POST",
+                    nowMillis(), EgressPurpose.WEBHOOK, origin.toString(), normalizedMethod,
                     EgressResult.BLOCKED, status = null, denialReason = DenialReason.CLEARTEXT_NOT_ALLOWED,
                 ),
             )
             return dev.kira.core.model.Outcome.Failure(dev.kira.core.model.KiraError.Policy("${DenialReason.CLEARTEXT_NOT_ALLOWED}"))
         }
         if (!allowlisted && pinnedTransport != null) {
-            val hops = UrlReader.PinnedHops(guard, PinnedHttpFetcher(pinnedTransport)) { orig, method, result, status, reason ->
+            val hops = UrlReader.PinnedHops(guard, PinnedHttpFetcher(pinnedTransport)) { orig, m, result, status, reason ->
                 log.record(
                     EgressLogEntry(
-                        nowMillis(), EgressPurpose.WEBHOOK, orig, method, result,
+                        nowMillis(), EgressPurpose.WEBHOOK, orig, m, result,
                         status = status, denialReason = reason,
                     ),
                 )
             }
             return UrlReader(client = null, maxRedirects = 0, maxBodyBytes = maxBodyBytes, pinned = hops)
-                .post(url, body, contentType, headers)
+                .request(normalizedMethod, url, body = body, contentType = contentType, headers = headers)
         }
         val client = webhookClient(origin)
         return UrlReader(client = client, maxRedirects = 0, maxBodyBytes = maxBodyBytes)
-            .post(url, body, contentType, headers)
+            .request(normalizedMethod, url, body = body, contentType = contentType, headers = headers)
     }
 
     /** The SSRF-guarded reader for the `url_read` tool, reusing one shared guarded [HttpClient]. */

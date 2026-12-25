@@ -155,28 +155,40 @@ object SqliteVecProbe : SqliteVecOperations {
         val safeTable = requireValidTableName(tableName)
         if (query.isEmpty() || limit <= 0) return emptyList()
         if (allowedIds != null && allowedIds.isEmpty()) return emptyList()
-        val fetchK = if (allowedIds == null) limit else minOf(maxOf(limit * 4, 64), 4096)
+        val maxFetchK = 4096
+        val targetHits = if (allowedIds == null) limit else minOf(limit, allowedIds.size)
+        var fetchK = if (allowedIds == null) limit else minOf(maxOf(limit * 4, 64), maxFetchK)
         val blob = floatArrayToLittleEndianBytes(query)
         return runCatching {
-            driver.executeQuery(
-                identifier = null,
-                sql = "SELECT owner_id, distance FROM $safeTable WHERE embedding MATCH ? AND k = ? ORDER BY distance ASC",
-                mapper = { cursor ->
-                    val out = ArrayList<SqliteVecHit>(minOf(limit, 64))
-                    while (cursor.next().value) {
-                        val id = cursor.getString(0) ?: continue
-                        val dist = cursor.getDouble(1) ?: continue
-                        if (allowedIds != null && id !in allowedIds) continue
-                        out += SqliteVecHit(id, dist)
-                        if (out.size >= limit) break
-                    }
-                    QueryResult.Value(out)
-                },
-                parameters = 2,
-            ) {
-                bindBytes(0, blob)
-                bindLong(1, fetchK.toLong())
-            }.value
+            var hits: List<SqliteVecHit> = emptyList()
+            while (true) {
+                var rawCount = 0
+                hits = driver.executeQuery(
+                    identifier = null,
+                    sql = "SELECT owner_id, distance FROM $safeTable WHERE embedding MATCH ? AND k = ? ORDER BY distance ASC",
+                    mapper = { cursor ->
+                        val out = ArrayList<SqliteVecHit>(minOf(targetHits, 64))
+                        while (cursor.next().value) {
+                            rawCount++
+                            val id = cursor.getString(0) ?: continue
+                            val dist = cursor.getDouble(1) ?: continue
+                            if (allowedIds != null && id !in allowedIds) continue
+                            out += SqliteVecHit(id, dist)
+                            if (out.size >= targetHits) break
+                        }
+                        QueryResult.Value(out)
+                    },
+                    parameters = 2,
+                ) {
+                    bindBytes(0, blob)
+                    bindLong(1, fetchK.toLong())
+                }.value
+                if (allowedIds == null || hits.size >= targetHits || rawCount < fetchK || fetchK >= maxFetchK) {
+                    break
+                }
+                fetchK = minOf(fetchK * 4, maxFetchK)
+            }
+            hits
         }.getOrDefault(emptyList())
     }
 

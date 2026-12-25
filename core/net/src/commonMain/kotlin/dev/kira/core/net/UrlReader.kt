@@ -4,13 +4,13 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
-import io.ktor.client.request.prepareGet
-import io.ktor.client.request.preparePost
+import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.URLBuilder
 import io.ktor.http.Url
 import io.ktor.http.content.ByteArrayContent
@@ -18,6 +18,7 @@ import io.ktor.http.takeFrom
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.io.Buffer
+import kotlinx.io.IOException
 import kotlinx.io.readByteArray
 
 class UrlReadResult(
@@ -93,14 +94,36 @@ class UrlReader internal constructor(
         body: String,
         contentType: String = "application/x-www-form-urlencoded",
         headers: Map<String, String> = emptyMap(),
+    ): Outcome<UrlReadResult> = request(
+        method = "POST",
+        url = url,
+        body = body,
+        contentType = contentType,
+        headers = headers,
+    )
+
+    /**
+     * SSRF-guarded HTTP request supporting `GET`, `POST`, `PUT`, and `PATCH`.
+     * Never forwards request bodies or cross-origin credentials across redirects; redirect hops degrade to GET.
+     */
+    suspend fun request(
+        method: String,
+        url: String,
+        body: String? = null,
+        contentType: String? = null,
+        headers: Map<String, String> = emptyMap(),
     ): Outcome<UrlReadResult> {
+        val normalizedMethod = method.trim().uppercase()
+        if (normalizedMethod !in setOf("GET", "POST", "PUT", "PATCH")) {
+            return Outcome.Failure(KiraError.InvalidRequest("unsupported HTTP method: $method"))
+        }
         var current = runCatching { Url(url) }.getOrNull()
             ?: return Outcome.Failure(KiraError.InvalidRequest("malformed URL"))
         var currentHeaders = headers
         var redirects = 0
-        var activeMethod = "POST"
-        var activeBody: ByteArray? = body.encodeToByteArray()
-        var activeContentType: String? = contentType
+        var activeMethod = normalizedMethod
+        var activeBody: ByteArray? = if (normalizedMethod == "GET") null else body?.encodeToByteArray()
+        var activeContentType: String? = if (normalizedMethod == "GET" || body == null) null else contentType
         while (true) {
             if (current.user != null || current.password != null) {
                 return Outcome.Failure(KiraError.Policy("credentials in URL"))
@@ -159,17 +182,21 @@ class UrlReader internal constructor(
         contentType: String?,
         headers: Map<String, String>,
     ): Hop {
-        val statement = if (method == "POST") {
-            val parsedType = contentType?.takeIf { it.isNotBlank() }?.let {
-                runCatching { ContentType.parse(it) }.getOrNull()
-            } ?: ContentType.Application.FormUrlEncoded
-            client.preparePost(current) {
-                headers.forEach { (k, v) -> header(k, v) }
-                setBody(ByteArrayContent(body ?: ByteArray(0), parsedType))
-            }
-        } else {
-            client.prepareGet(current) {
-                headers.forEach { (k, v) -> header(k, v) }
+        val httpMethod = when (method.uppercase()) {
+            "GET" -> HttpMethod.Get
+            "POST" -> HttpMethod.Post
+            "PUT" -> HttpMethod.Put
+            "PATCH" -> HttpMethod.Patch
+            else -> throw IOException("unsupported HTTP method: $method")
+        }
+        val statement = client.prepareRequest(current) {
+            this.method = httpMethod
+            headers.forEach { (k, v) -> header(k, v) }
+            if (body != null && httpMethod != HttpMethod.Get) {
+                val parsedType = contentType?.takeIf { it.isNotBlank() }?.let {
+                    runCatching { ContentType.parse(it) }.getOrNull()
+                } ?: ContentType.Application.FormUrlEncoded
+                setBody(ByteArrayContent(body, parsedType))
             }
         }
         return statement.execute { response: HttpResponse ->
@@ -229,11 +256,20 @@ class UrlReader internal constructor(
                 throw EgressDeniedException(r.reason, r.detail)
             }
         }
+        val normalizedMethod = method.uppercase()
         val response = try {
-            if (method == "POST") {
-                pinned.fetcher.post(current, addresses, maxBodyBytes, body ?: ByteArray(0), contentType ?: "application/x-www-form-urlencoded", headers)
-            } else {
+            if (normalizedMethod == "GET") {
                 pinned.fetcher.get(current, addresses, maxBodyBytes, headers)
+            } else {
+                pinned.fetcher.send(
+                    method = normalizedMethod,
+                    url = current,
+                    addresses = addresses,
+                    maxBodyBytes = maxBodyBytes,
+                    body = body,
+                    contentType = contentType,
+                    extraHeaders = headers,
+                )
             }
         } catch (e: CancellationException) {
             throw e

@@ -692,7 +692,14 @@ class BackupService(
 
     companion object {
         private val DEVICE_BOUND_PREFIXES = listOf(
-            "app_lock", "biometric", "device.", "local.", "pin.", "keystore.",
+            "app_lock",
+            "biometric",
+            "device.",
+            "local.",
+            "pin.",
+            "keystore.",
+            "mcp.trusted.",
+            "browser.full_autonomy",
         )
 
         fun isDeviceBoundSetting(key: String): Boolean {

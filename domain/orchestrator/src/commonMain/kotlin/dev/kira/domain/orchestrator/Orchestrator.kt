@@ -33,6 +33,7 @@ import dev.kira.domain.providers.InferenceHistory
 import dev.kira.domain.providers.InferenceMessage
 import dev.kira.domain.providers.InferencePart
 import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.PromptPrefixSplitter
 import dev.kira.domain.providers.ResolvedRoute
 import dev.kira.domain.providers.STREAM_IDLE_MILLIS
 import dev.kira.domain.providers.StopReason
@@ -842,11 +843,19 @@ class Orchestrator(
                         is Outcome.Success -> when (val p = proposalOutcome.value) {
                             is Proposal.NeedsApproval -> {
                                 store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.SUCCEEDED.wire, p.effect.id.value, duration)
+                                val safeSummary = if (defaults.isEmpty()) {
+                                    outcome.displaySummary
+                                } else {
+                                    defaults.values.fold(outcome.displaySummary) { acc, el ->
+                                        val v = (el as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                                        if (v != null) acc.replace(v, "[hidden]") else acc
+                                    }
+                                }
                                 val jsonRes = buildJsonObject {
                                     put("status", "awaiting_approval")
                                     put("effect_id", p.effect.id.value)
                                     put("reason", p.reason.name)
-                                    put("summary", outcome.displaySummary)
+                                    put("summary", safeSummary)
                                 }.toString()
                                 ToolExecResult(call.callId, call.name, jsonRes, isError = false, awaitingApproval = true)
                             }
@@ -1077,39 +1086,14 @@ class Orchestrator(
             return WEB_SEARCH_SIGNALS.any { it in lower }
         }
 
-        private val VOLATILE_MARKERS = listOf(
-            "\n\n## Retrieved Memories",
-            "\n\n## Relevant Past Excerpts",
-            "\n\n## Memory Note",
-            "\n\n## Routing Hint",
-            "\n\n## Life Hub Context",
-            "\n\n## Vision Extraction Hint",
-            "\n\n## Current Time",
-            "\n\n## Approved External Web Results",
-            "\n\n## Approved Actions Already Executed",
-            "\n\n## Step-Budget Continuation",
-            "\n\n## Resuming Interrupted Run",
-            "\n\n## Encrypted Browser Secret Saved",
-        )
-
         internal const val AWAITING_APPROVAL_WRAPUP_INSTRUCTION: String =
             "## Approval Pending\nOne or more proposed actions are now awaiting the user's explicit approval card. Briefly tell the user in 1-2 clear sentences what is ready for their approval. Do NOT call any tools or repeat any action."
 
         internal const val STEP_LIMIT_WRAPUP_INSTRUCTION: String =
             "## Step Budget Reached\nYou reached the step budget for this turn. Briefly and helpfully summarize what you accomplished so far and what remains, and let the user know they can tap Continue to keep going. Do NOT call any tools and do NOT output raw bracketed error tags."
 
-        internal fun insertBeforeVolatileSections(systemPrompt: String?, note: String): String {
-            val base = systemPrompt?.takeIf { it.isNotBlank() } ?: return note
-            if (note in base) return base
-            val splitAt = VOLATILE_MARKERS.mapNotNull { marker ->
-                base.indexOf(marker).takeIf { it >= 0 }
-            }.minOrNull()
-            return if (splitAt == null) {
-                "$base\n\n$note"
-            } else {
-                base.substring(0, splitAt) + "\n\n" + note + base.substring(splitAt)
-            }
-        }
+        internal fun insertBeforeVolatileSections(systemPrompt: String?, note: String): String =
+            PromptPrefixSplitter.insertBeforeVolatileSections(systemPrompt, note)
     }
 
     private data class ToolExecResult(

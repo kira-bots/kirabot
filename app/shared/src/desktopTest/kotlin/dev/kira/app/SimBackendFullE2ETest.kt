@@ -1027,7 +1027,7 @@ class SimBackendFullE2ETest {
                         AllowedDestination(simOrigin, setOf(EgressPurpose.WEBHOOK), label = "Sim webhook", allowCleartext = true),
                 )
 
-                val secretRefName = "wh_hidden_secret_1"
+                val secretRefName = "webhook/wh_hidden_secret_1"
                 val secretHeaderName = "X-Kira-Preconfig"
                 val secretTokenValue = "kira-preconfig-isolated-token-9981"
                 secrets.put(SecretRef(secretRefName), secretTokenValue.encodeToByteArray())

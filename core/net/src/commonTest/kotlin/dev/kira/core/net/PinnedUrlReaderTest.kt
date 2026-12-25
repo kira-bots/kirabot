@@ -266,8 +266,44 @@ class PinnedUrlReaderTest {
         val ok = assertIs<Outcome.Success<UrlReadResult>>(res).value
         assertEquals(200, ok.status)
         assertTrue("""{"ok":true}""" in sentBody)
+        // PUT / PATCH / GET webhook methods also route over pinnedTransport cleanly.
+        sentBody = ""
+        val putRes = broker.sendWebhook("https://hooks.example.com/notify", """{"v":2}""", method = "PUT")
+        assertIs<Outcome.Success<UrlReadResult>>(putRes)
+        assertTrue(sentBody.startsWith("PUT /notify HTTP/1.1\r\n"), sentBody)
         // Cleartext non-allowlisted webhook must be blocked.
         assertIs<Outcome.Failure>(broker.sendWebhook("http://hooks.example.com/notify", "{}"))
         broker.close()
+    }
+
+    @Test fun pinnedHttpRejectsNegativeChunkSizeInvalidHeaderNamesAndBlocksTransferEncoding() = runTest {
+        val resolver = HostResolver { listOf(IpAddress.parse("93.184.215.61")!!) }
+        // 1. Negative hex chunk size must be rejected as malformed.
+        val negChunkTransport = RecordingTransport(
+            mapOf(
+                "93.184.215.61" to "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-5\r\nhello\r\n0\r\n\r\n",
+            ),
+        )
+        assertIs<Outcome.Failure>(reader(negChunkTransport, resolver).read("https://example.com/neg"))
+
+        // 2. Non-RFC-7230 header name (containing space) must be rejected before writing.
+        val okTransport = RecordingTransport(
+            mapOf("93.184.215.61" to "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"),
+        )
+        assertIs<Outcome.Failure>(
+            reader(okTransport, resolver).read("https://example.com/hdr", headers = mapOf("Bad Header" to "val")),
+        )
+
+        // 3. Transfer-Encoding header passed by caller must be blocked from outbound request.
+        val clean = assertIs<Outcome.Success<UrlReadResult>>(
+            reader(okTransport, resolver).read(
+                "https://example.com/te",
+                headers = mapOf("Transfer-Encoding" to "chunked", "X-Custom" to "ok"),
+            ),
+        )
+        assertEquals(200, clean.value.status)
+        val wireReq = okTransport.opened.last().request.toString()
+        assertTrue("Transfer-Encoding" !in wireReq, "Transfer-Encoding must never be forwarded: $wireReq")
+        assertTrue("X-Custom: ok" in wireReq, wireReq)
     }
 }

@@ -582,14 +582,32 @@ class GeminiAdapterTest {
             InferenceRequest(
                 route = route,
                 account = account,
+                systemPrompt = "You are Kira, a helpful assistant.",
                 messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("hi")))),
+                tools = listOf(
+                    ToolDefinition(
+                        name = "calculator",
+                        description = "Evaluate math",
+                        inputSchema = buildJsonObject {
+                            put("type", "object")
+                            put("properties", buildJsonObject { put("expr", buildJsonObject { put("type", "string") }) })
+                        },
+                    ),
+                ),
                 options = kotlinx.serialization.json.JsonObject(mapOf("cachedContent" to kotlinx.serialization.json.JsonPrimitive("cachedContents/expired-123"))),
             ),
         ).toList()
 
         assertEquals(2, callCount, "Expected exactly 1 retry without cachedContent on HTTP 404")
-        assertTrue("\"cachedContent\":\"cachedContents/expired-123\"" in capturedBodies[0])
-        assertFalse("\"cachedContent\"" in capturedBodies[1], "Retry payload must strip stale cachedContent")
+        val firstReq = Json.parseToJsonElement(capturedBodies[0]).jsonObject
+        val retryReq = Json.parseToJsonElement(capturedBodies[1]).jsonObject
+        assertEquals("cachedContents/expired-123", firstReq["cachedContent"]!!.jsonPrimitive.content)
+        assertFalse(firstReq.containsKey("systemInstruction"), "Initial cached request omits systemInstruction")
+        assertFalse(firstReq.containsKey("tools"), "Initial cached request omits tools")
+        assertFalse(retryReq.containsKey("cachedContent"), "Retry payload must strip stale cachedContent")
+        assertTrue(retryReq.containsKey("systemInstruction"), "404 fallback must rebuild systemInstruction")
+        assertTrue(retryReq.containsKey("tools"), "404 fallback must rebuild tools")
+        assertTrue(retryReq.containsKey("toolConfig"), "404 fallback must rebuild toolConfig")
         assertEquals("Recovered without stale cache", events.filterIsInstance<InferenceEvent.TextDelta>().single().text)
         assertEquals(StopReason.END_TURN, events.filterIsInstance<InferenceEvent.Completed>().single().stopReason)
 

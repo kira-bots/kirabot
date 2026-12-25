@@ -21,6 +21,7 @@ import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferencePart
 import dev.kira.domain.providers.InferencePort
 import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.PromptPrefixSplitter
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderHttp
 import dev.kira.domain.providers.RemoteModel
@@ -277,7 +278,7 @@ class OpenAiCompatAdapter(
                             val tc = tcEl as? JsonObject ?: return@forEach
                             val index = tc["index"]?.jsonPrimitive?.intOrNull ?: 0
                             val fn = tc["function"] as? JsonObject
-                            val id = tc["id"]?.jsonPrimitive?.contentOrNull
+                            val id = tc["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                             val name = fn?.get("name")?.jsonPrimitive?.contentOrNull
                             val signature = thoughtSignatureOf(tc)
                             if (id != null && id !in startedCalls) {
@@ -570,7 +571,7 @@ class OpenAiCompatAdapter(
         }
         // Keep the system prompt byte-identical across turns so prefix prompt caching (e.g. OpenCode Go 98% cache
         // discount) hits consistently; move volatile time & retrieved-memory suffixes onto the latest user message.
-        val (stableSystem, volatileSuffix) = splitVolatileSystemSections(request.systemPrompt)
+        val (stableSystem, volatileSuffix) = PromptPrefixSplitter.splitVolatileSystemSuffix(request.systemPrompt)
         val lastUserIdx = request.messages.indexOfLast { it.role == MessageRole.USER }
         val effectiveSystem = if (lastUserIdx < 0 && !volatileSuffix.isNullOrBlank()) {
             listOfNotNull(stableSystem?.takeIf { it.isNotBlank() }, volatileSuffix).joinToString("\n\n")
@@ -750,25 +751,6 @@ class OpenAiCompatAdapter(
     private fun thoughtSignatureOf(toolCall: JsonObject): String? {
         val google = (toolCall["extra_content"] as? JsonObject)?.get("google") as? JsonObject ?: return null
         return (google["thought_signature"] ?: google["thoughtSignature"])?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
-    }
-
-    private fun splitVolatileSystemSections(systemPrompt: String?): Pair<String?, String?> {
-        if (systemPrompt.isNullOrBlank()) return null to null
-        val markers = listOf(
-            "\n\n## Retrieved Memories",
-            "\n\n## Relevant Past Excerpts",
-            "\n\n## Memory Note",
-            "\n\n## Routing Hint",
-            "\n\n## Life Hub Context",
-            "\n\n## Vision Extraction Hint",
-            "\n\n## Current Time",
-            "\n\n## Approved External Web Results",
-        )
-        val splitIdx = markers.mapNotNull { m -> systemPrompt.indexOf(m).takeIf { it >= 0 } }.minOrNull()
-            ?: return systemPrompt to null
-        val stable = systemPrompt.substring(0, splitIdx).trimEnd()
-        val volatile = systemPrompt.substring(splitIdx).trim()
-        return stable.ifBlank { null } to volatile.ifBlank { null }
     }
 
     private fun isReasoningModel(request: InferenceRequest): Boolean {

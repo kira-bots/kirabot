@@ -16,6 +16,7 @@ import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferencePart
 import dev.kira.domain.providers.InferencePort
 import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.PromptPrefixSplitter
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderHttp
 import dev.kira.domain.providers.RemoteModel
@@ -352,7 +353,7 @@ class AnthropicMessagesAdapter(
         // (after the HISTORY_PREFIX cache breakpoint), or into an uncached trailing system block if no user
         // message is present.
         val lastUserIdx = request.messages.indexOfLast { it.role == MessageRole.USER }
-        val (stableSystem, volatileSuffix) = splitVolatileSystemSuffix(request.systemPrompt)
+        val (stableSystem, volatileSuffix) = PromptPrefixSplitter.splitVolatileSystemSuffix(request.systemPrompt)
         val systemVolatileTail = if (lastUserIdx < 0) volatileSuffix else null
         val userVolatilePrefix = if (lastUserIdx >= 0) volatileSuffix else null
 
@@ -527,21 +528,12 @@ class AnthropicMessagesAdapter(
             }
         }
         if (applyCacheControl && raw.isNotEmpty()) {
-            val last = raw.removeAt(raw.lastIndex)
-            val withCache = JsonObject(last + ("cache_control" to EPHEMERAL_CACHE))
-            raw.add(withCache)
+            val targetIdx = raw.indexOfLast { it["type"]?.jsonPrimitive?.contentOrNull != "thinking" }
+            if (targetIdx >= 0) {
+                raw[targetIdx] = JsonObject(raw[targetIdx] + ("cache_control" to EPHEMERAL_CACHE))
+            }
         }
         return raw
-    }
-
-    private fun splitVolatileSystemSuffix(systemPrompt: String?): Pair<String?, String?> {
-        if (systemPrompt.isNullOrBlank()) return systemPrompt to null
-        val splitAt = VOLATILE_MARKERS.mapNotNull { marker ->
-            systemPrompt.indexOf(marker).takeIf { it >= 0 }
-        }.minOrNull() ?: return systemPrompt to null
-        val stable = systemPrompt.substring(0, splitAt).trimEnd()
-        val volatile = systemPrompt.substring(splitAt).trim()
-        return stable.takeIf { it.isNotBlank() } to volatile.takeIf { it.isNotBlank() }
     }
 
     companion object {
@@ -550,15 +542,5 @@ class AnthropicMessagesAdapter(
         private const val MIN_THINKING_OUTPUT_HEADROOM: Int = 1_024
         private const val MAX_CACHE_BREAKPOINTS: Int = 4
         private val EPHEMERAL_CACHE: JsonElement = buildJsonObject { put("type", "ephemeral") }
-        private val VOLATILE_MARKERS = listOf(
-            "\n\n## Retrieved Memories",
-            "\n\n## Relevant Past Excerpts",
-            "\n\n## Memory Note",
-            "\n\n## Routing Hint",
-            "\n\n## Life Hub Context",
-            "\n\n## Vision Extraction Hint",
-            "\n\n## Current Time",
-            "\n\n## Approved External Web Results",
-        )
     }
 }

@@ -65,6 +65,8 @@ class BackupAndDiagnosticsTest {
             srcStore.settings.put("app_lock.enabled", "true")
             srcStore.settings.put("local.debug.sink.url", "https://logs.example.test/ingest")
             srcStore.settings.put("local.debug.enabled", "true")
+            srcStore.settings.put("mcp.trusted.s1", "1")
+            srcStore.settings.put("browser.full_autonomy", "1")
             srcStore.mcp.addServer("s1", "Docs", "http", "https://mcp.example.com", "oauth", "mcp/s1")
             srcStore.effects.addStandingRule(sp.id, "mcp_s1_publish", "s1/publish", expiresAt = null)
             srcStore.t3.addMachine("tm1", "Mac", "https://mac.ts.net/mcp", "env-1", "cid-1", "supervised", "t3/tm1")
@@ -119,7 +121,11 @@ class BackupAndDiagnosticsTest {
             assertEquals(null, dstStore.settings.get("app_lock.enabled"))
             assertEquals(null, dstStore.settings.get("local.debug.sink.url"))
             assertEquals(null, dstStore.settings.get("local.debug.enabled"))
+            assertEquals(null, dstStore.settings.get("mcp.trusted.s1"))
+            assertEquals(null, dstStore.settings.get("browser.full_autonomy"))
             assertTrue(BackupService.isDeviceBoundSetting("local.debug.sink.url"))
+            assertTrue(BackupService.isDeviceBoundSetting("mcp.trusted.s1"))
+            assertTrue(BackupService.isDeviceBoundSetting("browser.full_autonomy"))
 
             // A standing approval in the backup is not granted again by restoring it (#104).
             assertTrue(dstStore.spaces.list().all { dstStore.effects.standingRules(it.id, "mcp_s1_publish", now = 0L).isEmpty() })

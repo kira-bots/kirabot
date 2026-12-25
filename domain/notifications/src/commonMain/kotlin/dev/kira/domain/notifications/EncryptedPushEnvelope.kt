@@ -16,6 +16,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.content.TextContent
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -400,7 +401,7 @@ class RelayPushTransport(
             )
         }
 
-        return runCatching {
+        return try {
             val client = egress.client(EgressPurpose.PUSH_RELAY, relayOrigin)
             val body = buildJsonObject {
                 put("platform", kind.wire)
@@ -428,7 +429,11 @@ class RelayPushTransport(
                     expiresAt = exp,
                 ),
             )
-        }.getOrElse { Outcome.Failure(KiraError.Network("push register failed: ${it.message}")) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(KiraError.Network("push register failed: ${t.message}"))
+        }
     }
 
     override suspend fun sendEncrypted(
@@ -443,7 +448,7 @@ class RelayPushTransport(
         if (registration.kind == PushTransportKind.UNIFIED_PUSH) {
             val targetOrigin = Origin.parse(registration.endpointOrHandle)
                 ?: return Outcome.Failure(KiraError.InvalidRequest("invalid UnifiedPush endpoint"))
-            return runCatching {
+            return try {
                 val client = egress.client(EgressPurpose.PUSH_RELAY, targetOrigin)
                 val resp = client.post(registration.endpointOrHandle) {
                     setBody(ByteArrayContent(envelopeBase64.encodeToByteArray(), ContentType.Application.OctetStream))
@@ -452,10 +457,14 @@ class RelayPushTransport(
                     return Outcome.Failure(KiraError.Network("UnifiedPush POST failed: HTTP ${resp.status.value}"))
                 }
                 Outcome.Success(Unit)
-            }.getOrElse { Outcome.Failure(KiraError.Network("UnifiedPush send failed: ${it.message}")) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Outcome.Failure(KiraError.Network("UnifiedPush send failed: ${t.message}"))
+            }
         }
 
-        return runCatching {
+        return try {
             val client = egress.client(EgressPurpose.PUSH_RELAY, relayOrigin)
             val body = buildJsonObject {
                 put("push_handle", registration.endpointOrHandle)
@@ -470,6 +479,10 @@ class RelayPushTransport(
                 return Outcome.Failure(KiraError.Network("push relay /v1/push failed: HTTP ${resp.status.value}"))
             }
             Outcome.Success(Unit)
-        }.getOrElse { Outcome.Failure(KiraError.Network("push send failed: ${it.message}")) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(KiraError.Network("push send failed: ${t.message}"))
+        }
     }
 }

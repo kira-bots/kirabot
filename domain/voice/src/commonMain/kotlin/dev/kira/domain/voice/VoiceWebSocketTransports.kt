@@ -182,10 +182,13 @@ class OpenAiRealtimeTransport(
         val client = broker.client(EgressPurpose.VOICE, origin)
         var attempt = 0
         while (true) {
+            var activeWs: DefaultClientWebSocketSession? = null
+            var shouldReconnect = false
             try {
                 val ws = client.webSocketSession(wsUrl) {
                     header(HttpHeaders.Authorization, "Bearer ${config.ephemeralSecret}")
                 }
+                activeWs = ws
                 sessionMutex.withLock { session = ws }
                 // Send GA session.update with semantic_vad, input transcription, and instructions
                 ws.send(Frame.Text(buildSessionUpdateJson(config)))
@@ -205,32 +208,37 @@ class OpenAiRealtimeTransport(
                     }
                 }
                 val wasClosed = sessionMutex.withLock {
-                    session = null
+                    if (session === activeWs) session = null
                     closedByCaller
                 }
                 if (wasClosed || attempt >= maxReconnectAttempts) {
                     emit(VoiceEvent.Ended("closed"))
                     return@flow
                 }
-                attempt++
-                emit(VoiceEvent.Reconnecting(attempt))
-                delay(reconnectBaseDelayMs * attempt)
+                shouldReconnect = true
             } catch (e: CancellationException) {
-                val toClose = sessionMutex.withLock { session.also { session = null } }
-                withContext(NonCancellable) {
-                    runCatching { toClose?.close() }
-                }
                 throw e
             } catch (t: Throwable) {
                 KiraLog.e("OpenAiRealtime", "transport error model=${config.route.modelId} attempt=$attempt", t)
                 val wasClosed = sessionMutex.withLock {
-                    session = null
+                    if (session === activeWs) session = null
                     closedByCaller
                 }
                 if (wasClosed || attempt >= maxReconnectAttempts) {
                     emit(VoiceEvent.Failed(t.toKiraError()))
                     return@flow
                 }
+                shouldReconnect = true
+            } finally {
+                withContext(NonCancellable) {
+                    val toClose = sessionMutex.withLock {
+                        if (session === activeWs) session = null
+                        activeWs
+                    }
+                    runCatching { toClose?.close() }
+                }
+            }
+            if (shouldReconnect) {
                 attempt++
                 emit(VoiceEvent.Reconnecting(attempt))
                 delay(reconnectBaseDelayMs * attempt)
@@ -417,10 +425,13 @@ class GeminiLiveTransport(
         val client = broker.client(EgressPurpose.VOICE, origin)
         var attempt = 0
         while (true) {
+            var activeWs: DefaultClientWebSocketSession? = null
+            var shouldReconnect = false
             try {
                 val ws = client.webSocketSession(wsUrl) {
                     header("x-goog-api-key", config.ephemeralSecret)
                 }
+                activeWs = ws
                 val modelPath = if (config.route.modelId.startsWith("models/")) config.route.modelId else "models/${config.route.modelId}"
                 ws.send(
                     Frame.Text(
@@ -475,34 +486,38 @@ class GeminiLiveTransport(
                     KiraLog.i("GeminiLive", "socket closed model=${config.route.modelId} code=${closeReason.code} reason=${closeReason.message}")
                 }
                 val wasClosed = sessionMutex.withLock {
-                    session = null
+                    if (session === activeWs) session = null
                     closedByCaller
                 }
                 if (wasClosed || attempt >= maxReconnectAttempts) {
                     emit(VoiceEvent.Ended("closed"))
                     return@flow
                 }
-                attempt++
-                emit(VoiceEvent.Reconnecting(attempt))
-                delay(reconnectBaseDelayMs * attempt)
+                shouldReconnect = true
             } catch (e: CancellationException) {
-                val toClose = sessionMutex.withLock { session.also { session = null } }
-                pendingCallLock.withLock { pendingCallNames.clear() }
-                withContext(NonCancellable) {
-                    runCatching { toClose?.close() }
-                }
                 throw e
             } catch (t: Throwable) {
                 KiraLog.e("GeminiLive", "transport error model=${config.route.modelId} attempt=$attempt", t)
                 val wasClosed = sessionMutex.withLock {
-                    session = null
+                    if (session === activeWs) session = null
                     closedByCaller
                 }
-                pendingCallLock.withLock { pendingCallNames.clear() }
                 if (wasClosed || t is SetupRefused || attempt >= maxReconnectAttempts) {
                     emit(VoiceEvent.Failed(if (t is SetupRefused) KiraError.ProviderUnavailable(t.message) else t.toKiraError()))
                     return@flow
                 }
+                shouldReconnect = true
+            } finally {
+                pendingCallLock.withLock { pendingCallNames.clear() }
+                withContext(NonCancellable) {
+                    val toClose = sessionMutex.withLock {
+                        if (session === activeWs) session = null
+                        activeWs
+                    }
+                    runCatching { toClose?.close() }
+                }
+            }
+            if (shouldReconnect) {
                 attempt++
                 emit(VoiceEvent.Reconnecting(attempt))
                 delay(reconnectBaseDelayMs * attempt)

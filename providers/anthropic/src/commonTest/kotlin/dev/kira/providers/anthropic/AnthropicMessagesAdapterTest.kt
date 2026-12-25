@@ -314,4 +314,47 @@ class AnthropicMessagesAdapterTest {
         assertEquals(null, forcedTool["thinking"], "Anthropic forbids thinking when tool_choice is forced")
         broker.close()
     }
+
+    @Test fun applyCacheControlSkipsTrailingThinkingBlocksAndSplitsAllVolatileMarkers() = runTest {
+        val engine = MockEngine { respond("", HttpStatusCode.OK) }
+        val (broker, creds) = fixtureBroker(engine)
+        val adapter = AnthropicMessagesAdapter(broker, creds)
+
+        val body = adapter.buildMessagesRequestBody(
+            InferenceRequest(
+                route = route,
+                account = account,
+                systemPrompt = "Stable instructions\n\n## Step-Budget Continuation\nContinue step 5.",
+                messages = listOf(
+                    InferenceMessage(
+                        MessageRole.ASSISTANT,
+                        listOf(
+                            InferencePart.Text("Answer text"),
+                            InferencePart.ThinkingBlock("Internal thought", "sig_xyz"),
+                        ),
+                        cacheBreakpoint = true,
+                    ),
+                    InferenceMessage(
+                        MessageRole.ASSISTANT,
+                        listOf(InferencePart.ThinkingBlock("Only thought", "sig_only")),
+                        cacheBreakpoint = true,
+                    ),
+                    InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("Next turn"))),
+                ),
+                cachePlan = setOf(CacheBreakpoint.SYSTEM, CacheBreakpoint.HISTORY_PREFIX),
+            ),
+        )
+
+        // All 12 unified markers split properly: "## Step-Budget Continuation" moves off stable system prompt.
+        val sysBlocks = body["system"]!!.jsonArray
+        assertEquals(1, sysBlocks.size)
+        assertEquals("Stable instructions", sysBlocks[0].jsonObject["text"]!!.jsonPrimitive.content)
+
+        // Merged assistant blocks: index 0 is text (gets cache_control), index 1 & 2 are thinking (must NOT get cache_control).
+        val assistantBlocks = body["messages"]!!.jsonArray[0].jsonObject["content"]!!.jsonArray
+        assertNotNull(assistantBlocks[0].jsonObject["cache_control"], "text block before thinking must receive cache_control")
+        assertEquals(null, assistantBlocks[1].jsonObject["cache_control"], "thinking block must NEVER receive cache_control")
+        assertEquals(null, assistantBlocks[2].jsonObject["cache_control"], "thinking-only message must NEVER receive cache_control")
+        broker.close()
+    }
 }

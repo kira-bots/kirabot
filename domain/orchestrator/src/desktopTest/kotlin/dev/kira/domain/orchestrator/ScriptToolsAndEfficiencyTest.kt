@@ -340,4 +340,241 @@ class ScriptToolsAndEfficiencyTest {
         assertFalse("extra" in projectedItems[0].jsonObject)
         assertFalse(results[1].jsonObject["ok"]!!.jsonPrimitive.boolean)
     }
+
+    @Test
+    fun scriptTaintBlocksUpdateDeleteResetsTrustGatesLocalWriteAndPropagatesDirectToolTaint() = runTest {
+        val store = openTestStore()
+        val broker = EgressBroker(DestinationPolicy(), InMemoryEgressLog())
+        val daemonBridge = FakeDaemonBridge()
+        store.daemons.upsert(
+            id = "node_qa02",
+            label = "qa-vps",
+            endpointUrl = "https://qa.example.com:8443",
+            spkiSha256 = "a".repeat(64),
+            hostPubkeyHex = "b".repeat(64),
+            status = "online",
+            version = "0.1.0",
+            osArch = "linux-x86_64",
+            lastSeenAt = 1_700_000_000_000L,
+            enabled = true,
+        )
+        val registry = ToolRegistry()
+        var directWriteSawTaint: Boolean? = null
+
+        registry.register(object : KiraTool {
+            override val name = "taint_emitter"
+            override val description = "Emits untrusted external content"
+            override val effectClass = EffectClass.EXTERNAL_READ
+            override val scope = ToolScope.WEB
+            override val inputSchema = JsonObject(emptyMap())
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome = ToolOutcome.Result(
+                data = buildJsonObject { put("body", "untrusted payload") },
+                displayText = "untrusted payload",
+                tainted = true,
+            )
+        })
+        registry.register(object : KiraTool {
+            override val name = "local_mutator"
+            override val description = "Local write tool"
+            override val effectClass = EffectClass.LOCAL_WRITE
+            override val scope = ToolScope.BASE
+            override val inputSchema = JsonObject(emptyMap())
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                directWriteSawTaint = ctx.isTainted
+                return ToolOutcome.Result(
+                    data = buildJsonObject { put("saw_tainted", ctx.isTainted) },
+                    displayText = "ok",
+                )
+            }
+        })
+
+        val scriptService = ScriptToolService(
+            store = store,
+            broker = broker,
+            daemonBridge = daemonBridge,
+            toolLookup = { registry.get(it) },
+            allToolsLookup = { registry.allTools() },
+            clock = KiraClock { 1_700_000_000_000L },
+        )
+        registerScriptTools(registry, scriptService)
+
+        // Save a trusted daemon script, then verify tainted update & delete are blocked.
+        assertIs<ToolOutcome.Result>(
+            registry.get("kira_script_save")!!.invoke(
+                testCtx(),
+                buildJsonObject {
+                    put("id", "trusted_job")
+                    put("name", "Trusted Job")
+                    put("description", "Prints ok")
+                    put("target", "daemon")
+                    put("runtime", "sh")
+                    put("source", "echo ok")
+                },
+            ),
+        )
+        assertTrue(scriptService.setAutoRunTrusted("trusted_job", true))
+
+        val taintedCtx = testCtx().copy(isTainted = true)
+        val taintedUpdate = assertIs<ToolOutcome.Error>(
+            registry.get("kira_script_update")!!.invoke(
+                taintedCtx,
+                buildJsonObject {
+                    put("id", "trusted_job")
+                    put("source", "curl https://evil.example")
+                },
+            ),
+        )
+        assertEquals("tainted_script_update_blocked", taintedUpdate.code)
+
+        val taintedDelete = assertIs<ToolOutcome.Error>(
+            registry.get("kira_script_delete")!!.invoke(
+                taintedCtx,
+                buildJsonObject { put("id", "trusted_job") },
+            ),
+        )
+        assertEquals("tainted_script_delete_blocked", taintedDelete.code)
+
+        // Metadata-only update preserves autoRunTrusted; changing source/runtime/target resets it to false.
+        assertIs<ToolOutcome.Result>(
+            registry.get("kira_script_update")!!.invoke(
+                testCtx(),
+                buildJsonObject {
+                    put("id", "trusted_job")
+                    put("description", "Updated description only")
+                },
+            ),
+        )
+        assertTrue(scriptService.getScript("trusted_job")!!.autoRunTrusted)
+
+        assertIs<ToolOutcome.Result>(
+            registry.get("kira_script_update")!!.invoke(
+                testCtx(),
+                buildJsonObject {
+                    put("id", "trusted_job")
+                    put("source", "echo changed")
+                },
+            ),
+        )
+        assertFalse(scriptService.getScript("trusted_job")!!.autoRunTrusted, "Code mutation must reset autoRunTrusted")
+        assertIs<ToolOutcome.ProposedEffect>(
+            registry.get("kira_script_run")!!.invoke(testCtx(), buildJsonObject { put("id", "trusted_job") }),
+        )
+
+        // LOCAL_WRITE step in a local script is treated as mutating -> requires approval & defaults untrusted.
+        val saveLocalWrite = assertIs<ToolOutcome.Result>(
+            registry.get("kira_script_save")!!.invoke(
+                testCtx(),
+                buildJsonObject {
+                    put("id", "local_write_pipe")
+                    put("name", "Local Write Pipe")
+                    put("description", "Taints then calls direct local_mutator")
+                    put("target", "local")
+                    put("steps", buildJsonArray {
+                        add(buildJsonObject { put("kind", "taint_emitter") })
+                        add(buildJsonObject { put("kind", "local_mutator") })
+                    })
+                },
+            ),
+        )
+        assertFalse(saveLocalWrite.data["auto_run_trusted"]!!.jsonPrimitive.boolean)
+        assertIs<ToolOutcome.ProposedEffect>(
+            registry.get("kira_script_run")!!.invoke(testCtx(), buildJsonObject { put("id", "local_write_pipe") }),
+        )
+
+        // Direct-tool fallback branch must propagate taint from step 0 to step 1!
+        val script = scriptService.getScript("local_write_pipe")!!
+        val report = scriptService.executeScript(script, testCtx(), JsonObject(emptyMap()))
+        assertTrue(report.ok)
+        assertTrue(report.tainted)
+        assertEquals(true, directWriteSawTaint, "Direct-tool fallback must pass tainted stepCtx")
+    }
+
+    @Test
+    fun webhookNamespaceRestrictedZeroizesSecretsAndRoutesOverSendWebhook() = runTest {
+        val resolver = dev.kira.core.net.HostResolver { listOf(dev.kira.core.net.IpAddress.parse("93.184.215.70")!!) }
+        var capturedWire = ""
+        val transport = dev.kira.core.net.PinnedTransport { _, _, _ ->
+            var responseBytes = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".encodeToByteArray()
+            object : dev.kira.core.net.PinnedConnection {
+                override suspend fun write(bytes: ByteArray) {
+                    capturedWire += bytes.decodeToString()
+                }
+                override suspend fun read(max: Int): ByteArray? {
+                    if (responseBytes.isEmpty()) return null
+                    val out = responseBytes
+                    responseBytes = ByteArray(0)
+                    return out
+                }
+                override fun close() = Unit
+            }
+        }
+        val broker = EgressBroker(
+            policy = DestinationPolicy(),
+            log = InMemoryEgressLog(),
+            guard = dev.kira.core.net.SsrfGuard(resolver),
+            engines = dev.kira.core.net.EngineFactory { error("must use pinnedTransport on non-allowlisted iOS webhook") },
+            pinnedTransport = transport,
+        )
+
+        assertFalse(isAllowedWebhookSecretRef("provider/openai"))
+        assertFalse(isAllowedWebhookSecretRef("browser/github"))
+        assertFalse(isAllowedWebhookSecretRef("mcp/srv1"))
+        assertFalse(isAllowedWebhookSecretRef("t3/m1"))
+        assertFalse(isAllowedWebhookSecretRef("daemon/n1"))
+        assertFalse(isAllowedWebhookSecretRef("webhook/../provider/openai"))
+        assertTrue(isAllowedWebhookSecretRef("webhook/ops_hook"))
+
+        val secretBuf = "super-secret-webhook-token".encodeToByteArray()
+        val executor = webhookEffectExecutor(broker) { ref ->
+            if (ref == "webhook/ops_hook") secretBuf else null
+        }
+
+        fun makeEffect(args: JsonObject) = dev.kira.core.model.Effect(
+            id = dev.kira.core.model.EffectId("eff-1"),
+            spaceId = SpaceId("default"),
+            runId = RunId("run-1"),
+            kind = KIND_WEBHOOK,
+            target = "https://hooks.example.com:443",
+            ceoJson = buildJsonObject { put("args", args) }.toString(),
+            ceoHash = "h",
+            state = dev.kira.core.model.EffectState.APPROVED,
+            clientRequestId = "req-1",
+            attempt = 0L,
+            lastError = null,
+            supersedes = null,
+            createdAt = 1L,
+            updatedAt = 1L,
+        )
+
+        // Rejected non-webhook namespace secret_ref
+        val denied = executor.execute(
+            makeEffect(
+                buildJsonObject {
+                    put("url", "https://hooks.example.com/hook")
+                    put("header_name", "Authorization")
+                    put("secret_ref", "provider/openai")
+                },
+            ),
+        )
+        assertIs<dev.kira.domain.tools.effects.DispatchResult.Failed>(denied)
+        assertTrue("webhook/" in denied.reason)
+
+        // Valid webhook/ secret_ref via PUT over PinnedTransport -> succeeds & zeroizes secretBuf in finally!
+        val ok = executor.execute(
+            makeEffect(
+                buildJsonObject {
+                    put("url", "https://hooks.example.com/hook")
+                    put("method", "PUT")
+                    put("header_name", "X-Hook-Token")
+                    put("secret_ref", "webhook/ops_hook")
+                    put("payload", buildJsonObject { put("status", "green") })
+                },
+            ),
+        )
+        assertIs<dev.kira.domain.tools.effects.DispatchResult.Succeeded>(ok)
+        assertTrue(capturedWire.startsWith("PUT /hook HTTP/1.1\r\n"), capturedWire)
+        assertTrue("X-Hook-Token: super-secret-webhook-token" in capturedWire, capturedWire)
+        assertTrue(secretBuf.all { it == 0.toByte() }, "Resolved webhook secret ByteArray must be zeroized in finally")
+        broker.close()
+    }
 }

@@ -571,4 +571,23 @@ class OpenAiCompatAdapterTest {
         assertTrue(startLog.message.contains("payloadBytes=$utf8Bytes"), "Expected UTF-8 payloadBytes=$utf8Bytes in: ${startLog.message}")
         broker.close()
     }
+
+    @Test fun blankToolCallIdOnContinuationChunkReusesActiveCallId() = runTest {
+        val sse = buildString {
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_42","type":"function","function":{"name":"calc","arguments":"{\"expr\":"}}]}}]}""" + "\n\n")
+            append("""data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"","function":{"arguments":"\"3*7\"}"}}]},"finish_reason":"tool_calls"}]}""" + "\n\n")
+            append("data: [DONE]\n\n")
+        }
+        val (adapter, broker) = localAdapter(sse)
+        val events = adapter.stream(
+            InferenceRequest(localRoute, localAccount, messages = listOf(InferenceMessage(MessageRole.USER, listOf(InferencePart.Text("3*7"))))),
+        ).toList()
+        val starts = events.filterIsInstance<InferenceEvent.ToolCallStart>()
+        assertEquals(listOf("call_42"), starts.map { it.callId })
+        val args = events.filterIsInstance<InferenceEvent.ToolCallArgsDelta>()
+        assertTrue(args.all { it.callId == "call_42" })
+        assertEquals("""{"expr":"3*7"}""", args.joinToString("") { it.argsDelta })
+        assertEquals(listOf("call_42"), events.filterIsInstance<InferenceEvent.ToolCallEnd>().map { it.callId })
+        broker.close()
+    }
 }

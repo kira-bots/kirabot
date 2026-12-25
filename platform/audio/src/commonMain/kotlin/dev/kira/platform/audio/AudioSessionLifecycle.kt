@@ -36,7 +36,15 @@ internal class AudioSessionLifecycle(
      * Ensures the audio session is active, serialized under [sessionLock]. Returns `true` if active.
      */
     fun ensureActive(onActivatedLocked: () -> Unit = {}): Boolean = sessionLock.withLock {
-        if (stateLock.withLock { sessionActive }) return@withLock true
+        val alreadyActive = stateLock.withLock {
+            if (sessionActive) {
+                sessionEpoch++
+                true
+            } else {
+                false
+            }
+        }
+        if (alreadyActive) return@withLock true
         if (!onActivate()) return@withLock false
         stateLock.withLock {
             sessionActive = true

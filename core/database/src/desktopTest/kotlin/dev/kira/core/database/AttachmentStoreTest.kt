@@ -246,4 +246,35 @@ class AttachmentStoreTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun putUsesExistsCheckInsteadOfReadingWholeExistingBlobOnDedup() = runTest {
+        val dir = Files.createTempDirectory("kira-att-exists").toFile()
+        val key = StoreKey(Random.nextBytes(StoreKey.SIZE))
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
+        try {
+            val spaceA = store.spaces.list().first()
+            val spaceB = store.spaces.create("Second", memoryScope = "isolated")
+            val delegate = InMemoryBlobStorage()
+            var readCalls = 0
+            val countingBlobs = object : BlobStorage {
+                override fun writeAtomic(relativePath: String, bytes: ByteArray) = delegate.writeAtomic(relativePath, bytes)
+                override fun read(relativePath: String): ByteArray? {
+                    readCalls++
+                    return delegate.read(relativePath)
+                }
+                override fun exists(relativePath: String): Boolean = delegate.exists(relativePath)
+                override fun delete(relativePath: String): Boolean = delegate.delete(relativePath)
+            }
+            val attachments = AttachmentStore(store, key, countingBlobs)
+            val data = "large-dedup-blob-payload".encodeToByteArray()
+
+            assertIs<Outcome.Success<dev.kira.core.database.db.Attachment>>(attachments.put(spaceA.id, "text/plain", data))
+            assertIs<Outcome.Success<dev.kira.core.database.db.Attachment>>(attachments.put(spaceB.id, "text/plain", data))
+            assertEquals(0, readCalls, "put() must use blobs.exists(), never blobs.read()")
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

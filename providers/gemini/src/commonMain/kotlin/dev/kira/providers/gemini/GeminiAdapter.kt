@@ -21,6 +21,7 @@ import dev.kira.domain.providers.InferenceEvent
 import dev.kira.domain.providers.InferencePart
 import dev.kira.domain.providers.InferencePort
 import dev.kira.domain.providers.InferenceRequest
+import dev.kira.domain.providers.PromptPrefixSplitter
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderHttp
 import dev.kira.domain.providers.RemoteModel
@@ -361,7 +362,10 @@ class GeminiAdapter(
                 }
                 if (shouldRetryWithoutCache) {
                     retriedWithoutCache = true
-                    activePayload = JsonObject(initialBodyObj.filterKeys { it != "cachedContent" }).toString()
+                    val uncachedReq = request.copy(
+                        options = JsonObject(request.options.filterKeys { it != "cachedContent" && it != "cached_content" }),
+                    )
+                    activePayload = buildGenerateRequestBody(uncachedReq).toString()
                     continue
                 }
                 break
@@ -612,7 +616,7 @@ class GeminiAdapter(
         // Memory Note, Current Time with HH:mm) is moved onto the latest user message instead.
         val lastUserIdx = request.messages.indexOfLast { it.role == MessageRole.USER }
         val (stableSystem, volatileTurnContext) = if (lastUserIdx >= 0) {
-            splitVolatileSystemSuffix(request.systemPrompt)
+            PromptPrefixSplitter.splitVolatileSystemSuffix(request.systemPrompt)
         } else {
             request.systemPrompt to null
         }
@@ -861,26 +865,6 @@ class GeminiAdapter(
 
     private fun normalizeModelPath(modelId: String): String =
         if (modelId.startsWith("models/")) modelId else "models/$modelId"
-
-    private fun splitVolatileSystemSuffix(systemPrompt: String?): Pair<String?, String?> {
-        if (systemPrompt.isNullOrBlank()) return systemPrompt to null
-        val volatileMarkers = listOf(
-            "\n\n## Retrieved Memories",
-            "\n\n## Relevant Past Excerpts",
-            "\n\n## Memory Note",
-            "\n\n## Routing Hint",
-            "\n\n## Life Hub Context",
-            "\n\n## Vision Extraction Hint",
-            "\n\n## Current Time",
-            "\n\n## Approved External Web Results",
-        )
-        val splitAt = volatileMarkers.mapNotNull { marker ->
-            systemPrompt.indexOf(marker).takeIf { it >= 0 }
-        }.minOrNull() ?: return systemPrompt to null
-        val stable = systemPrompt.substring(0, splitAt).trimEnd()
-        val volatile = systemPrompt.substring(splitAt).trim()
-        return stable.takeIf { it.isNotBlank() } to volatile.takeIf { it.isNotBlank() }
-    }
 
     companion object {
         /** [InferenceRequest.options] key: Gemini 3+ thinking level ("minimal", "low", "medium", "high"). */

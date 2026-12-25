@@ -23,13 +23,7 @@ import dev.kira.domain.tools.effects.DispatchResult
 import dev.kira.domain.tools.effects.EffectExecutor
 import dev.kira.domain.tools.effects.EffectRequest
 import dev.kira.domain.tools.effects.TaintSource
-import io.ktor.client.request.header
-import io.ktor.client.request.request
-import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsText
-import io.ktor.http.ContentType
-import io.ktor.http.HttpMethod
-import io.ktor.http.contentType
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -142,6 +136,10 @@ class AssistantAndRoutineService(
                 ?: return Outcome.Failure(KiraError.InvalidRequest("invalid webhook URL: ${wh.url}"))
             if (origin.scheme != "https" && origin.host !in LOCAL_HOSTS) {
                 return Outcome.Failure(KiraError.Policy("webhooks must use https"))
+            }
+            val ref = wh.secretRef?.trim()?.takeIf { it.isNotEmpty() }
+            if (ref != null && !isAllowedWebhookSecretRef(ref)) {
+                return Outcome.Failure(KiraError.Policy("webhook secret_ref must start with '$WEBHOOK_SECRET_REF_PREFIX'"))
             }
         }
         val normalized = assistant.copy(
@@ -465,9 +463,32 @@ fun registerPhase3Tools(
             if (origin.scheme != "https" && origin.host !in setOf("localhost", "127.0.0.1", "::1")) {
                 return ToolOutcome.Error("policy_denied", "webhooks must use https")
             }
+            val secretRef = args["secret_ref"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            if (secretRef != null && !isAllowedWebhookSecretRef(secretRef)) {
+                return ToolOutcome.Error(
+                    "policy_denied",
+                    "webhook secret_ref must start with '$WEBHOOK_SECRET_REF_PREFIX'",
+                )
+            }
+            val headerName = args["header_name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            val methodName = (args["method"]?.jsonPrimitive?.contentOrNull ?: "POST").trim().uppercase()
+            val summary = buildString {
+                append("Call webhook ")
+                append(methodName)
+                append(' ')
+                append(url)
+                if (headerName != null || secretRef != null) {
+                    append(" (")
+                    val parts = mutableListOf<String>()
+                    if (headerName != null) parts += "header: $headerName"
+                    if (secretRef != null) parts += "secret_ref: $secretRef"
+                    append(parts.joinToString(", "))
+                    append(')')
+                }
+            }
             return ToolOutcome.ProposedEffect(
                 EffectRequest(ctx.spaceId, ctx.runId, KIND_WEBHOOK, name, "${origin.scheme}://${origin.host}:${origin.port}", args),
-                displaySummary = "Call webhook $url",
+                displaySummary = summary,
             )
         }
     })
@@ -565,11 +586,24 @@ fun registerPhase3Tools(
 }
 
 const val KIND_WEBHOOK = "web.webhook"
+const val WEBHOOK_SECRET_REF_PREFIX = "webhook/"
 
-/** Executes approved `web.webhook` effects strictly through [EgressBroker]. */
+/**
+ * Only secrets stored explicitly under the `webhook/` namespace may be attached to outgoing webhooks.
+ * Rejects `provider/*`, `browser/*`, `mcp/*`, `t3/*`, `daemon/*`, path traversal, and control characters.
+ */
+fun isAllowedWebhookSecretRef(ref: String): Boolean {
+    val clean = ref.trim()
+    if (!clean.startsWith(WEBHOOK_SECRET_REF_PREFIX)) return false
+    val suffix = clean.removePrefix(WEBHOOK_SECRET_REF_PREFIX)
+    if (suffix.isEmpty() || ".." in clean) return false
+    return suffix.none { it.isISOControl() || it == '\\' }
+}
+
+/** Executes approved `web.webhook` effects strictly through [EgressBroker.sendWebhook]. */
 fun webhookEffectExecutor(
     broker: EgressBroker,
-    secretLookup: suspend (String) -> String? = { null },
+    secretLookup: suspend (String) -> ByteArray? = { null },
 ): EffectExecutor = EffectExecutor { effect ->
     val json = Json { ignoreUnknownKeys = true }
     val ceo = runCatching { json.parseToJsonElement(effect.ceoJson).jsonObject }.getOrNull()
@@ -580,35 +614,64 @@ fun webhookEffectExecutor(
     if (origin.scheme != "https" && origin.host !in setOf("localhost", "127.0.0.1", "::1")) {
         return@EffectExecutor DispatchResult.Failed("webhooks must use https")
     }
-    val methodName = (args["method"]?.jsonPrimitive?.contentOrNull ?: "POST").uppercase()
-    val method = when (methodName) {
-        "PUT" -> HttpMethod.Put
-        "PATCH" -> HttpMethod.Patch
-        "GET" -> HttpMethod.Get
-        else -> HttpMethod.Post
+    val methodName = (args["method"]?.jsonPrimitive?.contentOrNull ?: "POST").trim().uppercase()
+    if (methodName !in setOf("GET", "POST", "PUT", "PATCH")) {
+        return@EffectExecutor DispatchResult.Failed("unsupported webhook method: $methodName")
     }
     val payload = args["payload"]?.toString()
-    val headerName = args["header_name"]?.jsonPrimitive?.contentOrNull
-    val secretRef = args["secret_ref"]?.jsonPrimitive?.contentOrNull
-    val secretValue = secretRef?.let { secretLookup(it) }
+    val headerName = args["header_name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    val secretRef = args["secret_ref"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    if (secretRef != null && !isAllowedWebhookSecretRef(secretRef)) {
+        return@EffectExecutor DispatchResult.Failed("policy_denied: webhook secret_ref must start with '$WEBHOOK_SECRET_REF_PREFIX'")
+    }
+    val secretBytes = if (secretRef != null) {
+        try {
+            secretLookup(secretRef)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            return@EffectExecutor DispatchResult.Failed("failed to resolve webhook secret: ${t.message ?: t::class.simpleName}")
+        }
+    } else {
+        null
+    }
     try {
-        val resp = broker.webhookClient(origin).request(url) {
-            this.method = method
-            if (!headerName.isNullOrBlank() && !secretValue.isNullOrBlank()) {
-                header(headerName, secretValue)
-            }
-            if (payload != null && method != HttpMethod.Get) {
-                contentType(ContentType.Application.Json)
-                setBody(payload)
+        val secretValue = secretBytes?.decodeToString()?.takeIf { it.isNotBlank() }
+        val headers = buildMap {
+            if (headerName != null && secretValue != null) {
+                put(headerName, secretValue)
             }
         }
-        val body = resp.bodyAsText().take(2_000)
-        if (resp.status.value in 200..299) {
-            DispatchResult.Succeeded("HTTP ${resp.status.value}: $body".trim())
-        } else {
-            DispatchResult.Failed("HTTP ${resp.status.value}: $body".trim())
+        val outcome = broker.sendWebhook(
+            url = url,
+            body = if (methodName == "GET") null else payload,
+            contentType = "application/json",
+            headers = headers,
+            maxBodyBytes = 64L * 1024L,
+            method = methodName,
+        )
+        when (outcome) {
+            is Outcome.Success -> {
+                val resp = outcome.value
+                val body = resp.body.decodeToString().take(2_000)
+                if (resp.status in 200..299) {
+                    DispatchResult.Succeeded("HTTP ${resp.status}: $body".trim())
+                } else {
+                    DispatchResult.Failed("HTTP ${resp.status}: $body".trim())
+                }
+            }
+            is Outcome.Failure -> when (val err = outcome.error) {
+                is KiraError.Policy, is KiraError.InvalidRequest ->
+                    DispatchResult.Failed(err.detail ?: err.messageKey)
+                else ->
+                    DispatchResult.Unknown(err.detail ?: err.messageKey)
+            }
         }
+    } catch (e: CancellationException) {
+        throw e
     } catch (t: Throwable) {
         DispatchResult.Unknown(t.message ?: t::class.simpleName ?: "webhook network error")
+    } finally {
+        secretBytes?.fill(0)
     }
 }

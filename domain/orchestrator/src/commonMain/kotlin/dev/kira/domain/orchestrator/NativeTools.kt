@@ -483,6 +483,7 @@ class NoteListTool(private val store: KiraStore) : KiraTool {
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         val notes = store.notes.listNotes(ctx.spaceId.value)
+        val checklistByNote = store.notes.listChecklistForSpace(ctx.spaceId.value)
         return ToolOutcome.Result(
             data = buildJsonObject {
                 put("count", notes.size)
@@ -493,7 +494,7 @@ class NoteListTool(private val store: KiraStore) : KiraTool {
                             put("title", n.title)
                             put("body", n.body)
                             put("items", buildJsonArray {
-                                store.notes.listChecklist(n.id).forEach { item ->
+                                checklistByNote[n.id].orEmpty().forEach { item ->
                                     add(buildJsonObject {
                                         put("id", item.id)
                                         put("text", item.text)
@@ -570,11 +571,10 @@ class ChecklistToggleTool(private val store: KiraStore) : KiraTool {
         }
         var autoDeletedNoteId: String? = null
         if (done && store.settings.get("app.auto_delete_completed") == "1") {
-            store.notes.listNotes(ctx.spaceId.value).forEach { note ->
-                val items = store.notes.listChecklist(note.id)
-                if (items.isNotEmpty() && items.any { it.id == itemId } && items.all { it.done != 0L }) {
-                    if (store.notes.deleteNote(note.id)) autoDeletedNoteId = note.id
-                }
+            val checklistByNote = store.notes.listChecklistForSpace(ctx.spaceId.value)
+            val targetNote = checklistByNote.entries.firstOrNull { (_, items) -> items.any { it.id == itemId } }
+            if (targetNote != null && targetNote.value.isNotEmpty() && targetNote.value.all { it.done != 0L }) {
+                if (store.notes.deleteNote(targetNote.key)) autoDeletedNoteId = targetNote.key
             }
         }
         return ToolOutcome.Result(

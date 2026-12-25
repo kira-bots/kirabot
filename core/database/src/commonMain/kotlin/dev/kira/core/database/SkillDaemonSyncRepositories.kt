@@ -58,7 +58,10 @@ class SkillRepository internal constructor(private val store: KiraStore) {
         val expired = db.skillQueries.listExpiredTrashedSkills(cutoff = cutoffMillis).executeAsList()
         if (expired.isEmpty()) return@write 0
         db.skillQueries.purgeExpiredTrashedSkills(cutoff = cutoffMillis)
-        expired.forEach { skill -> event(skill.space_id ?: "global", "skill", skill.id, "purge") }
+        expired.forEach { skill ->
+            recordDeletionTombstone("skill", skill.id)
+            event(skill.space_id ?: "global", "skill", skill.id, "purge")
+        }
         expired.size
     }
 

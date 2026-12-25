@@ -676,6 +676,17 @@
       }
     },
     {
+      "summary": "Wait for the keyboard slide-down animation to settle before tapping Send.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 8000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Send the MCP tool prompt.",
       "action": {
         "selector": {

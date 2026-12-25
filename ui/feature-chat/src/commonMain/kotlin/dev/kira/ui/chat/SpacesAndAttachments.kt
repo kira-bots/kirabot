@@ -67,12 +67,11 @@ import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.chat_attach_destination
 import dev.kira.ui.designsystem.resources.chat_attachment_adding
 import dev.kira.ui.designsystem.resources.chat_attachment_remove
-import dev.kira.ui.designsystem.resources.chat_close_picker
 import dev.kira.ui.designsystem.resources.chat_image_generated_by_fmt
 import dev.kira.ui.designsystem.resources.chat_image_save
-import dev.kira.ui.designsystem.resources.chat_image_generated_by_fmt
 import dev.kira.ui.designsystem.resources.chat_image_saved
 import dev.kira.ui.designsystem.resources.chat_image_viewer_title
+import dev.kira.ui.designsystem.resources.close
 import dev.kira.ui.designsystem.resources.space_create
 import dev.kira.ui.designsystem.resources.space_isolated
 import dev.kira.ui.designsystem.resources.space_isolated_hint
@@ -626,7 +625,7 @@ internal fun FullscreenImageViewerSheet(
                 }
                 KiraCircleIconButton(
                     icon = KiraIconKind.CLOSE,
-                    contentDescriptionText = stringResource(Res.string.chat_close_picker),
+                    contentDescriptionText = stringResource(Res.string.close),
                     onClick = close,
                     sizeDp = 32,
                     modifier = Modifier.testTag("chat.image.viewer.close"),

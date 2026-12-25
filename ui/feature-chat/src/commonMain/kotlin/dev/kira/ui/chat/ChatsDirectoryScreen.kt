@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,8 +31,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -81,6 +84,7 @@ import dev.kira.ui.designsystem.resources.chat_actions_pin
 import dev.kira.ui.designsystem.resources.chat_actions_trash
 import dev.kira.ui.designsystem.resources.chat_actions_unpin
 import dev.kira.ui.designsystem.resources.chat_main_kira
+import dev.kira.ui.designsystem.resources.chat_private_badge
 import dev.kira.ui.designsystem.resources.chat_actions_rename
 import dev.kira.ui.designsystem.resources.chat_actions_title
 import dev.kira.ui.designsystem.resources.chats_rename_save
@@ -785,7 +789,10 @@ fun ChatsDirectoryScreen(
                                                 )
                                             }
                                             if (thread.isIncognito) {
-                                                KiraStatusPill(text = "Private", tone = KiraPillTone.NEUTRAL)
+                                                KiraStatusPill(
+                                                    text = stringResource(Res.string.chat_private_badge),
+                                                    tone = KiraPillTone.NEUTRAL,
+                                                )
                                             }
                                         }
                                         if (snippet.isNotBlank()) {
@@ -994,6 +1001,8 @@ fun ChatsDirectoryScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -1062,6 +1071,7 @@ fun ChatsDirectoryScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {

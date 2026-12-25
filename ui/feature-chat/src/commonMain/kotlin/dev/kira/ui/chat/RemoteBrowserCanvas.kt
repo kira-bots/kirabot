@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package dev.kira.ui.chat
 
 import androidx.compose.foundation.Image
@@ -8,6 +10,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -258,10 +262,11 @@ fun RemoteBrowserCanvas(
         val targetBadgeText = state.daemonLabel?.takeIf { it.isNotBlank() }?.let { label ->
             stringResource(Res.string.browser_target_daemon_fmt, label)
         } ?: stringResource(Res.string.browser_target_daemon)
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(KiraSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(KiraSpacing.xs),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             KiraStatusPill(
                 text = targetBadgeText,
@@ -275,9 +280,7 @@ fun RemoteBrowserCanvas(
                 tone = KiraPillTone.WARNING,
                 showDot = true,
                 maxLines = 1,
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .testTag("remote_browser_blind_badge"),
+                modifier = Modifier.testTag("remote_browser_blind_badge"),
             )
             ViewportModeToggle(
                 mode = state.viewportMode,
@@ -428,6 +431,13 @@ fun RemoteBrowserCanvas(
         }
 
         // Arabic/RTL-safe text input bar sending Input.insertText + masked Password mode
+        val submitDraftText: () -> Unit = {
+            if (draftText.isNotEmpty()) {
+                val payload = draftText
+                draftText = ""
+                callbacks.onInsertText(payload)
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -446,6 +456,7 @@ fun RemoteBrowserCanvas(
                     keyboardType = if (maskInput) KeyboardType.Password else KeyboardType.Text,
                     imeAction = ImeAction.Send,
                 ),
+                onImeAction = submitDraftText,
                 trailingAction = {
                     KiraIconButton(
                         contentDescription = stringResource(Res.string.remote_browser_mask_toggle_cd),
@@ -465,20 +476,17 @@ fun RemoteBrowserCanvas(
             KiraButton(
                 text = stringResource(Res.string.remote_browser_send_text),
                 enabled = draftText.isNotEmpty(),
-                onClick = {
-                    val payload = draftText
-                    draftText = ""
-                    callbacks.onInsertText(payload)
-                },
+                onClick = submitDraftText,
                 modifier = Modifier.testTag("remote_browser_insert_btn"),
             )
         }
 
         // Special keys (Backspace / Enter / Tab) + primary "Done — Hand Back to Kira" CTA
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(KiraSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(KiraSpacing.xs),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             KiraButton(
                 text = stringResource(Res.string.remote_browser_key_backspace),

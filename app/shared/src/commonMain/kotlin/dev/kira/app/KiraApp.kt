@@ -922,6 +922,7 @@ fun KiraApp(
                                             navigation = navigation.openSubscreen(KiraRoute.SettingsSectionRoute(SettingsSection.MODELS))
                                         },
                                         onClose = onTopBarBack,
+                                        showTopBar = !expanded,
                                     )
                                     is KiraRoute.Inbox -> InboxScreen(
                                         state = ui.inbox,

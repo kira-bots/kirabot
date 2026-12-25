@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -313,10 +314,11 @@ fun McpServersScreen(
                                     }
                                 }
                             }
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (srv.quarantined && onUnquarantineServer != null) {
                                     KiraButton(
@@ -336,12 +338,13 @@ fun McpServersScreen(
                                     style = KiraButtonStyle.Secondary,
                                     modifier = Modifier.testTag("mcp.refresh.${srv.id}"),
                                 )
-                                Spacer(Modifier.weight(1f))
                                 KiraPlainIconButton(
                                     contentDescription = stringResource(Res.string.mcp_disconnect_named, srv.label),
                                     onClick = { serverToDisconnect = srv.id },
                                     enabled = !srv.busy,
-                                    modifier = Modifier.testTag("mcp.remove.${srv.id}"),
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                                        .testTag("mcp.remove.${srv.id}"),
                                 ) {
                                     KiraVectorIcon(
                                         kind = KiraIconKind.DELETE,
@@ -631,7 +634,9 @@ fun McpServersScreen(
                                         contentDescription = stringResource(Res.string.saved_scripts_delete),
                                         onClick = { onDeleteSavedScript(script.id) },
                                         enabled = !script.busy,
-                                        modifier = Modifier.testTag("scripts.delete.${script.id}"),
+                                        modifier = Modifier
+                                            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                                            .testTag("scripts.delete.${script.id}"),
                                     ) {
                                         KiraVectorIcon(
                                             kind = KiraIconKind.DELETE,
@@ -661,6 +666,7 @@ fun McpServersScreen(
                 serverToDisconnect = null
                 onRemoveServer(serverId)
             },
+            modifier = Modifier.testTag("mcp.remove.dialog"),
         )
     }
 }

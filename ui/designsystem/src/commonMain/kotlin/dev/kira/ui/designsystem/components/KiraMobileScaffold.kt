@@ -327,20 +327,30 @@ fun KiraMobileScaffold(
                 guaranteedOverlay
             }
             val toolbarVisible = showTopBar && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed
+            val scrolledUnderStatusBar = (hiddenOnScroll || materialCollapsed) && statusTop > 0.dp
             val scrimAlpha by animateFloatAsState(
                 targetValue = if (toolbarVisible || statusTop > 0.dp) 1f else 0f,
                 animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                 label = "top-bar-scrim",
             )
+            // Keep the top scrim strictly within `topInset` at rest so it never paints a veil over
+            // top controls (Chat / Machines / Settings). Only extend slightly past `statusTop` while
+            // the toolbar is collapsed on scroll so scrolling content does not bleed over system icons.
             val scrimHeight = when {
-                toolbarVisible -> topInset + 18.dp
-                statusTop > 0.dp -> statusTop + 22.dp
+                toolbarVisible -> topInset
+                scrolledUnderStatusBar -> statusTop + 12.dp
+                statusTop > 0.dp -> statusTop
                 else -> 0.dp
             }
             // Keep the status-bar band (clock, Dynamic Island, battery) 100% opaque surface color
             // even when the top toolbar collapses so scrolled text never bleeds over system icons.
             val solidStop = if (scrimHeight > 0.dp) {
-                ((if (toolbarVisible) topInset * 0.72f else statusTop + 4.dp) / scrimHeight).coerceIn(0.45f, 0.85f)
+                when {
+                    toolbarVisible && statusTop > 0.dp -> (statusTop / scrimHeight).coerceIn(0.35f, 0.78f)
+                    toolbarVisible -> 0.62f
+                    scrolledUnderStatusBar -> (statusTop / scrimHeight).coerceIn(0.55f, 0.85f)
+                    else -> 0.82f
+                }
             } else {
                 0.7f
             }

@@ -118,6 +118,7 @@ fun VoiceScreen(
     onClose: () -> Unit = {},
     onToggleMicrophone: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    showTopBar: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalKiraStrings.current
@@ -199,25 +200,27 @@ fun VoiceScreen(
             .testTag("voice.root"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            KiraCircleIconButton(
-                icon = KiraIconKind.BACK,
-                contentDescriptionText = stringResource(Res.string.back),
-                onClick = onClose,
-                sizeDp = 36,
-                modifier = Modifier.testTag("voice.close"),
-            )
-            Text(
-                text = strings.voiceTitle,
-                modifier = Modifier.weight(1f),
-                style = Kira.typography.title,
-                color = colors.onSurface,
-                textAlign = TextAlign.Start,
-            )
+        if (showTopBar) {
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                KiraCircleIconButton(
+                    icon = KiraIconKind.BACK,
+                    contentDescriptionText = stringResource(Res.string.back),
+                    onClick = onClose,
+                    sizeDp = 36,
+                    modifier = Modifier.testTag("voice.close"),
+                )
+                Text(
+                    text = strings.voiceTitle,
+                    modifier = Modifier.weight(1f),
+                    style = Kira.typography.title,
+                    color = colors.onSurface,
+                    textAlign = TextAlign.Start,
+                )
+            }
         }
 
         BoxWithConstraints(

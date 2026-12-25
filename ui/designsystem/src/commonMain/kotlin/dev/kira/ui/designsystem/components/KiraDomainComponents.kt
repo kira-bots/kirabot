@@ -444,6 +444,7 @@ fun KiraTextField(
     inputModifier: Modifier = Modifier,
     textDirection: TextDirection = TextDirection.Content,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    onImeAction: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(if (singleLine) 12.dp else KiraRadius.l)
     // A late echo of an earlier keystroke must not overwrite newer typing (see TextFieldSync).
@@ -458,6 +459,13 @@ fun KiraTextField(
     val dismissKeyboard: () -> Unit = {
         focusManager.clearFocus()
         keyboardController?.hide()
+    }
+    val handleImeAction: () -> Unit = {
+        if (onImeAction != null) {
+            onImeAction()
+        } else {
+            dismissKeyboard()
+        }
     }
     val isMultiLineEditor = !singleLine && minLines > 1
     Row(
@@ -477,7 +485,21 @@ fun KiraTextField(
                 modifier = if (isMultiLineEditor) Modifier.padding(top = 12.dp) else Modifier,
             )
         }
-        val rtlText = textDirection == TextDirection.Content && isFirstStrongRtl(shown)
+        val layoutIsRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val effectiveRtl = when (textDirection) {
+            TextDirection.Rtl -> true
+            TextDirection.Ltr -> false
+            TextDirection.ContentOrRtl -> firstStrongDirectionRtlOrNull(shown) ?: true
+            TextDirection.ContentOrLtr -> firstStrongDirectionRtlOrNull(shown) ?: false
+            else -> firstStrongDirectionRtlOrNull(shown) ?: layoutIsRtl
+        }
+        val alignedWithLayout = effectiveRtl == layoutIsRtl
+        val resolvedTextDirection = when (textDirection) {
+            TextDirection.Ltr -> TextDirection.Ltr
+            TextDirection.Rtl -> TextDirection.Rtl
+            else -> if (effectiveRtl) TextDirection.Rtl else TextDirection.Ltr
+        }
+        val resolvedTextAlign = if (effectiveRtl) TextAlign.Right else TextAlign.Left
         BasicTextField(
             value = shown,
             onValueChange = {
@@ -490,14 +512,15 @@ fun KiraTextField(
             maxLines = maxLines,
             textStyle = Kira.typography.body.copy(
                 color = Kira.colors.onSurface,
-                textDirection = if (rtlText) TextDirection.Rtl else textDirection,
-                textAlign = if (rtlText) TextAlign.Right else TextAlign.Left,
+                textDirection = resolvedTextDirection,
+                textAlign = resolvedTextAlign,
             ),
             cursorBrush = SolidColor(Kira.colors.primary),
             keyboardOptions = effectiveKeyboardOptions,
             keyboardActions = KeyboardActions(
-                onDone = { dismissKeyboard() },
-                onSearch = { dismissKeyboard() },
+                onDone = { handleImeAction() },
+                onSearch = { handleImeAction() },
+                onSend = { handleImeAction() },
             ),
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
             modifier = inputModifier.weight(1f).semantics { contentDescription = placeholder },
@@ -506,9 +529,9 @@ fun KiraTextField(
                 Box(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
                     contentAlignment = if (isMultiLineEditor) {
-                        if (rtlText) Alignment.TopEnd else Alignment.TopStart
+                        if (alignedWithLayout) Alignment.TopStart else Alignment.TopEnd
                     } else {
-                        if (rtlText) Alignment.CenterEnd else Alignment.CenterStart
+                        if (alignedWithLayout) Alignment.CenterStart else Alignment.CenterEnd
                     },
                     propagateMinConstraints = true,
                 ) {
@@ -516,7 +539,10 @@ fun KiraTextField(
                         Text(
                             text = placeholder,
                             modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
-                            style = Kira.typography.body,
+                            style = Kira.typography.body.copy(
+                                textAlign = resolvedTextAlign,
+                                textDirection = TextDirection.Content,
+                            ),
                             color = Kira.colors.onSurfaceVariant,
                         )
                     }
@@ -623,14 +649,17 @@ fun KiraComposerBox(
             }
         }
         val field: @Composable (Modifier) -> Unit = { placement ->
-            val rtlText = isFirstStrongRtl(value.text)
+            val layoutIsRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            val effectiveRtl = firstStrongDirectionRtlOrNull(value.text) ?: layoutIsRtl
+            val alignedWithLayout = effectiveRtl == layoutIsRtl
+            val resolvedTextAlign = if (effectiveRtl) TextAlign.Right else TextAlign.Left
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 textStyle = Kira.typography.body.copy(
                     color = colors.onSurface,
-                    textDirection = if (rtlText) TextDirection.Rtl else TextDirection.Content,
-                    textAlign = if (rtlText) TextAlign.Right else TextAlign.Left,
+                    textDirection = if (effectiveRtl) TextDirection.Rtl else TextDirection.Ltr,
+                    textAlign = resolvedTextAlign,
                 ),
                 cursorBrush = SolidColor(colors.primary),
                 maxLines = if (stacked) 2 else 5,
@@ -647,14 +676,17 @@ fun KiraComposerBox(
                     ) {
                         Box(
                             modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = if (rtlText) Alignment.CenterEnd else Alignment.CenterStart,
+                            contentAlignment = if (alignedWithLayout) Alignment.CenterStart else Alignment.CenterEnd,
                             propagateMinConstraints = true,
                         ) {
                             if (value.text.isEmpty()) {
                                 Text(
                                     text = placeholder,
                                     modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
-                                    style = Kira.typography.body,
+                                    style = Kira.typography.body.copy(
+                                        textAlign = resolvedTextAlign,
+                                        textDirection = TextDirection.Content,
+                                    ),
                                     color = colors.onSurfaceVariant,
                                 )
                             }
@@ -900,7 +932,7 @@ private fun isStrongLtrChar(c: Char): Boolean = !isStrongRtlChar(c) && c.isLette
  * Skips inline backtick code spans first so an Arabic sentence starting with `` `code` ``
  * is still laid out right-to-left instead of flipping to LTR.
  */
-internal fun isFirstStrongRtl(text: String): Boolean {
+internal fun firstStrongDirectionRtlOrNull(text: String): Boolean? {
     fun scan(s: String): Boolean? {
         for (c in s) {
             if (isStrongRtlChar(c)) return true
@@ -922,8 +954,10 @@ internal fun isFirstStrongRtl(text: String): Boolean {
             i++
         }
     }
-    return scan(withoutInlineCode) ?: scan(text) ?: false
+    return scan(withoutInlineCode) ?: scan(text)
 }
+
+internal fun isFirstStrongRtl(text: String): Boolean = firstStrongDirectionRtlOrNull(text) ?: false
 
 private fun leadingIndentLevel(line: String): Int {
     var spaces = 0

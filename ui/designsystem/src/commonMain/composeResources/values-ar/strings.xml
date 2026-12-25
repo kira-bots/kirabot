@@ -1111,4 +1111,10 @@
     <string name="automations_script_source_placeholder">كود السكريبت (python3 / sh / node)…</string>
     <string name="automations_script_save">حفظ السكريبت</string>
     <string name="automations_script_saved_toast">تم الحفظ في مكتبة السكريبتات</string>
+    <string name="chat_private_badge">خاصة</string>
+    <string name="settings_execution_revoke_confirm_title">إلغاء مفاتيح API من الخادم؟</string>
+    <string name="settings_execution_revoke_confirm_body">سيؤدي هذا إلى إزالة مفاتيح المزوّد من خزنة الخادم المقترن. ستتوقف المحادثات بالخلفية على الخادم حتى تتم إعادة تزويد المفاتيح.</string>
+    <string name="settings_web_search_provider_plus_open_web">%1$s + الإنترنت المفتوح</string>
+    <string name="settings_debug_sink_sent_fmt">أُرسل %1$d</string>
+    <string name="settings_debug_sink_dropped_fmt">أُسقط %1$d</string>
 </resources>

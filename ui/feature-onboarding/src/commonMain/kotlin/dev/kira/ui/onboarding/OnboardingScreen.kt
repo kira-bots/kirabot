@@ -92,7 +92,7 @@ fun OnboardingScreen(
     val scope = rememberCoroutineScope()
     var step by rememberSaveable { mutableIntStateOf(initialStep.coerceIn(0, 2)) }
     var selectedProvider by rememberSaveable { mutableStateOf("openai") }
-    var apiKey by rememberSaveable { mutableStateOf("") }
+    var apiKey by remember { mutableStateOf("") }
     var connecting by remember { mutableStateOf(false) }
     var connectError by remember { mutableStateOf(false) }
     val quickProviders = remember {

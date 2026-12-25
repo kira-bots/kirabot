@@ -1111,4 +1111,10 @@
     <string name="automations_script_source_placeholder">Script source code (python3 / sh / node)…</string>
     <string name="automations_script_save">Save script</string>
     <string name="automations_script_saved_toast">Saved to Scripts library</string>
+    <string name="chat_private_badge">Private</string>
+    <string name="settings_execution_revoke_confirm_title">Revoke daemon API keys?</string>
+    <string name="settings_execution_revoke_confirm_body">This removes provisioned provider keys from your paired daemon vault. Background turns on the daemon will stop until keys are provisioned again.</string>
+    <string name="settings_web_search_provider_plus_open_web">%1$s + Open Web</string>
+    <string name="settings_debug_sink_sent_fmt">Sent %1$d</string>
+    <string name="settings_debug_sink_dropped_fmt">Dropped %1$d</string>
 </resources>

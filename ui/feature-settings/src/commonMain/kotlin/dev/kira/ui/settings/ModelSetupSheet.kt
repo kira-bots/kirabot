@@ -95,7 +95,11 @@ fun ModelSetupSheet(
     val compatible = provider == ModelProvider.COMPATIBLE
     val canSave = modelId.isNotBlank() && (if (compatible) endpoint.isNotBlank() else apiKey.isNotBlank())
 
-    KiraSheet(onDismiss = { if (!saving) onDismiss() }, canDismiss = !saving) { close ->
+    KiraSheet(
+        onDismiss = { if (!saving) onDismiss() },
+        canDismiss = !saving,
+        modifier = Modifier.testTag("model.setup.sheet"),
+    ) { close ->
         Column(
             modifier = Modifier.imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),

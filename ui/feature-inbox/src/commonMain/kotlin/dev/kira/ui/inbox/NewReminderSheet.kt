@@ -2,14 +2,13 @@
 
 package dev.kira.ui.inbox
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -154,7 +153,7 @@ internal fun NewReminderSheet(onSave: suspend (String, String, String) -> Boolea
                 KiraDatePicker(day, { selected ->
                     if (selected != null) day = selected
                     past = false
-                }, modifier = Modifier.horizontalScroll(rememberScrollState()).width(360.dp).testTag("inbox.reminder.calendar"))
+                }, modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth().testTag("inbox.reminder.calendar"))
             }
             KiraListRow(
                 title = stringResource(Res.string.reminder_time),

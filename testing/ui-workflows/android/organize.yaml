@@ -276,6 +276,29 @@
       }
     },
     {
+      "summary": "Scroll the chat options sheet so Export rows sit well above Android's bottom clipboard preview.",
+      "action": {
+        "command": "element.scroll",
+        "params": {
+          "selector": {
+            "resource_id": "chat.actions.sheet"
+          },
+          "direction": "down",
+          "distance": 0.45
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "chat.actions.export.json",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Copy the chat as Markdown.",
       "action": {
         "selector": {

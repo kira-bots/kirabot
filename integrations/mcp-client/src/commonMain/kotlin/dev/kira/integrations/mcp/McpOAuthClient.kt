@@ -192,6 +192,7 @@ class McpOAuthClient(
                 Outcome.Failure(t.toKiraError())
             }
             if (attempt is Outcome.Success) return attempt
+            if (attempt is Outcome.Failure && attempt.error is KiraError.Policy) return attempt
             lastFailure = attempt
         }
         return lastFailure

@@ -656,19 +656,30 @@
       }
     },
     {
+      "summary": "Dismiss the keyboard via the composer bar chevron before sending so the full HITL approval card will be visible.",
+      "action": {
+        "selector": {
+          "accessibility_id": "chat.composer.dismiss-keyboard",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "role": "button",
+            "label": "Settings",
+            "visible": true
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
       "summary": "Send the MCP tool prompt.",
       "action": {
         "selector": {
           "accessibility_id": "chat.composer.send",
-          "visible": true
-        }
-      }
-    },
-    {
-      "summary": "Dismiss the keyboard via the composer bar chevron so the full HITL approval card is visible.",
-      "action": {
-        "selector": {
-          "accessibility_id": "chat.composer.dismiss-keyboard",
           "visible": true
         }
       }

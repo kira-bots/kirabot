@@ -191,7 +191,7 @@
       }
     },
     {
-      "summary": "Dismiss any remaining keyboard with Escape and verify the system typing key is offscreen before using the reply actions.",
+      "summary": "Dismiss any remaining keyboard with Escape and wait for the bottom tab bar to settle before using the reply actions.",
       "action": {
         "command": "keyboard.press",
         "params": {
@@ -203,11 +203,11 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "q",
             "role": "button",
+            "label": "Settings",
             "visible": true
           },
-          "state": "absent"
+          "state": "present"
         },
         "timeout_ms": 8000
       }

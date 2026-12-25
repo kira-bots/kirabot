@@ -592,10 +592,8 @@
     {
       "summary": "Dismiss the keyboard so the bottom tab bar is visible.",
       "action": {
-        "selector": {
-          "resource_id": "chat.composer.dismiss-keyboard",
-          "visible": true
-        }
+        "command": "keyboard.dismiss",
+        "params": {}
       },
       "expect": {
         "element": {

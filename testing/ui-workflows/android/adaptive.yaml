@@ -268,9 +268,9 @@
           "selector": {
             "resource_id": "nav.inbox"
           },
-          "direction": "down",
-          "step_distance": 0.25,
-          "max_scrolls": 12
+          "direction": "auto",
+          "step_distance": 0.2,
+          "max_scrolls": 20
         }
       },
       "expect": {

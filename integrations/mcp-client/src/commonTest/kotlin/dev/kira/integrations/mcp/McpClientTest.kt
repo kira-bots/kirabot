@@ -655,7 +655,7 @@ class McpClientTest {
         assertIs<Outcome.Failure>(client.initialize(server))
         // Second initialize succeeds and must NOT send "stale-failed-sess".
         val tools = assertIs<Outcome.Success<List<McpToolSpec>>>(client.listTools(server)).value
-        assertEquals(listOf(null, null), initSeenSessionHeaders, "initialize must never send Mcp-Session-Id")
+        assertEquals(listOf<String?>(null, null), initSeenSessionHeaders, "initialize must never send Mcp-Session-Id")
         assertEquals("good-sess", toolsSeenSessionHeader)
         assertEquals(listOf("sse_tool"), tools.map { it.name })
         broker.close()

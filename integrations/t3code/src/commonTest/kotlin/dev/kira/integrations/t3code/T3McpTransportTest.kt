@@ -381,14 +381,14 @@ class T3McpTransportTest {
         assertIs<KiraError.ProviderUnavailable>(
             assertIs<Outcome.Failure>(transport.launchThread(target, "p1", "T", "M", "approval-required", "req")).error,
         )
-        assertEquals(emptyList(), assertIs<Outcome.Success<List<*>>>(transport.listPendingRequests(target, "th-bad")).value)
+        assertTrue(assertIs<Outcome.Success<List<*>>>(transport.listPendingRequests(target, "th-bad")).value.isEmpty())
 
         // Malformed WS RPC frames with non-primitive fields must not throw IllegalArgumentException.
         assertNull(T3WsRpcBridge.parseRpcExit("rpc-1", """{"_tag":{"bad":1},"requestId":[]}"""))
         val badProjection = Json.parseToJsonElement(
             """{"thread":{"runtimeRequests":[{"requestId":{"obj":1},"status":[]}]}}""",
         ) as JsonObject
-        assertEquals(emptyList(), T3WsRpcBridge.parseRuntimeRequests("th-1", badProjection))
+        assertTrue(T3WsRpcBridge.parseRuntimeRequests("th-1", badProjection).isEmpty())
 
         // Two separate T3WsRpcBridge instances (simulating app restart) must generate distinct commandIds with random entropy.
         val emptySecrets = object : SecretStore {

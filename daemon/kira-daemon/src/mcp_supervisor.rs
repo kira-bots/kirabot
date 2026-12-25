@@ -79,8 +79,9 @@ struct StdioProcess {
 impl StdioProcess {
     fn terminate_group(&mut self) {
         #[cfg(unix)]
-        if let Some(pgid) = self.pgid {
+        if let Some(pgid) = self.pgid.take() {
             // SAFETY: pgid is a positive process group ID created by this process via process_group(0).
+            // `.take()` ensures Drop never sends SIGKILL again after child.wait() has reaped the PID.
             unsafe {
                 libc::killpg(pgid, libc::SIGKILL);
             }

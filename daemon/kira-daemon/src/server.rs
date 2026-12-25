@@ -12,7 +12,10 @@ use crate::db::{
     ScheduledOccurrenceRow, VaultGrantRow,
 };
 use crate::mcp_supervisor::{McpSupervisor, McpSupervisorError};
-use crate::ota::{execute_github_self_update, execute_ota_update, schedule_self_restart, OtaUpdateRequest};
+use crate::ota::{
+    execute_github_self_update, execute_ota_update, schedule_self_restart_with_cleanup,
+    OtaUpdateRequest,
+};
 use crate::scheduler::{deterministic_occurrence_id, RoutineScheduler};
 use axum::body::{to_bytes, Body};
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -770,19 +773,63 @@ async fn dispatch_rpc(
                     "reading private keys, vault material, or daemon state files is blocked".into(),
                 ));
             }
-            let raw = tokio::fs::read(&resolved).await.map_err(|e| {
+            let meta = tokio::fs::metadata(&resolved).await.map_err(|e| {
                 (
                     StatusCode::BAD_REQUEST,
                     "fs_error",
-                    format!("cannot read '{}': {e}", resolved.display()),
+                    format!("cannot stat '{}': {e}", resolved.display()),
                 )
             })?;
+            if !meta.is_file() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "not_a_regular_file",
+                    format!("'{}' is not a regular file", resolved.display()),
+                ));
+            }
+            let file = tokio::fs::File::open(&resolved).await.map_err(|e| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    "fs_error",
+                    format!("cannot open '{}': {e}", resolved.display()),
+                )
+            })?;
+            let fd_meta = file.metadata().await.map_err(|e| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    "fs_error",
+                    format!("cannot stat opened file '{}': {e}", resolved.display()),
+                )
+            })?;
+            if !fd_meta.is_file() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "not_a_regular_file",
+                    format!("'{}' is not a regular file", resolved.display()),
+                ));
+            }
+            let cap_hint = (max_bytes + 1)
+                .min(usize::try_from(fd_meta.len().saturating_add(1)).unwrap_or(max_bytes + 1));
+            let mut raw = Vec::with_capacity(cap_hint);
+            {
+                use tokio::io::AsyncReadExt;
+                file.take((max_bytes + 1) as u64)
+                    .read_to_end(&mut raw)
+                    .await
+                    .map_err(|e| {
+                        (
+                            StatusCode::BAD_REQUEST,
+                            "fs_error",
+                            format!("cannot read '{}': {e}", resolved.display()),
+                        )
+                    })?;
+            }
             let truncated = raw.len() > max_bytes;
             let slice = &raw[..raw.len().min(max_bytes)];
             let content = String::from_utf8_lossy(slice).to_string();
             Ok(json!({
                 "path": resolved.to_string_lossy(),
-                "bytes": raw.len(),
+                "bytes": fd_meta.len(),
                 "truncated": truncated,
                 "content": content,
             }))
@@ -1470,47 +1517,8 @@ async fn dispatch_rpc(
                 .filter(|s| !s.is_empty() && s.len() <= 64)
                 .map(ToString::to_string)
                 .or_else(|| Some("kira_chime.caf".to_string()));
-            let parsed_url = url::Url::parse(&relay_url).map_err(|_| {
-                (StatusCode::BAD_REQUEST, "invalid_params", "relay_url must be a valid URL".into())
-            })?;
-            if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    "invalid_params",
-                    "relay_url must not embed userinfo credentials".into(),
-                ));
-            }
-            let host_canonical = kira_cdp::ssrf_proxy::canonical_host(
-                parsed_url.host_str().unwrap_or_default(),
-            );
-            let allow_test_loopback =
-                cfg!(test) && matches!(host_canonical.as_str(), "127.0.0.1" | "localhost" | "::1");
-            if parsed_url.scheme() != "https" && !(parsed_url.scheme() == "http" && allow_test_loopback) {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    "invalid_params",
-                    "relay_url must use https://".into(),
-                ));
-            }
-            if !allow_test_loopback {
-                if let Some(ip) = kira_cdp::ssrf_proxy::parse_strict_ip(&host_canonical)
-                    .or_else(|| host_canonical.parse::<std::net::IpAddr>().ok())
-                {
-                    if !kira_cdp::ssrf_proxy::classify_ip(ip).is_public() {
-                        return Err((
-                            StatusCode::BAD_REQUEST,
-                            "invalid_params",
-                            format!("relay_url blocked non-public IP '{ip}'"),
-                        ));
-                    }
-                } else if let Some(reason) = kira_cdp::ssrf_proxy::blocked_host_name(&host_canonical) {
-                    return Err((
-                        StatusCode::BAD_REQUEST,
-                        "invalid_params",
-                        format!("relay_url blocked host '{host_canonical}' ({reason})"),
-                    ));
-                }
-            }
+            crate::scheduler::validate_push_relay_url_static(&relay_url)
+                .map_err(|msg| (StatusCode::BAD_REQUEST, "invalid_params", msg))?;
             use base64::Engine as _;
             let decoded_key = base64::engine::general_purpose::STANDARD
                 .decode(&key_b64)
@@ -1955,7 +1963,19 @@ async fn dispatch_rpc(
                 .await;
             let restarting = !report.already_latest && should_restart;
             if restarting {
-                schedule_self_restart(current_bin);
+                let mcp = state.mcp.clone();
+                let browser = state.browser_handler.clone();
+                let db = state.db.clone();
+                schedule_self_restart_with_cleanup(current_bin, move || async move {
+                    tracing::info!(
+                        "OTA restart: shutting down MCP servers, hibernating browser sessions, and checkpointing SQLite WAL"
+                    );
+                    mcp.shutdown_all().await;
+                    browser.shutdown_all().await;
+                    if let Err(err) = db.checkpoint_wal().await {
+                        tracing::warn!(error = %err, "SQLite WAL checkpoint before OTA exec failed");
+                    }
+                });
             }
             Ok(json!({
                 "ok": true,
@@ -1995,7 +2015,7 @@ fn scrub_child_env(cmd: &mut tokio::process::Command) {
     }
 }
 
-enum BoundedExecOutput {
+pub(crate) enum BoundedExecOutput {
     Finished {
         exit_code: i32,
         stdout: String,
@@ -2004,7 +2024,30 @@ enum BoundedExecOutput {
     TimedOut,
 }
 
-async fn wait_child_bounded(
+async fn drain_pipe_bounded<R>(mut reader: R, cap: usize, kept: Arc<std::sync::Mutex<Vec<u8>>>)
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut scratch = [0u8; 8192];
+    loop {
+        match reader.read(&mut scratch).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let mut guard = kept.lock().unwrap_or_else(|e| e.into_inner());
+                let rem = cap.saturating_sub(guard.len());
+                if rem > 0 {
+                    let take = n.min(rem);
+                    guard.extend_from_slice(&scratch[..take]);
+                }
+                // Keep draining excess bytes until EOF without closing the pipe so the child
+                // never receives SIGPIPE when producing output larger than the cap.
+            }
+        }
+    }
+}
+
+pub(crate) async fn wait_child_bounded(
     child: &mut tokio::process::Child,
     timeout_secs: u64,
     max_stdout: u64,
@@ -2015,27 +2058,40 @@ async fn wait_child_bounded(
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let stdout_task = tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = Vec::new();
+    let stdout_buf = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stderr_buf = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stdout_buf_task = Arc::clone(&stdout_buf);
+    let stderr_buf_task = Arc::clone(&stderr_buf);
+    let mut stdout_task = tokio::spawn(async move {
         if let Some(out) = stdout_pipe {
-            let _ = out.take(max_stdout).read_to_end(&mut buf).await;
+            drain_pipe_bounded(out, max_stdout as usize, stdout_buf_task).await;
         }
-        buf
     });
-    let stderr_task = tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = Vec::new();
+    let mut stderr_task = tokio::spawn(async move {
         if let Some(err) = stderr_pipe {
-            let _ = err.take(max_stderr).read_to_end(&mut buf).await;
+            drain_pipe_bounded(err, max_stderr as usize, stderr_buf_task).await;
         }
-        buf
     });
 
     match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), child.wait()).await {
         Ok(Ok(status)) => {
-            let out_bytes = stdout_task.await.unwrap_or_default();
-            let err_bytes = stderr_task.await.unwrap_or_default();
+            // Bound post-exit pipe drain so detached background grandchildren inheriting
+            // stdout/stderr cannot hang the handler indefinitely.
+            let drain_timeout = std::time::Duration::from_secs(2);
+            if tokio::time::timeout(drain_timeout, &mut stdout_task)
+                .await
+                .is_err()
+            {
+                stdout_task.abort();
+            }
+            if tokio::time::timeout(drain_timeout, &mut stderr_task)
+                .await
+                .is_err()
+            {
+                stderr_task.abort();
+            }
+            let out_bytes = std::mem::take(&mut *stdout_buf.lock().unwrap_or_else(|e| e.into_inner()));
+            let err_bytes = std::mem::take(&mut *stderr_buf.lock().unwrap_or_else(|e| e.into_inner()));
             Ok(BoundedExecOutput::Finished {
                 exit_code: status.code().unwrap_or(-1),
                 stdout: String::from_utf8_lossy(&out_bytes).into_owned(),
@@ -2881,6 +2937,17 @@ async fn handle_ws_upgrade(
     ws.on_upgrade(move |socket| handle_ws_connection(state, socket))
 }
 
+async fn is_device_revoked(state: &AppState, device_id: &str) -> bool {
+    state
+        .db
+        .get_paired_device(device_id.to_string())
+        .await
+        .ok()
+        .flatten()
+        .map(|d| d.revoked)
+        .unwrap_or(true)
+}
+
 async fn handle_ws_connection(state: Arc<AppState>, socket: WebSocket) {
     let session_id = format!("ws_{}", random_hex(8));
     let challenge_nonce = random_hex(32);
@@ -2961,6 +3028,21 @@ async fn handle_ws_connection(state: Arc<AppState>, socket: WebSocket) {
                                 let _ = sender.send(WsMessage::Text(json!({ "type": "pong", "ts": now_unix_millis() }).to_string().into())).await;
                             }
                             "events.subscribe" => {
+                                if is_device_revoked(&state, &authed_device.device_id).await {
+                                    let _ = sender
+                                        .send(WsMessage::Text(
+                                            json!({
+                                                "type": "auth.error",
+                                                "code": "device_revoked",
+                                                "error": "paired device has been revoked"
+                                            })
+                                            .to_string()
+                                            .into(),
+                                        ))
+                                        .await;
+                                    let _ = sender.send(WsMessage::Close(None)).await;
+                                    break;
+                                }
                                 subscribed = true;
                                 if let Some(after) = val.get("after").and_then(|v| v.as_i64()) {
                                     if let Ok(backlog) = state.db.poll_events(after, 200).await {
@@ -2975,15 +3057,7 @@ async fn handle_ws_connection(state: Arc<AppState>, socket: WebSocket) {
                             }
                             "rpc" => {
                                 let req_id = val.get("id").cloned();
-                                let revoked = state
-                                    .db
-                                    .get_paired_device(authed_device.device_id.clone())
-                                    .await
-                                    .ok()
-                                    .flatten()
-                                    .map(|d| d.revoked)
-                                    .unwrap_or(true);
-                                if revoked {
+                                if is_device_revoked(&state, &authed_device.device_id).await {
                                     let _ = sender
                                         .send(WsMessage::Text(
                                             json!({
@@ -2996,6 +3070,7 @@ async fn handle_ws_connection(state: Arc<AppState>, socket: WebSocket) {
                                             .into(),
                                         ))
                                         .await;
+                                    let _ = sender.send(WsMessage::Close(None)).await;
                                     break;
                                 }
                                 let method = val.get("method").and_then(|v| v.as_str()).unwrap_or("");
@@ -3012,6 +3087,21 @@ async fn handle_ws_connection(state: Arc<AppState>, socket: WebSocket) {
                         }
                     }
                     WsMessage::Binary(bin) => {
+                        if is_device_revoked(&state, &authed_device.device_id).await {
+                            let _ = sender
+                                .send(WsMessage::Text(
+                                    json!({
+                                        "type": "auth.error",
+                                        "code": "device_revoked",
+                                        "error": "paired device has been revoked"
+                                    })
+                                    .to_string()
+                                    .into(),
+                                ))
+                                .await;
+                            let _ = sender.send(WsMessage::Close(None)).await;
+                            break;
+                        }
                         // Forward binary frames cleanly to the Track D (`kira-cdp`) browser hook seam!
                         match state.browser_handler.handle_ws_binary(&session_id, bin.to_vec()).await {
                             Ok(Some(reply_bytes)) => {
@@ -3033,6 +3123,21 @@ async fn handle_ws_connection(state: Arc<AppState>, socket: WebSocket) {
                 }
             }
             ev = event_rx.recv(), if subscribed => {
+                if is_device_revoked(&state, &authed_device.device_id).await {
+                    let _ = sender
+                        .send(WsMessage::Text(
+                            json!({
+                                "type": "auth.error",
+                                "code": "device_revoked",
+                                "error": "paired device has been revoked"
+                            })
+                            .to_string()
+                            .into(),
+                        ))
+                        .await;
+                    let _ = sender.send(WsMessage::Close(None)).await;
+                    break;
+                }
                 match ev {
                     Ok(record) => {
                         let frame = json!({ "type": "event", "event": EventWireDto::from(record) });

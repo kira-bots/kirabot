@@ -69,6 +69,74 @@ pub fn validate_http_fetch_url_static(raw_url: &str) -> Result<reqwest::Url, Sch
     Ok(parsed)
 }
 
+/// Validates a static push relay URL (HTTPS only unless `cfg!(test)` loopback, blocks userinfo,
+/// private/internal IPs, and internal DNS suffixes).
+pub fn validate_push_relay_url_static(raw_url: &str) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(raw_url.trim())
+        .map_err(|e| format!("relay_url must be a valid URL: {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("relay_url must not embed userinfo credentials".into());
+    }
+    let host_raw = parsed
+        .host_str()
+        .ok_or_else(|| "relay_url missing host".to_string())?;
+    let canonical = kira_cdp::ssrf_proxy::canonical_host(host_raw);
+    if canonical.is_empty() {
+        return Err("relay_url has empty host".into());
+    }
+    let allow_test_loopback =
+        cfg!(test) && matches!(canonical.as_str(), "127.0.0.1" | "localhost" | "::1");
+    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && allow_test_loopback) {
+        return Err("relay_url must use https://".into());
+    }
+    if !allow_test_loopback {
+        if let Some(ip) = kira_cdp::ssrf_proxy::parse_strict_ip(&canonical)
+            .or_else(|| canonical.parse::<std::net::IpAddr>().ok())
+        {
+            if !is_public_ip(ip) {
+                return Err(format!("relay_url blocked non-public IP '{ip}'"));
+            }
+        } else if let Some(reason) = kira_cdp::ssrf_proxy::blocked_host_name(&canonical) {
+            return Err(format!("relay_url blocked host '{canonical}' ({reason})"));
+        }
+    }
+    Ok(parsed)
+}
+
+/// Validates a push `relay_url`, resolves DNS, enforces `is_public_ip` for every resolved address
+/// (unless `cfg!(test)` loopback), and returns `(parsed_url, (host, pinned_addr))` for DNS pinning.
+pub async fn resolve_and_validate_push_relay_url(
+    raw_url: &str,
+) -> Result<(reqwest::Url, (String, std::net::SocketAddr)), String> {
+    let parsed = validate_push_relay_url_static(raw_url)?;
+    let host_raw = parsed.host_str().unwrap_or_default().to_string();
+    let canonical = kira_cdp::ssrf_proxy::canonical_host(&host_raw);
+    let allow_test_loopback =
+        cfg!(test) && matches!(canonical.as_str(), "127.0.0.1" | "localhost" | "::1");
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((canonical.as_str(), port))
+        .await
+        .map_err(|e| format!("push relay DNS lookup failed for '{canonical}': {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!(
+            "push relay DNS returned no addresses for '{canonical}'"
+        ));
+    }
+    if !allow_test_loopback {
+        for addr in &addrs {
+            if !is_public_ip(addr.ip()) {
+                return Err(format!(
+                    "blocked non-public resolved IP {} for push relay host '{}'",
+                    addr.ip(),
+                    canonical
+                ));
+            }
+        }
+    }
+    Ok((parsed, (host_raw, addrs[0])))
+}
+
 /// Validates an LLM provider `base_url`: enforces HTTPS + public/non-internal host unless
 /// `allow_localhost` is true AND the host is explicitly loopback (`127.0.0.1`, `localhost`, `::1`).
 pub fn validate_llm_base_url(raw_url: &str, allow_localhost: bool) -> Result<reqwest::Url, String> {
@@ -477,7 +545,6 @@ pub struct RoutineScheduler {
     vault: Arc<DaemonVault>,
     mcp: Arc<McpSupervisor>,
     http: reqwest::Client,
-    http_fetch_client: reqwest::Client,
     push_lock: Arc<tokio::sync::Mutex<()>>,
     device_presence: Arc<std::sync::RwLock<std::collections::HashMap<String, DeviceForegroundPresence>>>,
     ollama_base_url: String,
@@ -486,6 +553,7 @@ pub struct RoutineScheduler {
 }
 
 pub const PUSH_SUBSCRIPTIONS_META_KEY: &str = "push_subscriptions_v1";
+pub const PUSH_NONCE_HIGHWATER_META_KEY: &str = "push_nonce_highwater_v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -591,6 +659,34 @@ pub async fn save_push_subscriptions(
     let deduped = deduplicate_push_subscriptions(subs.clone());
     let json_text = serde_json::to_string(&deduped).map_err(|e| e.to_string())?;
     db.upsert_meta(PUSH_SUBSCRIPTIONS_META_KEY.to_string(), json_text)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn push_nonce_hw_key(kid: &str, epoch: u32) -> String {
+    format!("{kid}:{epoch}")
+}
+
+pub async fn load_push_nonce_highwater(
+    db: &DaemonDb,
+) -> Result<std::collections::BTreeMap<String, u64>, String> {
+    let raw = db
+        .get_meta(PUSH_NONCE_HIGHWATER_META_KEY.to_string())
+        .await
+        .map_err(|e| e.to_string())?;
+    match raw {
+        Some(text) if !text.trim().is_empty() => serde_json::from_str(&text)
+            .map_err(|e| format!("corrupt push nonce highwater store: {e}")),
+        _ => Ok(std::collections::BTreeMap::new()),
+    }
+}
+
+pub async fn save_push_nonce_highwater(
+    db: &DaemonDb,
+    hw: &std::collections::BTreeMap<String, u64>,
+) -> Result<(), String> {
+    let json_text = serde_json::to_string(hw).map_err(|e| e.to_string())?;
+    db.upsert_meta(PUSH_NONCE_HIGHWATER_META_KEY.to_string(), json_text)
         .await
         .map_err(|e| e.to_string())
 }
@@ -873,18 +969,12 @@ impl RoutineScheduler {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("reqwest rustls scheduler client");
-        let http_fetch_client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("reqwest rustls http_fetch client");
         Self {
             node_id: "local".to_string(),
             db,
             vault,
             mcp,
             http,
-            http_fetch_client,
             push_lock: Arc::new(tokio::sync::Mutex::new(())),
             device_presence: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             ollama_base_url,
@@ -909,15 +999,18 @@ impl RoutineScheduler {
     ) -> Result<usize, String> {
         let _guard = self.push_lock.lock().await;
         let mut subs = load_push_subscriptions(&self.db).await?;
+        let mut hw = load_push_nonce_highwater(&self.db).await?;
+        let hw_key = push_nonce_hw_key(&kid, epoch);
         let mut prev_delivered_seqs: Vec<i64> = subs
             .get(&device_id)
             .map(|s| s.delivered_seqs.clone())
             .unwrap_or_default();
-        let mut prev_counter = subs
-            .get(&device_id)
-            .filter(|existing| existing.kid == kid && existing.epoch == epoch)
-            .map(|existing| existing.counter)
-            .unwrap_or(0);
+        let mut prev_counter = hw.get(&hw_key).copied().unwrap_or(0);
+        if let Some(existing) = subs.get(&device_id) {
+            if existing.kid == kid && existing.epoch == epoch {
+                prev_counter = prev_counter.max(existing.counter);
+            }
+        }
         let duplicate_ids: Vec<String> = subs
             .iter()
             .filter(|(id, rec)| *id != &device_id && rec.push_handle.trim() == push_handle.trim())
@@ -925,6 +1018,9 @@ impl RoutineScheduler {
             .collect();
         for dup_id in duplicate_ids {
             if let Some(removed) = subs.remove(&dup_id) {
+                let rem_hw_key = push_nonce_hw_key(&removed.kid, removed.epoch);
+                let rem_hw = hw.get(&rem_hw_key).copied().unwrap_or(0).max(removed.counter);
+                hw.insert(rem_hw_key, rem_hw);
                 if removed.kid == kid && removed.epoch == epoch {
                     prev_counter = prev_counter.max(removed.counter);
                 }
@@ -939,6 +1035,9 @@ impl RoutineScheduler {
             let excess = prev_delivered_seqs.len() - 128;
             prev_delivered_seqs.drain(0..excess);
         }
+        let updated_hw = hw.get(&hw_key).copied().unwrap_or(0).max(prev_counter);
+        hw.insert(hw_key, updated_hw);
+        save_push_nonce_highwater(&self.db, &hw).await?;
         subs.insert(
             device_id.clone(),
             PushSubscriptionRecord {
@@ -948,7 +1047,7 @@ impl RoutineScheduler {
                 kid,
                 key_b64,
                 epoch,
-                counter: prev_counter,
+                counter: updated_hw,
                 updated_at: now_unix_millis(),
                 redact_lock_screen,
                 sound,
@@ -959,16 +1058,24 @@ impl RoutineScheduler {
         Ok(subs.len())
     }
 
-    /// Atomically unregisters a push subscription while holding `push_lock`.
+    /// Atomically unregisters a push subscription while holding `push_lock`, preserving the
+    /// monotonic `(kid, epoch)` nonce high-water counter so re-registration never reuses nonces.
     pub async fn unregister_push_subscription(
         &self,
         device_id: &str,
     ) -> Result<(bool, usize), String> {
         let _guard = self.push_lock.lock().await;
         let mut subs = load_push_subscriptions(&self.db).await?;
-        let removed = subs.remove(device_id).is_some();
+        let removed_rec = subs.remove(device_id);
+        if let Some(ref removed) = removed_rec {
+            let mut hw = load_push_nonce_highwater(&self.db).await?;
+            let hw_key = push_nonce_hw_key(&removed.kid, removed.epoch);
+            let next_hw = hw.get(&hw_key).copied().unwrap_or(0).max(removed.counter);
+            hw.insert(hw_key, next_hw);
+            save_push_nonce_highwater(&self.db, &hw).await?;
+        }
         save_push_subscriptions(&self.db, &subs).await?;
-        Ok((removed, subs.len()))
+        Ok((removed_rec.is_some(), subs.len()))
     }
 
     #[cfg(test)]
@@ -1650,11 +1757,19 @@ impl RoutineScheduler {
             if subs.is_empty() {
                 return summary;
             }
+            let Ok(mut hw) = load_push_nonce_highwater(&self.db).await else {
+                tracing::error!("failed to load push nonce highwater; aborting push dispatch fail-closed");
+                return summary;
+            };
             summary.subscriptions = subs.len();
-            let mut dirty = false;
-            for (device_id, sub) in subs.iter_mut() {
-                // Atomic idempotency guard: never dispatch the same daemon event seq twice to one subscription.
-                if ev.seq > 0 && sub.delivered_seqs.contains(&(ev.seq as i64)) {
+            let device_ids: Vec<String> = subs.keys().cloned().collect();
+            let mut delivered_dirty = false;
+            for device_id in device_ids {
+                let already_delivered = subs
+                    .get(&device_id)
+                    .map(|sub| ev.seq > 0 && sub.delivered_seqs.contains(&(ev.seq as i64)))
+                    .unwrap_or(true);
+                if already_delivered {
                     summary.skipped_foreground += 1;
                     continue;
                 }
@@ -1663,7 +1778,7 @@ impl RoutineScheduler {
                         .device_presence
                         .read()
                         .ok()
-                        .and_then(|m| m.get(device_id).copied())
+                        .and_then(|m| m.get(&device_id).copied())
                         .unwrap_or_default();
                     if presence.last_acked_seq >= ev.seq {
                         summary.skipped_foreground += 1;
@@ -1675,21 +1790,22 @@ impl RoutineScheduler {
                         continue;
                     }
                 }
-                match send_single_push(&self.http_fetch_client, &self.node_id, sub, &ev, now_ms).await {
+                match send_single_push(&self.db, &self.node_id, &mut subs, &mut hw, &device_id, &ev, now_ms).await {
                     Ok(true) => {
-                        sub.record_delivered_seq(ev.seq as i64);
-                        dirty = true;
+                        if let Some(sub) = subs.get_mut(&device_id) {
+                            sub.record_delivered_seq(ev.seq as i64);
+                        }
+                        delivered_dirty = true;
                         summary.delivered += 1;
                     }
                     Ok(false) => {}
                     Err(err) => {
-                        dirty = true;
                         summary.failed += 1;
-                        tracing::warn!(device_id = %sub.device_id, error = %err, "E2EE push relay delivery failed");
+                        tracing::warn!(device_id = %device_id, error = %err, "E2EE push relay delivery failed");
                     }
                 }
             }
-            if dirty {
+            if delivered_dirty {
                 let _ = save_push_subscriptions(&self.db, &subs).await;
             }
         }
@@ -1708,7 +1824,6 @@ impl RoutineScheduler {
         // poll cycle (default 12s) so an actively open client acks `ev.seq` without racing an APNs push.
         if !deferred_devices.is_empty() {
             let db = self.db.clone();
-            let client = self.http_fetch_client.clone();
             let push_lock = self.push_lock.clone();
             let presence_map = self.device_presence.clone();
             let node_id = self.node_id.clone();
@@ -1720,7 +1835,11 @@ impl RoutineScheduler {
                 let Ok(mut subs) = load_push_subscriptions(&db).await else {
                     return;
                 };
-                let mut dirty = false;
+                let Ok(mut hw) = load_push_nonce_highwater(&db).await else {
+                    tracing::error!("failed to load push nonce highwater; aborting deferred push fail-closed");
+                    return;
+                };
+                let mut delivered_dirty = false;
                 let send_ms = now_unix_millis();
                 for device_id in deferred_devices {
                     let acked = presence_map
@@ -1732,25 +1851,28 @@ impl RoutineScheduler {
                     if acked {
                         continue;
                     }
-                    if let Some(sub) = subs.get_mut(&device_id) {
-                        if deferred_ev.seq > 0 && sub.delivered_seqs.contains(&(deferred_ev.seq as i64)) {
-                            continue;
-                        }
-                        match send_single_push(&client, &node_id, sub, &deferred_ev, send_ms).await {
-                            Ok(true) => {
+                    let should_send = subs
+                        .get(&device_id)
+                        .map(|sub| !(deferred_ev.seq > 0 && sub.delivered_seqs.contains(&(deferred_ev.seq as i64))))
+                        .unwrap_or(false);
+                    if !should_send {
+                        continue;
+                    }
+                    match send_single_push(&db, &node_id, &mut subs, &mut hw, &device_id, &deferred_ev, send_ms).await {
+                        Ok(true) => {
+                            if let Some(sub) = subs.get_mut(&device_id) {
                                 sub.record_delivered_seq(deferred_ev.seq as i64);
-                                dirty = true;
-                                tracing::info!(device_id = %sub.device_id, seq = deferred_ev.seq, "deferred E2EE push relay delivered");
                             }
-                            Ok(false) => {}
-                            Err(err) => {
-                                dirty = true;
-                                tracing::warn!(device_id = %sub.device_id, error = %err, "deferred E2EE push relay delivery failed");
-                            }
+                            delivered_dirty = true;
+                            tracing::info!(device_id = %device_id, seq = deferred_ev.seq, "deferred E2EE push relay delivered");
+                        }
+                        Ok(false) => {}
+                        Err(err) => {
+                            tracing::warn!(device_id = %device_id, error = %err, "deferred E2EE push relay delivery failed");
                         }
                     }
                 }
-                if dirty {
+                if delivered_dirty {
                     let _ = save_push_subscriptions(&db, &subs).await;
                 }
             });
@@ -1766,22 +1888,24 @@ impl RoutineScheduler {
     ) -> Result<String, SchedulerError> {
         let parsed = validate_http_fetch_url_static(raw_url)
             .map_err(|e| SchedulerError::Execution(e.to_string()))?;
-        let host = parsed.host_str().unwrap_or_default().to_string();
+        let host_raw = parsed.host_str().unwrap_or_default().to_string();
+        let canonical = kira_cdp::ssrf_proxy::canonical_host(&host_raw);
         let port = parsed.port_or_known_default().unwrap_or(443);
-        // Resolve DNS up front and enforce that every resolved address is publicly routable (SSRF guard).
-        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+        // Resolve DNS up front using canonical_host (handles bracketed IPv6 literals) and enforce
+        // that every resolved address is publicly routable (SSRF guard).
+        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((canonical.as_str(), port))
             .await
-            .map_err(|e| SchedulerError::Execution(format!("http_fetch DNS lookup failed for '{host}': {e}")))?
+            .map_err(|e| SchedulerError::Execution(format!("http_fetch DNS lookup failed for '{canonical}': {e}")))?
             .collect();
         if addrs.is_empty() {
-            return Err(SchedulerError::Execution(format!("http_fetch DNS returned no addresses for '{host}'")));
+            return Err(SchedulerError::Execution(format!("http_fetch DNS returned no addresses for '{canonical}'")));
         }
         for addr in &addrs {
             if !is_public_ip(addr.ip()) {
                 return Err(SchedulerError::Execution(format!(
                     "blocked non-public resolved IP {} for host '{}'",
                     addr.ip(),
-                    host
+                    canonical
                 )));
             }
         }
@@ -1789,7 +1913,7 @@ impl RoutineScheduler {
         let pinned_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
-            .resolve(&host, addrs[0])
+            .resolve(&host_raw, addrs[0])
             .build()
             .map_err(|e| SchedulerError::Execution(format!("http_fetch client build: {e}")))?;
         let mut resp = pinned_client
@@ -2145,19 +2269,38 @@ fn format_thousands(num_str: &str) -> String {
 }
 
 async fn send_single_push(
-    client: &reqwest::Client,
+    db: &DaemonDb,
     node_id: &str,
-    sub: &mut PushSubscriptionRecord,
+    subs: &mut std::collections::BTreeMap<String, PushSubscriptionRecord>,
+    hw: &mut std::collections::BTreeMap<String, u64>,
+    device_id: &str,
     ev: &DaemonPushEvent,
     now_ms: i64,
 ) -> Result<bool, String> {
     use base64::Engine as _;
+
+    let (relay_url_raw, key_b64) = {
+        let Some(sub) = subs.get(device_id) else {
+            return Ok(false);
+        };
+        (sub.relay_url.clone(), sub.key_b64.clone())
+    };
+
+    // 1. Validate push key and resolve + SSRF-pin relay_url BEFORE burning a nonce counter.
     let key_vec = base64::engine::general_purpose::STANDARD
-        .decode(&sub.key_b64)
+        .decode(&key_b64)
         .map_err(|_| "invalid push key base64".to_string())?;
     let key_arr: [u8; 32] = key_vec
         .try_into()
         .map_err(|_| "push key must be 32 bytes".to_string())?;
+    let (parsed_relay, (pinned_host, pinned_addr)) =
+        resolve_and_validate_push_relay_url(&relay_url_raw).await?;
+    let pinned_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve(&pinned_host, pinned_addr)
+        .build()
+        .map_err(|e| format!("push client build: {e}"))?;
 
     let event_id = format!("daemon:{}:{}", node_id, ev.seq);
     let truncated_title: String = ev.title.chars().take(100).collect();
@@ -2195,28 +2338,50 @@ async fn send_single_push(
         body_chars /= 2;
     };
 
-    sub.counter = sub.counter.saturating_add(1);
-    sub.updated_at = now_ms;
+    // 2. Cryptographic invariant: advance monotonic counter above persisted (kid, epoch) high-water
+    //    mark and commit BOTH high-water and subscription counter to SQLite BEFORE sealing or sending!
+    //    Fail closed if either SQLite write fails so a ChaCha20-Poly1305 nonce can NEVER be reused.
+    let sub_snapshot = {
+        let Some(sub) = subs.get_mut(device_id) else {
+            return Ok(false);
+        };
+        let hw_key = push_nonce_hw_key(&sub.kid, sub.epoch);
+        let prev_max = sub.counter.max(hw.get(&hw_key).copied().unwrap_or(0));
+        let next_counter = prev_max
+            .checked_add(1)
+            .ok_or_else(|| "push counter exhausted; rotate push key epoch".to_string())?;
+        sub.counter = next_counter;
+        sub.updated_at = now_ms;
+        hw.insert(hw_key, next_counter);
+        sub.clone()
+    };
+    save_push_nonce_highwater(db, hw)
+        .await
+        .map_err(|e| format!("fail-closed persisting push nonce highwater: {e}"))?;
+    save_push_subscriptions(db, subs)
+        .await
+        .map_err(|e| format!("fail-closed persisting push counter: {e}"))?;
+
     let envelope_b64 = seal_kira_push_v1(
         &payload,
         &key_arr,
-        &sub.kid,
-        &sub.push_handle,
-        sub.epoch,
-        sub.counter,
+        &sub_snapshot.kid,
+        &sub_snapshot.push_handle,
+        sub_snapshot.epoch,
+        sub_snapshot.counter,
     )?;
 
     let short_node: String = node_id.chars().take(12).collect();
     let collapse_id = format!("kira-{short_node}-{}", ev.seq);
-    let endpoint = format!("{}/v1/push", sub.relay_url.trim_end_matches('/'));
-    let sound_name = sub
+    let endpoint = format!("{}/v1/push", parsed_relay.as_str().trim_end_matches('/'));
+    let sound_name = sub_snapshot
         .sound
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("kira_chime.caf");
     let mut req_obj = serde_json::Map::new();
-    req_obj.insert("push_handle".to_string(), json!(sub.push_handle));
+    req_obj.insert("push_handle".to_string(), json!(sub_snapshot.push_handle));
     req_obj.insert("envelope_b64".to_string(), json!(envelope_b64));
     req_obj.insert("collapse_id".to_string(), json!(collapse_id));
     req_obj.insert("ttl_seconds".to_string(), json!(3600));
@@ -2227,7 +2392,7 @@ async fn send_single_push(
     if let Some(ref tid) = ev.thread_id {
         req_obj.insert("thread_id".to_string(), json!(tid));
     }
-    if !sub.redact_lock_screen {
+    if !sub_snapshot.redact_lock_screen {
         let preview_body: String = ev.body.trim().chars().take(280).collect();
         req_obj.insert(
             "alert".to_string(),
@@ -2239,14 +2404,22 @@ async fn send_single_push(
         req_obj.insert("deep_link".to_string(), json!(ev.deep_link));
     }
     let req_body = Value::Object(req_obj);
-    let resp = client
+    let mut resp = pinned_client
         .post(&endpoint)
         .json(&req_body)
         .send()
         .await
         .map_err(|e| e.to_string())?;
     let status_code = resp.status();
-    let resp_text = resp.text().await.unwrap_or_default();
+    let mut err_buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.unwrap_or(None) {
+        let rem = 4096usize.saturating_sub(err_buf.len());
+        if rem == 0 {
+            break;
+        }
+        err_buf.extend_from_slice(&chunk[..chunk.len().min(rem)]);
+    }
+    let resp_text = String::from_utf8_lossy(&err_buf);
     if !status_code.is_success() {
         return Err(format!(
             "push relay HTTP {} ({})",
@@ -2255,10 +2428,10 @@ async fn send_single_push(
         ));
     }
     tracing::info!(
-        device_id = %sub.device_id,
+        device_id = %sub_snapshot.device_id,
         seq = ev.seq,
-        counter = sub.counter,
-        redacted = sub.redact_lock_screen,
+        counter = sub_snapshot.counter,
+        redacted = sub_snapshot.redact_lock_screen,
         sound = %sound_name,
         "push relay accepted notification"
     );
@@ -3259,5 +3432,138 @@ mod tests {
             matches!(outcome, StepExecutionOutcome::AwaitingApproval { step_index: 1, .. }),
             "tainted script step must require HITL approval, got {outcome:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn push_nonce_highwater_survives_unregister_and_blocks_ssrf_relay_urls() {
+        use axum::{extract::Json, routing::post, Router};
+        use base64::Engine as _;
+
+        // Static SSRF validation blocks private/metadata/cleartext relay URLs.
+        for bad in [
+            "https://169.254.169.254",
+            "https://10.0.0.1",
+            "https://metadata.google.internal",
+            "http://push.example.com",
+            "https://user:pass@push.example.com",
+        ] {
+            assert!(
+                validate_push_relay_url_static(bad).is_err(),
+                "expected push relay SSRF guard to block '{bad}'"
+            );
+        }
+
+        let seen_counters = Arc::new(tokio::sync::Mutex::new(Vec::<u64>::new()));
+        let seen_srv = Arc::clone(&seen_counters);
+        let app = Router::new().route(
+            "/v1/push",
+            post(move |Json(body): Json<Value>| {
+                let bag = Arc::clone(&seen_srv);
+                async move {
+                    if let Some(env_b64) = body["envelope_b64"].as_str() {
+                        if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(env_b64) {
+                            if let Ok(env) = serde_json::from_slice::<Value>(&raw) {
+                                if let Some(ctr) = env["counter"].as_u64() {
+                                    bag.lock().await.push(ctr);
+                                }
+                            }
+                        }
+                    }
+                    axum::http::StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let db = DaemonDb::open_in_memory().unwrap();
+        let vault = Arc::new(DaemonVault::new_unlocked("node_hw".into(), [0x31u8; 32]));
+        let mcp = Arc::new(McpSupervisor::new(db.clone(), vault.clone()));
+        let sched = RoutineScheduler::new(db.clone(), vault, mcp, "http://127.0.0.1:11434".into())
+            .with_node_id("node-hw".to_string());
+        let key_b64 = base64::engine::general_purpose::STANDARD.encode([0x66u8; 32]);
+        let relay_url = format!("http://{addr}");
+
+        sched
+            .register_push_subscription(
+                "dev-hw-1".into(),
+                relay_url.clone(),
+                "handle-hw-1".into(),
+                "kid_persist".into(),
+                key_b64.clone(),
+                7,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+
+        for seq in 1u64..=2 {
+            let res = sched
+                .dispatch_event_push(DaemonPushEvent {
+                    seq,
+                    kind: "routine".into(),
+                    title: format!("Before unreg {seq}"),
+                    body: "Body".into(),
+                    category: "KIRA_GENERAL".into(),
+                    thread_id: None,
+                    space_id: None,
+                    chat_id: None,
+                    effect_id: None,
+                    deep_link: "kira://home".into(),
+                    force_immediate: true,
+                })
+                .await;
+            assert_eq!(res.delivered, 1);
+        }
+
+        // Unregister and re-register with the exact same (kid, epoch).
+        let (removed, count) = sched.unregister_push_subscription("dev-hw-1").await.unwrap();
+        assert!(removed);
+        assert_eq!(count, 0);
+
+        sched
+            .register_push_subscription(
+                "dev-hw-2".into(),
+                relay_url,
+                "handle-hw-2".into(),
+                "kid_persist".into(),
+                key_b64,
+                7,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+
+        for seq in 3u64..=4 {
+            let res = sched
+                .dispatch_event_push(DaemonPushEvent {
+                    seq,
+                    kind: "routine".into(),
+                    title: format!("After rereg {seq}"),
+                    body: "Body".into(),
+                    category: "KIRA_GENERAL".into(),
+                    thread_id: None,
+                    space_id: None,
+                    chat_id: None,
+                    effect_id: None,
+                    deep_link: "kira://home".into(),
+                    force_immediate: true,
+                })
+                .await;
+            assert_eq!(res.delivered, 1);
+        }
+
+        let counters = seen_counters.lock().await.clone();
+        assert_eq!(
+            counters,
+            vec![1, 2, 3, 4],
+            "re-registering same (kid, epoch) after unregister MUST resume above previous high-water counter"
+        );
+        server_task.abort();
     }
 }

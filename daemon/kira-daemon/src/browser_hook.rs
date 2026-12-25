@@ -39,6 +39,9 @@ pub trait DaemonBrowserHandler: Send + Sync {
         session_id: &str,
         frame: Vec<u8>,
     ) -> Result<Option<Vec<u8>>, BrowserHookError>;
+
+    /// Gracefully hibernates and seals all active browser sessions prior to shutdown or OTA exec.
+    async fn shutdown_all(&self) {}
 }
 
 /// Default no-op browser handler shipped when Track D (`kira-cdp`) is not mounted.
@@ -123,5 +126,9 @@ impl DaemonBrowserHandler for KiraCdpBrowserHandler {
         let encoded = serde_json::to_vec(&result)
             .map_err(|e| BrowserHookError::Execution(e.to_string()))?;
         Ok(Some(encoded))
+    }
+
+    async fn shutdown_all(&self) {
+        self.service.hibernate_all_sessions().await;
     }
 }

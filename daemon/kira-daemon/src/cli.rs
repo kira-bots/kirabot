@@ -265,7 +265,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
                 release_pubkey_hex: release_pubkey,
                 db_encryption_key_hex: db_key_hex,
             };
-            std::fs::create_dir_all(&cfg.data_dir)?;
+            ensure_private_data_dir(&cfg.data_dir)?;
             let identity = HostIdentity::load_or_generate(&cfg.host_key_path())?;
             let db = DaemonDb::open_file(&cfg.db_path(), cfg.db_encryption_key_hex.as_deref())?;
             let allow_regenerate = db.list_paired_devices().await?.is_empty();
@@ -286,7 +286,8 @@ pub async fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + 
                     Ok(subkey) => {
                         let vault_dir = cfg.data_dir.join("browser_profiles");
                         let tmpfs_dir = std::env::var_os("XDG_RUNTIME_DIR")
-                            .map(PathBuf::from)
+                            .filter(|v| !v.is_empty())
+                            .map(|dir| PathBuf::from(dir).join("kira-browser"))
                             .unwrap_or_else(|| cfg.data_dir.join("browser_runtime"));
                         match kira_cdp::profile_vault::ProfileVault::new(
                             vault_dir,
@@ -337,7 +338,7 @@ pub async fn init_daemon(
     cfg: &DaemonConfig,
     passphrase_env: Option<&str>,
 ) -> Result<BootstrapBundle, Box<dyn std::error::Error + Send + Sync>> {
-    std::fs::create_dir_all(&cfg.data_dir)?;
+    ensure_private_data_dir(&cfg.data_dir)?;
     let identity = HostIdentity::load_or_generate(&cfg.host_key_path())?;
     let db = DaemonDb::open_file(&cfg.db_path(), cfg.db_encryption_key_hex.as_deref())?;
     let allow_regenerate = db.list_paired_devices().await?.is_empty();
@@ -479,6 +480,16 @@ pub fn run_self_check() -> Result<(), Box<dyn std::error::Error + Send + Sync>> 
             "sqlite": "bundled-wal-full",
         })
     );
+    Ok(())
+}
+
+fn ensure_private_data_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     Ok(())
 }
 

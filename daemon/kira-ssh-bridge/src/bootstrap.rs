@@ -130,17 +130,60 @@ pub fn xml_escape(raw: &str) -> String {
     out
 }
 
-fn validate_safe_url(url: &str) -> Result<(), BootstrapError> {
-    if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")) {
-        return Err(BootstrapError::InvalidOption(
-            "releaseBaseUrl".into(),
-            "must start with https://".into(),
-        ));
+fn is_exact_loopback_http(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
     }
+    for host in ["localhost", "127.0.0.1"] {
+        if let Some(after_host) = rest.strip_prefix(host) {
+            if after_host.is_empty() || after_host.starts_with('/') {
+                return true;
+            }
+            if let Some(port_and_rest) = after_host.strip_prefix(':') {
+                let port_str = port_and_rest.split('/').next().unwrap_or("");
+                if !port_str.is_empty() && port_str.parse::<u16>().is_ok() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn validate_safe_url(url: &str) -> Result<(), BootstrapError> {
     if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(BootstrapError::InvalidOption(
             "releaseBaseUrl".into(),
             "must not contain whitespace or control chars".into(),
+        ));
+    }
+    let valid_https = url
+        .strip_prefix("https://")
+        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'));
+    if !(valid_https || is_exact_loopback_http(url)) {
+        return Err(BootstrapError::InvalidOption(
+            "releaseBaseUrl".into(),
+            "must start with https:// (or exact http://localhost[:/] / http://127.0.0.1[:/])".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_safe_data_dir(dir: &str) -> Result<(), BootstrapError> {
+    if dir.is_empty() {
+        return Err(BootstrapError::InvalidOption(
+            "dataDir".into(),
+            "must not be empty".into(),
+        ));
+    }
+    if dir.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(BootstrapError::InvalidOption(
+            "dataDir".into(),
+            "must not contain whitespace, newlines, or control chars".into(),
         ));
     }
     Ok(())
@@ -168,11 +211,19 @@ pub fn generate_bootstrap_script(opts: &BootstrapOptions) -> Result<String, Boot
         Some(lbl) => format!("--label {}", shell_quote(lbl)),
         None => String::new(),
     };
-    let data_dir_expr = match opts.data_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(dir) => shell_quote(dir),
-        None => "\"$HOME/.kira-daemon\"".to_string(),
+    let data_dir_block = match opts.data_dir.as_deref() {
+        Some(raw) if !raw.is_empty() => {
+            validate_safe_data_dir(raw)?;
+            format!("KIRA_DATA_DIR={}", shell_quote(raw))
+        }
+        _ => r#"if [ "$(id -u)" = "0" ]; then
+  KIRA_DATA_DIR="/var/lib/kira-daemon"
+else
+  KIRA_DATA_DIR="$HOME/.kira-daemon"
+fi"#
+        .to_string(),
     };
-    let release_pubkey_arg = match opts
+    let (release_pubkey_arg, release_pubkey_plist_xml) = match opts
         .expected_release_pubkey_hex
         .as_deref()
         .map(str::trim)
@@ -185,9 +236,15 @@ pub fn generate_bootstrap_script(opts: &BootstrapOptions) -> Result<String, Boot
                     "must be 64 hex chars (32-byte Ed25519 public key)".into(),
                 ));
             }
-            format!(" --release-pubkey {}", shell_quote(hex_key))
+            (
+                format!(" --release-pubkey {}", shell_quote(hex_key)),
+                format!(
+                    "\n    <string>--release-pubkey</string><string>{}</string>",
+                    xml_escape(hex_key)
+                ),
+            )
         }
-        None => String::new(),
+        None => (String::new(), String::new()),
     };
 
     let relay_url_arg = match opts
@@ -260,7 +317,7 @@ set -eu
 RELEASE_BASE={base_url_q}
 KIRA_PORT={port}
 KIRA_BIND={bind_q}
-KIRA_DATA_DIR={data_dir_expr}
+{data_dir_block}
 EXPECTED_VER={expected_version_q}
 FORCE_REINSTALL={force_reinstall_flag}
 if [ "$(id -u)" = "0" ]; then
@@ -427,7 +484,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
     <string>$BIN_PATH_XML</string>
     <string>serve</string>
     <string>--bind</string><string>$KIRA_BIND_XML</string>
-    <string>--data-dir</string><string>$KIRA_DATA_DIR_XML</string>{relay_plist_xml}
+    <string>--data-dir</string><string>$KIRA_DATA_DIR_XML</string>{release_pubkey_plist_xml}{relay_plist_xml}
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -714,5 +771,73 @@ mod tests {
         assert!(script.contains("User=kira"));
         assert!(script.contains("Group=kira"));
         assert!(script.contains("ReadWritePaths=$KIRA_DATA_DIR $BIN_DIR"));
+    }
+
+    #[test]
+    fn validate_safe_url_blocks_loopback_prefix_bypass_and_allows_exact_loopback() {
+        assert!(validate_safe_url("https://releases.example.com/v1").is_ok());
+        assert!(validate_safe_url("http://localhost").is_ok());
+        assert!(validate_safe_url("http://localhost/").is_ok());
+        assert!(validate_safe_url("http://localhost:8080/v1").is_ok());
+        assert!(validate_safe_url("http://127.0.0.1").is_ok());
+        assert!(validate_safe_url("http://127.0.0.1/bin").is_ok());
+        assert!(validate_safe_url("http://127.0.0.1:9000/releases").is_ok());
+
+        for bad in [
+            "http://localhost.evil.com/bin",
+            "http://127.0.0.1.evil.com/bin",
+            "http://localhost@evil.com/bin",
+            "http://127.0.0.1@evil.com/bin",
+            "http://localhost:notaport/bin",
+            "http://localhost:/bin",
+            "http://example.com/bin",
+            "https://",
+            "https://example.com/bin\nrm -rf /",
+        ] {
+            assert!(
+                validate_safe_url(bad).is_err(),
+                "expected validate_safe_url to reject '{bad}'"
+            );
+        }
+    }
+
+    #[test]
+    fn bootstrap_rejects_data_dir_injection_defaults_root_to_var_lib_and_wires_macos_release_pubkey() {
+        for bad_dir in [
+            "/var/lib/kira\nExecStartPre=/bin/evil",
+            "/var/lib/kira\r\nUser=root",
+            "/tmp/my dir with spaces",
+            "   ",
+            "/tmp/tab\tdir",
+        ] {
+            let opts = BootstrapOptions {
+                data_dir: Some(bad_dir.into()),
+                ..Default::default()
+            };
+            assert!(
+                generate_bootstrap_script(&opts).is_err(),
+                "expected data_dir '{bad_dir:?}' to be rejected"
+            );
+        }
+
+        let pubkey_hex = "a".repeat(64);
+        let opts = BootstrapOptions {
+            release_base_url: "https://releases.example.com/v1".into(),
+            port: 8443,
+            data_dir: None,
+            expected_release_pubkey_hex: Some(pubkey_hex.clone()),
+            ..Default::default()
+        };
+        let script = generate_bootstrap_script(&opts).expect("generate script");
+        assert!(
+            script.contains("KIRA_DATA_DIR=\"/var/lib/kira-daemon\""),
+            "root bootstrap must default KIRA_DATA_DIR to /var/lib/kira-daemon"
+        );
+        assert!(
+            script.contains(&format!(
+                "<string>--release-pubkey</string><string>{pubkey_hex}</string>"
+            )),
+            "macOS launchd plist must pass --release-pubkey for parity with Linux"
+        );
     }
 }

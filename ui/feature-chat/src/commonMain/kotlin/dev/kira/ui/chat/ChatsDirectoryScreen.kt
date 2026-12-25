@@ -448,6 +448,7 @@ fun ChatsDirectoryScreen(
                                     KiraVectorIcon(kind = KiraIconKind.SPARKLES, tint = colors.primary, size = 17.dp)
                                 }
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    val layoutStartAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -460,7 +461,7 @@ fun ChatsDirectoryScreen(
                                                 textDirection = TextDirection.Content,
                                             ),
                                             color = colors.onSurface,
-                                            textAlign = TextAlign.Start,
+                                            textAlign = layoutStartAlign,
                                             maxLines = 1,
                                             softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
@@ -481,7 +482,7 @@ fun ChatsDirectoryScreen(
                                         text = homeSnippet,
                                         style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                                         color = colors.onSurfaceVariant,
-                                        textAlign = TextAlign.Start,
+                                        textAlign = layoutStartAlign,
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
@@ -743,6 +744,7 @@ fun ChatsDirectoryScreen(
                                         modifier = Modifier.weight(1f),
                                         verticalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
+                                        val layoutStartAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -762,7 +764,7 @@ fun ChatsDirectoryScreen(
                                                     textDirection = TextDirection.Content,
                                                 ),
                                                 color = colors.onSurface,
-                                                textAlign = TextAlign.Start,
+                                                textAlign = layoutStartAlign,
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 overflow = TextOverflow.Ellipsis,
@@ -808,7 +810,7 @@ fun ChatsDirectoryScreen(
                                                 text = snippet,
                                                 style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                                                 color = colors.onSurfaceVariant,
-                                                textAlign = TextAlign.Start,
+                                                textAlign = layoutStartAlign,
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 overflow = TextOverflow.Ellipsis,

@@ -32,9 +32,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
@@ -234,6 +237,7 @@ fun InboxScreen(
             if (state.reminders.isNotEmpty()) {
                 item { KiraSectionHeader(stringResource(Res.string.reminders)) }
                 itemsIndexed(state.reminders, key = { _, rem -> rem.id }) { idx, rem ->
+                    val layoutStartAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -253,6 +257,7 @@ fun InboxScreen(
                                     textDirection = TextDirection.Content,
                                 ),
                                 color = Kira.colors.onSurface,
+                                textAlign = layoutStartAlign,
                                 modifier = Modifier.weight(1f),
                             )
                             KiraStatusPill(
@@ -313,6 +318,7 @@ fun InboxScreen(
                 }
             } else {
                 itemsIndexed(state.inboxItems, key = { _, item -> item.id }) { idx, item ->
+                    val layoutStartAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                     val displayTitle = localizeInboxText(item.title)
                     val displayBody = localizeInboxText(item.body)
                     Column(
@@ -334,6 +340,7 @@ fun InboxScreen(
                                     textDirection = TextDirection.Content,
                                 ),
                                 color = Kira.colors.onSurface,
+                                textAlign = layoutStartAlign,
                                 modifier = Modifier.weight(1f),
                             )
                             val dismissBg = if (Kira.colors.isDark) Kira.colors.surfaceVariant else Kira.colors.surfaceElevated
@@ -372,6 +379,8 @@ fun InboxScreen(
                                 text = displayBody,
                                 style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                                 color = Kira.colors.onSurfaceVariant,
+                                textAlign = layoutStartAlign,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                         if (idx < state.inboxItems.lastIndex) {
@@ -387,6 +396,7 @@ fun InboxScreen(
                     KiraSectionHeader(stringResource(Res.string.inbox_recent_actions))
                 }
                 itemsIndexed(state.recentActivity, key = { _, entry -> "act:${entry.id}" }) { idx, entry ->
+                    val layoutStartAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                     val displayTitle = localizeInboxText(entry.title)
                     val displayDetail = localizeInboxText(entry.detail)
                     Column(
@@ -408,6 +418,7 @@ fun InboxScreen(
                                     textDirection = TextDirection.Content,
                                 ),
                                 color = Kira.colors.onSurface,
+                                textAlign = layoutStartAlign,
                                 modifier = Modifier.weight(1f),
                             )
                             KiraStatusPill(
@@ -425,6 +436,8 @@ fun InboxScreen(
                                 text = displayDetail,
                                 style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                                 color = Kira.colors.onSurfaceVariant,
+                                textAlign = layoutStartAlign,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                         if (idx < state.recentActivity.lastIndex) {

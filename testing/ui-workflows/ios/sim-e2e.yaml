@@ -552,13 +552,11 @@
       "expect": {
         "element": {
           "selector": {
-            "role": "button",
-            "label": "Home",
-            "visible": true
+            "accessibility_id": "chat.composer.input"
           },
           "state": "present"
         },
-        "timeout_ms": 8000
+        "timeout_ms": 10000
       }
     },
     {

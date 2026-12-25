@@ -22,11 +22,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
@@ -194,6 +196,7 @@ internal fun AssistantsRoutinesSheet(
                             modifier = Modifier.fillMaxWidth().testTag("assistant.new"),
                         )
                     }
+                    val layoutStartAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                     state.assistants.forEach { a ->
                         KiraCard(containerColor = Kira.colors.surfaceVariant) {
                             Row(
@@ -213,7 +216,7 @@ internal fun AssistantsRoutinesSheet(
                                         textDirection = TextDirection.Content,
                                     ),
                                     color = Kira.colors.onSurface,
-                                    textAlign = TextAlign.Start,
+                                    textAlign = layoutStartAlign,
                                     modifier = Modifier.weight(1f),
                                 )
                                 KiraCircleIconButton(
@@ -230,7 +233,7 @@ internal fun AssistantsRoutinesSheet(
                                     text = a.systemPrompt,
                                     style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                                     color = Kira.colors.onSurfaceVariant,
-                                    textAlign = TextAlign.Start,
+                                    textAlign = layoutStartAlign,
                                     maxLines = 4,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.fillMaxWidth(),

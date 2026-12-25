@@ -1307,7 +1307,7 @@ fun ChatScreen(
             }
 
             if (!scrollControls) {
-                val topHeaderBackdrop = colors.surface.copy(alpha = 0.97f)
+                val topHeaderBackdrop = colors.surface
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -1322,7 +1322,7 @@ fun ChatScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(topHeaderBackdrop)
-                            .padding(top = topInset + 4.dp, bottom = 4.dp),
+                            .padding(top = topInset + 4.dp, bottom = 6.dp),
                     ) {
                         controls()
                     }
@@ -1566,13 +1566,13 @@ fun ChatScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 6.dp)
+                            .padding(top = 6.dp, bottom = 8.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(colors.surfaceElevated)
                             .border(1.dp, colors.borderSubtle, RoundedCornerShape(14.dp))
                             .heightIn(max = popoverMaxHeight)
                             .verticalScroll(rememberScrollState())
-                            .padding(vertical = 6.dp)
+                            .padding(vertical = 8.dp)
                             .testTag("chat.slash.menu"),
                     ) {
                         commands.forEach { (cmd, desc, action) ->

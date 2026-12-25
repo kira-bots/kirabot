@@ -189,7 +189,13 @@ fun OnboardingScreen(
                             .height(5.dp)
                             .width(if (idx == step) 20.dp else 5.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (idx == step) colors.primary else colors.borderSubtle),
+                            .background(
+                                if (idx == step) {
+                                    colors.primary
+                                } else {
+                                    colors.onSurface.copy(alpha = if (colors.isDark) 0.30f else 0.22f)
+                                },
+                            ),
                     )
                 }
             }

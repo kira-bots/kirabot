@@ -448,14 +448,16 @@ def run_tour(tour: TourDriver) -> None:
         )
 
     # 04. Open Code Artifact Preview Sheet (KiraArtifactSheet on JSON snippet)
+    # Scroll upward slightly so the JSON code block's Preview button sits well below the sticky header.
+    tour.scroll_any([{"accessibility_id": "chat.messages"}, {"accessibility_id": "chat.root"}], direction="up", distance=0.45, repeats=1)
     if not tour.wait_for({"label": "Preview", "visible": True}, timeout_ms=1200):
         tour.scroll_into_view({"label": "Preview"}, direction="up")
     if not tour.wait_for({"label": "Preview", "visible": True}, timeout_ms=1200):
         tour.scroll_into_view({"label": "Preview"}, direction="down")
     if tour.click_any(
         [
-            {"label": "Preview", "visible": True},
             {"accessibility_id": "code.preview.3", "visible": True},
+            {"label": "Preview", "visible": True},
             {"label_contains": "Preview", "visible": True},
         ],
         timeout_ms=4500,
@@ -475,9 +477,9 @@ def run_tour(tour: TourDriver) -> None:
             tour.warn("open artifact preview: artifact sheet did not appear")
 
     # 05. Scroll UP to reveal Work-Log Accordion (2 tools + Reasoning) & Rich Markdown Table
-    if not tour.wait_for({"label_contains": "Reasoning", "visible": True}, timeout_ms=1200):
+    if not tour.wait_for({"label_contains": "2 tools", "visible": True}, timeout_ms=1200):
         tour.scroll_into_view({"label_contains": "2 tools"}, direction="up")
-    if not tour.wait_for({"label_contains": "Reasoning", "visible": True}, timeout_ms=1200):
+    if not tour.wait_for({"label_contains": "2 tools", "visible": True}, timeout_ms=1200):
         tour.scroll_any(
             [{"accessibility_id": "chat.messages"}, {"accessibility_id": "chat.root"}],
             direction="up",
@@ -494,6 +496,12 @@ def run_tour(tour: TourDriver) -> None:
         step="expand worklog accordion",
     ):
         tour.wait_for({"label_contains": "Knowledge search"}, timeout_ms=3000)
+        tour.scroll_any(
+            [{"accessibility_id": "chat.messages"}, {"accessibility_id": "chat.root"}],
+            direction="up",
+            distance=0.35,
+            repeats=1,
+        )
         tour.capture("04-chat-worklog-markdown-table.png", "Expanded Work Log Accordion & Markdown Table")
     else:
         tour.capture("04-chat-worklog-markdown-table.png", "Rich Markdown & Work Log View", note="accordion fallback")
@@ -561,8 +569,11 @@ def run_tour(tour: TourDriver) -> None:
         if tour.click_any(
             [
                 {"label_contains": "Details:", "visible": True},
+                {"label_contains": "Prefers concise", "visible": True},
+                {"text_contains": "Prefers concise", "visible": True},
+                {"label_contains": "Primary development", "visible": True},
+                {"text_contains": "Primary development", "visible": True},
                 {"text_contains": "Share the Q4", "visible": True},
-                {"label_contains": "Share the Q4", "visible": True},
             ],
             timeout_ms=3500,
             step="open_memory_detail",

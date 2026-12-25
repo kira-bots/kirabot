@@ -575,13 +575,19 @@ fun MemoryScreen(
                                     }
                                     if (hasOverflowActions) {
                                         Box {
+                                            val moreShape = RoundedCornerShape(10.dp)
                                             MemoryPlainActionIcon(
                                                 icon = KiraIconKind.MORE,
                                                 contentDescription = stringResource(Res.string.memory_more_actions),
                                                 onClick = { moreMenuOpen = true },
                                                 modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clip(moreShape)
                                                     .background(Kira.colors.surfaceElevated)
+                                                    .border(
+                                                        1.dp,
+                                                        Kira.colors.outline.copy(alpha = if (Kira.colors.isDark) 0.22f else 0.25f),
+                                                        moreShape,
+                                                    )
                                                     .testTag("memory.more"),
                                             )
                                             val pauseLabel = stringResource(

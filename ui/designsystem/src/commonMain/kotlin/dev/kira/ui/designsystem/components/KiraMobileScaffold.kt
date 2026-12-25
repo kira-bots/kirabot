@@ -280,8 +280,8 @@ fun KiraMobileScaffold(
                         expandedHeight = with(LocalDensity.current) { maxOf(48.dp, Kira.typography.title.lineHeight.toDp() + 12.dp) },
                         scrollBehavior = scrollBehavior.takeIf { collapse && !reverseScrollCollapse },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = colors.surface.copy(alpha = 0.96f),
-                            scrolledContainerColor = colors.surface.copy(alpha = 0.98f),
+                            containerColor = colors.surface,
+                            scrolledContainerColor = colors.surface,
                             titleContentColor = colors.onSurface,
                         ),
                         iosTitle = title,
@@ -365,7 +365,7 @@ fun KiraMobileScaffold(
                             .padding(bottom = opaqueBottomBarPadding),
                     )
                     if (scrimAlpha > 0.01f && scrimHeight > 0.dp) {
-                        val topBackdropAlpha = if (toolbarVisible) 0.96f * scrimAlpha else scrimAlpha
+                        val topBackdropAlpha = scrimAlpha
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -375,8 +375,24 @@ fun KiraMobileScaffold(
                                     Brush.verticalGradient(
                                         0.0f to colors.surface.copy(alpha = topBackdropAlpha),
                                         solidStop to colors.surface.copy(alpha = topBackdropAlpha),
-                                        (solidStop + (1f - solidStop) * 0.5f) to colors.surface.copy(alpha = 0.45f * scrimAlpha),
+                                        (solidStop + (1f - solidStop) * 0.5f) to colors.surface.copy(alpha = 0.55f * scrimAlpha),
                                         1.0f to Color.Transparent,
+                                    ),
+                                ),
+                        )
+                    }
+                    if (!nativeBarsAreUIKit && destinations.isEmpty() && navBottom > 0.dp && imeBottom == 0.dp) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(navBottom + 14.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to Color.Transparent,
+                                        0.38f to colors.surface.copy(alpha = 0.86f),
+                                        0.72f to colors.surface,
+                                        1.0f to colors.surface,
                                     ),
                                 ),
                         )

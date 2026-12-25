@@ -217,8 +217,8 @@ fun KiraChip(
         animationSpec = tween(KiraMotion.SHORT_MS),
         label = "chip-fg",
     )
-    val lightBorder = if (!selected && !Kira.colors.isDark) {
-        Modifier.border(1.dp, Kira.colors.outline.copy(alpha = 0.25f), shape)
+    val chipBorder = if (!selected) {
+        Modifier.border(1.dp, Kira.colors.outline.copy(alpha = if (Kira.colors.isDark) 0.26f else 0.25f), shape)
     } else {
         Modifier
     }
@@ -233,7 +233,7 @@ fun KiraChip(
             .heightIn(min = 48.dp)
             .padding(vertical = 5.dp)
             .background(bg, shape)
-            .then(lightBorder)
+            .then(chipBorder)
             .padding(horizontal = 11.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -268,7 +268,15 @@ fun KiraSegmentedControl(
     val naturalWidths = options.map { label ->
         with(density) { maxOf(48.dp, measurer.measure(label, style = caption, softWrap = false).size.width.toDp() + 17.dp) }
     }
-    BoxWithConstraints(modifier.clip(outerShape).background(Kira.colors.surfaceVariant).padding(3.dp)) {
+    val trackColor = if (Kira.colors.isDark) Kira.colors.surface else Kira.colors.surfaceVariant
+    val trackBorderColor = Kira.colors.outline.copy(alpha = if (Kira.colors.isDark) 0.26f else 0.16f)
+    BoxWithConstraints(
+        modifier
+            .clip(outerShape)
+            .background(trackColor)
+            .border(1.dp, trackBorderColor, outerShape)
+            .padding(3.dp),
+    ) {
         val option: @Composable (Int, Modifier) -> Unit = { idx, slot ->
             val label = options[idx]
             val selected = idx == selectedIndex

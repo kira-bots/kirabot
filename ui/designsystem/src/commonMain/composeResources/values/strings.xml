@@ -460,8 +460,8 @@
     <string name="mcp_add_failed_denied">The server refused access. Check the token, or sign in again.</string>
     <string name="mcp_add_failed">Connecting didn't finish. Try again.</string>
     <string name="mcp_refresh_tools">Refresh tools</string>
-    <string name="chat_actions_save_md">Save as Markdown file</string>
-    <string name="chat_actions_save_json">Save as JSON file</string>
+    <string name="chat_actions_save_md">Save Markdown</string>
+    <string name="chat_actions_save_json">Save JSON</string>
     <string name="chat_actions_saved">Saved the chat to the file you chose.</string>
     <string name="chat_actions_save_failed">Couldn't save the file. Nothing was changed.</string>
     <string name="backup_save_file">Save backup to a file</string>
@@ -721,7 +721,7 @@
     <string name="settings_clear_browser_data_confirm_title">Clear browser session data?</string>
     <string name="settings_clear_browser_data_confirm_body">You will be signed out of websites in Kira's live browser.</string>
     <string name="settings_clear_browser_data_action">Clear data</string>
-    <string name="settings_browser_full_autonomy_title">Full Browser Autonomy</string>
+    <string name="settings_browser_full_autonomy_title">Full browser autonomy</string>
     <string name="settings_browser_full_autonomy_subtitle">Skip action confirmations for posting, submitting forms, or clicking irreversible buttons in the live browser. Passwords and card values stay redacted. Off by default.</string>
     <string name="settings_browser_data_cleared">Browser session data cleared</string>
     <string name="settings_browser_data_clear_failed">Could not clear browser session data</string>
@@ -760,7 +760,7 @@
     <string name="skills_review_warning">Review the full Markdown instructions below before trusting. Any future import edit re-demotes trust automatically.</string>
     <string name="skills_review_sha">SHA-256: %1$s</string>
     <string name="skills_trust_confirm">Trust &amp; Pin SHA-256</string>
-    <string name="daemon_setup_title">Add Kira Daemon Server</string>
+    <string name="daemon_setup_title">Add Kira daemon server</string>
     <string name="daemon_setup_subtitle">Run 24/7 routines, hosted stdio MCP servers, and private server tools on your own Linux or macOS machine.</string>
     <string name="daemon_tab_ssh">SSH</string>
     <string name="daemon_tab_tailscale">Tailscale</string>
@@ -960,7 +960,7 @@
     <string name="daemon_up_to_date">Up to date</string>
     <string name="daemon_updated_fmt">Updated to v%1$s</string>
     <string name="daemon_update_manual_hint">Upgrade daemon to v0.2.2 once on your server to enable 1-tap updates.</string>
-    <string name="settings_push_title">Closed-App Push Notifications</string>
+    <string name="settings_push_title">Closed-app push notifications</string>
     <string name="settings_push_subtitle">Receive E2EE alerts from paired daemons even when Kira is closed.</string>
     <string name="settings_push_relay_url">Push Relay URL</string>
     <string name="settings_push_relay_placeholder">https://kira-push-relay.your-domain.workers.dev</string>

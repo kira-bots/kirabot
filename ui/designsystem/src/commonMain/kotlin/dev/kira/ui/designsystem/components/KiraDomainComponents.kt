@@ -1997,46 +1997,111 @@ fun KiraMessageBubble(
                             MarkdownBlock.HorizontalRule -> KiraDivider(modifier = Modifier.padding(vertical = 2.dp))
                             is MarkdownBlock.Table -> {
                                 val tableShape = RoundedCornerShape(KiraRadius.s)
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(tableShape)
-                                        .border(1.dp, colors.borderSubtle, tableShape)
-                                        .horizontalScroll(rememberScrollState()),
-                                ) {
-                                    Column(modifier = Modifier.width(IntrinsicSize.Max)) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .background(colors.surfaceElevated)
-                                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        ) {
-                                            block.headers.forEach { header ->
-                                                Text(
-                                                    text = formatInlineMarkdown(header, inlineCodeBg, inlineCodeFg, linkColor),
-                                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = colors.onSurface,
-                                                    modifier = Modifier.width(124.dp),
-                                                )
+                                val colCount = block.headers.size.coerceAtLeast(1)
+                                val headerStyle = Kira.typography.caption.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    textDirection = TextDirection.Content,
+                                )
+                                val cellStyle = Kira.typography.caption.copy(
+                                    textDirection = TextDirection.Content,
+                                )
+                                val measurer = rememberTextMeasurer()
+                                val density = LocalDensity.current
+                                val horizontalPad = 12.dp
+                                val colGap = 12.dp
+                                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                    val availableWidth = maxWidth
+                                    val totalChrome = horizontalPad * 2 + colGap * (colCount - 1)
+                                    val usableWidth = (availableWidth - totalChrome).coerceAtLeast(104.dp)
+                                    val naturalWidths = remember(block.headers, block.rows, density, headerStyle, cellStyle, inlineCodeBg, inlineCodeFg, linkColor) {
+                                        List(colCount) { cIdx ->
+                                            val headerRendered = formatInlineMarkdown(
+                                                block.headers.getOrElse(cIdx) { "" },
+                                                inlineCodeBg,
+                                                inlineCodeFg,
+                                                linkColor,
+                                            ).text
+                                            var maxPx = headerRendered.lineSequence().maxOfOrNull { line ->
+                                                measurer.measure(line, style = headerStyle, softWrap = false).size.width
+                                            } ?: 0
+                                            block.rows.forEach { row ->
+                                                val cellRendered = formatInlineMarkdown(
+                                                    row.getOrElse(cIdx) { "" },
+                                                    inlineCodeBg,
+                                                    inlineCodeFg,
+                                                    linkColor,
+                                                ).text
+                                                val w = cellRendered.lineSequence().maxOfOrNull { line ->
+                                                    measurer.measure(line, style = cellStyle, softWrap = false).size.width
+                                                } ?: 0
+                                                if (w > maxPx) maxPx = w
+                                            }
+                                            with(density) { (maxPx.toDp() + 10.dp).coerceIn(72.dp, 160.dp) }
+                                        }
+                                    }
+                                    val totalNatural = naturalWidths.fold(0.dp) { acc, w -> acc + w }
+                                    val colWidths = when {
+                                        totalNatural <= usableWidth -> {
+                                            val extraPerCol = (usableWidth - totalNatural) / colCount
+                                            naturalWidths.map { it + extraPerCol }
+                                        }
+                                        colCount <= 3 && usableWidth / colCount >= 92.dp -> {
+                                            val scale = usableWidth.value / totalNatural.value
+                                            val scaled = naturalWidths.map { (it.value * scale).dp.coerceAtLeast(80.dp) }
+                                            val scaledSum = scaled.fold(0.dp) { acc, w -> acc + w }
+                                            if (scaledSum <= usableWidth) {
+                                                val rem = (usableWidth - scaledSum) / colCount
+                                                scaled.map { it + rem }
+                                            } else {
+                                                scaled
                                             }
                                         }
-                                        block.rows.forEachIndexed { rIdx, row ->
-                                            KiraDivider()
+                                        else -> {
+                                            naturalWidths.map { it.coerceIn(104.dp, 160.dp) }
+                                        }
+                                    }
+                                    val tableWidth = maxOf(availableWidth, colWidths.fold(totalChrome) { acc, w -> acc + w })
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(tableShape)
+                                            .border(1.dp, colors.borderSubtle, tableShape)
+                                            .horizontalScroll(rememberScrollState()),
+                                    ) {
+                                        Column(modifier = Modifier.width(tableWidth)) {
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .background(if (rIdx % 2 == 1) colors.surfaceVariant.copy(alpha = 0.4f) else Color.Transparent)
-                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                    .background(colors.surfaceElevated)
+                                                    .padding(horizontal = horizontalPad, vertical = 7.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(colGap),
                                             ) {
-                                                block.headers.indices.forEach { cIdx ->
+                                                block.headers.forEachIndexed { cIdx, header ->
                                                     Text(
-                                                        text = formatInlineMarkdown(row.getOrElse(cIdx) { "" }, inlineCodeBg, inlineCodeFg, linkColor),
-                                                        style = Kira.typography.caption,
+                                                        text = formatInlineMarkdown(header, inlineCodeBg, inlineCodeFg, linkColor),
+                                                        style = headerStyle,
                                                         color = colors.onSurface,
-                                                        modifier = Modifier.width(124.dp),
+                                                        modifier = Modifier.width(colWidths[cIdx]),
                                                     )
+                                                }
+                                            }
+                                            block.rows.forEachIndexed { rIdx, row ->
+                                                KiraDivider()
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .background(if (rIdx % 2 == 1) colors.surfaceVariant.copy(alpha = 0.4f) else Color.Transparent)
+                                                        .padding(horizontal = horizontalPad, vertical = 7.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(colGap),
+                                                ) {
+                                                    block.headers.indices.forEach { cIdx ->
+                                                        Text(
+                                                            text = formatInlineMarkdown(row.getOrElse(cIdx) { "" }, inlineCodeBg, inlineCodeFg, linkColor),
+                                                            style = cellStyle,
+                                                            color = colors.onSurface,
+                                                            modifier = Modifier.width(colWidths[cIdx]),
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }

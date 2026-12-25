@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
@@ -513,7 +514,7 @@ fun McpServersScreen(
                                 if (t.description.isNotBlank()) {
                                     Text(
                                         text = t.description,
-                                        style = Kira.typography.caption,
+                                        style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                                         color = Kira.colors.onSurfaceVariant,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
@@ -602,7 +603,7 @@ fun McpServersScreen(
                             if (script.description.isNotBlank()) {
                                 Text(
                                     text = script.description,
-                                    style = Kira.typography.caption,
+                                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                                     color = Kira.colors.onSurfaceVariant,
                                 )
                             }

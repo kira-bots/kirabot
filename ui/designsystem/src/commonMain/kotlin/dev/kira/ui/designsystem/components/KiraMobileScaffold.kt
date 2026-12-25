@@ -34,6 +34,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -110,24 +111,26 @@ fun KiraMobileScaffold(
     threadsHasAttention: Boolean = false,
     onOpenThreads: (() -> Unit)? = null,
     reverseScrollCollapse: Boolean = false,
+    scrollResetKey: Any? = null,
     content: @Composable (Modifier) -> Unit,
 ) {
     val colors = Kira.colors
     val selectedTab = destinations.firstOrNull { it.selected }?.testTag
     val barState = key(title, selectedTab, showTopBar) { rememberTopAppBarState() }
+    LaunchedEffect(scrollResetKey) { barState.heightOffset = 0f }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(state = barState)
     var menuOpen by remember(title, showTopBar) { mutableStateOf(false) }
     val collapse = onBack == null
     val materialCollapsed by remember(barState, collapse) {
         derivedStateOf { collapse && !nativeBarsAreUIKit && barState.collapsedFraction >= 0.99f }
     }
-    var hiddenOnScroll by remember(title, selectedTab, showTopBar, reverseScrollCollapse) { mutableStateOf(false) }
+    var hiddenOnScroll by remember(title, selectedTab, showTopBar, reverseScrollCollapse, scrollResetKey) { mutableStateOf(false) }
     val density = LocalDensity.current
     val hideThreshold = with(density) { 96.dp.toPx() }
     val revealThreshold = with(density) { 52.dp.toPx() }
     // Observe actual list scroll (consumed delta only, ignoring overscroll bounce) with generous travel
     // thresholds so top chrome hides/reveals deliberately and smoothly instead of popping on small nudges.
-    val nativeScroll = remember(title, selectedTab, showTopBar, reverseScrollCollapse, hideThreshold, revealThreshold) {
+    val nativeScroll = remember(title, selectedTab, showTopBar, reverseScrollCollapse, scrollResetKey, hideThreshold, revealThreshold) {
         object : NestedScrollConnection {
             var travel = 0f
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {

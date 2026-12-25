@@ -2,6 +2,8 @@
 
 package dev.kira.ui.inbox
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
@@ -15,9 +17,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -34,12 +38,12 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
-import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraEmptyState
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
+import dev.kira.ui.designsystem.components.KiraPlainIconButton
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraSectionHeader
@@ -125,6 +129,7 @@ fun InboxScreen(
     onDoneReminder: (String) -> Unit,
     onDismissInbox: (String) -> Unit,
     modifier: Modifier = Modifier,
+    showHeaderTitle: Boolean = true,
 ) {
     val strings = LocalKiraStrings.current
     var editing by rememberSaveable { mutableStateOf(false) }
@@ -147,20 +152,42 @@ fun InboxScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
-                KiraSectionActionHeader(
-                    title = strings.inboxTitle,
-                    subtitle = if (state.reminders.isEmpty()) {
-                        stringResource(Res.string.schedule_reminders_and_workspace_updates)
-                    } else {
-                        pluralStringResource(Res.plurals.reminders_scheduled_count, scheduled, scheduled)
-                    },
-                ) {
-                    KiraPrimaryPillButton(
-                        text = strings.addReminder,
-                        icon = KiraIconKind.PLUS,
-                        onClick = { editing = true },
-                        modifier = Modifier.testTag("inbox.reminder.add"),
-                    )
+                val subtitleText = if (state.reminders.isEmpty()) {
+                    stringResource(Res.string.schedule_reminders_and_workspace_updates)
+                } else {
+                    pluralStringResource(Res.plurals.reminders_scheduled_count, scheduled, scheduled)
+                }
+                if (showHeaderTitle) {
+                    KiraSectionActionHeader(
+                        title = strings.inboxTitle,
+                        subtitle = subtitleText,
+                    ) {
+                        KiraPrimaryPillButton(
+                            text = strings.addReminder,
+                            icon = KiraIconKind.PLUS,
+                            onClick = { editing = true },
+                            modifier = Modifier.testTag("inbox.reminder.add"),
+                        )
+                    }
+                } else {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = subtitleText,
+                            style = Kira.typography.body,
+                            color = Kira.colors.onSurfaceVariant,
+                        )
+                        KiraPrimaryPillButton(
+                            text = strings.addReminder,
+                            icon = KiraIconKind.PLUS,
+                            onClick = { editing = true },
+                            modifier = Modifier.testTag("inbox.reminder.add"),
+                        )
+                    }
                 }
             }
 
@@ -238,7 +265,13 @@ fun InboxScreen(
                         val whenLabel = if (due != null) {
                             "${reminderDateLabel(due.date)} · ${reminderTimeLabel(due.time)}"
                         } else rem.whenLabel
-                        Text(whenLabel, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+                        Text(
+                            text = whenLabel,
+                            style = Kira.typography.caption.copy(
+                                textDirection = if (due != null) TextDirection.Content else TextDirection.Ltr,
+                            ),
+                            color = Kira.colors.onSurfaceVariant,
+                        )
                         if (rem.state != "done" && rem.state != "cancelled") {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -303,12 +336,33 @@ fun InboxScreen(
                                 color = Kira.colors.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
-                            KiraCircleIconButton(
-                                icon = KiraIconKind.CLOSE,
-                                contentDescriptionText = stringResource(Res.string.inbox_dismiss_named, displayTitle),
+                            val dismissBg = if (Kira.colors.isDark) Kira.colors.surfaceVariant else Kira.colors.surfaceElevated
+                            val dismissBorder = if (!Kira.colors.isDark) {
+                                Modifier.border(1.dp, Kira.colors.outline.copy(alpha = 0.25f), CircleShape)
+                            } else {
+                                Modifier
+                            }
+                            KiraPlainIconButton(
+                                contentDescription = stringResource(Res.string.inbox_dismiss_named, displayTitle),
                                 onClick = { onDismissInbox(item.id) },
-                                modifier = Modifier.testTag("inbox.dismiss.${item.id}"),
-                            )
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("inbox.dismiss.${item.id}"),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .background(dismissBg, CircleShape)
+                                        .then(dismissBorder),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    KiraVectorIcon(
+                                        kind = KiraIconKind.CLOSE,
+                                        tint = Kira.colors.onSurfaceVariant,
+                                        size = 16.dp,
+                                    )
+                                }
+                            }
                         }
                         if (item.priority == "high") {
                             KiraStatusPill(stringResource(Res.string.urgent), tone = KiraPillTone.DANGER, showDot = true)

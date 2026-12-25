@@ -260,7 +260,7 @@ fun MachinesScreen(
                 start = KiraSpacing.l,
                 end = KiraSpacing.l,
                 top = overlay.calculateTopPadding() + KiraSpacing.xs,
-                bottom = overlay.calculateBottomPadding() + KiraSpacing.xl,
+                bottom = overlay.calculateBottomPadding() + KiraSpacing.xl + 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

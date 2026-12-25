@@ -334,11 +334,16 @@ class TourDriver:
             self.settle(350)
             return True
         # Scroll memory tab strip horizontally if the sub-tab is off-screen to the right.
-        for _ in range(3):
+        for attempt in range(4):
             self.cmd(
                 "element.scroll",
-                {"selector": {"accessibility_id": "memory.tabs"}, "direction": "right", "distance": 0.7},
+                {"selector": {"accessibility_id": "memory.tabs"}, "direction": "right", "distance": 0.75},
             )
+            if self.target == "ios" and attempt >= 1:
+                self.cmd(
+                    "pointer.swipe",
+                    {"x": 350, "y": 175, "end_x": 40, "end_y": 175, "duration_ms": 320},
+                )
             time.sleep(0.25)
             if self.click_any(selectors, timeout_ms=1800):
                 self.settle(350)
@@ -387,8 +392,11 @@ def run_tour(tour: TourDriver) -> None:
     # Wait until Kira finishes seeding the full visual tour workspace (including HITL card).
     tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=25000)
     tour.dismiss_system_alerts()
-    if not tour.wait_for({"label": "Deny", "visible": True}, timeout_ms=20000):
-        tour.wait_for({"label_contains": "webhook.call"}, timeout_ms=8000)
+    if not tour.wait_for({"label": "Deny", "visible": True}, timeout_ms=30000):
+        # If the app landed on the empty welcome chat while seeding finished, select KMP Architecture Review.
+        if tour.wait_for({"accessibility_id": "chat.empty", "visible": True}, timeout_ms=1500):
+            tour.select_seeded_chat()
+        tour.wait_for({"label": "Deny", "visible": True}, timeout_ms=12000)
     tour.dismiss_system_alerts()
     time.sleep(0.5)
 
@@ -447,21 +455,24 @@ def run_tour(tour: TourDriver) -> None:
     if tour.click_any(
         [
             {"label": "Preview", "visible": True},
+            {"accessibility_id": "code.preview.3", "visible": True},
             {"label_contains": "Preview", "visible": True},
         ],
         timeout_ms=4500,
         step="open artifact preview",
     ):
-        tour.wait_for({"accessibility_id": "artifact.close"}, timeout_ms=5000)
-        tour.capture("05-chat-artifact-sheet.png", "KiraArtifactSheet Code Preview")
-        tour.dismiss_sheet(
-            "artifact.close",
-            [
-                {"accessibility_id": "artifact.close", "visible": True},
-                {"label": "Close", "visible": True},
-                {"label": "Dismiss", "visible": True},
-            ],
-        )
+        if tour.wait_for({"accessibility_id": "artifact.sheet"}, timeout_ms=5000) or tour.wait_for({"accessibility_id": "artifact.close"}, timeout_ms=3000):
+            tour.capture("05-chat-artifact-sheet.png", "KiraArtifactSheet Code Preview")
+            tour.dismiss_sheet(
+                "artifact.close",
+                [
+                    {"accessibility_id": "artifact.close", "visible": True},
+                    {"label": "Close", "visible": True},
+                    {"label": "Dismiss", "visible": True},
+                ],
+            )
+        else:
+            tour.warn("open artifact preview: artifact sheet did not appear")
 
     # 05. Scroll UP to reveal Work-Log Accordion (2 tools + Reasoning) & Rich Markdown Table
     if not tour.wait_for({"label_contains": "Reasoning", "visible": True}, timeout_ms=1200):
@@ -482,6 +493,7 @@ def run_tour(tour: TourDriver) -> None:
         timeout_ms=4000,
         step="expand worklog accordion",
     ):
+        tour.wait_for({"label_contains": "Knowledge search"}, timeout_ms=3000)
         tour.capture("04-chat-worklog-markdown-table.png", "Expanded Work Log Accordion & Markdown Table")
     else:
         tour.capture("04-chat-worklog-markdown-table.png", "Rich Markdown & Work Log View", note="accordion fallback")
@@ -513,8 +525,11 @@ def run_tour(tour: TourDriver) -> None:
 
     # 08. Composer Attachment Menu (+)
     if tour.click_any([{"accessibility_id": "chat.composer.attach", "visible": True}], timeout_ms=4000, step="open_attach_menu"):
-        tour.capture("08-chat-attach-menu.png", "Composer Attachment Menu (+)")
-        tour.dismiss_popover()
+        if tour.wait_for({"label": "Choose file", "visible": True}, timeout_ms=3500) or tour.wait_for({"accessibility_id": "chat.attach.files", "visible": True}, timeout_ms=2000):
+            tour.capture("08-chat-attach-menu.png", "Composer Attachment Menu (+)")
+            tour.dismiss_popover()
+        else:
+            tour.warn("open_attach_menu: attach popup did not appear")
 
     # 09. Empty Chat / Welcome State
     if tour.click_any([{"accessibility_id": "chat.new", "visible": True}], timeout_ms=4000, step="open_empty_chat"):
@@ -620,13 +635,16 @@ def run_tour(tour: TourDriver) -> None:
                 tour.dismiss_sheet("machines.connect.sheet", [{"label": "Close", "visible": True}])
 
         if tour.click_any([{"accessibility_id": "machines.add", "visible": True}], timeout_ms=3500):
-            if tour.click_any([{"accessibility_id": "machines.add_t3", "visible": True}], timeout_ms=4000, step="open_pair_t3"):
-                tour.wait_for({"accessibility_id": "machines.pair.sheet"}, timeout_ms=5000)
-                tour.capture("27-pair-t3-machine-sheet.png", "Pair T3 Code Machine Sheet")
-                tour.dismiss_sheet(
-                    "machines.pair.sheet",
-                    [{"accessibility_id": "machines.pair.cancel", "visible": True}, {"label": "Cancel", "visible": True}],
-                )
+            tour.wait_for({"accessibility_id": "machines.add_t3", "visible": True}, timeout_ms=4000)
+            if tour.click_any([{"accessibility_id": "machines.add_t3", "visible": True}, {"label": "Pair machine", "visible": True}], timeout_ms=4000, step="open_pair_t3"):
+                if tour.wait_for({"accessibility_id": "machines.pair.name"}, timeout_ms=5000) or tour.wait_for({"accessibility_id": "machines.pair.sheet"}, timeout_ms=3000):
+                    tour.capture("27-pair-t3-machine-sheet.png", "Pair T3 Code Machine Sheet")
+                    tour.dismiss_sheet(
+                        "machines.pair.sheet",
+                        [{"accessibility_id": "machines.pair.cancel", "visible": True}, {"label": "Cancel", "visible": True}],
+                    )
+                else:
+                    tour.dismiss_sheet("machines.connect.sheet", [{"label": "Close", "visible": True}])
 
         if tour.click_any([{"accessibility_id": "machines.automations-hub", "visible": True}], timeout_ms=4000, step="open_automations_hub"):
             tour.wait_for({"accessibility_id": "automations.sheet"}, timeout_ms=5000)

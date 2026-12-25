@@ -61,7 +61,6 @@ import dev.kira.ui.designsystem.components.KiraDivider
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraListRow
 import dev.kira.ui.designsystem.components.KiraPillTone
-import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
@@ -1416,10 +1415,15 @@ fun SettingsScreen(
                         }
                     }
                     item(key = "egress-header") {
-                        KiraSectionHeader(
-                            title = strings.privacyViewTitle,
-                            subtitle = stringResource(Res.string.outbound_connections_made_by_kira_hosts),
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            SettingsSectionLabel(strings.privacyViewTitle)
+                            Text(
+                                text = stringResource(Res.string.outbound_connections_made_by_kira_hosts),
+                                style = Kira.typography.caption,
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                            )
+                        }
                     }
                     if (state.egressLog.isEmpty()) {
                         item(key = "egress-empty") {

@@ -926,7 +926,7 @@ fun ChatScreen(
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
                             .heightIn(min = viewportHeight)
-                            .padding(top = effectiveTopClearance + 8.dp, bottom = bottomDockHeight + 14.dp),
+                            .padding(top = effectiveTopClearance + 8.dp, bottom = bottomDockHeight + 38.dp),
                         verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
                     ) {
                         if (scrollControls) controls()
@@ -1572,7 +1572,7 @@ fun ChatScreen(
                             .border(1.dp, colors.borderSubtle, RoundedCornerShape(14.dp))
                             .heightIn(max = popoverMaxHeight)
                             .verticalScroll(rememberScrollState())
-                            .padding(vertical = 4.dp)
+                            .padding(vertical = 6.dp)
                             .testTag("chat.slash.menu"),
                     ) {
                         commands.forEach { (cmd, desc, action) ->

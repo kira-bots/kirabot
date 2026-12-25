@@ -558,10 +558,10 @@ fun MemoryScreen(
                                                 icon = KiraIconKind.PLUS,
                                                 contentDescription = stringResource(Res.string.memory_add_action),
                                                 onClick = { showAddMemory = true },
-                                                tint = Kira.colors.onPrimary,
+                                                tint = Kira.colors.onCtaSurface,
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(Kira.colors.primary)
+                                                    .background(Kira.colors.ctaSurface)
                                                     .testTag("memory.add"),
                                             )
                                         } else {

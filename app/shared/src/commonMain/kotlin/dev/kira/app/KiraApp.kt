@@ -930,6 +930,7 @@ fun KiraApp(
                                         onSnoozeReminder = { controller?.snoozeReminder(it) },
                                         onDoneReminder = { controller?.markReminderDone(it) },
                                         onDismissInbox = { controller?.dismissInboxItem(it) },
+                                        showHeaderTitle = expanded,
                                     )
                                     KiraRoute.Settings, is KiraRoute.SettingsSectionRoute -> {
                                         val lockOnReason = stringResource(Res.string.app_lock_on_reason)
@@ -1628,6 +1629,7 @@ fun KiraApp(
                             } else {
                                 emptyList()
                             }
+                            val isSettingsDetail = route is KiraRoute.SettingsSectionRoute
                             KiraMobileScaffold(
                                 compactTabLabels = fontScale >= 1.5f && maxWidth < 280.dp * fontScale,
                                 title = when (route) {
@@ -1646,10 +1648,11 @@ fun KiraApp(
                                 moreLabel = stringResource(Res.string.more_options),
                                 showTopBar = route != KiraRoute.Voice,
                                 onBack = if (navigation.canGoBack) onTopBarBack else null,
-                                onSearch = if (route is KiraRoute.Search) null else ({ navigate(KiraRoute.Search()) }),
-                                menu = menuItems,
+                                onSearch = if (route is KiraRoute.Search || isSettingsDetail) null else ({ navigate(KiraRoute.Search()) }),
+                                menu = if (isSettingsDetail) emptyList() else menuItems,
                                 destinations = bottomDestinations,
                                 reverseScrollCollapse = route is KiraRoute.Chat,
+                                scrollResetKey = if (route is KiraRoute.Chat) (ui.chat.activeChatId to ui.chat.messages.isEmpty()) else route,
                                 content = bodyContent,
                             )
                         }

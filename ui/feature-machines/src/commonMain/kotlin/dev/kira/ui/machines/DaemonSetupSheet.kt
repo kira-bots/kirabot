@@ -4,7 +4,6 @@ package dev.kira.ui.machines
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -314,12 +313,11 @@ fun DaemonSetupSheet(
                 color = Kira.colors.onSurfaceVariant,
             )
 
-            // Single horizontal scrollable mode pill strip (zero 2nd-row wrap)
-            Row(
+            // Wrap transport mode chips cleanly so all 5 options stay visible without right-margin clipping
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 DaemonSetupTab.entries.forEach { tab ->
                     KiraChip(

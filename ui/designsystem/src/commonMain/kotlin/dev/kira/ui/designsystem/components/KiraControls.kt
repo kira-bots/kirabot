@@ -179,17 +179,17 @@ fun KiraButton(
         } else {
             colors.onSurface.copy(alpha = if (colors.isDark) 0.66f else 0.62f)
         }
-        val lightBorder = if (!colors.isDark) {
+        val buttonBorder = if (!colors.isDark) {
             Modifier.border(1.dp, colors.outline.copy(alpha = 0.25f), shape)
         } else {
-            Modifier
+            Modifier.border(1.dp, colors.outline.copy(alpha = 0.22f), shape)
         }
         Row(
             modifier = modifier
                 .heightIn(min = 40.dp)
                 .clip(shape)
                 .background(bg, shape)
-                .then(lightBorder)
+                .then(buttonBorder)
                 .kiraClickable(
                     shape = shape,
                     role = Role.Button,

@@ -590,7 +590,7 @@ const val WEBHOOK_SECRET_REF_PREFIX = "webhook/"
 
 /**
  * Only secrets stored explicitly under the `webhook/` namespace may be attached to outgoing webhooks.
- * Rejects `provider/*`, `browser/*`, `mcp/*`, `t3/*`, `daemon/*`, path traversal, and control characters.
+ * Rejects `provider/`, `browser/`, `mcp/`, `t3/`, `daemon/` namespaces, path traversal, and control characters.
  */
 fun isAllowedWebhookSecretRef(ref: String): Boolean {
     val clean = ref.trim()

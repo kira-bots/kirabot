@@ -300,6 +300,7 @@ jobs:
               --token-file "$RUNNER_TEMP/kira-ui/token" \
               --target android \
               --device emulator-5554 \
+              --locale both \
               --output "$RUNNER_TEMP/kira-visual-tour/android"
             echo "$?" > "$RUNNER_TEMP/kira-visual-tour/android.exit"
           ) > "$RUNNER_TEMP/kira-visual-tour/android.log" 2>&1 &
@@ -312,7 +313,7 @@ jobs:
           transport: local
           android-a11y-daemon: "1"
           token-sha256: ${{ steps.tour_session.outputs.digest }}
-          duration-minutes: "12"
+          duration-minutes: "20"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_APK }}"}'
           app-environment: '{"dev.kira.app.uitest":["notifications"]}'
@@ -559,8 +560,8 @@ jobs:
           rcodesign sign --entitlements-xml-path testing/ci/ios-uitest.entitlements "$TOUR_APP"
           echo "KIRA_TOUR_APP=$TOUR_APP" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/kira-visual-tour/ios"
-          TOUR_LOCALE="en"
-          if [[ "$LAYOUT_LOCALE" == "ar" || "$LAYOUT_LOCALE" == "both" ]]; then
+          TOUR_LOCALE="both"
+          if [[ "$LAYOUT_LOCALE" == "ar" || "$LAYOUT_LOCALE" == "en" ]]; then
             TOUR_LOCALE="$LAYOUT_LOCALE"
           fi
           (
@@ -583,7 +584,7 @@ jobs:
           device: ${{ env.UI_DEVICE }}
           transport: local
           token-sha256: ${{ steps.ios_tour_session.outputs.digest }}
-          duration-minutes: ${{ env.LAYOUT_LOCALE == 'both' && '30' || '20' }}
+          duration-minutes: "35"
           startup-timeout-seconds: "600"
           app-ids: dev.kira.app.uitest
           app-installs: '{"dev.kira.app.uitest":"${{ env.KIRA_TOUR_APP }}"}'

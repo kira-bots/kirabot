@@ -443,11 +443,23 @@ pub async fn stage_verify_and_swap(
     write_executable(&new_path, artifact_bytes)?;
 
     // Run `<bin>.new --self-check` BEFORE replacing the live binary.
-    let check_res = tokio::time::timeout(
-        self_check_timeout,
-        Command::new(&new_path).arg("--self-check").output(),
-    )
-    .await;
+    // On Linux, concurrent fork/exec in another thread can transiently hold a write fd open
+    // on the newly-written executable (ETXTBSY / os error 26); retry briefly on that errno.
+    let mut attempt = 0u8;
+    let check_res = loop {
+        let res = tokio::time::timeout(
+            self_check_timeout,
+            Command::new(&new_path).arg("--self-check").output(),
+        )
+        .await;
+        match res {
+            Ok(Err(ref e)) if e.raw_os_error() == Some(26) && attempt < 5 => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(25 * u64::from(attempt))).await;
+            }
+            other => break other,
+        }
+    };
 
     match check_res {
         Ok(Ok(output)) if output.status.success() => {}

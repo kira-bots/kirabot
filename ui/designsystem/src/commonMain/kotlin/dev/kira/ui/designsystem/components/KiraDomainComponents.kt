@@ -157,6 +157,7 @@ fun KiraStatusPill(
     showDot: Boolean = false,
     maxLines: Int = Int.MAX_VALUE,
     modifier: Modifier = Modifier,
+    textDirection: TextDirection = TextDirection.Unspecified,
 ) {
     val fg = when (tone) {
         KiraPillTone.NEUTRAL -> Kira.colors.onSurfaceVariant
@@ -181,7 +182,10 @@ fun KiraStatusPill(
         }
         Text(
             text = text,
-            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+            style = Kira.typography.caption.copy(
+                fontWeight = FontWeight.Medium,
+                textDirection = textDirection,
+            ),
             color = fg,
             maxLines = maxLines,
             overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
@@ -213,6 +217,11 @@ fun KiraChip(
         animationSpec = tween(KiraMotion.SHORT_MS),
         label = "chip-fg",
     )
+    val lightBorder = if (!selected && !Kira.colors.isDark) {
+        Modifier.border(1.dp, Kira.colors.outline.copy(alpha = 0.25f), shape)
+    } else {
+        Modifier
+    }
     Row(
         modifier = modifier
             .kiraActionSemantics(label, Role.Button, selectedState = selected, onClick = onClick)
@@ -224,6 +233,7 @@ fun KiraChip(
             .heightIn(min = 48.dp)
             .padding(vertical = 5.dp)
             .background(bg, shape)
+            .then(lightBorder)
             .padding(horizontal = 11.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -395,19 +405,26 @@ fun KiraCircleIconButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
+    val isNeutralLight = !colors.isDark && !filledPrimary && !filledDanger && !active
     val bg = when {
         filledDanger -> colors.danger
         filledPrimary && enabled -> colors.navPill
         filledPrimary && !enabled -> colors.surfaceVariant
         active -> colors.navPill.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
+        isNeutralLight -> colors.surfaceElevated.copy(alpha = 0.85f)
         else -> Color.Transparent
     }
     val tint = when {
         filledDanger -> colors.surface
         filledPrimary && enabled -> colors.onNavPill
-        filledPrimary && !enabled -> colors.onSurfaceVariant.copy(alpha = 0.45f)
+        filledPrimary && !enabled -> colors.onSurface.copy(alpha = if (colors.isDark) 0.64f else 0.58f)
         active -> colors.primary
         else -> colors.onSurfaceVariant
+    }
+    val lightBorder = if (isNeutralLight) {
+        Modifier.border(1.dp, colors.outline.copy(alpha = 0.25f), CircleShape)
+    } else {
+        Modifier
     }
     val outerSize = if (compact) sizeDp.dp else maxOf(48, sizeDp).dp
     val iconScale = if (compact) 0.62f else 0.50f
@@ -419,7 +436,7 @@ fun KiraCircleIconButton(
         modifier = modifier.size(outerSize),
     ) {
         Box(
-            modifier = Modifier.size(sizeDp.dp).background(bg, CircleShape),
+            modifier = Modifier.size(sizeDp.dp).background(bg, CircleShape).then(lightBorder),
             contentAlignment = Alignment.Center,
         ) {
             KiraVectorIcon(kind = icon, tint = tint, size = (sizeDp * iconScale).dp)
@@ -977,9 +994,21 @@ private val TABLE_SEP_REGEX = Regex("""^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|
 private val PREVIEWABLE_LANGS = setOf("html", "htm", "svg", "mermaid", "markdown", "md", "json", "xml", "csv")
 // Matches LTR numeric deltas/currencies/ratios inside Arabic RTL prose (e.g. +3,685 / -4,136, $44,788.24, -12.5%)
 private val RTL_LTR_NUMERIC_SPAN_REGEX = Regex("""^[+\-$€£]\d[\d,./:%+\-\s]*(?:\d|%)""")
+// Inline citation wire tokens (`[doc:Spec.pdf#p2]`, `[mem:ADR-020]`, `[m:12]`) stripped from prose outside fenced code blocks.
+private val INLINE_CITATION_WIRE_REGEX = Regex("""[ \t]*\[(?:m|mem|doc):[^\]]+]""")
+private val INLINE_MULTI_SPACE_REGEX = Regex("""[ \t]{2,}""")
+
+private fun stripInlineCitationWireMarkers(text: String): String = text
+    .lines()
+    .joinToString("\n") { line ->
+        line.replace(INLINE_CITATION_WIRE_REGEX, "")
+            .replace(INLINE_MULTI_SPACE_REGEX, " ")
+            .trimEnd()
+    }
+    .trim()
 
 private fun splitTableRow(line: String): List<String> =
-    line.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
+    line.trim().removePrefix("|").removeSuffix("|").split("|").map { stripInlineCitationWireMarkers(it.trim()) }
 
 private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
     val blocks = mutableListOf<MarkdownBlock>()
@@ -988,7 +1017,7 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
     val paraBuf = StringBuilder()
 
     fun flushPara() {
-        val text = paraBuf.toString().trim()
+        val text = stripInlineCitationWireMarkers(paraBuf.toString())
         if (text.isNotEmpty()) blocks += MarkdownBlock.Paragraph(text)
         paraBuf.clear()
     }
@@ -1011,7 +1040,8 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
         } else if (trimmed.startsWith("# ") || trimmed.startsWith("## ") || trimmed.startsWith("### ") || trimmed.startsWith("#### ")) {
             flushPara()
             val level = trimmed.takeWhile { it == '#' }.length.coerceIn(1, 4)
-            blocks += MarkdownBlock.Heading(level, trimmed.drop(level).trim())
+            val headingText = stripInlineCitationWireMarkers(trimmed.drop(level).trim())
+            if (headingText.isNotEmpty()) blocks += MarkdownBlock.Heading(level, headingText)
             i++
         } else if (HR_REGEX.matches(trimmed)) {
             flushPara()
@@ -1021,10 +1051,11 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             flushPara()
             val quoteLines = mutableListOf<String>()
             while (i < lines.size && lines[i].trim().startsWith(">")) {
-                quoteLines += lines[i].trim().removePrefix(">").trimStart()
+                quoteLines += stripInlineCitationWireMarkers(lines[i].trim().removePrefix(">").trimStart())
                 i++
             }
-            blocks += MarkdownBlock.Quote(quoteLines.joinToString("\n"))
+            val quoteText = quoteLines.joinToString("\n").trim()
+            if (quoteText.isNotEmpty()) blocks += MarkdownBlock.Quote(quoteText)
         } else if (trimmed.contains("|") && i + 1 < lines.size && TABLE_SEP_REGEX.matches(lines[i + 1].trim())) {
             flushPara()
             val headers = splitTableRow(trimmed)
@@ -1037,16 +1068,20 @@ private fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             blocks += MarkdownBlock.Table(headers, rows)
         } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ")) {
             flushPara()
-            blocks += MarkdownBlock.Bullet(trimmed.drop(2).trim(), indentLevel = leadingIndentLevel(line))
+            val bulletText = stripInlineCitationWireMarkers(trimmed.drop(2).trim())
+            if (bulletText.isNotEmpty()) blocks += MarkdownBlock.Bullet(bulletText, indentLevel = leadingIndentLevel(line))
             i++
         } else if (ORDERED_ITEM_REGEX.matches(trimmed)) {
             flushPara()
             val match = ORDERED_ITEM_REGEX.matchEntire(trimmed)!!
-            blocks += MarkdownBlock.OrderedItem(
-                number = match.groupValues[1],
-                text = match.groupValues[2].trim(),
-                indentLevel = leadingIndentLevel(line),
-            )
+            val itemText = stripInlineCitationWireMarkers(match.groupValues[2].trim())
+            if (itemText.isNotEmpty()) {
+                blocks += MarkdownBlock.OrderedItem(
+                    number = match.groupValues[1],
+                    text = itemText,
+                    indentLevel = leadingIndentLevel(line),
+                )
+            }
             i++
         } else if (trimmed.isEmpty()) {
             flushPara()
@@ -1774,12 +1809,13 @@ fun KiraMessageBubble(
                             ),
                             color = colors.onSurface,
                         )
-                        if (scheduled.body.isNotBlank()) {
-                            val isRtl = isFirstStrongRtl(scheduled.body)
+                        val cleanedScheduledBody = stripInlineCitationWireMarkers(scheduled.body)
+                        if (cleanedScheduledBody.isNotBlank()) {
+                            val isRtl = isFirstStrongRtl(cleanedScheduledBody)
                             CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
                                 SelectionContainer {
                                     Text(
-                                        text = formatInlineMarkdown(scheduled.body, inlineCodeBg, inlineCodeFg, linkColor, isRtl),
+                                        text = formatInlineMarkdown(cleanedScheduledBody, inlineCodeBg, inlineCodeFg, linkColor, isRtl),
                                         style = assistantBodyStyle.copy(
                                             textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
                                         ),
@@ -2141,7 +2177,10 @@ fun KiraMessageBubble(
 
                     if (citations.isNotEmpty()) {
                         Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 52.dp, bottom = 4.dp)
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             citations.forEachIndexed { cIdx, cite ->
@@ -2303,6 +2342,7 @@ fun KiraApprovalCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s),
             verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(kind, style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold), color = Kira.colors.onSurface)
             if (tainted) {
@@ -2337,7 +2377,11 @@ fun KiraApprovalCard(
                     .padding(10.dp),
             )
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
             KiraButton(
                 text = stringResource(Res.string.approval_approve_once),
                 onClick = onApprove,

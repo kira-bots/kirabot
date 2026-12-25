@@ -57,6 +57,22 @@ data class SearchScreenState(
     val hits: List<SearchHitUi> = emptyList(),
 )
 
+private val SEARCH_SNIPPET_STRUCTURED_REGEX = Regex("""\[\[kira-(?:schedule|handoff)\|[^\]]+]]\s*""")
+private val SEARCH_SNIPPET_CITATION_REGEX = Regex("""\s*\[(?:m|mem|doc):[^\]]+]""")
+private val SEARCH_SNIPPET_LINK_REGEX = Regex("""\[([^\]]+)]\([^)]+\)""")
+private val SEARCH_SNIPPET_FENCE_REGEX = Regex("""```[A-Za-z0-9_-]*""")
+private val SEARCH_SNIPPET_MD_REGEX = Regex("""(^|\s)#{1,6}\s+|(\*\*|__|~~|[`>*_]+|\|)""")
+private val SEARCH_SNIPPET_WS_REGEX = Regex("""\s+""")
+
+private fun cleanSearchSnippetText(raw: String): String = raw
+    .replace(SEARCH_SNIPPET_STRUCTURED_REGEX, "")
+    .replace(SEARCH_SNIPPET_CITATION_REGEX, "")
+    .replace(SEARCH_SNIPPET_LINK_REGEX, "$1")
+    .replace(SEARCH_SNIPPET_FENCE_REGEX, " ")
+    .replace(SEARCH_SNIPPET_MD_REGEX, " ")
+    .replace(SEARCH_SNIPPET_WS_REGEX, " ")
+    .trim()
+
 /** Clean bilingual EN/AR offline conversation search screen (T-R1-UI-05). */
 @Composable
 fun SearchScreen(
@@ -138,22 +154,25 @@ fun SearchScreen(
             } else {
                 itemsIndexed(state.hits, key = { idx, hit -> "${hit.messageId}:$idx" }) { idx, hit ->
                     val title = hit.chatTitle.ifBlank { stringResource(Res.string.conversation) }
+                    val snippet = cleanSearchSnippetText(hit.snippet)
                     val author = when (hit.roleLabel) {
                         "user" -> userRoleLabel
                         "assistant" -> assistantRoleLabel
                         else -> hit.roleLabel
                     }
-                    val name = listOf(title, hit.snippet, author).filter { it.isNotBlank() }.joinToString(" · ")
+                    val name = listOf(title, snippet, author).filter { it.isNotBlank() }.joinToString(" · ")
                     val openHit = { onOpenHit(hit.chatId, hit.messageId) }
                     KiraListRow(
                         title = title,
-                        subtitle = hit.snippet,
+                        subtitle = snippet,
                         leadingIcon = KiraIconKind.CHAT,
                         trailingText = author,
                         showChevron = true,
                         onClick = openHit,
                         modifier = Modifier.testTag("search.hit.${hit.messageId}")
                             .kiraActionSemantics(name, Role.Button, onClick = openHit),
+                        titleMaxLines = 1,
+                        subtitleMaxLines = 2,
                     )
                     if (idx < state.hits.lastIndex) {
                         KiraDivider()

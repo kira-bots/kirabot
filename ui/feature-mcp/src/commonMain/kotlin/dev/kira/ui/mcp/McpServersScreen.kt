@@ -2,6 +2,7 @@
 
 package dev.kira.ui.mcp
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
@@ -10,10 +11,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
@@ -170,6 +174,7 @@ fun McpServersScreen(
     )
     val policyValues = remember { listOf("allow", "ask", "deny") }
     val overlay = LocalKiraOverlayInsets.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Box(
         modifier = modifier.fillMaxSize().testTag("mcp.root"),
         contentAlignment = Alignment.TopCenter,
@@ -182,7 +187,7 @@ fun McpServersScreen(
                 start = KiraSpacing.l,
                 end = KiraSpacing.l,
                 top = overlay.calculateTopPadding() + KiraSpacing.xs,
-                bottom = overlay.calculateBottomPadding() + KiraSpacing.xl,
+                bottom = maxOf(overlay.calculateBottomPadding(), navBottom) + 80.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -259,8 +264,22 @@ fun McpServersScreen(
                                     else -> KiraStatusPill(stringResource(Res.string.off), tone = KiraPillTone.WARNING)
                                 }
                             }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                KiraStatusPill(srv.transport)
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val badgeShape = RoundedCornerShape(12.dp)
+                                KiraStatusPill(
+                                    text = srv.transport.trim().uppercase(),
+                                    tone = KiraPillTone.ACCENT,
+                                    modifier = Modifier.border(
+                                        width = 1.dp,
+                                        color = Kira.colors.primary.copy(alpha = if (Kira.colors.isDark) 0.28f else 0.20f),
+                                        shape = badgeShape,
+                                    ),
+                                )
                                 if (srv.trusted && !srv.quarantined) {
                                     KiraStatusPill(stringResource(Res.string.mcp_trusted_badge), tone = KiraPillTone.ACCENT)
                                 }

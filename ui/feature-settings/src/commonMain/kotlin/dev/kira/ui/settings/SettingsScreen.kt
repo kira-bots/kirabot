@@ -243,7 +243,7 @@ import dev.kira.ui.designsystem.resources.settings_execution_mode_title
 import dev.kira.ui.designsystem.resources.settings_execution_no_daemons
 import dev.kira.ui.designsystem.resources.settings_execution_notify_approvals
 import dev.kira.ui.designsystem.resources.settings_execution_notify_every
-import dev.kira.ui.designsystem.resources.settings_execution_notify_longer
+import dev.kira.ui.designsystem.resources.settings_execution_notify_longer_fmt
 import dev.kira.ui.designsystem.resources.settings_execution_notify_subtitle
 import dev.kira.ui.designsystem.resources.settings_execution_notify_title
 import dev.kira.ui.designsystem.resources.settings_execution_primary_auto
@@ -1222,7 +1222,10 @@ fun SettingsScreen(
                                 )
                                 val notifyOptions = listOf(
                                     "every_turn" to stringResource(Res.string.settings_execution_notify_every),
-                                    "longer_than_n" to stringResource(Res.string.settings_execution_notify_longer),
+                                    "longer_than_n" to stringResource(
+                                        Res.string.settings_execution_notify_longer_fmt,
+                                        state.backgroundTurnNotifyThresholdSecs,
+                                    ),
                                     "approvals_errors_only" to stringResource(Res.string.settings_execution_notify_approvals),
                                 )
                                 val notifyIdx = notifyOptions.indexOfFirst {
@@ -2717,11 +2720,23 @@ private fun SettingsWebSearchSheet(
                     inputModifier = Modifier.testTag("settings.web-search.key"),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 val canSave = when (selectedProvider) {
                     "none" -> true
                     "searxng" -> validSearxngUrl
                     else -> apiKey.trim().isNotEmpty() || (keyConfigured && selectedProvider == currentProvider)
+                }
+                if (hasExistingConfig) {
+                    KiraButton(
+                        text = stringResource(Res.string.settings_web_search_clear),
+                        style = KiraButtonStyle.Secondary,
+                        onClick = { onSave(null, "", null, false) },
+                        modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("settings.web-search.clear"),
+                    )
                 }
                 KiraButton(
                     text = stringResource(Res.string.settings_web_search_save),
@@ -2735,16 +2750,8 @@ private fun SettingsWebSearchSheet(
                             providerOut == "searxng" && exclusiveMode,
                         )
                     },
-                    modifier = Modifier.testTag("settings.web-search.save"),
+                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("settings.web-search.save"),
                 )
-                if (hasExistingConfig) {
-                    KiraButton(
-                        text = stringResource(Res.string.settings_web_search_clear),
-                        style = KiraButtonStyle.Secondary,
-                        onClick = { onSave(null, "", null, false) },
-                        modifier = Modifier.testTag("settings.web-search.clear"),
-                    )
-                }
             }
         }
     }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
@@ -54,8 +56,13 @@ import dev.kira.ui.designsystem.resources.reminder_state_missed
 import dev.kira.ui.designsystem.resources.reminder_state_cancelled
 import dev.kira.ui.designsystem.resources.activity
 import dev.kira.ui.designsystem.resources.all_caught_up
+import dev.kira.ui.designsystem.resources.inbox_action_denied_fmt
+import dev.kira.ui.designsystem.resources.inbox_commitment_reminder_prompt
 import dev.kira.ui.designsystem.resources.inbox_dismiss_named
 import dev.kira.ui.designsystem.resources.inbox_recent_actions
+import dev.kira.ui.designsystem.resources.inbox_status_denied
+import dev.kira.ui.designsystem.resources.inbox_status_succeeded
+import dev.kira.ui.designsystem.resources.inbox_status_unknown
 import dev.kira.ui.designsystem.resources.done
 import dev.kira.ui.designsystem.resources.finished_coding_runs_missed_reminders_and
 import dev.kira.ui.designsystem.resources.reminders_today_count
@@ -64,6 +71,7 @@ import dev.kira.ui.designsystem.resources.reminders
 import dev.kira.ui.designsystem.resources.schedule_reminders_and_workspace_updates
 import dev.kira.ui.designsystem.resources.snooze_15m
 import dev.kira.ui.designsystem.resources.urgent
+import dev.kira.ui.designsystem.resources.worklog_tool_failed
 import dev.kira.ui.designsystem.resources.your_schedule_is_clear_today
 import dev.kira.ui.designsystem.theme.Kira
 import dev.kira.ui.designsystem.theme.KiraSpacing
@@ -187,7 +195,11 @@ fun InboxScreen(
                         )
                     }
                     state.todayCalendarSummary.forEach { ev ->
-                        Text("• $ev", style = Kira.typography.body, color = Kira.colors.onSurface)
+                        Text(
+                            text = "• $ev",
+                            style = Kira.typography.body.copy(textDirection = TextDirection.Content),
+                            color = Kira.colors.onSurface,
+                        )
                     }
                 }
             }
@@ -209,7 +221,10 @@ fun InboxScreen(
                         ) {
                             Text(
                                 text = rem.title,
-                                style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                                style = Kira.typography.body.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    textDirection = TextDirection.Content,
+                                ),
                                 color = Kira.colors.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
@@ -225,14 +240,24 @@ fun InboxScreen(
                         } else rem.whenLabel
                         Text(whenLabel, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
                         if (rem.state != "done" && rem.state != "cancelled") {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 KiraButton(
-                                    stringResource(Res.string.snooze_15m),
+                                    text = stringResource(Res.string.snooze_15m),
                                     icon = KiraIconKind.CLOCK,
                                     onClick = { onSnoozeReminder(rem.id) },
                                     style = KiraButtonStyle.Secondary,
+                                    modifier = Modifier.heightIn(min = 40.dp),
                                 )
-                                KiraButton(stringResource(Res.string.done), onClick = { onDoneReminder(rem.id) }, icon = KiraIconKind.CHECK)
+                                KiraPrimaryPillButton(
+                                    text = stringResource(Res.string.done),
+                                    icon = KiraIconKind.CHECK,
+                                    onClick = { onDoneReminder(rem.id) },
+                                    modifier = Modifier.heightIn(min = 40.dp),
+                                )
                             }
                         }
                         if (idx < state.reminders.lastIndex) {
@@ -255,6 +280,8 @@ fun InboxScreen(
                 }
             } else {
                 itemsIndexed(state.inboxItems, key = { _, item -> item.id }) { idx, item ->
+                    val displayTitle = localizeInboxText(item.title)
+                    val displayBody = localizeInboxText(item.body)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -268,14 +295,17 @@ fun InboxScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = item.title,
-                                style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                                text = displayTitle,
+                                style = Kira.typography.body.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    textDirection = TextDirection.Content,
+                                ),
                                 color = Kira.colors.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
                             KiraCircleIconButton(
                                 icon = KiraIconKind.CLOSE,
-                                contentDescriptionText = stringResource(Res.string.inbox_dismiss_named, item.title),
+                                contentDescriptionText = stringResource(Res.string.inbox_dismiss_named, displayTitle),
                                 onClick = { onDismissInbox(item.id) },
                                 modifier = Modifier.testTag("inbox.dismiss.${item.id}"),
                             )
@@ -283,8 +313,12 @@ fun InboxScreen(
                         if (item.priority == "high") {
                             KiraStatusPill(stringResource(Res.string.urgent), tone = KiraPillTone.DANGER, showDot = true)
                         }
-                        if (item.body.isNotBlank()) {
-                            Text(item.body, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+                        if (displayBody.isNotBlank()) {
+                            Text(
+                                text = displayBody,
+                                style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                                color = Kira.colors.onSurfaceVariant,
+                            )
                         }
                         if (idx < state.inboxItems.lastIndex) {
                             Spacer(Modifier.height(4.dp))
@@ -299,6 +333,8 @@ fun InboxScreen(
                     KiraSectionHeader(stringResource(Res.string.inbox_recent_actions))
                 }
                 itemsIndexed(state.recentActivity, key = { _, entry -> "act:${entry.id}" }) { idx, entry ->
+                    val displayTitle = localizeInboxText(entry.title)
+                    val displayDetail = localizeInboxText(entry.detail)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -312,23 +348,30 @@ fun InboxScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = entry.title,
-                                style = Kira.typography.body.copy(fontWeight = FontWeight.Medium),
+                                text = displayTitle,
+                                style = Kira.typography.body.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    textDirection = TextDirection.Content,
+                                ),
                                 color = Kira.colors.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
                             KiraStatusPill(
-                                text = entry.status,
-                                tone = when (entry.status) {
+                                text = activityStatusLabel(entry.status),
+                                tone = when (entry.status.lowercase()) {
                                     "failed", "denied", "outcome_unknown" -> KiraPillTone.DANGER
-                                    "succeeded", "reconciled_succeeded" -> KiraPillTone.ACCENT
+                                    "succeeded", "reconciled_succeeded" -> KiraPillTone.SUCCESS
                                     else -> KiraPillTone.NEUTRAL
                                 },
                                 showDot = true,
                             )
                         }
-                        if (entry.detail.isNotBlank()) {
-                            Text(entry.detail, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
+                        if (displayDetail.isNotBlank()) {
+                            Text(
+                                text = displayDetail,
+                                style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                                color = Kira.colors.onSurfaceVariant,
+                            )
                         }
                         if (idx < state.recentActivity.lastIndex) {
                             Spacer(Modifier.height(4.dp))
@@ -353,4 +396,30 @@ private fun reminderStateLabel(state: String): String = when (state) {
     "missed" -> stringResource(Res.string.reminder_state_missed)
     "cancelled" -> stringResource(Res.string.reminder_state_cancelled)
     else -> state
+}
+
+@Composable
+private fun activityStatusLabel(status: String): String = when (status.lowercase()) {
+    "succeeded", "reconciled_succeeded" -> stringResource(Res.string.inbox_status_succeeded)
+    "denied" -> stringResource(Res.string.inbox_status_denied)
+    "outcome_unknown" -> stringResource(Res.string.inbox_status_unknown)
+    "failed" -> stringResource(Res.string.worklog_tool_failed)
+    else -> status.replace('_', ' ').replaceFirstChar { it.uppercase() }
+}
+
+@Composable
+private fun localizeInboxText(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return raw
+    if (trimmed.equals("Want a reminder for this commitment?", ignoreCase = true)) {
+        return stringResource(Res.string.inbox_commitment_reminder_prompt)
+    }
+    val deniedPrefix = "Action denied:"
+    if (trimmed.startsWith(deniedPrefix, ignoreCase = true)) {
+        val action = trimmed.substring(deniedPrefix.length).trim()
+        if (action.isNotEmpty()) {
+            return stringResource(Res.string.inbox_action_denied_fmt, action)
+        }
+    }
+    return raw
 }

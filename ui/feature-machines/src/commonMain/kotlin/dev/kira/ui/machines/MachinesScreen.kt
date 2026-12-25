@@ -205,6 +205,7 @@ data class T3RawItemUi(val position: Long, val role: String, val text: String)
 private data class RawSelection(val machineId: String, val threadId: String, val position: Long? = null)
 
 private val citation = Regex("""^\s*[-•]?\s*\[pos:(\d+)\]""")
+private val wirePreviewPrefix = Regex("""^\[pos:\d+\]\s*(?:\([^)]+\):?\s*)?""")
 
 @Immutable
 data class MachinesScreenState(
@@ -636,9 +637,11 @@ fun MachinesScreen(
                         }
                         t.citedDeltaBullets.forEach { bullet ->
                             val position = citation.find(bullet)?.groupValues?.get(1)?.toLongOrNull()
+                            val trimmed = bullet.trimStart('-', '•', ' ')
+                            val displayText = trimmed.replaceFirst(wirePreviewPrefix, "").trim().ifBlank { trimmed }
                             val readRaw = stringResource(Res.string.thread_read_raw)
                             Text(
-                                text = bullet.trimStart('-', ' '),
+                                text = displayText,
                                 style = Kira.typography.body.copy(textDirection = TextDirection.Content),
                                 color = Kira.colors.onSurface,
                                 modifier = if (position == null) Modifier else Modifier.fillMaxWidth()

@@ -3,6 +3,7 @@
 package dev.kira.ui.designsystem.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.BorderStroke
@@ -163,16 +164,32 @@ fun KiraButton(
 ) {
     val colors = Kira.colors
     if (style == KiraButtonStyle.Secondary) {
-        // Soft tonal borderless capsule/pill backed by NativeCmpKit adaptiveClickable (zero wireframe outline on iOS).
+        // Soft tonal capsule/pill backed by NativeCmpKit adaptiveClickable; crisp 1dp border in Light theme.
         val shape = RoundedCornerShape(999.dp)
         val interactive = enabled && !busy
-        val bg = if (interactive) colors.surfaceElevated else colors.surfaceElevated.copy(alpha = 0.55f)
-        val fg = if (interactive) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.55f)
+        val bg = if (interactive) {
+            colors.surfaceElevated
+        } else if (colors.isDark) {
+            colors.surfaceVariant
+        } else {
+            colors.surfaceVariant.copy(alpha = 0.85f)
+        }
+        val fg = if (interactive) {
+            colors.onSurface
+        } else {
+            colors.onSurface.copy(alpha = if (colors.isDark) 0.66f else 0.62f)
+        }
+        val lightBorder = if (!colors.isDark) {
+            Modifier.border(1.dp, colors.outline.copy(alpha = 0.25f), shape)
+        } else {
+            Modifier
+        }
         Row(
             modifier = modifier
-                .heightIn(min = 38.dp)
+                .heightIn(min = 40.dp)
                 .clip(shape)
                 .background(bg, shape)
+                .then(lightBorder)
                 .kiraClickable(
                     shape = shape,
                     role = Role.Button,
@@ -193,18 +210,26 @@ fun KiraButton(
         }
         return
     }
+    val disabledBg = if (colors.isDark) colors.surfaceElevated else colors.surfaceVariant
+    val disabledFg = colors.onSurface.copy(alpha = if (colors.isDark) 0.68f else 0.62f)
     val buttonColors = when (style) {
         KiraButtonStyle.Primary -> ButtonDefaults.buttonColors(
             containerColor = colors.navPill,
             contentColor = colors.onNavPill,
+            disabledContainerColor = disabledBg,
+            disabledContentColor = disabledFg,
         )
         KiraButtonStyle.Secondary -> ButtonDefaults.buttonColors(
             containerColor = colors.surfaceElevated,
             contentColor = colors.onSurface,
+            disabledContainerColor = disabledBg,
+            disabledContentColor = disabledFg,
         )
         KiraButtonStyle.Destructive -> ButtonDefaults.buttonColors(
             containerColor = colors.danger,
             contentColor = colors.surface,
+            disabledContainerColor = disabledBg,
+            disabledContentColor = disabledFg,
         )
     }
     AdaptiveButton(
@@ -241,6 +266,8 @@ fun KiraPrimaryPillButton(
     enabled: Boolean = true,
 ) {
     val colors = Kira.colors
+    val disabledBg = if (colors.isDark) colors.surfaceElevated else colors.surfaceVariant
+    val disabledFg = colors.onSurface.copy(alpha = if (colors.isDark) 0.68f else 0.62f)
     AdaptiveButton(
         onClick = onClick,
         modifier = modifier,
@@ -249,8 +276,8 @@ fun KiraPrimaryPillButton(
         colors = ButtonDefaults.buttonColors(
             containerColor = colors.ctaSurface,
             contentColor = colors.onCtaSurface,
-            disabledContainerColor = colors.surfaceElevated,
-            disabledContentColor = colors.onSurfaceVariant,
+            disabledContainerColor = disabledBg,
+            disabledContentColor = disabledFg,
         ),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
     ) {
@@ -261,14 +288,14 @@ fun KiraPrimaryPillButton(
             if (icon != null) {
                 KiraVectorIcon(
                     kind = icon,
-                    tint = if (enabled) colors.onCtaSurface else colors.onSurfaceVariant,
+                    tint = if (enabled) colors.onCtaSurface else disabledFg,
                     size = 15.dp,
                 )
             }
             Text(
                 text = text,
                 style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
-                color = if (enabled) colors.onCtaSurface else colors.onSurfaceVariant,
+                color = if (enabled) colors.onCtaSurface else disabledFg,
             )
         }
     }
@@ -295,7 +322,7 @@ fun KiraIconButton(
             containerColor = containerColor,
             contentColor = contentColor,
             disabledContainerColor = containerColor.copy(alpha = 0.45f),
-            disabledContentColor = contentColor.copy(alpha = 0.45f),
+            disabledContentColor = contentColor.copy(alpha = if (Kira.colors.isDark) 0.62f else 0.55f),
         ),
         content = icon,
     )

@@ -352,7 +352,13 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
             .heightIn(min = 34.dp)
             .padding(vertical = 2.dp)
             .background(if (warn) Kira.colors.warning.copy(alpha = 0.14f) else Kira.colors.surfaceElevated, shape)
-            .then(if (warn) Modifier.border(0.75.dp, Kira.colors.warning.copy(alpha = 0.6f), shape) else Modifier)
+            .then(
+                when {
+                    warn -> Modifier.border(0.75.dp, Kira.colors.warning.copy(alpha = 0.6f), shape)
+                    !Kira.colors.isDark -> Modifier.border(1.dp, Kira.colors.outline.copy(alpha = 0.25f), shape)
+                    else -> Modifier
+                },
+            )
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),

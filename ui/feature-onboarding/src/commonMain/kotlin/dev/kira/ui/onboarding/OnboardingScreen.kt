@@ -1,6 +1,9 @@
 package dev.kira.ui.onboarding
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
@@ -29,19 +33,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraCard
-import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraLogoMark
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraTextField
+import dev.kira.ui.designsystem.components.kiraActionSemantics
+import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
@@ -63,6 +70,7 @@ import dev.kira.ui.designsystem.resources.onboarding_quick_connect_failed
 import dev.kira.ui.designsystem.resources.onboarding_quick_connect_hint
 import dev.kira.ui.designsystem.resources.onboarding_quick_key_placeholder
 import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.designsystem.theme.KiraMotion
 import dev.kira.ui.designsystem.theme.KiraSpacing
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -186,7 +194,10 @@ fun OnboardingScreen(
                 }
             }
 
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard(
+                containerColor = colors.surfaceElevated,
+                borderColor = colors.borderSubtle,
+            ) {
                 when (step) {
                     0 -> {
                         Text(
@@ -224,7 +235,7 @@ fun OnboardingScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 quickProviders.forEach { (id, label) ->
-                                    KiraChip(
+                                    OnboardingProviderChip(
                                         label = label,
                                         selected = selectedProvider == id,
                                         onClick = {
@@ -244,6 +255,13 @@ fun OnboardingScreen(
                                 placeholder = stringResource(Res.string.onboarding_quick_key_placeholder),
                                 password = true,
                                 singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        width = 1.dp,
+                                        color = colors.outline.copy(alpha = 0.35f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ),
                                 inputModifier = Modifier.testTag("onboarding.quick.key"),
                             )
                             if (connectError) {
@@ -302,6 +320,62 @@ fun OnboardingScreen(
                 )
             }
         }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingProviderChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Kira.colors
+    val shape = RoundedCornerShape(14.dp)
+    val bg by animateColorAsState(
+        targetValue = if (selected) colors.navPill else colors.surfaceVariant,
+        animationSpec = tween(KiraMotion.SHORT_MS),
+        label = "onboarding-chip-bg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) colors.onNavPill else colors.onSurface,
+        animationSpec = tween(KiraMotion.SHORT_MS),
+        label = "onboarding-chip-fg",
+    )
+    Box(
+        modifier = modifier
+            .kiraActionSemantics(label, Role.Button, selectedState = selected, onClick = onClick)
+            .kiraClickable(shape = shape, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(shape)
+                .background(bg, shape)
+                .then(
+                    if (selected) {
+                        Modifier
+                    } else {
+                        Modifier.border(
+                            width = 1.dp,
+                            color = colors.outline.copy(alpha = 0.35f),
+                            shape = shape,
+                        )
+                    },
+                )
+                .padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = label,
+                style = Kira.typography.caption.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
+                color = fg,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
         }
     }
 }

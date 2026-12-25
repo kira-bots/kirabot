@@ -277,8 +277,8 @@ fun KiraMobileScaffold(
                         expandedHeight = with(LocalDensity.current) { maxOf(48.dp, Kira.typography.title.lineHeight.toDp() + 12.dp) },
                         scrollBehavior = scrollBehavior.takeIf { collapse && !reverseScrollCollapse },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = colors.surface.copy(alpha = 0.84f),
-                            scrolledContainerColor = colors.surface.copy(alpha = 0.88f),
+                            containerColor = colors.surface.copy(alpha = 0.96f),
+                            scrolledContainerColor = colors.surface.copy(alpha = 0.98f),
                             titleContentColor = colors.onSurface,
                         ),
                         iosTitle = title,
@@ -333,26 +333,22 @@ fun KiraMobileScaffold(
                 animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                 label = "top-bar-scrim",
             )
-            // Keep the top scrim strictly within `topInset` at rest so it never paints a veil over
-            // top controls (Chat / Machines / Settings). Only extend slightly past `statusTop` while
-            // the toolbar is collapsed on scroll so scrolling content does not bleed over system icons.
+            // Keep the top bar backdrop opaque/frosted through `topInset` (fading smoothly over an
+            // extra 10.dp below) so scrolled content never visually collides behind top bar icons.
             val scrimHeight = when {
-                toolbarVisible -> topInset
+                toolbarVisible -> topInset + 10.dp
                 scrolledUnderStatusBar -> statusTop + 12.dp
                 statusTop > 0.dp -> statusTop
                 else -> 0.dp
             }
-            // Keep the status-bar band (clock, Dynamic Island, battery) 100% opaque surface color
-            // even when the top toolbar collapses so scrolled text never bleeds over system icons.
             val solidStop = if (scrimHeight > 0.dp) {
                 when {
-                    toolbarVisible && statusTop > 0.dp -> (statusTop / scrimHeight).coerceIn(0.35f, 0.78f)
-                    toolbarVisible -> 0.62f
+                    toolbarVisible -> (topInset / scrimHeight).coerceIn(0.82f, 0.92f)
                     scrolledUnderStatusBar -> (statusTop / scrimHeight).coerceIn(0.55f, 0.85f)
-                    else -> 0.82f
+                    else -> 0.85f
                 }
             } else {
-                0.7f
+                0.85f
             }
             CompositionLocalProvider(
                 LocalKiraOverlayInsets provides publishedOverlay,
@@ -366,6 +362,7 @@ fun KiraMobileScaffold(
                             .padding(bottom = opaqueBottomBarPadding),
                     )
                     if (scrimAlpha > 0.01f && scrimHeight > 0.dp) {
+                        val topBackdropAlpha = if (toolbarVisible) 0.96f * scrimAlpha else scrimAlpha
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -373,9 +370,9 @@ fun KiraMobileScaffold(
                                 .height(scrimHeight)
                                 .background(
                                     Brush.verticalGradient(
-                                        0.0f to colors.surface.copy(alpha = scrimAlpha),
-                                        solidStop to colors.surface.copy(alpha = scrimAlpha),
-                                        (solidStop + (1f - solidStop) * 0.55f) to colors.surface.copy(alpha = 0.62f * scrimAlpha),
+                                        0.0f to colors.surface.copy(alpha = topBackdropAlpha),
+                                        solidStop to colors.surface.copy(alpha = topBackdropAlpha),
+                                        (solidStop + (1f - solidStop) * 0.5f) to colors.surface.copy(alpha = 0.45f * scrimAlpha),
                                         1.0f to Color.Transparent,
                                     ),
                                 ),

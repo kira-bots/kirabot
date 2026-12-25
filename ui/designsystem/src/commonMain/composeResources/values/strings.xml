@@ -324,7 +324,7 @@
     <string name="what_kira_remembers_for_you_stored">What Kira remembers for you — stored locally and removable anytime</string>
     <string name="with_files">With files</string>
     <string name="workspace_overview">Workspace overview</string>
-    <string name="your_api_key_is_stored_in">Your API key is stored in the device keychain.</string>
+    <string name="your_api_key_is_stored_in">Your API key is stored in encrypted on-device storage.</string>
     <string name="your_schedule_is_clear_today">Your schedule is clear today.</string>
     <string name="settings_backup_exported">Encrypted backup saved on this device: %1$d chats, %2$d memories, %3$d notes (%4$d KB)</string>
     <string name="settings_backup_restored">Backup restored: %1$d chats, %2$d memories, %3$d notes. %4$d connections must sign in again.</string>
@@ -727,7 +727,7 @@
     <string name="settings_browser_data_clear_failed">Could not clear browser session data</string>
     <string name="skills_title">Skills</string>
     <string name="memory_tab_skills">Skills</string>
-    <string name="skills_subtitle">Space-scoped Markdown playbooks loaded always or on demand via /slug.</string>
+    <string name="skills_subtitle">Space-scoped Markdown playbooks loaded always or on demand via /&#8288;slug.</string>
     <string name="skills_empty_title">No skills yet</string>
     <string name="skills_empty_subtitle">Create a reusable playbook or import a Markdown skill for this Space.</string>
     <string name="skills_add_action">New skill</string>
@@ -831,11 +831,11 @@
     <string name="settings_group_models_title">Models &amp; Context</string>
     <string name="settings_group_models_subtitle">Providers, default models, effort, context size &amp; budget</string>
     <string name="settings_group_voice_web_title">Voice &amp; Web Search</string>
-    <string name="settings_group_voice_web_subtitle">Live voice, transcription, web search &amp; offline packs</string>
+    <string name="settings_group_voice_web_subtitle">Live voice, transcription, web search &amp; browser</string>
     <string name="settings_group_servers_title">Servers, Daemon &amp; MCP</string>
     <string name="settings_group_servers_subtitle">Kira Daemon hosts, paired machines &amp; tool servers</string>
     <string name="settings_group_privacy_title">Memory, Privacy &amp; Backup</string>
-    <string name="settings_group_privacy_subtitle">App lock, semantic memory, encrypted backup &amp; network log</string>
+    <string name="settings_group_privacy_subtitle">App lock, auto-delete, encrypted backup &amp; network log</string>
     <string name="settings_group_appearance_title">Appearance &amp; Language</string>
     <string name="settings_group_appearance_subtitle">Theme, interface language &amp; quiet hours</string>
     <string name="settings_group_diagnostics_title">Diagnostics &amp; About</string>
@@ -1036,7 +1036,7 @@
     <string name="settings_execution_notify_title">Background turn notifications</string>
     <string name="settings_execution_notify_subtitle">Control when a closed-app push alert fires for a backgrounded VPS turn.</string>
     <string name="settings_execution_notify_every">Every turn</string>
-    <string name="settings_execution_notify_longer">Turns &gt; N sec</string>
+    <string name="settings_execution_notify_longer">Long turns</string>
     <string name="settings_execution_notify_approvals">Approvals &amp; errors</string>
     <string name="settings_execution_threshold_label_fmt">Notify threshold: %1$ds</string>
     <string name="settings_execution_security_section">Sync &amp; Credentials</string>
@@ -1117,4 +1117,17 @@
     <string name="settings_web_search_provider_plus_open_web">%1$s + Open Web</string>
     <string name="settings_debug_sink_sent_fmt">Sent %1$d</string>
     <string name="settings_debug_sink_dropped_fmt">Dropped %1$d</string>
+    <string name="settings_execution_notify_longer_fmt">Turns &gt; %1$ds</string>
+    <string name="inbox_status_succeeded">Succeeded</string>
+    <string name="inbox_status_denied">Denied</string>
+    <string name="inbox_status_unknown">Unknown</string>
+    <string name="inbox_action_denied_fmt">Action denied: %1$s</string>
+    <string name="inbox_commitment_reminder_prompt">Want a reminder for this commitment?</string>
+    <string name="voice_speaker_you">You</string>
+    <string name="time_am">AM</string>
+    <string name="time_pm">PM</string>
+    <string name="time_now">now</string>
+    <string name="time_min_short_fmt">%1$dm</string>
+    <string name="time_hour_short_fmt">%1$dh</string>
+    <string name="time_day_short_fmt">%1$dd</string>
 </resources>

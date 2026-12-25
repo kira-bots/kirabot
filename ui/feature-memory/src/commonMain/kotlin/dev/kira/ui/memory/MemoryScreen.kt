@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -359,6 +360,11 @@ fun MemoryScreen(
     val strings = LocalKiraStrings.current
     var activeTabKey by rememberSaveable { mutableStateOf(MemoryHubTab.MEMORIES.key) }
     val activeTab = MemoryHubTab.entries.firstOrNull { it.key == activeTabKey } ?: MemoryHubTab.MEMORIES
+    val tabListState = rememberLazyListState()
+    val activeTabIndex = MemoryHubTab.entries.indexOf(activeTab).coerceAtLeast(0)
+    LaunchedEffect(activeTabIndex) {
+        tabListState.animateScrollToItem(activeTabIndex)
+    }
 
     var categoryFilter by rememberSaveable { mutableStateOf("all") }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -422,6 +428,7 @@ fun MemoryScreen(
                         modifier = Modifier.padding(horizontal = KiraSpacing.l),
                     )
                     LazyRow(
+                        state = tabListState,
                         contentPadding = PaddingValues(horizontal = KiraSpacing.l),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth().testTag("memory.tabs"),
@@ -1190,13 +1197,21 @@ fun MemoryScreen(
                         }
                     } else {
                         items(state.trashedItems, key = { "trash:${it.kind}:${it.id}" }) { item ->
-                            val kindLabel = when (item.kind) {
+                            val kindLabel = when (item.kind.lowercase()) {
                                 "memory" -> stringResource(Res.string.memory_trash_kind_memory)
                                 "note" -> stringResource(Res.string.memory_trash_kind_note)
                                 "reminder" -> stringResource(Res.string.memory_trash_kind_reminder)
                                 "life_item" -> stringResource(Res.string.memory_trash_kind_life_item)
                                 "skill" -> stringResource(Res.string.skills_title)
-                                else -> item.kind
+                                "preference", "fact", "person", "project", "decision",
+                                "commitment", "date", "instruction", "context", "other" ->
+                                    memoryTypeLabel(item.kind.lowercase())
+                                else -> item.kind.replaceFirstChar { it.uppercase() }
+                            }
+                            val displaySubtitle = when {
+                                item.subtitle.isBlank() -> ""
+                                item.kind.equals("memory", ignoreCase = true) -> memoryTypeLabelOrRaw(item.subtitle)
+                                else -> item.subtitle
                             }
                             val remainingLabel = if (item.daysRemaining <= 0) {
                                 stringResource(Res.string.memory_trash_less_than_day)
@@ -1225,9 +1240,9 @@ fun MemoryScreen(
                                     ),
                                     color = Kira.colors.onSurface,
                                 )
-                                if (item.subtitle.isNotBlank()) {
+                                if (displaySubtitle.isNotBlank()) {
                                     Text(
-                                        text = item.subtitle,
+                                        text = displaySubtitle,
                                         style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                                         color = Kira.colors.onSurfaceVariant,
                                     )
@@ -1525,6 +1540,13 @@ internal fun memoryTypeLabel(type: String): String = stringResource(
         else -> Res.string.memory_type_other
     },
 )
+
+@Composable
+private fun memoryTypeLabelOrRaw(raw: String): String = when (val key = raw.trim().lowercase()) {
+    "preference", "fact", "person", "project", "decision",
+    "commitment", "date", "instruction", "context", "other" -> memoryTypeLabel(key)
+    else -> raw
+}
 
 @Composable
 private fun memoryReminderStateLabel(state: String): String = when (state) {

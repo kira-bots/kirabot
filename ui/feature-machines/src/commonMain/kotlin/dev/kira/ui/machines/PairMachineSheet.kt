@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
@@ -36,11 +37,14 @@ import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
 import dev.kira.ui.designsystem.components.KiraChip
+import dev.kira.ui.designsystem.components.KiraCircleIconButton
+import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraSwitch
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.close
 import dev.kira.ui.designsystem.resources.machines_mode_full
 import dev.kira.ui.designsystem.resources.machines_mode_read_only
 import dev.kira.ui.designsystem.resources.machines_mode_supervised
@@ -119,12 +123,27 @@ fun PairMachineSheet(
             modifier = Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = stringResource(Res.string.machines_pair_title),
-                style = Kira.typography.title,
-                color = Kira.colors.onSurface,
-                modifier = Modifier.semantics { heading() },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(Res.string.machines_pair_title),
+                    style = Kira.typography.title,
+                    color = Kira.colors.onSurface,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.close),
+                    onClick = {
+                        if (state.busy) onCancelPairing()
+                        close()
+                    },
+                    sizeDp = 34,
+                )
+            }
             Text(
                 text = stringResource(Res.string.machines_pair_body),
                 style = Kira.typography.body,
@@ -221,21 +240,25 @@ fun PairMachineSheet(
                     modifier = Modifier.testTag("machines.pair.problem").semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 KiraButton(
                     text = strings.cancel,
                     onClick = {
                         if (state.busy) onCancelPairing() else close()
                     },
                     style = KiraButtonStyle.Secondary,
-                    modifier = Modifier.testTag("machines.pair.cancel"),
+                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("machines.pair.cancel"),
                 )
                 KiraButton(
                     text = stringResource(Res.string.machines_pair_start),
                     onClick = { onPair(MachinePairingInput(name.trim(), address.trim(), access, confirmed)) },
                     enabled = !state.busy && address.isNotBlank() && (access != MachineAccess.FULL_ACCESS || confirmed),
                     busy = state.busy,
-                    modifier = Modifier.testTag("machines.pair.start"),
+                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("machines.pair.start"),
                 )
             }
         }

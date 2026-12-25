@@ -545,7 +545,8 @@ def run_tour(tour: TourDriver) -> None:
         # 13. Memory Detail & History Sheet
         if tour.click_any(
             [
-                {"label_contains": "Details", "visible": True},
+                {"label_contains": "Details:", "visible": True},
+                {"text_contains": "Share the Q4", "visible": True},
                 {"label_contains": "Share the Q4", "visible": True},
             ],
             timeout_ms=3500,

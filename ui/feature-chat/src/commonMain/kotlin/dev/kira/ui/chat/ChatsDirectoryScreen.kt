@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -127,7 +128,7 @@ private data class ChatTreeNode(
     val totalDescendantCount: Int,
 )
 
-private val TREE_PREVIEW_STRIP_REGEX = Regex("""(\*\*|__|~~|[*`#>_]+|\[\[kira-[^\]]+]])""")
+private val TREE_PREVIEW_STRIP_REGEX = Regex("""(\*\*|__|~~|[*`#>_]+|\[\[kira-[^\]]+]]|\[(?:m|mem|doc):[^\]]+])""")
 
 private fun cleanThreadSnippet(raw: String): String =
     raw.replace(TREE_PREVIEW_STRIP_REGEX, "").replace(Regex("""\s+"""), " ").trim()
@@ -459,13 +460,15 @@ fun ChatsDirectoryScreen(
                                                 textDirection = TextDirection.Content,
                                             ),
                                             color = colors.onSurface,
+                                            textAlign = TextAlign.Start,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
                                         homeChat.updatedLabel?.takeIf { it.isNotBlank() }?.let { ts ->
                                             Text(
-                                                text = ts,
+                                                text = localizeTimestampLabel(ts),
                                                 style = Kira.typography.caption.copy(fontSize = 11.sp),
                                                 color = colors.onSurfaceVariant,
                                             )
@@ -478,8 +481,11 @@ fun ChatsDirectoryScreen(
                                         text = homeSnippet,
                                         style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                                         color = colors.onSurfaceVariant,
+                                        textAlign = TextAlign.Start,
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
                                 if (homeChat.streaming || homeChat.hasPendingApproval) {
@@ -756,7 +762,9 @@ fun ChatsDirectoryScreen(
                                                     textDirection = TextDirection.Content,
                                                 ),
                                                 color = colors.onSurface,
+                                                textAlign = TextAlign.Start,
                                                 maxLines = 1,
+                                                softWrap = false,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f),
                                             )
@@ -775,7 +783,7 @@ fun ChatsDirectoryScreen(
                                             } else {
                                                 thread.updatedLabel?.takeIf { it.isNotBlank() }?.let { ts ->
                                                     Text(
-                                                        text = ts,
+                                                        text = localizeTimestampLabel(ts),
                                                         style = Kira.typography.caption.copy(fontSize = 11.sp),
                                                         color = colors.onSurfaceVariant,
                                                     )
@@ -800,7 +808,9 @@ fun ChatsDirectoryScreen(
                                                 text = snippet,
                                                 style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
                                                 color = colors.onSurfaceVariant,
-                                                maxLines = 2,
+                                                textAlign = TextAlign.Start,
+                                                maxLines = 1,
+                                                softWrap = false,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.fillMaxWidth(),
                                             )
@@ -1036,6 +1046,7 @@ fun ChatsDirectoryScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     KiraButton(
                         text = stringResource(Res.string.dismiss),

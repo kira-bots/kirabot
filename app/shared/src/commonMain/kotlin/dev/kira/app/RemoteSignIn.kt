@@ -6,8 +6,9 @@ import dev.kira.security.net.AllowedDestination
 import dev.kira.security.net.DestinationPolicy
 import dev.kira.security.net.EgressPurpose
 import dev.kira.security.net.Origin
-import dev.kira.integrations.mcp.McpOAuthClient
-import dev.kira.integrations.mcp.OAuthTokenResponse
+import dev.kira.domain.mcp.toKiraOutcome
+import dev.kira.mcp.client.McpOAuthClient
+import dev.kira.mcp.client.OAuthTokenResponse
 import dev.kira.security.oauth.OAuthBrowser
 
 /** Why connecting to a T3 machine or an MCP server stopped; the sheets explain each one. */
@@ -70,19 +71,19 @@ class LoopbackOAuthSignIn(
             challenge?.toString(),
         )
         allow(metadataUrl)?.let { return it }
-        val resource = (oauth.discoverProtectedResource(metadataUrl) as? Outcome.Success)?.value
+        val resource = (oauth.discoverProtectedResource(metadataUrl).toKiraOutcome() as? Outcome.Success)?.value
             ?: return Result.Failed(RemoteSignInFailure.NO_SIGN_IN, "protected resource metadata")
         val issuer = resource.authorizationServers.firstOrNull()
             ?: return Result.Failed(RemoteSignInFailure.NO_SIGN_IN, "no authorization server")
         allow(issuer)?.let { return it }
-        val server = (oauth.discoverAuthServer(issuer) as? Outcome.Success)?.value
+        val server = (oauth.discoverAuthServer(issuer).toKiraOutcome() as? Outcome.Success)?.value
         val registration = server?.registrationEndpoint
             ?: return Result.Failed(RemoteSignInFailure.NO_SIGN_IN, "authorization server metadata")
         for (endpoint in listOf(registration, server.tokenEndpoint)) allow(endpoint)?.let { return it }
 
         val redirect = browser.openRedirect(callbackPath) ?: return Result.Failed(RemoteSignInFailure.BROWSER_UNAVAILABLE)
         try {
-            val client = when (val registered = oauth.registerClient(registration, clientName = CLIENT_NAME, redirectUri = redirect.redirectUri)) {
+            val client = when (val registered = oauth.registerClient(registration, clientName = CLIENT_NAME, redirectUri = redirect.redirectUri).toKiraOutcome()) {
                 is Outcome.Failure -> return Result.Failed(RemoteSignInFailure.FAILED, "registration: ${registered.error}")
                 is Outcome.Success -> registered.value
             }
@@ -103,7 +104,7 @@ class LoopbackOAuthSignIn(
                     back["state"].orEmpty(),
                     pkce.verifier,
                     resource = resource.resource,
-                )
+                ).toKiraOutcome()
             ) {
                 is Outcome.Failure -> Result.Failed(
                     if (exchanged.error is KiraError.Auth) RemoteSignInFailure.DENIED else RemoteSignInFailure.FAILED,

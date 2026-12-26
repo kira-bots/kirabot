@@ -9,10 +9,11 @@ import dev.kira.security.net.EgressPurpose
 import dev.kira.security.net.Origin
 import dev.kira.security.secrets.SecretRef
 import dev.kira.security.secrets.SecretStore
-import dev.kira.domain.mcp.McpAuthKind
-import dev.kira.domain.mcp.McpClientPort
-import dev.kira.domain.mcp.McpServerEndpoint
-import dev.kira.domain.mcp.McpTransportKind
+import dev.kira.domain.mcp.toKiraOutcome
+import dev.kira.mcp.core.McpAuthKind
+import dev.kira.mcp.core.McpClientPort
+import dev.kira.mcp.core.McpServerEndpoint
+import dev.kira.mcp.core.McpTransportKind
 import dev.kira.domain.t3.MachineService
 import dev.kira.domain.t3.T3MachineTarget
 import dev.kira.domain.t3.T3ModeLimit
@@ -90,7 +91,7 @@ class T3PairingFlow(
         probeRef: SecretRef,
     ): Result {
         val probeId = "t3-pairing-${clock.nowMillis()}"
-        val challenge = mcp.initialize(McpServerEndpoint(probeId, McpTransportKind.HTTP, mcpUrl, McpAuthKind.OAUTH, null))
+        val challenge = mcp.initialize(McpServerEndpoint(probeId, McpTransportKind.HTTP, mcpUrl, McpAuthKind.OAUTH, null)).toKiraOutcome()
         if (challenge is Outcome.Success) {
             // T3 Code always asks for a pairing; an open MCP server is something else.
             return Result.Failed(RemoteSignInFailure.NOT_SUPPORTED, "no sign-in required")

@@ -40,7 +40,7 @@ import dev.kira.domain.conversations.ActiveBranchResolver
 import dev.kira.domain.conversations.ConversationEngine
 import dev.kira.domain.conversations.OutgoingAttachment
 import dev.kira.domain.conversations.TitleService
-import dev.kira.domain.mcp.McpToolPolicyKind
+import dev.kira.mcp.core.McpToolPolicyKind
 import dev.kira.domain.memory.CHAT_CONTEXT_SIZE_SETTING
 import dev.kira.domain.memory.ChatContextPreset
 import dev.kira.domain.memory.MemoryEdit
@@ -146,7 +146,7 @@ import dev.kira.ui.machines.T3RawItemUi
 import dev.kira.ui.mcp.McpConnectInput
 import dev.kira.ui.mcp.McpConnectProblem
 import dev.kira.ui.mcp.McpConnectUi
-import dev.kira.domain.mcp.McpStdioSpec
+import dev.kira.mcp.core.McpStdioSpec
 import dev.kira.ui.mcp.McpLocalInput
 import dev.kira.ui.mcp.McpScreenState
 import dev.kira.ui.mcp.McpServerUi

@@ -37,6 +37,7 @@ jna = "5.19.1"
 kira-browser-kit = "0.1.0"
 kira-llm-kit = "0.1.0"
 kira-security-kit = "0.1.0"
+kira-mcp-kit = "0.1.0"
 
 android-compileSdk = "37"
 android-targetSdk = "36"
@@ -99,6 +100,8 @@ kira-security-crypto = { module = "dev.kira.security:security-crypto", version.r
 kira-security-net = { module = "dev.kira.security:security-net", version.ref = "kira-security-kit" }
 kira-security-keystore = { module = "dev.kira.security:security-keystore", version.ref = "kira-security-kit" }
 kira-security-oauth-redirect = { module = "dev.kira.security:security-oauth-redirect", version.ref = "kira-security-kit" }
+kira-mcp-core = { module = "dev.kira.mcp:mcp-core", version.ref = "kira-mcp-kit" }
+kira-mcp-client = { module = "dev.kira.mcp:mcp-client", version.ref = "kira-mcp-kit" }
 
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

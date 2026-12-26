@@ -10,12 +10,13 @@ import dev.kira.security.net.EgressPurpose
 import dev.kira.security.net.Origin
 import dev.kira.security.secrets.SecretRef
 import dev.kira.security.secrets.SecretStore
-import dev.kira.domain.mcp.McpAuthKind
-import dev.kira.domain.mcp.McpClientPort
-import dev.kira.domain.mcp.McpServerEndpoint
+import dev.kira.mcp.core.McpAuthKind
+import dev.kira.mcp.core.McpClientPort
+import dev.kira.mcp.core.McpServerEndpoint
 import dev.kira.domain.mcp.McpServerService
-import dev.kira.domain.mcp.McpTransportKind
-import dev.kira.domain.mcp.SyncToolsReport
+import dev.kira.domain.mcp.toKiraOutcome
+import dev.kira.mcp.core.McpTransportKind
+import dev.kira.mcp.core.SyncToolsReport
 import dev.kira.security.oauth.OAuthBrowser
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -60,7 +61,7 @@ class McpConnectFlow(
                 authKind = if (token != null) McpAuthKind.HEADER else McpAuthKind.NONE,
                 secretRef = if (token != null) probeRef else null,
             )
-            val (authKind, secret) = when (val first = mcp.initialize(probe)) {
+            val (authKind, secret) = when (val first = mcp.initialize(probe).toKiraOutcome()) {
                 is Outcome.Success -> (if (token != null) McpAuthKind.HEADER else McpAuthKind.NONE) to token
                 is Outcome.Failure -> {
                     val error = first.error

@@ -15,9 +15,9 @@ import dev.kira.security.net.DestinationPolicy
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.mcp.DaemonMcpClient
 import dev.kira.domain.mcp.McpServerService
-import dev.kira.domain.mcp.McpStdioSpec
-import dev.kira.domain.mcp.McpToolSpec
-import dev.kira.domain.mcp.ToolDigest
+import dev.kira.mcp.core.McpStdioSpec
+import dev.kira.mcp.core.McpToolSpec
+import dev.kira.mcp.core.ToolDigest
 import dev.kira.domain.orchestrator.ToolContext
 import dev.kira.domain.orchestrator.ToolOutcome
 import dev.kira.domain.orchestrator.ToolRegistry
@@ -120,7 +120,7 @@ class DaemonMcpClientTest {
             val serverId = (added.value as dev.kira.core.database.db.Mcp_server).id
 
             val sync = assertIs<Outcome.Success<*>>(mcpService.syncTools(serverId))
-            assertEquals(1, (sync.value as dev.kira.domain.mcp.SyncToolsReport).discovered)
+            assertEquals(1, (sync.value as dev.kira.mcp.core.SyncToolsReport).discovered)
 
             val registry = ToolRegistry()
             mcpService.registerToolsInto(registry)

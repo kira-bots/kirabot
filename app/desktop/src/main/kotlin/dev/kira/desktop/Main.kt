@@ -26,7 +26,7 @@ import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.ProfileLock
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
-import dev.kira.integrations.mcp.StdioMcpClient
+import dev.kira.mcp.client.StdioMcpClient
 import dev.kira.platform.audio.DesktopAudioIO
 import dev.kira.platform.audio.DesktopSpeechPort
 import dev.kira.platform.background.DesktopBackgroundScheduler

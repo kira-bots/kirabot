@@ -1,5 +1,7 @@
 package dev.kira.domain.mcp
 
+import dev.kira.mcp.core.*
+
 import dev.kira.core.common.KiraClock
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.KiraStoreOpener
@@ -44,10 +46,10 @@ class McpServiceTest {
             var currentDescription = "Read weather safely"
             var failWithAuth = false
             val fakeClient = object : McpClientPort {
-                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-                override suspend fun listTools(server: McpServerEndpoint): Outcome<List<McpToolSpec>> =
-                    if (failWithAuth) Outcome.Failure(KiraError.Auth("HTTP 401 Unauthorized"))
-                    else Outcome.Success(
+                override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint): McpOutcome<List<McpToolSpec>> =
+                    if (failWithAuth) McpOutcome.Failure(McpError.Auth("HTTP 401 Unauthorized"))
+                    else McpOutcome.Success(
                         listOf(
                             McpToolSpec(
                                 name = "get_weather",
@@ -58,9 +60,9 @@ class McpServiceTest {
                         ),
                     )
                 override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject) =
-                    Outcome.Success(McpCallResult("A".repeat(40_000)))
+                    McpOutcome.Success(McpCallResult("A".repeat(40_000)))
                 override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
-                    Outcome.Success(JsonObject(emptyMap()))
+                    McpOutcome.Success(JsonObject(emptyMap()))
             }
             val policy = DestinationPolicy()
             val svc = McpServerService(store, secrets, fakeClient, policy)
@@ -117,8 +119,8 @@ class McpServiceTest {
             var failWithNetwork = false
             var currentDesc = "Create an issue"
             val fakeClient = object : McpClientPort {
-                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-                override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(
+                override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(
                     listOf(
                         McpToolSpec(
                             name = "create_issue",
@@ -128,13 +130,13 @@ class McpServiceTest {
                         ),
                     ),
                 )
-                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> {
+                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): McpOutcome<McpCallResult> {
                     directCalls++
-                    return if (failWithNetwork) Outcome.Failure(KiraError.Network("socket dropped mid-flight"))
-                    else Outcome.Success(McpCallResult("issue #42 created"))
+                    return if (failWithNetwork) McpOutcome.Failure(McpError.Network("socket dropped mid-flight"))
+                    else McpOutcome.Success(McpCallResult("issue #42 created"))
                 }
                 override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
-                    Outcome.Success(JsonObject(emptyMap()))
+                    McpOutcome.Success(JsonObject(emptyMap()))
             }
 
             val svc = McpServerService(store, secrets, fakeClient, DestinationPolicy())
@@ -196,8 +198,8 @@ class McpServiceTest {
             var calls = 0
             var publishDescription = "Publish a record"
             val fakeClient = object : McpClientPort {
-                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-                override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(
+                override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(
                     listOf(
                         McpToolSpec(
                             name = "publish",
@@ -207,12 +209,12 @@ class McpServiceTest {
                         ),
                     ),
                 )
-                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> {
+                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): McpOutcome<McpCallResult> {
                     calls++
-                    return Outcome.Success(McpCallResult("published", isError = false))
+                    return McpOutcome.Success(McpCallResult("published", isError = false))
                 }
                 override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
-                    Outcome.Success(JsonObject(emptyMap()))
+                    McpOutcome.Success(JsonObject(emptyMap()))
             }
             val svc = McpServerService(store, secrets, fakeClient, DestinationPolicy())
             val broker = EffectBroker(store, KiraClock.System, TaintTracker(store))
@@ -274,8 +276,8 @@ class McpServiceTest {
         val store = (opener.open() as StoreOpenResult.Opened).store
         try {
             val fakeClient = object : McpClientPort {
-                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-                override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(
+                override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(
                     listOf(
                         McpToolSpec(
                             name = "lookup",
@@ -292,9 +294,9 @@ class McpServiceTest {
                     ),
                 )
                 override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject) =
-                    Outcome.Success(McpCallResult("refused: $toolName is not permitted", isError = true))
+                    McpOutcome.Success(McpCallResult("refused: $toolName is not permitted", isError = true))
                 override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
-                    Outcome.Success(JsonObject(emptyMap()))
+                    McpOutcome.Success(JsonObject(emptyMap()))
             }
             val svc = McpServerService(store, secrets, fakeClient, DestinationPolicy())
             val broker = EffectBroker(store, KiraClock.System, TaintTracker(store))
@@ -343,12 +345,12 @@ class McpServiceTest {
             fun client(stdio: Boolean) = object : McpClientPort {
                 override val supportsStdio: Boolean get() = stdio
                 override fun release(serverId: String) { released += serverId }
-                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-                override suspend fun listTools(server: McpServerEndpoint): Outcome<List<McpToolSpec>> = Outcome.Success(emptyList())
+                override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint): McpOutcome<List<McpToolSpec>> = McpOutcome.Success(emptyList())
                 override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject) =
-                    Outcome.Success(McpCallResult(""))
+                    McpOutcome.Success(McpCallResult(""))
                 override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
-                    Outcome.Success(JsonObject(emptyMap()))
+                    McpOutcome.Success(JsonObject(emptyMap()))
             }
             val spec = McpStdioSpec("npx", listOf("-y", "server"), dir.absolutePath)
 
@@ -397,12 +399,12 @@ class McpServiceTest {
                 McpToolSpec("beta", "Second tool", buildJsonObject { put("type", "object") }),
             )
             val fakeClient = object : McpClientPort {
-                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-                override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(remoteTools)
+                override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(remoteTools)
                 override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject) =
-                    Outcome.Success(McpCallResult("ok"))
+                    McpOutcome.Success(McpCallResult("ok"))
                 override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
-                    Outcome.Success(JsonObject(emptyMap()))
+                    McpOutcome.Success(JsonObject(emptyMap()))
             }
             val policy = DestinationPolicy()
             val svc = McpServerService(store, secrets, fakeClient, policy)
@@ -450,8 +452,8 @@ class McpServiceTest {
             var writeCalls = 0
             var sendDesc = "Send message to T3 thread"
             val fakeClient = object : McpClientPort {
-                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-                override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(
+                override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(
                     listOf(
                         McpToolSpec(
                             name = "t3_thread_read",
@@ -467,12 +469,12 @@ class McpServiceTest {
                         ),
                     ),
                 )
-                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> {
+                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): McpOutcome<McpCallResult> {
                     if (toolName == "t3_thread_send") writeCalls++
-                    return Outcome.Success(McpCallResult("ok:$toolName"))
+                    return McpOutcome.Success(McpCallResult("ok:$toolName"))
                 }
                 override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
-                    Outcome.Success(JsonObject(emptyMap()))
+                    McpOutcome.Success(JsonObject(emptyMap()))
             }
 
             val svc = McpServerService(store, secrets, fakeClient, DestinationPolicy())
@@ -550,14 +552,14 @@ class McpServiceTest {
             val releasedIds = mutableListOf<String>()
             val fakeClient = object : McpClientPort {
                 override fun release(serverId: String) { releasedIds += serverId }
-                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-                override suspend fun listTools(server: McpServerEndpoint) = listOutcome
-                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> {
+                override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = listOutcome.toMcpOutcome()
+                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): McpOutcome<McpCallResult> {
                     callAttempts++
-                    return callOutcome
+                    return callOutcome.toMcpOutcome()
                 }
                 override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
-                    Outcome.Success(JsonObject(emptyMap()))
+                    McpOutcome.Success(JsonObject(emptyMap()))
             }
 
             val policy = DestinationPolicy()
@@ -676,8 +678,8 @@ class McpServiceTest {
         try {
             var capturedArgs: JsonObject? = null
             val fakeClient = object : McpClientPort {
-                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-                override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(
+                override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(
                     listOf(
                         McpToolSpec(
                             name = "t3_thread_read",
@@ -703,12 +705,12 @@ class McpServiceTest {
                         ),
                     ),
                 )
-                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> {
+                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): McpOutcome<McpCallResult> {
                     capturedArgs = arguments
-                    return Outcome.Success(McpCallResult("""{"messages":[{"text":"PR #808 ready"}]}"""))
+                    return McpOutcome.Success(McpCallResult("""{"messages":[{"text":"PR #808 ready"}]}"""))
                 }
                 override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
-                    Outcome.Success(JsonObject(emptyMap()))
+                    McpOutcome.Success(JsonObject(emptyMap()))
             }
 
             val svc = McpServerService(store, secrets, fakeClient, DestinationPolicy())
@@ -805,14 +807,14 @@ class McpServiceTest {
                 )
             }
             val fakeClient = object : McpClientPort {
-                override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-                override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(specs)
-                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> {
+                override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+                override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(specs)
+                override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): McpOutcome<McpCallResult> {
                     invokedCalls += toolName to arguments
-                    return Outcome.Success(McpCallResult("ok:$toolName"))
+                    return McpOutcome.Success(McpCallResult("ok:$toolName"))
                 }
                 override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
-                    Outcome.Success(JsonObject(emptyMap()))
+                    McpOutcome.Success(JsonObject(emptyMap()))
             }
 
             val svc = McpServerService(store, secrets, fakeClient, DestinationPolicy())

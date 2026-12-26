@@ -18,9 +18,10 @@ import dev.kira.security.net.InMemoryEgressLog
 import dev.kira.security.net.Origin
 import dev.kira.security.secrets.SecretRef
 import dev.kira.core.testing.InMemorySecretStore
-import dev.kira.domain.mcp.McpAuthKind
-import dev.kira.domain.mcp.McpServerEndpoint
-import dev.kira.domain.mcp.McpTransportKind
+import dev.kira.domain.mcp.toKiraOutcome
+import dev.kira.mcp.core.McpAuthKind
+import dev.kira.mcp.core.McpServerEndpoint
+import dev.kira.mcp.core.McpTransportKind
 import dev.kira.domain.t3.MachineService
 import dev.kira.domain.t3.T3ConnectionStatus
 import dev.kira.domain.t3.T3EffectAdapter
@@ -34,8 +35,8 @@ import dev.kira.domain.tools.effects.EffectExecutor
 import dev.kira.domain.tools.effects.EffectRequest
 import dev.kira.domain.tools.effects.Proposal
 import dev.kira.domain.tools.effects.TaintTracker
-import dev.kira.integrations.mcp.McpOAuthClient
-import dev.kira.integrations.mcp.StreamableHttpMcpClient
+import dev.kira.mcp.client.McpOAuthClient
+import dev.kira.mcp.client.StreamableHttpMcpClient
 import dev.kira.integrations.t3code.T3McpTransport
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -128,20 +129,20 @@ class T3RealServerTest {
                     /** Kira's pairing flow against the real server; the harness only plays the owner's approval. */
                     suspend fun pair(code: String, access: String, label: String): Pair<String, String>? {
                         allowForPairing()
-                        val challenge = mcp.initialize(McpServerEndpoint("pairing:$label", McpTransportKind.HTTP, mcpUrl, McpAuthKind.OAUTH, null))
+                        val challenge = mcp.initialize(McpServerEndpoint("pairing:$label", McpTransportKind.HTTP, mcpUrl, McpAuthKind.OAUTH, null)).toKiraOutcome()
                         val www = ((challenge as? Outcome.Failure)?.error as? KiraError.Auth)?.detail.orEmpty()
                         val metadataUrl = oauth.parseResourceMetadataUrl(www)
                         check("$label: unauthenticated request gets a 401 challenge with resource_metadata", metadataUrl != null, "challenge=$www")
                         metadataUrl ?: return null
-                        val prm = (oauth.discoverProtectedResource(metadataUrl) as? Outcome.Success)?.value
-                        val asm = prm?.authorizationServers?.firstOrNull()?.let { (oauth.discoverAuthServer(it) as? Outcome.Success)?.value }
+                        val prm = (oauth.discoverProtectedResource(metadataUrl).toKiraOutcome() as? Outcome.Success)?.value
+                        val asm = prm?.authorizationServers?.firstOrNull()?.let { (oauth.discoverAuthServer(it).toKiraOutcome() as? Outcome.Success)?.value }
                         check(
                             "$label: RFC 9728 and RFC 8414 discovery",
                             prm != null && asm?.registrationEndpoint != null,
                             "resource=${prm?.resource}, issuer=${asm?.issuer}, registration=${asm?.registrationEndpoint}",
                         )
                         if (prm == null || asm?.registrationEndpoint == null) return null
-                        val dcr = oauth.registerClient(asm.registrationEndpoint!!, clientName = "Kira Bot (CI)", redirectUri = redirectUri)
+                        val dcr = oauth.registerClient(asm.registrationEndpoint!!, clientName = "Kira Bot (CI)", redirectUri = redirectUri).toKiraOutcome()
                         check("$label: dynamic client registration", dcr is Outcome.Success, if (dcr is Outcome.Failure) dcr.error.toString().take(200) else "client registered (credentials not logged)")
                         val clientId = (dcr as? Outcome.Success)?.value?.clientId ?: return null
                         val (pkce, authorizeUrl) = oauth.beginAuthorization(asm.authorizationEndpoint, clientId, redirectUri, prm.resource)
@@ -179,7 +180,7 @@ class T3RealServerTest {
                             "HTTP ${decision.statusCode()}, redirect to callback=${redirectTo.startsWith(redirectUri)}, error=${back["error"]}",
                         )
                         val authCode = back["code"] ?: return null
-                        val token = oauth.exchangeCode(asm.tokenEndpoint, clientId, redirectUri, authCode, pkce.state, back["state"].orEmpty(), pkce.verifier)
+                        val token = oauth.exchangeCode(asm.tokenEndpoint, clientId, redirectUri, authCode, pkce.state, back["state"].orEmpty(), pkce.verifier).toKiraOutcome()
                         check("$label: PKCE code exchange", token is Outcome.Success, if (token is Outcome.Failure) token.error.toString() else "access token issued")
                         val accessToken = (token as? Outcome.Success)?.value?.accessToken ?: return null
                         return clientId to accessToken

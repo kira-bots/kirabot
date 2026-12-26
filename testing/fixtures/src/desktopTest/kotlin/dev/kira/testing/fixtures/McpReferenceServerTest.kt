@@ -16,12 +16,13 @@ import dev.kira.security.net.EgressPurpose
 import dev.kira.security.net.EgressResult
 import dev.kira.security.net.InMemoryEgressLog
 import dev.kira.core.testing.InMemorySecretStore
-import dev.kira.domain.mcp.McpAuthKind
-import dev.kira.domain.mcp.McpServerEndpoint
+import dev.kira.mcp.core.McpAuthKind
+import dev.kira.mcp.core.McpServerEndpoint
 import dev.kira.domain.mcp.McpServerService
-import dev.kira.domain.mcp.McpToolPolicyKind
-import dev.kira.domain.mcp.McpTransportKind
-import dev.kira.domain.mcp.SyncToolsReport
+import dev.kira.domain.mcp.toKiraOutcome
+import dev.kira.mcp.core.McpToolPolicyKind
+import dev.kira.mcp.core.McpTransportKind
+import dev.kira.mcp.core.SyncToolsReport
 import dev.kira.domain.orchestrator.ToolContext
 import dev.kira.domain.orchestrator.ToolOutcome
 import dev.kira.domain.orchestrator.ToolRegistry
@@ -29,7 +30,7 @@ import dev.kira.domain.tools.effects.EffectBroker
 import dev.kira.domain.tools.effects.Proposal
 import dev.kira.domain.tools.effects.TaintSource
 import dev.kira.domain.tools.effects.TaintTracker
-import dev.kira.integrations.mcp.StreamableHttpMcpClient
+import dev.kira.mcp.client.StreamableHttpMcpClient
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -191,7 +192,7 @@ class McpReferenceServerTest {
 
                     // 8. Unknown tool: a protocol error, not a success.
                     val endpoint = McpServerEndpoint(server.id, McpTransportKind.HTTP, url, McpAuthKind.NONE, null)
-                    val unknown = client.callTool(endpoint, "kira-no-such-tool", JsonObject(emptyMap()))
+                    val unknown = client.callTool(endpoint, "kira-no-such-tool", JsonObject(emptyMap())).toKiraOutcome()
                     check(
                         "unknown tool is refused",
                         unknown is Outcome.Failure || (unknown is Outcome.Success && unknown.value.isError),
@@ -221,7 +222,7 @@ class McpReferenceServerTest {
                     // 11. A server Kira was never told about is refused by the egress broker.
                     val stray = client.initialize(
                         McpServerEndpoint("stray", McpTransportKind.HTTP, url.replace("127.0.0.1", "localhost"), McpAuthKind.NONE, null),
-                    )
+                    ).toKiraOutcome()
                     check("unregistered MCP origin is blocked by egress", stray is Outcome.Failure, stray.toString())
                 }
             }

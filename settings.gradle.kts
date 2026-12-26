@@ -83,6 +83,23 @@ dependencyResolutionManagement {
                 includeGroup("dev.kira.security")
             }
         }
+        maven {
+            name = "kiraMcpKitGitHubPackages"
+            url = uri("https://maven.pkg.github.com/kira-bots/kira-mcp-kit")
+            credentials {
+                username = providers.environmentVariable("GITHUB_ACTOR")
+                    .orElse(providers.gradleProperty("gpr.user"))
+                    .orElse("kira-bots")
+                    .get()
+                password = providers.environmentVariable("GITHUB_TOKEN")
+                    .orElse(providers.gradleProperty("gpr.key"))
+                    .orElse("")
+                    .get()
+            }
+            content {
+                includeGroup("dev.kira.mcp")
+            }
+        }
     }
 }
 
@@ -109,7 +126,6 @@ include(":domain:notifications")
 include(":domain:backup")
 include(":domain:usage")
 include(":integrations:t3code")
-include(":integrations:mcp-client")
 include(":integrations:daemon-client")
 include(":platform:audio")
 include(":platform:notifications")

@@ -1,9 +1,16 @@
 package dev.kira.domain.mcp
 
 import dev.kira.core.database.KiraStore
-import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.domain.tools.daemon.DaemonBridgePort
+import dev.kira.mcp.core.McpCallResult
+import dev.kira.mcp.core.McpClientPort
+import dev.kira.mcp.core.McpError
+import dev.kira.mcp.core.McpOutcome
+import dev.kira.mcp.core.McpServerEndpoint
+import dev.kira.mcp.core.McpStdioSpec
+import dev.kira.mcp.core.McpToolSpec
+import dev.kira.mcp.core.McpTransportKind
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -12,18 +19,9 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-/**
- * [McpClientPort] adapter that proxies MCP operations (`initialize`, `listTools`, `callTool`, `callExtension`)
- * over [DaemonBridgePort] to a paired `kira-daemon` host.
- *
- * This allows mobile and desktop clients to run universal `stdio` (`npx`, `uvx`, `docker`, native binaries)
- * and remote MCP servers hosted on `kira-daemon` while keeping [McpServerService], [ToolDigest], and
- * `EffectBroker` completely unchanged, including end-to-end TOCTOU `expected_tool_digest` enforcement.
- */
 /** Lifecycle hook for registering and removing daemon-hosted MCP servers. */
 interface DaemonHostedMcpLifecycle {
     suspend fun registerHostedServer(
@@ -37,6 +35,10 @@ interface DaemonHostedMcpLifecycle {
     suspend fun removeHostedServer(daemonId: String, serverId: String): Outcome<Unit>
 }
 
+/**
+ * [McpClientPort] adapter that proxies MCP operations (`initialize`, `listTools`, `callTool`, `callExtension`)
+ * over [DaemonBridgePort] to a paired `kira-daemon` host.
+ */
 class DaemonMcpClient(
     private val daemonBridge: DaemonBridgePort,
     private val store: KiraStore,
@@ -48,19 +50,19 @@ class DaemonMcpClient(
         server.daemonId?.takeIf { it.isNotBlank() }
             ?: store.mcp.getServer(server.serverId)?.daemon_id?.takeIf { it.isNotBlank() }
 
-    override suspend fun initialize(server: McpServerEndpoint): Outcome<JsonObject> {
+    override suspend fun initialize(server: McpServerEndpoint): McpOutcome<JsonObject> {
         val daemonId = resolveDaemonId(server)
-            ?: return Outcome.Failure(KiraError.InvalidRequest("MCP server ${server.serverId} is not bound to a daemon"))
+            ?: return McpOutcome.Failure(McpError.InvalidRequest("MCP server ${server.serverId} is not bound to a daemon"))
         val params = buildJsonObject { put("server_id", server.serverId) }
-        return daemonBridge.callRpc(daemonId, "mcp.initialize", params)
+        return daemonBridge.callRpc(daemonId, "mcp.initialize", params).toMcpOutcome()
     }
 
-    override suspend fun listTools(server: McpServerEndpoint): Outcome<List<McpToolSpec>> {
+    override suspend fun listTools(server: McpServerEndpoint): McpOutcome<List<McpToolSpec>> {
         val daemonId = resolveDaemonId(server)
-            ?: return Outcome.Failure(KiraError.InvalidRequest("MCP server ${server.serverId} is not bound to a daemon"))
+            ?: return McpOutcome.Failure(McpError.InvalidRequest("MCP server ${server.serverId} is not bound to a daemon"))
         val params = buildJsonObject { put("server_id", server.serverId) }
         return when (val res = daemonBridge.callRpc(daemonId, "mcp.list_tools", params)) {
-            is Outcome.Failure -> res
+            is Outcome.Failure -> McpOutcome.Failure(res.error.toMcpError())
             is Outcome.Success -> {
                 val toolsArr = res.value["tools"]?.jsonArray ?: JsonArray(emptyList())
                 val specs = toolsArr.mapNotNull { el ->
@@ -77,7 +79,7 @@ class DaemonMcpClient(
                         annotations = annotations,
                     )
                 }
-                Outcome.Success(specs)
+                McpOutcome.Success(specs)
             }
         }
     }
@@ -86,9 +88,9 @@ class DaemonMcpClient(
         server: McpServerEndpoint,
         toolName: String,
         arguments: JsonObject,
-    ): Outcome<McpCallResult> {
+    ): McpOutcome<McpCallResult> {
         val daemonId = resolveDaemonId(server)
-            ?: return Outcome.Failure(KiraError.InvalidRequest("MCP server ${server.serverId} is not bound to a daemon"))
+            ?: return McpOutcome.Failure(McpError.InvalidRequest("MCP server ${server.serverId} is not bound to a daemon"))
         // Enforce TOCTOU digest pinning on the daemon side as well as client side.
         val pinnedDigest = store.mcp.getTool(server.serverId, toolName)?.digest_sha256
         val params = buildJsonObject {
@@ -100,13 +102,13 @@ class DaemonMcpClient(
             }
         }
         return when (val res = daemonBridge.callRpc(daemonId, "mcp.call_tool", params)) {
-            is Outcome.Failure -> res
+            is Outcome.Failure -> McpOutcome.Failure(res.error.toMcpError())
             is Outcome.Success -> {
                 val obj = res.value
                 val text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val structured = obj["structured"] as? JsonObject ?: JsonObject(emptyMap())
                 val isError = (obj["isError"] ?: obj["is_error"])?.jsonPrimitive?.booleanOrNull == true
-                Outcome.Success(McpCallResult(text = text, structured = structured, isError = isError))
+                McpOutcome.Success(McpCallResult(text = text, structured = structured, isError = isError))
             }
         }
     }
@@ -115,15 +117,15 @@ class DaemonMcpClient(
         server: McpServerEndpoint,
         method: String,
         params: JsonObject,
-    ): Outcome<JsonElement> {
+    ): McpOutcome<JsonElement> {
         val daemonId = resolveDaemonId(server)
-            ?: return Outcome.Failure(KiraError.InvalidRequest("MCP server ${server.serverId} is not bound to a daemon"))
+            ?: return McpOutcome.Failure(McpError.InvalidRequest("MCP server ${server.serverId} is not bound to a daemon"))
         val payload = buildJsonObject {
             put("server_id", server.serverId)
             put("method", method)
             put("params", params)
         }
-        return daemonBridge.callRpc(daemonId, "mcp.extension", payload)
+        return daemonBridge.callRpc(daemonId, "mcp.extension", payload).toMcpOutcome()
     }
 
     /** Registers or updates a hosted `stdio` MCP server specification on the paired daemon. */
@@ -165,8 +167,6 @@ class RoutingMcpClient(
     private val daemonClient: DaemonMcpClient,
     private val store: KiraStore,
 ) : McpClientPort, DaemonHostedMcpLifecycle by daemonClient {
-    // Local-process stdio support stays governed by directClient (desktop only);
-    // daemon-hosted stdio servers use `addDaemonStdioServer` and route via `daemonClient` on all platforms.
     override val supportsStdio: Boolean get() = directClient.supportsStdio
 
     private fun isDaemonBound(server: McpServerEndpoint): Boolean =
@@ -176,17 +176,17 @@ class RoutingMcpClient(
         directClient.release(serverId)
     }
 
-    override suspend fun initialize(server: McpServerEndpoint): Outcome<JsonObject> =
+    override suspend fun initialize(server: McpServerEndpoint): McpOutcome<JsonObject> =
         if (isDaemonBound(server)) daemonClient.initialize(server) else directClient.initialize(server)
 
-    override suspend fun listTools(server: McpServerEndpoint): Outcome<List<McpToolSpec>> =
+    override suspend fun listTools(server: McpServerEndpoint): McpOutcome<List<McpToolSpec>> =
         if (isDaemonBound(server)) daemonClient.listTools(server) else directClient.listTools(server)
 
     override suspend fun callTool(
         server: McpServerEndpoint,
         toolName: String,
         arguments: JsonObject,
-    ): Outcome<McpCallResult> =
+    ): McpOutcome<McpCallResult> =
         if (isDaemonBound(server)) daemonClient.callTool(server, toolName, arguments)
         else directClient.callTool(server, toolName, arguments)
 
@@ -194,7 +194,7 @@ class RoutingMcpClient(
         server: McpServerEndpoint,
         method: String,
         params: JsonObject,
-    ): Outcome<JsonElement> =
+    ): McpOutcome<JsonElement> =
         if (isDaemonBound(server)) daemonClient.callExtension(server, method, params)
         else directClient.callExtension(server, method, params)
 
@@ -204,7 +204,7 @@ class RoutingMcpClient(
         params: JsonObject,
         name: String?,
         extensions: Set<String>,
-    ): Outcome<JsonElement> =
+    ): McpOutcome<JsonElement> =
         if (isDaemonBound(server)) daemonClient.callExtension(server, method, params)
         else directClient.callStateless(server, method, params, name, extensions)
 }

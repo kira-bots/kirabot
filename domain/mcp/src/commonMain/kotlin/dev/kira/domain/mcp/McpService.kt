@@ -47,295 +47,19 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlin.math.floor
 
-enum class McpTransportKind(val wire: String) { HTTP("http"), STDIO("stdio") }
-enum class McpAuthKind(val wire: String) { NONE("none"), HEADER("header"), OAUTH("oauth") }
-enum class McpToolPolicyKind(val wire: String) { ALLOW("allow"), ASK("ask"), DENY("deny") }
-
-data class McpToolSpec(
-    val name: String,
-    val description: String,
-    val inputSchema: JsonObject,
-    val annotations: JsonObject = JsonObject(emptyMap()),
-) {
-    /**
-     * Respects explicit MCP annotations (`destructiveHint`, `readOnlyHint`) plus deterministic read-only
-     * name heuristics when `readOnlyHint` is omitted, so pure read tools like `t3_thread_read` are never
-     * misclassified as external writes (ADR-018).
-     */
-    val isWriteLike: Boolean
-        get() = !isReadOnlyMcpTool(name, annotations)
-}
-
-private val MCP_READ_ONLY_SUFFIXES = listOf(
-    "_read", "_get", "_list", "_search", "_status", "_inspect", "_capabilities",
-    "_query", "_fetch", "_describe", "_show", "_find", "_count", "_info",
-    "_health", "_logs", "_history", "_summary", "_diff", "_view", "_check",
-)
-private val MCP_READ_ONLY_PREFIXES = listOf(
-    "read_", "get_", "list_", "search_", "inspect_", "find_", "describe_",
-    "show_", "fetch_", "query_", "check_", "status_",
-)
-private val MCP_MUTATING_VERBS = setOf(
-    "write", "create", "delete", "remove", "update", "edit", "set", "put",
-    "post", "send", "launch", "run", "exec", "execute", "approve", "deny",
-    "interrupt", "cancel", "stop", "kill", "push", "commit", "merge",
-    "deploy", "install", "revoke", "mutate", "publish", "submit", "archive",
-    "trash", "restore", "reset", "clear", "drop", "start", "spawn", "close",
-)
-
-/**
- * Classifies whether an MCP tool is read-only:
- * - `destructiveHint == true` => always write-like.
- * - Explicit `readOnlyHint == true` => read-only; explicit `readOnlyHint == false` => write-like.
- * - When `readOnlyHint` is absent, falls back to deterministic read-only name heuristics (only when
- *   the tool name contains no mutating verb tokens).
- */
-fun isReadOnlyMcpTool(toolName: String, annotations: JsonObject): Boolean {
-    if (annotations["destructiveHint"]?.jsonPrimitive?.booleanOrNull == true) return false
-    val explicitReadOnly = annotations["readOnlyHint"]?.jsonPrimitive?.booleanOrNull
-    if (explicitReadOnly != null) return explicitReadOnly
-    val clean = toolName.trim().lowercase().substringAfterLast('/').substringAfterLast(':')
-    if (clean.isEmpty()) return false
-    val tokens = clean.split('_', '-', '.').filter { it.isNotEmpty() }
-    if (tokens.any { it in MCP_MUTATING_VERBS }) return false
-    return MCP_READ_ONLY_SUFFIXES.any { clean.endsWith(it) } ||
-        MCP_READ_ONLY_PREFIXES.any { clean.startsWith(it) } ||
-        clean in setOf("read", "get", "list", "search", "status", "inspect", "capabilities", "health", "ping")
-}
-
-internal sealed interface McpArgNormalization {
-    data class Valid(val args: JsonObject) : McpArgNormalization
-    data class Invalid(val message: String) : McpArgNormalization
-}
-
-/**
- * Coerces LLM-emitted JSON arguments to match an MCP tool's JSON Schema before forwarding over the wire:
- * - Strips `null` optional fields (unless schema explicitly accepts `null`) so strict Zod validators don't reject them.
- * - Coerces whole-number floats (`10.0`) or integer strings (`"10"`) to exact JSON integers for `"type": "integer"` fields (e.g. `runLimit`).
- * - Validates numeric types & `minimum`/`maximum` bounds client-side so schema errors fail cleanly before execution (never `write_outcome_unknown`).
- */
-internal fun normalizeMcpToolArguments(
-    args: JsonObject,
-    inputSchema: JsonObject,
-): McpArgNormalization {
-    val properties = inputSchema["properties"] as? JsonObject ?: return McpArgNormalization.Valid(args)
-    val requiredSet = (inputSchema["required"] as? JsonArray)
-        ?.mapNotNull { it.jsonPrimitive.contentOrNull }
-        ?.toSet()
-        .orEmpty()
-    val out = linkedMapOf<String, JsonElement>()
-
-    for ((key, rawValue) in args) {
-        val propSchema = properties[key] as? JsonObject
-        if (propSchema == null) {
-            if (rawValue !is JsonNull) out[key] = rawValue
-            continue
-        }
-        val expectedTypes = schemaTypesOf(propSchema)
-        val allowsNull = "null" in expectedTypes
-        if (rawValue is JsonNull) {
-            if (allowsNull) {
-                out[key] = JsonNull
-            } else if (key in requiredSet) {
-                return McpArgNormalization.Invalid("Required parameter '$key' cannot be null")
-            }
-            continue
-        }
-        val coerced = when {
-            "integer" in expectedTypes -> coerceIntegerArg(key, rawValue, propSchema)
-            "number" in expectedTypes -> coerceNumberArg(key, rawValue, propSchema)
-            "boolean" in expectedTypes -> coerceBooleanArg(key, rawValue)
-            "object" in expectedTypes && rawValue is JsonObject -> {
-                when (val nested = normalizeMcpToolArguments(rawValue, propSchema)) {
-                    is McpArgNormalization.Invalid -> return McpArgNormalization.Invalid("$key.${nested.message}")
-                    is McpArgNormalization.Valid -> Outcome.Success(nested.args)
-                }
-            }
-            else -> Outcome.Success(rawValue)
-        }
-        when (coerced) {
-            is Outcome.Failure -> return McpArgNormalization.Invalid(coerced.error.detail ?: "Invalid argument '$key'")
-            is Outcome.Success -> out[key] = coerced.value
-        }
-    }
-    return McpArgNormalization.Valid(JsonObject(out))
-}
-
-private fun schemaTypesOf(schema: JsonObject): Set<String> {
-    val types = mutableSetOf<String>()
-    when (val t = schema["type"]) {
-        is JsonPrimitive -> t.contentOrNull?.lowercase()?.let(types::add)
-        is JsonArray -> t.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.lowercase() }.forEach(types::add)
-        else -> Unit
-    }
-    for (unionKey in listOf("anyOf", "oneOf")) {
-        (schema[unionKey] as? JsonArray)?.forEach { branch ->
-            (branch as? JsonObject)?.let { types += schemaTypesOf(it) }
-        }
-    }
-    return types
-}
-
-private fun coerceIntegerArg(key: String, raw: JsonElement, schema: JsonObject): Outcome<JsonElement> {
-    val prim = raw as? JsonPrimitive
-        ?: return Outcome.Failure(KiraError.InvalidRequest("Parameter '$key' must be an integer"))
-    val longVal: Long = prim.longOrNull
-        ?: prim.doubleOrNull?.takeIf { it.isFinite() && floor(it) == it }?.toLong()
-        ?: prim.contentOrNull?.trim()?.let { str ->
-            str.toLongOrNull() ?: str.toDoubleOrNull()?.takeIf { it.isFinite() && floor(it) == it }?.toLong()
-        }
-        ?: return Outcome.Failure(KiraError.InvalidRequest("Parameter '$key' must be a whole integer (got $raw)"))
-    val min = schema["minimum"]?.jsonPrimitive?.longOrNull
-    val max = schema["maximum"]?.jsonPrimitive?.longOrNull
-    if (min != null && longVal < min) {
-        return Outcome.Failure(KiraError.InvalidRequest("Parameter '$key' must be >= $min (got $longVal)"))
-    }
-    if (max != null && longVal > max) {
-        return Outcome.Failure(KiraError.InvalidRequest("Parameter '$key' must be <= $max (got $longVal)"))
-    }
-    return Outcome.Success(JsonPrimitive(longVal))
-}
-
-private fun coerceNumberArg(key: String, raw: JsonElement, schema: JsonObject): Outcome<JsonElement> {
-    val prim = raw as? JsonPrimitive
-        ?: return Outcome.Failure(KiraError.InvalidRequest("Parameter '$key' must be a number"))
-    val dblVal = prim.doubleOrNull ?: prim.contentOrNull?.trim()?.toDoubleOrNull()
-        ?: return Outcome.Failure(KiraError.InvalidRequest("Parameter '$key' must be a number (got $raw)"))
-    if (!dblVal.isFinite()) {
-        return Outcome.Failure(KiraError.InvalidRequest("Parameter '$key' must be a finite number"))
-    }
-    val min = schema["minimum"]?.jsonPrimitive?.doubleOrNull
-    val max = schema["maximum"]?.jsonPrimitive?.doubleOrNull
-    if (min != null && dblVal < min) {
-        return Outcome.Failure(KiraError.InvalidRequest("Parameter '$key' must be >= $min (got $dblVal)"))
-    }
-    if (max != null && dblVal > max) {
-        return Outcome.Failure(KiraError.InvalidRequest("Parameter '$key' must be <= $max (got $dblVal)"))
-    }
-    return Outcome.Success(if (floor(dblVal) == dblVal && prim.longOrNull != null) JsonPrimitive(dblVal.toLong()) else JsonPrimitive(dblVal))
-}
-
-private fun coerceBooleanArg(key: String, raw: JsonElement): Outcome<JsonElement> {
-    val prim = raw as? JsonPrimitive
-        ?: return Outcome.Failure(KiraError.InvalidRequest("Parameter '$key' must be a boolean"))
-    val b = prim.booleanOrNull
-        ?: when (prim.contentOrNull?.trim()?.lowercase()) {
-            "true" -> true
-            "false" -> false
-            else -> null
-        }
-        ?: return Outcome.Failure(KiraError.InvalidRequest("Parameter '$key' must be a boolean (got $raw)"))
-    return Outcome.Success(JsonPrimitive(b))
-}
-
-data class McpCallResult(
-    val text: String,
-    val structured: JsonObject = JsonObject(emptyMap()),
-    val isError: Boolean = false,
-)
-
-data class McpServerEndpoint(
-    val serverId: String,
-    val transport: McpTransportKind,
-    val endpoint: String,
-    val authKind: McpAuthKind,
-    val secretRef: SecretRef?,
-    val extraHeaders: Map<String, String> = emptyMap(),
-    val daemonId: String? = null,
-)
-
-/**
- * Hexagonal port implemented by `integrations/mcp-client` (T-R1-MCP-01).
- * Supports Streamable HTTP (`2025-11-25` to `2024-11-05`), raw JSON-RPC extensions (for T3 `events/poll`), and desktop stdio.
- */
-interface McpClientPort {
-    /** True only where Kira can start local `stdio` servers: desktop (X-02, AT-MCP-03). */
-    val supportsStdio: Boolean get() = false
-
-    /** Stops whatever this client keeps running for [serverId] (a local server's process). */
-    fun release(serverId: String) {}
-
-    suspend fun initialize(server: McpServerEndpoint): Outcome<JsonObject>
-    suspend fun listTools(server: McpServerEndpoint): Outcome<List<McpToolSpec>>
-    suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult>
-    suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): Outcome<JsonElement>
-
-    /**
-     * One request in the per-request form of MCP `2026-07-28`: no session, with the protocol version, client
-     * capabilities and client info in `params._meta` and the `Mcp-Method`/`Mcp-Name` headers. T3 Code serves
-     * SEP-3415 `events/poll` only in this form (#59). [name] is the event or tool name the method acts on;
-     * [extensions] are the client extensions to declare, such as `io.modelcontextprotocol/events`.
-     */
-    suspend fun callStateless(
-        server: McpServerEndpoint,
-        method: String,
-        params: JsonObject,
-        name: String? = null,
-        extensions: Set<String> = emptySet(),
-    ): Outcome<JsonElement> = Outcome.Failure(KiraError.Policy("this MCP client does not send stateless requests"))
-}
-
-/**
- * A local MCP server Kira starts as a child process, on desktop only (X-02, AT-MCP-03). It is stored as the server's
- * endpoint; the values of [envNames] are secrets and live in the secret store under the server's secret reference.
- */
-data class McpStdioSpec(
-    val command: String,
-    val args: List<String> = emptyList(),
-    val workingDirectory: String,
-    val envNames: List<String> = emptyList(),
-) {
-    fun toJson(): String = buildJsonObject {
-        put("command", command)
-        put("args", JsonArray(args.map(::JsonPrimitive)))
-        put("cwd", workingDirectory)
-        put("env", JsonArray(envNames.map(::JsonPrimitive)))
-    }.toString()
-
-    companion object {
-        private val ENV_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
-
-        fun isValidEnvName(name: String): Boolean = ENV_NAME.matches(name)
-
-        fun parse(endpoint: String): McpStdioSpec? = runCatching {
-            val obj = Json.parseToJsonElement(endpoint).jsonObject
-            McpStdioSpec(
-                command = obj["command"]!!.jsonPrimitive.content,
-                args = obj["args"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
-                workingDirectory = obj["cwd"]!!.jsonPrimitive.content,
-                envNames = obj["env"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
-            )
-        }.getOrNull()
-
-        /** Explicit environment values, as stored in the secret store. */
-        fun encodeEnv(env: Map<String, String>): ByteArray =
-            JsonObject(env.mapValues { JsonPrimitive(it.value) }).toString().encodeToByteArray()
-
-        fun decodeEnv(bytes: ByteArray): Map<String, String> = runCatching {
-            Json.parseToJsonElement(bytes.decodeToString()).jsonObject.mapValues { it.value.jsonPrimitive.content }
-        }.getOrDefault(emptyMap())
-    }
-}
-
-/** Deterministic SHA-256 tool digest over canonical JSON of name, description, inputSchema, and annotations (AT-MCP-04). */
-object ToolDigest {
-    fun compute(spec: McpToolSpec): String {
-        val canonical = CanonicalJson.canonicalize(
-            buildJsonObject {
-                put("name", spec.name)
-                put("description", spec.description)
-                put("inputSchema", spec.inputSchema)
-                put("annotations", spec.annotations)
-            },
-        )
-        return Sha256.hex(canonical)
-    }
-}
-
-data class SyncToolsReport(
-    val discovered: Int,
-    val changedTools: List<String>,
-)
+import dev.kira.mcp.core.McpArgNormalization
+import dev.kira.mcp.core.McpAuthKind
+import dev.kira.mcp.core.McpCallResult
+import dev.kira.mcp.core.McpClientPort
+import dev.kira.mcp.core.McpServerEndpoint
+import dev.kira.mcp.core.McpStdioSpec
+import dev.kira.mcp.core.McpToolPolicyKind
+import dev.kira.mcp.core.McpToolSpec
+import dev.kira.mcp.core.McpTransportKind
+import dev.kira.mcp.core.SyncToolsReport
+import dev.kira.mcp.core.ToolDigest
+import dev.kira.mcp.core.isReadOnlyMcpTool
+import dev.kira.mcp.core.normalizeMcpToolArguments
 
 /**
  * MCP server management, digest pinning, per-space tool policy, auto-disable, and ToolRegistry binding
@@ -624,7 +348,7 @@ class McpServerService(
         }
         val server = store.mcp.getServer(serverId) ?: initial
         val endpoint = server.toEndpoint()
-        return when (val listed = client.listTools(endpoint)) {
+        return when (val listed = client.listTools(endpoint).toKiraOutcome()) {
             is Outcome.Failure -> {
                 recordCallFailure(serverId, listed.error)
                 listed
@@ -831,7 +555,7 @@ class McpServerService(
             return@EffectExecutor DispatchResult.Failed(open.error.detail ?: "MCP server temporarily paused")
         }
         val res = try {
-            client.callTool(server.toEndpoint(), toolName, toolArgs)
+            client.callTool(server.toEndpoint(), toolName, toolArgs).toKiraOutcome()
         } catch (e: CancellationException) {
             clearHalfOpenProbe(serverId)
             throw e
@@ -939,7 +663,7 @@ class McpServerService(
             )
         }
         val res = try {
-            client.callTool(latestServer.toEndpoint(), latestTool.tool_name, normalizedArgs)
+            client.callTool(latestServer.toEndpoint(), latestTool.tool_name, normalizedArgs).toKiraOutcome()
         } catch (e: CancellationException) {
             clearHalfOpenProbe(latestServer.id)
             throw e

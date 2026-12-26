@@ -1312,7 +1312,7 @@ class KiraDaemonClient(
 
     /** Queries the latest official `kira-daemon` release from GitHub Releases via the egress broker. */
     suspend fun fetchLatestRelease(): Outcome<DaemonReleaseInfo> {
-        val url = "https://api.github.com/repos/kira-bots/kirabot/releases/latest"
+        val url = "https://api.github.com/repos/kira-bots/kira-daemon/releases/latest"
         val res = broker.urlReader().read(
             url,
             headers = mapOf(

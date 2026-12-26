@@ -9,9 +9,17 @@ set -euo pipefail
 
 out="$1"
 repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
-manifest="$repo_root/daemon/Cargo.toml"
+daemon_ref="${KIRA_DAEMON_REF:-v0.1.0}"
+daemon_repo="${KIRA_DAEMON_REPO:-https://github.com/kira-bots/kira-daemon.git}"
+src_dir="${KIRA_SSH_SRC_DIR:-$out/.kira-daemon-src-$daemon_ref}"
+if [[ ! -f "$src_dir/Cargo.toml" ]]; then
+  rm -rf "$src_dir"
+  mkdir -p "$(dirname "$src_dir")"
+  git clone --depth 1 --branch "$daemon_ref" "$daemon_repo" "$src_dir"
+fi
+manifest="$src_dir/Cargo.toml"
 ios_min="${IOS_MIN:-17.0}"
-cargo_target_dir="${KIRA_SSH_CARGO_TARGET_DIR:-$repo_root/daemon/target}"
+cargo_target_dir="${KIRA_SSH_CARGO_TARGET_DIR:-$out/.cargo-target}"
 
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$HOME/.cargo/bin:$PATH"
 

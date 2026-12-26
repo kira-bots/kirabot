@@ -126,7 +126,7 @@ data class DiscoveredDaemonHost(
  */
 object DaemonInstallSnippets {
     const val DEFAULT_INSTALL_SCRIPT_URL: String =
-        "https://raw.githubusercontent.com/kira-bots/kirabot/main/daemon/scripts/install.sh"
+        "https://raw.githubusercontent.com/kira-bots/kira-daemon/main/scripts/install.sh"
 
     private fun shellQuote(value: String): String = "'${value.replace("'", "'\\''")}'"
 

@@ -23,71 +23,68 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.math.roundToLong
 
-data class CostCalculation(
-    val costMicros: Long,
-    val estimated: Boolean,
-    val priceVersion: String,
-)
+typealias CostCalculation = dev.kira.llm.core.CostCalculation
 
 /**
- * Exact integer micro-dollar cost calculation (T-R1-PROV-07, architecture §7.5, AT-COST-01).
- * 1 USD = 1_000_000 micros. Audio is counted in seconds against per-minute catalog rates.
+ * Delegates exact integer micro-dollar cost calculation to `kira-llm-kit`'s [dev.kira.llm.core.CostCalculator].
  */
 object CostCalculator {
-    private const val ONE_MILLION = 1_000_000L
-    internal const val DEFAULT_GENERATED_IMAGE_MICROS = 39_000L
+    internal const val DEFAULT_GENERATED_IMAGE_MICROS = dev.kira.llm.core.CostCalculator.DEFAULT_GENERATED_IMAGE_MICROS
 
     fun calculate(
         usage: TokenUsage?,
         pricing: ModelPricing?,
         priceVersion: String,
         priceStale: Boolean = false,
-    ): CostCalculation {
-        if (usage == null || pricing == null) {
-            val fallbackImageCost = (usage?.generatedImageCount ?: 0).coerceAtLeast(0).toLong() * DEFAULT_GENERATED_IMAGE_MICROS
-            return CostCalculation(costMicros = fallbackImageCost, estimated = true, priceVersion = priceVersion)
-        }
-        val uncachedIn = maxOf(0L, usage.inputTokens - usage.cachedInputTokens)
-        val tokenCost =
-            mulDivRound(uncachedIn, pricing.inputMicrosPerMillion, ONE_MILLION) +
-                mulDivRound(usage.cachedInputTokens, pricing.cachedInputMicrosPerMillion, ONE_MILLION) +
-                mulDivRound(usage.cacheWriteTokens, pricing.cacheWriteMicrosPerMillion, ONE_MILLION) +
-                mulDivRound(usage.outputTokens, pricing.outputMicrosPerMillion, ONE_MILLION)
-        val audioCost =
-            ((usage.audioInputSeconds / 60.0) * pricing.audioInputMicrosPerMinute).roundToLong() +
-                ((usage.audioOutputSeconds / 60.0) * pricing.audioOutputMicrosPerMinute).roundToLong()
-        val imgCount = usage.generatedImageCount.coerceAtLeast(0).toLong()
-        val imageCost = if (imgCount > 0L) {
-            val perImg = pricing.imageOutputMicrosPerImage.takeIf { it > 0L } ?: DEFAULT_GENERATED_IMAGE_MICROS
-            if (tokenCost >= imgCount * perImg / 2L) 0L else imgCount * perImg
-        } else {
-            0L
-        }
-        return CostCalculation(
-            costMicros = maxOf(0L, tokenCost + audioCost + imageCost),
-            estimated = priceStale || (imgCount > 0L && pricing.imageOutputMicrosPerImage <= 0L),
-            priceVersion = priceVersion,
-        )
-    }
+    ): CostCalculation = dev.kira.llm.core.CostCalculator.calculate(
+        usage = usage?.let {
+            dev.kira.llm.core.TokenUsage(
+                inputTokens = it.inputTokens,
+                cachedInputTokens = it.cachedInputTokens,
+                cacheWriteTokens = it.cacheWriteTokens,
+                outputTokens = it.outputTokens,
+                reasoningTokens = it.reasoningTokens,
+                audioInputSeconds = it.audioInputSeconds,
+                audioOutputSeconds = it.audioOutputSeconds,
+                generatedImageCount = it.generatedImageCount,
+            )
+        },
+        pricing = pricing?.let {
+            dev.kira.llm.core.ModelPricing(
+                inputMicrosPerMillion = it.inputMicrosPerMillion,
+                cachedInputMicrosPerMillion = it.cachedInputMicrosPerMillion,
+                cacheWriteMicrosPerMillion = it.cacheWriteMicrosPerMillion,
+                outputMicrosPerMillion = it.outputMicrosPerMillion,
+                audioInputMicrosPerMinute = it.audioInputMicrosPerMinute,
+                audioOutputMicrosPerMinute = it.audioOutputMicrosPerMinute,
+                imageOutputMicrosPerImage = it.imageOutputMicrosPerImage,
+                currency = it.currency,
+            )
+        },
+        priceVersion = priceVersion,
+        priceStale = priceStale,
+    )
 
-    /** Pre-call conservative upper-bound estimate used by [BudgetGuard] (AT-COST-02). */
     fun estimateMaxCostMicros(
         estimatedInputTokens: Long,
         maxOutputTokens: Long,
         pricing: ModelPricing?,
-    ): Long {
-        if (pricing == null) return 0L
-        return mulDivRound(maxOf(0L, estimatedInputTokens), pricing.inputMicrosPerMillion, ONE_MILLION) +
-            mulDivRound(maxOf(0L, maxOutputTokens), pricing.outputMicrosPerMillion, ONE_MILLION)
-    }
-
-    private fun mulDivRound(count: Long, ratePerMillion: Long, denom: Long): Long {
-        if (count <= 0L || ratePerMillion <= 0L) return 0L
-        // Split to avoid Long overflow when count * ratePerMillion exceeds Long.MAX_VALUE
-        val whole = (count / denom) * ratePerMillion
-        val rem = ((count % denom) * ratePerMillion + denom / 2) / denom
-        return whole + rem
-    }
+    ): Long = dev.kira.llm.core.CostCalculator.estimateMaxCostMicros(
+        estimatedInputTokens = estimatedInputTokens,
+        maxOutputTokens = maxOutputTokens,
+        pricing = pricing?.let {
+            dev.kira.llm.core.ModelPricing(
+                inputMicrosPerMillion = it.inputMicrosPerMillion,
+                cachedInputMicrosPerMillion = it.cachedInputMicrosPerMillion,
+                cacheWriteMicrosPerMillion = it.cacheWriteMicrosPerMillion,
+                outputMicrosPerMillion = it.outputMicrosPerMillion,
+                audioInputMicrosPerMinute = it.audioInputMicrosPerMinute,
+                audioOutputMicrosPerMinute = it.audioOutputMicrosPerMinute,
+                imageOutputMicrosPerImage = it.imageOutputMicrosPerImage,
+                currency = it.currency,
+            )
+        },
+    )
 }
 
 enum class BudgetPeriod(val wire: String, val windowMillis: Long) {

@@ -42,8 +42,8 @@ import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.usage.CostCalculator
 import dev.kira.platform.audio.WavCodec
-import dev.kira.providers.gemini.GeminiAudioTranscription
-import dev.kira.providers.openai.OpenAiTranscription
+import dev.kira.domain.providers.GeminiAudioTranscription
+import dev.kira.domain.providers.OpenAiTranscription
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders

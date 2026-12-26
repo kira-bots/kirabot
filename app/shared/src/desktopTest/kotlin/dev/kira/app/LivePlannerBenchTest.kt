@@ -32,8 +32,8 @@ import dev.kira.domain.providers.ModelRole
 import dev.kira.domain.providers.ProviderAccount
 import dev.kira.domain.providers.ProviderRoute
 import dev.kira.domain.providers.TokenUsage
-import dev.kira.providers.gemini.GeminiAdapter
-import dev.kira.providers.openaicompat.OpenAiCompatAdapter
+import dev.kira.domain.providers.GeminiAdapter
+import dev.kira.domain.providers.OpenAiCompatAdapter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

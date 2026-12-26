@@ -35,6 +35,7 @@ androidx-sqlite = "2.7.1"
 androidx-test = "1.7.0"
 jna = "5.19.1"
 kira-browser-kit = "0.1.0"
+kira-llm-kit = "0.1.0"
 
 android-compileSdk = "37"
 android-targetSdk = "36"
@@ -87,6 +88,11 @@ kira-browser-core = { module = "dev.kira.browser:browser-core", version.ref = "k
 kira-browser-local = { module = "dev.kira.browser:browser-local", version.ref = "kira-browser-kit" }
 kira-browser-remote = { module = "dev.kira.browser:browser-remote", version.ref = "kira-browser-kit" }
 kira-browser-ui = { module = "dev.kira.browser:browser-ui", version.ref = "kira-browser-kit" }
+kira-llm-core = { module = "dev.kira.llm:llm-core", version.ref = "kira-llm-kit" }
+kira-llm-openai = { module = "dev.kira.llm:llm-openai", version.ref = "kira-llm-kit" }
+kira-llm-anthropic = { module = "dev.kira.llm:llm-anthropic", version.ref = "kira-llm-kit" }
+kira-llm-gemini = { module = "dev.kira.llm:llm-gemini", version.ref = "kira-llm-kit" }
+kira-llm-openai-compatible = { module = "dev.kira.llm:llm-openai-compatible", version.ref = "kira-llm-kit" }
 
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

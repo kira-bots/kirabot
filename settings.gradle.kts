@@ -49,6 +49,23 @@ dependencyResolutionManagement {
                 includeGroup("dev.kira.browser")
             }
         }
+        maven {
+            name = "kiraLlmKitGitHubPackages"
+            url = uri("https://maven.pkg.github.com/kira-bots/kira-llm-kit")
+            credentials {
+                username = providers.environmentVariable("GITHUB_ACTOR")
+                    .orElse(providers.gradleProperty("gpr.user"))
+                    .orElse("kira-bots")
+                    .get()
+                password = providers.environmentVariable("GITHUB_TOKEN")
+                    .orElse(providers.gradleProperty("gpr.key"))
+                    .orElse("")
+                    .get()
+            }
+            content {
+                includeGroup("dev.kira.llm")
+            }
+        }
     }
 }
 
@@ -76,10 +93,6 @@ include(":domain:mcp")
 include(":domain:notifications")
 include(":domain:backup")
 include(":domain:usage")
-include(":providers:openai")
-include(":providers:anthropic")
-include(":providers:gemini")
-include(":providers:openai-compatible")
 include(":integrations:t3code")
 include(":integrations:mcp-client")
 include(":integrations:daemon-client")

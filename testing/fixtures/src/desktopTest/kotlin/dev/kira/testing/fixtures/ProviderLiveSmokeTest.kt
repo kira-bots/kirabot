@@ -33,9 +33,9 @@ import dev.kira.domain.voice.GeminiLiveTransport
 import dev.kira.domain.voice.PcmFrame
 import dev.kira.domain.voice.VoiceEvent
 import dev.kira.domain.voice.VoiceSessionConfig
-import dev.kira.providers.anthropic.AnthropicMessagesAdapter
-import dev.kira.providers.gemini.GeminiAdapter
-import dev.kira.providers.openaicompat.OpenAiCompatAdapter
+import dev.kira.domain.providers.AnthropicMessagesAdapter
+import dev.kira.domain.providers.GeminiAdapter
+import dev.kira.domain.providers.OpenAiCompatAdapter
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.takeWhile

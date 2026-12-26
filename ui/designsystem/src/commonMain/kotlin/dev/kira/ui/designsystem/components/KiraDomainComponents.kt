@@ -2,6 +2,8 @@
 
 package dev.kira.ui.designsystem.components
 
+import dev.kira.ui.markdown.stripInlineCitationWireMarkers
+
 import dev.kira.ui.markdown.MarkdownBlock
 import dev.kira.ui.markdown.PREVIEWABLE_CODE_LANGS
 import dev.kira.ui.markdown.firstStrongDirectionRtlOrNull

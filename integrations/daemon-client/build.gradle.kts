@@ -40,11 +40,10 @@ val buildKiraSsh = tasks.register<Exec>("buildKiraSsh") {
     inputs.property("xtoolTarget", xtoolTarget.orElse(""))
     inputs.property("xtoolSdk", xtoolSdk.orElse(""))
     inputs.property("xtoolIdentity", providers.environmentVariable("XTOOL_INPUT_DIGEST").orElse(""))
+    inputs.property("kiraDaemonRef", providers.environmentVariable("KIRA_DAEMON_REF").orElse("v0.1.0"))
     onlyIf { System.getProperty("os.name").startsWith("Mac") || xtoolTarget.isPresent }
     inputs.file("native/build-kira-ssh.sh")
-    inputs.dir(rootProject.file("daemon/kira-ssh-bridge/src"))
-    inputs.file(rootProject.file("daemon/kira-ssh-bridge/Cargo.toml"))
-    inputs.file(rootProject.file("daemon/kira-ssh-bridge/include/kira_ssh.h"))
+    inputs.file("native/include/kira_ssh.h")
     outputs.dir(kiraSshDir)
     commandLine("bash", file("native/build-kira-ssh.sh").path, kiraSshDir.get().asFile.path)
 }
@@ -53,7 +52,7 @@ kotlin {
     listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
         target.compilations.getByName("main").cinterops.create("kiraSsh") {
             defFile(file("src/nativeInterop/cinterop/kira_ssh.def"))
-            includeDirs(rootProject.file("daemon/kira-ssh-bridge/include"))
+            includeDirs(file("native/include"))
             extraOpts("-libraryPath", kiraSshDir.get().dir(target.name).asFile.path)
         }
     }

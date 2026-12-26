@@ -29,6 +29,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kira-bots/kira-daemon
+          ref: v0.1.0
+          path: daemon
+          persist-credentials: false
+
       - name: Install musl-tools and Rust musl target
         run: |
           set -euo pipefail
@@ -76,6 +83,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kira-bots/kira-daemon
+          ref: v0.1.0
+          path: daemon
           persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

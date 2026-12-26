@@ -1,5 +1,6 @@
 plugins {
     id("kira.kmp.compose")
+    alias(libs.plugins.kotlin.serialization)
 }
 
 kotlin {

@@ -181,6 +181,7 @@ import dev.kira.ui.settings.UsageOverviewUi
 import dev.kira.ui.voice.VoiceScreenState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -205,9 +206,17 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
@@ -327,7 +336,11 @@ class KiraAppController(
 ) {
     /** All of the controller's work runs under [work], a child of [parentScope], so [shutdown] can stop it. */
     private val work = SupervisorJob(parentScope.coroutineContext[Job])
-    private val scope = CoroutineScope(parentScope.coroutineContext + work)
+    private val uncaughtHandler = parentScope.coroutineContext[CoroutineExceptionHandler]
+        ?: CoroutineExceptionHandler { _, throwable ->
+            KiraLog.e(LogCategory.SYS, "KiraAppController", "uncaught coroutine failure", throwable)
+        }
+    private val scope = CoroutineScope(parentScope.coroutineContext + work + uncaughtHandler)
 
     init {
         // Observe host lifecycle on the controller's process-scoped scope rather than Compose composition so
@@ -5133,7 +5146,7 @@ class KiraAppController(
     }
 
     @kotlinx.serialization.Serializable
-    private data class PersistedDaemonTurnEntry(
+    internal data class PersistedDaemonTurnEntry(
         val assistantMsgId: String,
         val daemonId: String,
         val daemonLabel: String,
@@ -5148,26 +5161,29 @@ class KiraAppController(
         val startedAt: Long = 0L,
     )
 
-    private val daemonTurnMetaJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-
     private fun loadPersistedDaemonTurnsLocked(rt: KiraRuntime): MutableMap<String, PersistedDaemonTurnEntry> {
         val raw = rt.store.settings.get(DAEMON_ACTIVE_TURNS_SETTING_KEY)?.trim().orEmpty()
-        if (raw.isEmpty() || !raw.startsWith("{")) return mutableMapOf()
-        return runCatching {
-            daemonTurnMetaJson.decodeFromString<Map<String, PersistedDaemonTurnEntry>>(raw).toMutableMap()
-        }.getOrDefault(mutableMapOf())
+        return decodePersistedDaemonTurns(raw)
     }
 
     private fun registerPersistedDaemonTurnLocked(rt: KiraRuntime, entry: PersistedDaemonTurnEntry) {
         val map = loadPersistedDaemonTurnsLocked(rt)
         map[entry.assistantMsgId] = entry
-        rt.store.settings.putQuiet(DAEMON_ACTIVE_TURNS_SETTING_KEY, daemonTurnMetaJson.encodeToString(map))
+        runCatching {
+            rt.store.settings.putQuiet(DAEMON_ACTIVE_TURNS_SETTING_KEY, encodePersistedDaemonTurns(map))
+        }.onFailure { err ->
+            KiraLog.w(LogCategory.SYS, "DaemonTurn", "failed to persist active daemon turn ${entry.turnId}: ${err.message}")
+        }
     }
 
     private fun clearPersistedDaemonTurnLocked(rt: KiraRuntime, assistantMsgId: String) {
         val map = loadPersistedDaemonTurnsLocked(rt)
         if (map.remove(assistantMsgId) != null) {
-            rt.store.settings.putQuiet(DAEMON_ACTIVE_TURNS_SETTING_KEY, daemonTurnMetaJson.encodeToString(map))
+            runCatching {
+                rt.store.settings.putQuiet(DAEMON_ACTIVE_TURNS_SETTING_KEY, encodePersistedDaemonTurns(map))
+            }.onFailure { err ->
+                KiraLog.w(LogCategory.SYS, "DaemonTurn", "failed to clear active daemon turn $assistantMsgId: ${err.message}")
+            }
         }
     }
 
@@ -10435,6 +10451,26 @@ private fun buildTranscriptionModelOptions(
 internal const val SEEDED_REMINDER_LEAD_MILLIS: Long = 8 * 3_600_000L
 
 private const val DAEMON_ACTIVE_TURNS_SETTING_KEY: String = "daemon.active_turns.v1"
+
+private val daemonTurnMetaJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+private val daemonTurnMetaMapSerializer = MapSerializer(
+    String.serializer(),
+    KiraAppController.PersistedDaemonTurnEntry.serializer(),
+)
+
+internal fun encodePersistedDaemonTurns(
+    entries: Map<String, KiraAppController.PersistedDaemonTurnEntry>,
+): String = daemonTurnMetaJson.encodeToString(daemonTurnMetaMapSerializer, entries)
+
+internal fun decodePersistedDaemonTurns(
+    raw: String,
+): MutableMap<String, KiraAppController.PersistedDaemonTurnEntry> {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || !trimmed.startsWith("{")) return mutableMapOf()
+    return runCatching {
+        daemonTurnMetaJson.decodeFromString(daemonTurnMetaMapSerializer, trimmed).toMutableMap()
+    }.getOrDefault(mutableMapOf())
+}
 
 private val RESUMABLE_WEB_EFFECT_KINDS = setOf("web.search", "web.url_read", KIND_BROWSER_OPEN, KIND_BROWSER_COMMIT)
 

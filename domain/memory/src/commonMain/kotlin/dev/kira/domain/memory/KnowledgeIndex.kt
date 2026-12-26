@@ -1,5 +1,8 @@
 package dev.kira.domain.memory
 
+import dev.kira.agent.memory.Int8Quantizer
+import dev.kira.agent.memory.VectorSearchBackend
+
 import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.common.MultilingualTerms
 import dev.kira.core.database.KiraStore

@@ -390,8 +390,8 @@ fun KiraMobileScaffold(
                                 .background(
                                     Brush.verticalGradient(
                                         0.0f to Color.Transparent,
-                                        0.38f to colors.surface.copy(alpha = 0.86f),
-                                        0.72f to colors.surface,
+                                        0.28f to colors.surface.copy(alpha = 0.88f),
+                                        0.55f to colors.surface,
                                         1.0f to colors.surface,
                                     ),
                                 ),

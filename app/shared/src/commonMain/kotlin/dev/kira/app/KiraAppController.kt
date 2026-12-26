@@ -286,9 +286,6 @@ data class StoreRecoveryUi(
 /** How long the app may stay in the background before app lock asks again (T-R1-SEC-02). */
 private const val LOCK_TIMEOUT_MILLIS = 60_000L
 
-/** How often the app asks T3 for milestones of the threads it watches. */
-private const val T3_POLL_MILLIS = 20_000L
-
 /** Voice messages are captured as 16 kHz mono PCM, enough for speech and accepted by every transcription path. */
 private const val VOICE_SAMPLE_RATE = 16_000
 
@@ -322,16 +319,13 @@ private const val SHOW_MESSAGE_COST_SETTING = "ui.show_message_cost"
 private const val DECISION_MODEL_SETTING = ConsultDecisionModelTool.DECISION_MODEL_SETTING
 /** Explicit on/off switch for Decision Model routing (`"1"` / `"0"`). */
 private const val DECISION_MODEL_ENABLED_SETTING = DecisionModelConfigResolver.DECISION_MODEL_ENABLED_SETTING
-/** Built-in zero-knowledge APNs/FCM push relay URL active out of the box unless overridden. */
-internal const val BUILTIN_DEFAULT_PUSH_RELAY_URL = "https://kira-push-relay.abdofahmymr14.workers.dev"
-private const val PUSH_REGISTER_DEDUPE_TTL_MS = 6L * 60L * 60L * 1_000L
 
 /**
  * Live application state controller connecting all Kira R1 screens to the real encrypted [KiraStore]
  * and wired [KiraRuntime] domain services (Issue #7).
  */
 class KiraAppController(
-    private val koin: Koin,
+    internal val koin: Koin,
     parentScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     /** How long a chat stays quiet before its new messages are read for memories (T-R1-MEM-02). */
     private val memoryDebounceMillis: Long = PostTurnMemoryExtraction.DEBOUNCE_MILLIS,
@@ -342,7 +336,13 @@ class KiraAppController(
         ?: CoroutineExceptionHandler { _, throwable ->
             KiraLog.e(LogCategory.SYS, "KiraAppController", "uncaught coroutine failure", throwable)
         }
-    private val scope = CoroutineScope(parentScope.coroutineContext + work + uncaughtHandler)
+    internal val scope = CoroutineScope(parentScope.coroutineContext + work + uncaughtHandler)
+
+    private val visualTourSeeder = VisualTourSeeder(this)
+    private val daemonPairingCoordinator = DaemonPairingCoordinator(this)
+    private val mcpHubCoordinator = McpHubCoordinator(this)
+    private val backupCoordinator = BackupCoordinator(this)
+    private val t3WorkspaceCoordinator = T3WorkspaceCoordinator(this)
 
     init {
         // Observe host lifecycle on the controller's process-scoped scope rather than Compose composition so
@@ -370,10 +370,10 @@ class KiraAppController(
         runCatching { runtime?.debugLogSinkUploader?.flushNow() }
     }
 
-    private val _ui = MutableStateFlow(KiraUiSnapshot())
+    internal val _ui = MutableStateFlow(KiraUiSnapshot())
     val ui: StateFlow<KiraUiSnapshot> = _ui.asStateFlow()
 
-    private var runtime: KiraRuntime? = null
+    internal var runtime: KiraRuntime? = null
     private val daemonPollMutex = Mutex()
     private val chatSyncMutex = Mutex()
     private val automationsMutex = Mutex()
@@ -414,14 +414,11 @@ class KiraAppController(
 
     /** The space the pending attachments were stored in; they are only ever sent there. */
     private var pendingSpace: SpaceId? = null
-    private val startMutex = Mutex()
+    internal val startMutex = Mutex()
     private val chatMutation = Mutex()
     private val refreshMutex = Mutex()
-    private val pushSyncMutex = Mutex()
-    private val lastSyncedDaemonPush = mutableMapOf<String, Pair<String, Long>>()
-    private var lastRegisteredNativePushTuple: Pair<String, Long>? = null
     private val chatPreviewCache = mutableMapOf<String, Triple<Long, String, Boolean>>()
-    private val draftLock = dev.kira.core.common.SimpleLock()
+    internal val draftLock = dev.kira.core.common.SimpleLock()
     private val chatDrafts = mutableMapOf<String, String>()
     private val dirtyDraftChatIds = mutableSetOf<String>()
     private val loadedDraftChatIds = mutableSetOf<String>()
@@ -438,11 +435,6 @@ class KiraAppController(
     @Volatile
     private var browserTakeoverUnavailable: Boolean = false
     private val queuedFollowUps = mutableMapOf<String, String>()
-    private var latestDaemonRelease: dev.kira.integrations.daemon.DaemonReleaseInfo? = null
-    private var lastDaemonReleaseCheckMs: Long = 0L
-    private val updatingDaemonIds = mutableSetOf<String>()
-    private val reconnectingDaemonIds = mutableSetOf<String>()
-    private val daemonUpdateMessages = mutableMapOf<String, String>()
     private data class PendingOptimisticSend(
         val seq: Long,
         val text: String,
@@ -451,24 +443,11 @@ class KiraAppController(
         val createdAtMs: Long,
     )
     private val pendingOptimisticSends = mutableMapOf<String, PendingOptimisticSend>()
-    private data class PendingNativePushToken(
-        val platform: String,
-        val token: String,
-        val sandbox: Boolean,
-        val appId: String,
-    )
-    private var pendingNativePushToken: PendingNativePushToken? = null
-    private var pendingNativePushFailure: String? = null
-    @Volatile
-    private var lastPushTestStatus: String? = null
     private val activeSendJobs = mutableMapOf<String, Job>()
     private val daemonScheduleDeadlines = mutableListOf<Long>()
     private val refreshSignals = Channel<Unit>(Channel.CONFLATED)
-    private val mcpBusyServerIds = MutableStateFlow<Set<String>>(emptySet())
     @Volatile
     private var optimisticSeq: Long = 0L
-    @Volatile
-    private var cachedBackupAvailable: Boolean? = null
     @Volatile
     private var cachedAppLockEnabled: Boolean? = null
     @Volatile
@@ -483,13 +462,13 @@ class KiraAppController(
     private var cachedCalendarAtMs: Long = 0L
     private var seedRequested = false
     private var appLock: AppLockController? = null
-    private data class ConversationSelection(
+    internal data class ConversationSelection(
         val spaceId: SpaceId? = null,
         val chatId: ChatId? = null,
         val branch: MessageId? = null,
     )
 
-    private val conversationSelection = MutableStateFlow(ConversationSelection())
+    internal val conversationSelection = MutableStateFlow(ConversationSelection())
     private val liveVoice = KiraLiveVoice(
         koin,
         scope,
@@ -532,15 +511,9 @@ class KiraAppController(
         startMutex.withLock { startLocked(seedRequested, unlockReason = reason) }
 
     /** Opens the restore sheet for a store whose key is lost (#128). */
-    fun openStoreRecovery() {
-        if (runtime != null || _ui.value.storeIssue != StoreIssue.KEY_LOST) return
-        val available = runCatching { koin.get<PlatformServices>().blobs.exists(LocalBackupVault.PATH) }.getOrDefault(false)
-        _ui.update { it.copy(storeRecovery = it.storeRecovery ?: StoreRecoveryUi(backupAvailable = available)) }
-    }
+    fun openStoreRecovery() = backupCoordinator.openStoreRecovery()
 
-    fun dismissStoreRecovery() {
-        _ui.update { s -> if (s.storeRecovery?.busy == true) s else s.copy(storeRecovery = null) }
-    }
+    fun dismissStoreRecovery() = backupCoordinator.dismissStoreRecovery()
 
     /**
      * Restores a backup when the store's key is lost (#128): this device's archive, or a file from [open]. The archive
@@ -552,64 +525,7 @@ class KiraAppController(
         passphrase: String,
         open: (suspend () -> FilePickResult)? = null,
         maxBytes: Int = MAX_BACKUP_FILE_BYTES,
-    ): Job? {
-        val sheet = _ui.value.storeRecovery ?: return null
-        if (sheet.busy || runtime != null || _ui.value.storeIssue != StoreIssue.KEY_LOST) return null
-        _ui.update { it.copy(storeRecovery = sheet.copy(busy = true, status = null)) }
-        return scope.launch {
-            var status: SettingsStatus? = null
-            try {
-                status = startMutex.withLock { recoverFromBackupLocked(passphrase, open, maxBytes) }
-            } finally {
-                _ui.update { s ->
-                    if (runtime != null && status is SettingsStatus.BackupRestored) {
-                        s.copy(storeRecovery = null, settings = s.settings.copy(status = status))
-                    } else {
-                        s.copy(storeRecovery = s.storeRecovery?.copy(busy = false, status = status))
-                    }
-                }
-            }
-        }
-    }
-
-    private suspend fun recoverFromBackupLocked(
-        passphrase: String,
-        open: (suspend () -> FilePickResult)?,
-        maxBytes: Int,
-    ): SettingsStatus? {
-        if (runtime != null) return null
-        val platform = koin.get<PlatformServices>()
-        val bytes = if (open == null) {
-            withContext(Dispatchers.Default) { platform.blobs.read(LocalBackupVault.PATH) }
-                ?: return SettingsStatus.BackupFailed(BackupFailure.NO_BACKUP)
-        } else {
-            when (val picked = open()) {
-                FilePickResult.Cancelled -> return null
-                FilePickResult.Unreadable, FilePickResult.PermissionDenied, FilePickResult.Unavailable ->
-                    return SettingsStatus.BackupFailed(BackupFailure.UNREADABLE_FILE)
-                is FilePickResult.Picked -> {
-                    if (picked.file.bytes.size > maxBytes) return SettingsStatus.BackupFailed(BackupFailure.FILE_TOO_LARGE)
-                    picked.file.bytes
-                }
-                is FilePickResult.PickedMany -> {
-                    val first = picked.files.firstOrNull() ?: return null
-                    if (first.bytes.size > maxBytes) return SettingsStatus.BackupFailed(BackupFailure.FILE_TOO_LARGE)
-                    first.bytes
-                }
-            }
-        }
-        val verified = withContext(Dispatchers.Default) { BackupService(platform.clock).verifyEncrypted(bytes, passphrase) }
-        if (verified is Outcome.Failure) return SettingsStatus.BackupFailed(backupFailure(verified.error, passphrase))
-        val logs = koin.getOrNull<LogRingBuffer>()
-        // The archive opens. From here the store is set aside and replaced, so leaving midway is not allowed.
-        return withContext(NonCancellable) {
-            val next = koin.get<StoreSession>().startOverAfterKeyLoss()
-            logs?.log(LogLevel.WARN, "store", "key loss recovery: ${StoreIssue.diagnostic(next)}")
-            val rt = startLocked(seedPopulated = false)
-                ?: return@withContext SettingsStatus.BackupFailed(BackupFailure.FAILED)
-            restoredStatus(rt, rt.backupVault.restoreFrom(bytes, passphrase), passphrase)
-        }
-    }
+    ): Job? = backupCoordinator.recoverFromBackup(passphrase, open, maxBytes)
 
     /** Retries opening the store, for the Retry action on the store banner. */
     fun retryStart(): Job = scope.launch { start(seedRequested) }
@@ -670,7 +586,7 @@ class KiraAppController(
             }
             runCatching { rt.broker.resetAllowlistedConnections() }
             runCatching { rt.daemonClient.reconnectTunnels() }
-            runCatching { syncDaemonPushRegistrationsFromSaved(rt) }
+            runCatching { daemonPairingCoordinator.syncDaemonPushRegistrationsFromSaved(rt) }
             runCatching { reconcileDetachedDaemonTurns(rt) }
             runCatching { syncDaemonChatsDelta(rt) }
             runCatching { pollDaemonEventsOnce(rt) }
@@ -700,7 +616,7 @@ class KiraAppController(
         }
     }
 
-    private suspend fun startLocked(
+    internal suspend fun startLocked(
         seedPopulated: Boolean,
         unlockReason: String? = null,
         seedVisualTour: Boolean = false,
@@ -752,7 +668,7 @@ class KiraAppController(
         scope.launch {
             if (withContext(storeDispatcher) { rt.store.daemons.list().isNotEmpty() }) {
                 runCatching { rt.daemonClient.reconnectTunnels() }
-                syncDaemonPushRegistrationsFromSaved(rt)
+                daemonPairingCoordinator.syncDaemonPushRegistrationsFromSaved(rt)
                 runCatching { reconcileDetachedDaemonTurns(rt) }
                 runCatching { syncDaemonChatsDelta(rt) }
                 runCatching { refreshAutomationsSnapshot(rt) }
@@ -760,16 +676,7 @@ class KiraAppController(
             }
         }
         // Replay any native APNs/FCM token or failure that arrived before runtime initialization completed.
-        draftLock.withLock { pendingNativePushToken }?.let { tok ->
-            onRemotePushToken(tok.platform, tok.token, tok.sandbox, tok.appId)
-        }
-        draftLock.withLock {
-            val err = pendingNativePushFailure
-            pendingNativePushFailure = null
-            err
-        }?.let { reason ->
-            onRemotePushRegistrationFailed(reason)
-        }
+        daemonPairingCoordinator.replayPendingNativePushEvents()
         memoryExtraction = PostTurnMemoryExtraction(rt, scope, debounceMillis = memoryDebounceMillis, onSaved = {
             scope.launch {
                 refreshAll()
@@ -1023,393 +930,48 @@ class KiraAppController(
             }
         }
         observeLock(lock)
-        watchT3Milestones(rt)
+        t3WorkspaceCoordinator.watchT3Milestones(rt)
         watchDaemonEvents(rt)
         return rt
     }
 
-    private fun customPushRelayUrl(rt: KiraRuntime): String {
-        val raw = rt.store.settings.get("push.relay_url")?.trim().orEmpty()
-        if (raw.equals("off", ignoreCase = true) || raw.equals("none", ignoreCase = true)) return ""
-        return raw.trimEnd('/')
-    }
-
-    private fun effectivePushRelayUrl(rt: KiraRuntime): String {
-        val raw = rt.store.settings.get("push.relay_url")?.trim().orEmpty()
-        if (raw.equals("off", ignoreCase = true) || raw.equals("none", ignoreCase = true)) return ""
-        return raw.trimEnd('/').ifEmpty { BUILTIN_DEFAULT_PUSH_RELAY_URL }
-    }
-
     /** Called by iOS APNs / Android FCM delegate when a native remote push device token is minted. */
-    fun onRemotePushToken(platform: String, token: String, sandbox: Boolean, appId: String) {
-        val cleanToken = token.trim()
-        if (cleanToken.isEmpty()) return
-        draftLock.withLock {
-            pendingNativePushToken = PendingNativePushToken(platform, cleanToken, sandbox, appId)
-        }
-        scope.launch {
-            val rt = runtime ?: return@launch
-            val (relayUrl, redactLockScreen) = withContext(storeDispatcher) {
-                rt.store.settings.putQuiet("push.native_status", "registered:$platform:${if (sandbox) "sandbox" else "prod"}")
-                val url = effectivePushRelayUrl(rt)
-                val redact = QuietHoursPolicy.parseBoolFlag(rt.store.settings.get("notif.redact_lock_screen"), default = false)
-                url to redact
-            }
-            if (relayUrl.isBlank()) {
-                rt.syncPushExtensionState(null, null, null, redactLockScreen)
-                refreshAll()
-                return@launch
-            }
-            registerNativeTokenWithRelayAndDaemons(rt, platform, cleanToken, sandbox, appId, relayUrl, redactLockScreen)
-            refreshAll()
-        }
-    }
-
-    private suspend fun registerNativeTokenWithRelayAndDaemons(
-        rt: KiraRuntime,
-        platform: String,
-        cleanToken: String,
-        sandbox: Boolean,
-        appId: String,
-        relayUrl: String,
-        redactLockScreen: Boolean,
-        force: Boolean = false,
-    ) {
-        val nativeTuple = "$platform|$cleanToken|$sandbox|$appId|$relayUrl"
-        val nowMs = rt.clock.nowMillis()
-        val existingHandle = withContext(storeDispatcher) {
-            rt.store.settings.get("push_handle")?.trim().orEmpty()
-        }
-        val skipRelayRegister = !force && existingHandle.isNotEmpty() && pushSyncMutex.withLock {
-            val prev = lastRegisteredNativePushTuple
-            prev != null && prev.first == nativeTuple && (nowMs - prev.second) in 0L until PUSH_REGISTER_DEDUPE_TTL_MS
-        }
-        val kid = "k1"
-        val keyRef = dev.kira.security.secrets.SecretRef("push.e2ee.$kid")
-        val keyBytes = runCatching { rt.secrets.get(keyRef) }.getOrNull()
-            ?.takeIf { it.size == 32 }
-            ?: dev.kira.core.common.SecureRandomSource.random.nextBytes(32).also { generated ->
-                runCatching { rt.secrets.put(keyRef, generated) }
-            }
-        @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
-        val keyB64 = kotlin.io.encoding.Base64.encode(keyBytes)
-        val pushHandle = if (skipRelayRegister) {
-            existingHandle
-        } else {
-            val origin = dev.kira.security.net.Origin.parse(relayUrl) ?: return
-            rt.policy.replaceForPurposes(
-                setOf(dev.kira.security.net.EgressPurpose.PUSH_RELAY),
-                listOf(
-                    dev.kira.security.net.AllowedDestination(
-                        origin = origin,
-                        purposes = setOf(dev.kira.security.net.EgressPurpose.PUSH_RELAY),
-                        allowCleartext = origin.host == "127.0.0.1" || origin.host == "localhost",
-                        label = "Kira Push Relay",
-                    ),
-                ),
-            )
-            val transport = dev.kira.domain.notifications.RelayPushTransport(
-                egress = rt.broker,
-                relayBaseUrl = relayUrl,
-                clock = rt.clock,
-            )
-            val kind = if (platform.equals("fcm", ignoreCase = true)) {
-                dev.kira.domain.notifications.PushTransportKind.FCM
-            } else {
-                dev.kira.domain.notifications.PushTransportKind.APNS
-            }
-            val reg = when (
-                val r = transport.register(
-                    kind = kind,
-                    platformToken = cleanToken,
-                    appId = appId,
-                    keyId = kid,
-                    sandbox = sandbox,
-                )
-            ) {
-                is Outcome.Success -> r.value
-                is Outcome.Failure -> {
-                    val detail = r.error.detail ?: r.error.messageKey
-                    rt.logs.log(LogLevel.WARN, "push", "push relay register failed: $detail")
-                    KiraLog.w(LogCategory.NET, "Push", "push relay register failed: $detail")
-                    return
-                }
-            }
-            withContext(storeDispatcher) {
-                rt.store.settings.putQuiet("push_handle", reg.endpointOrHandle)
-            }
-            pushSyncMutex.withLock {
-                lastRegisteredNativePushTuple = nativeTuple to rt.clock.nowMillis()
-            }
-            reg.endpointOrHandle
-        }
-        rt.syncPushExtensionState(pushHandle, kid, keyBytes, redactLockScreen)
-        syncDaemonPushRegistrations(rt, relayUrl, pushHandle, kid, keyB64, force = force)
-    }
+    fun onRemotePushToken(platform: String, token: String, sandbox: Boolean, appId: String) =
+        daemonPairingCoordinator.onRemotePushToken(platform, token, sandbox, appId)
 
     /** Saves an optional self-hosted Push Relay override (empty resets to built-in default) and immediately syncs paired daemons. */
-    fun setPushRelayUrl(rawUrl: String) {
-        val clean = rawUrl.trim().trimEnd('/')
-        scope.launch {
-            val rt = runtime ?: return@launch
-            val (effectiveUrl, redact) = withContext(storeDispatcher) {
-                if (clean.isEmpty() || clean.equals(BUILTIN_DEFAULT_PUSH_RELAY_URL, ignoreCase = true)) {
-                    rt.store.settings.delete("push.relay_url")
-                } else {
-                    rt.store.settings.put("push.relay_url", clean)
-                }
-                effectivePushRelayUrl(rt) to QuietHoursPolicy.parseBoolFlag(rt.store.settings.get("notif.redact_lock_screen"), default = false)
-            }
-            lastPushTestStatus = if (clean.isEmpty() || clean.equals(BUILTIN_DEFAULT_PUSH_RELAY_URL, ignoreCase = true)) {
-                "Using built-in Kira Push Relay."
-            } else {
-                "Custom push relay saved."
-            }
-            if (effectiveUrl.isNotEmpty()) {
-                val tok = draftLock.withLock { pendingNativePushToken }
-                if (tok != null) {
-                    registerNativeTokenWithRelayAndDaemons(rt, tok.platform, tok.token, tok.sandbox, tok.appId, effectiveUrl, redact, force = true)
-                } else {
-                    syncDaemonPushRegistrationsFromSaved(rt, force = true)
-                }
-            }
-            refreshAll()
-        }
-    }
+    fun setPushRelayUrl(rawUrl: String) = daemonPairingCoordinator.setPushRelayUrl(rawUrl)
 
     /** Controls whether lock-screen APNs/NSE & local reminder alerts hide details until unlocked. */
-    fun setRedactLockScreen(enabled: Boolean) {
-        scope.launch {
-            val rt = runtime ?: return@launch
-            val handle = withContext(storeDispatcher) {
-                rt.store.settings.put("notif.redact_lock_screen", if (enabled) "1" else "0")
-                rt.store.settings.get("push_handle")?.trim().orEmpty().ifBlank { null }
-            }
-            val keyBytes = runCatching { rt.secrets.get(SecretRef("push.e2ee.k1")) }.getOrNull()
-            rt.syncPushExtensionState(handle, "k1", keyBytes, enabled)
-            runCatching { rt.notificationReconciler.reconcile() }
-            runCatching { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
-            refreshAll()
-        }
-    }
+    fun setRedactLockScreen(enabled: Boolean) = daemonPairingCoordinator.setRedactLockScreen(enabled)
 
     /** Switches reminder & scheduled alert sound between 6s ringtone chime (`"ringtone"`) and `"standard"`. */
-    fun setReminderSoundStyle(style: String) {
-        val normalized = dev.kira.domain.notifications.ReminderSoundStyle.fromWire(style).wire
-        scope.launch {
-            val rt = runtime ?: return@launch
-            withContext(storeDispatcher) {
-                rt.store.settings.put(QuietHoursPolicy.KEY_REMINDER_SOUND, normalized)
-            }
-            runCatching { rt.notificationReconciler.reconcile() }
-            runCatching { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
-            refreshAll()
-        }
-    }
+    fun setReminderSoundStyle(style: String) = daemonPairingCoordinator.setReminderSoundStyle(style)
 
     /** Sends an end-to-end closed-app test push via the first paired daemon's `push.notify` RPC. */
-    fun sendTestDaemonPush() {
-        scope.launch {
-            val rt = runtime ?: return@launch
-            val daemon = withContext(storeDispatcher) {
-                rt.store.daemons.list().firstOrNull { it.enabled != 0L }
-            }
-            if (daemon == null) {
-                lastPushTestStatus = "No enabled daemon paired."
-                refreshAll()
-                return@launch
-            }
-            val sel = conversationSelection.value
-            when (
-                val res = rt.daemonClient.sendPushNotification(
-                    daemonId = daemon.id,
-                    kind = "turn.completed",
-                    title = "Kira Push Verification",
-                    body = "Closed-app E2EE push from ${daemon.label} is working.",
-                    spaceId = sel.spaceId?.value,
-                    chatId = sel.chatId?.value,
-                    forceImmediate = true,
-                )
-            ) {
-                is Outcome.Success -> {
-                    val delivered = res.value["delivered"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
-                    val subs = res.value["subscriptions"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
-                    lastPushTestStatus = "Test push sent ($delivered/$subs subscriptions delivered)."
-                }
-                is Outcome.Failure -> {
-                    val msg = res.error.detail ?: res.error.messageKey
-                    lastPushTestStatus = "Test push failed: $msg"
-                    KiraLog.w(LogCategory.NET, "Push", "test push failed: $msg")
-                }
-            }
-            refreshAll()
-        }
-    }
+    fun sendTestDaemonPush() = daemonPairingCoordinator.sendTestDaemonPush()
 
     /** Records push event IDs already shown (e.g. by APNs/NSE while closed) so reopen catch-up doesn't double-notify. */
-    fun recordSeenPushEventIds(ids: Set<String>) {
-        if (ids.isEmpty()) return
-        scope.launch {
-            recordSeenPushEventIdsNow(ids)
-        }
-    }
+    fun recordSeenPushEventIds(ids: Set<String>) = daemonPairingCoordinator.recordSeenPushEventIds(ids)
 
     /** Synchronously persists delivered push event IDs before any daemon event poll can fire a duplicate alert. */
-    suspend fun recordSeenPushEventIdsNow(ids: Set<String>) {
-        val clean = ids.map { it.trim() }.filter { it.isNotEmpty() }
-        if (clean.isEmpty()) return
-        val rt = runtime ?: return
-        withContext(storeDispatcher) {
-            val existing = dev.kira.domain.notifications.PushEventDedupe.parseSeenIds(
-                rt.store.settings.get("push.seen_event_ids"),
-            )
-            var changed = false
-            for (id in clean) {
-                if (existing.add(id)) changed = true
-                if (id.startsWith("daemon:") && existing.add("daemon-event:" + id.removePrefix("daemon:"))) {
-                    changed = true
-                }
-            }
-            if (changed) {
-                rt.store.settings.putQuiet(
-                    "push.seen_event_ids",
-                    dev.kira.domain.notifications.PushEventDedupe.encodeSeenIds(existing),
-                )
-            }
-        }
-    }
+    suspend fun recordSeenPushEventIdsNow(ids: Set<String>) = daemonPairingCoordinator.recordSeenPushEventIdsNow(ids)
 
     /**
      * Decrypts a raw `kira-push-v1` E2EE envelope inside the app (fallback when an iOS Notification Service
      * Extension wasn't provisioned or on background wake), records its `eventId` for reopen deduplication,
      * and returns its `kira://` deep link if valid.
      */
-    suspend fun decryptRemotePushEnvelope(envelopeB64: String): String? {
-        val rt = runtime ?: return null
-        val pushHandle = withContext(storeDispatcher) {
-            rt.store.settings.get("push_handle")?.trim().orEmpty()
-        }
-        if (pushHandle.isEmpty()) return null
-        val decoded = when (val d = dev.kira.domain.notifications.EncryptedPushEnvelope.decodeEnvelopeBase64(envelopeB64)) {
-            is Outcome.Success -> d.value
-            is Outcome.Failure -> return null
-        }
-        val keyBytes = runCatching { rt.secrets.get(SecretRef("push.e2ee.${decoded.kid}")) }.getOrNull()
-            ?.takeIf { it.size == 32 }
-            ?: return null
-        val payload = when (
-            val opened = dev.kira.domain.notifications.EncryptedPushEnvelope.open(decoded, keyBytes, pushHandle)
-        ) {
-            is Outcome.Success -> opened.value
-            is Outcome.Failure -> return null
-        }
-        val seenIds = buildSet {
-            payload.eventId?.takeIf { it.isNotBlank() }?.let(::add)
-            if (!payload.daemonNodeId.isNullOrBlank() && payload.seq != null) {
-                add(dev.kira.domain.notifications.PushEventDedupe.canonicalDaemonEventId(payload.daemonNodeId!!, payload.seq!!))
-            }
-        }
-        if (seenIds.isNotEmpty()) {
-            recordSeenPushEventIdsNow(seenIds)
-        }
-        return payload.deepLink.takeIf { it.startsWith("kira://") }
-    }
+    suspend fun decryptRemotePushEnvelope(envelopeB64: String): String? =
+        daemonPairingCoordinator.decryptRemotePushEnvelope(envelopeB64)
 
     /** Records graceful fallback to BGAppRefreshTask / JobScheduler when APNs/FCM entitlement is absent (e.g. local dev signing). */
-    fun onRemotePushRegistrationFailed(reason: String) {
-        val short = reason.trim().take(120)
-        if (runtime == null) {
-            draftLock.withLock { pendingNativePushFailure = short }
-        }
-        scope.launch {
-            val rt = runtime ?: return@launch
-            withContext(storeDispatcher) {
-                rt.store.settings.putQuiet("push.native_status", "fallback_bg_refresh:$short")
-            }
-            rt.logs.log(LogLevel.INFO, "push", "remote push unavailable ($short); BGAppRefreshTask catch-up active")
-            KiraLog.w(LogCategory.NET, "Push", "remote push registration failed: $short")
-            refreshAll()
-        }
-    }
+    fun onRemotePushRegistrationFailed(reason: String) =
+        daemonPairingCoordinator.onRemotePushRegistrationFailed(reason)
 
     /** Invoked by iOS silent/background push wake to pull paired daemon events immediately even while app is backgrounded. */
-    suspend fun pollDaemonsForBackgroundWake(): Boolean {
-        val rt = runtime ?: return false
-        runCatching { rt.daemonClient.reconnectTunnels() }
-        val delivered = runCatching { pollDaemonEventsOnce(rt) }.getOrDefault(0)
-        if (delivered > 0) refreshAll()
-        return delivered > 0
-    }
-
-    private suspend fun syncDaemonPushRegistrationsFromSaved(rt: KiraRuntime, force: Boolean = false) {
-        val (relayUrl, pushHandle, redact) = withContext(storeDispatcher) {
-            Triple(
-                effectivePushRelayUrl(rt),
-                rt.store.settings.get("push_handle")?.trim().orEmpty(),
-                QuietHoursPolicy.parseBoolFlag(rt.store.settings.get("notif.redact_lock_screen"), default = false),
-            )
-        }
-        if (relayUrl.isEmpty()) return
-        if (pushHandle.isEmpty()) {
-            val tok = draftLock.withLock { pendingNativePushToken } ?: return
-            registerNativeTokenWithRelayAndDaemons(rt, tok.platform, tok.token, tok.sandbox, tok.appId, relayUrl, redact, force = force)
-            return
-        }
-        val kid = "k1"
-        val keyBytes = runCatching { rt.secrets.get(SecretRef("push.e2ee.$kid")) }.getOrNull()
-            ?.takeIf { it.size == 32 } ?: return
-        rt.syncPushExtensionState(pushHandle, kid, keyBytes, redact)
-        @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
-        val keyB64 = kotlin.io.encoding.Base64.encode(keyBytes)
-        syncDaemonPushRegistrations(rt, relayUrl, pushHandle, kid, keyB64, force = force)
-    }
-
-    private suspend fun syncDaemonPushRegistrations(
-        rt: KiraRuntime,
-        relayUrl: String,
-        pushHandle: String,
-        kid: String,
-        keyB64: String,
-        force: Boolean = false,
-    ) = pushSyncMutex.withLock {
-        val (daemons, redactLockScreen, soundName) = withContext(storeDispatcher) {
-            val policy = QuietHoursPolicy.loadFrom(rt.store)
-            val sound = if (policy.reminderSoundStyle == dev.kira.domain.notifications.ReminderSoundStyle.RINGTONE) {
-                QuietHoursPolicy.RINGTONE_IOS_SOUND
-            } else {
-                "default"
-            }
-            Triple(rt.store.daemons.list().filter { it.enabled != 0L }, policy.redactOnLockScreen, sound)
-        }
-        val fingerprint = "$relayUrl|$pushHandle|$kid|$redactLockScreen|$soundName|${dev.kira.security.crypto.Sha256.hex(keyB64)}"
-        val nowMs = rt.clock.nowMillis()
-        for (daemon in daemons) {
-            if (!force) {
-                val prev = lastSyncedDaemonPush[daemon.id]
-                if (prev != null && prev.first == fingerprint && (nowMs - prev.second) in 0L until PUSH_REGISTER_DEDUPE_TTL_MS) {
-                    continue
-                }
-            }
-            val result = runCatching {
-                rt.daemonClient.registerPushSubscription(
-                    daemonId = daemon.id,
-                    relayUrl = relayUrl,
-                    pushHandle = pushHandle,
-                    kid = kid,
-                    keyBase64 = keyB64,
-                    redactLockScreen = redactLockScreen,
-                    sound = soundName,
-                )
-            }
-            result.onSuccess { outcome ->
-                if (outcome is Outcome.Success) {
-                    lastSyncedDaemonPush[daemon.id] = fingerprint to rt.clock.nowMillis()
-                }
-            }.onFailure { err ->
-                KiraLog.w(LogCategory.NET, "Push", "daemon push.register failed for ${daemon.id}: ${err::class.simpleName}")
-            }
-        }
-    }
+    suspend fun pollDaemonsForBackgroundWake(): Boolean =
+        daemonPairingCoordinator.pollDaemonsForBackgroundWake()
 
     /**
      * Polls paired `kira-daemon` servers for completed/failed 24/7 scheduled routines, approvals, and background turns
@@ -1438,7 +1000,7 @@ class KiraAppController(
         }
     }
 
-    private suspend fun pollDaemonEventsOnce(rt: KiraRuntime): Int = daemonPollMutex.withLock {
+    internal suspend fun pollDaemonEventsOnce(rt: KiraRuntime): Int = daemonPollMutex.withLock {
         val daemons = withContext(storeDispatcher) {
             rt.store.daemons.list().filter { it.enabled != 0L }
         }
@@ -1723,544 +1285,14 @@ class KiraAppController(
     }
 
     /**
-     * Polls T3 for the milestones of the threads Kira launched or wrote to, while the app runs, so a finished,
-     * failed or waiting agent run reaches the Inbox (T-R1-T3-06). It runs on [Dispatchers.Default] so its wait is
-     * wall-clock time even under a test scheduler. A failed poll is logged and tried again on the next tick.
-     */
-    private fun watchT3Milestones(rt: KiraRuntime) {
-        scope.launch(Dispatchers.Default) {
-            while (true) {
-                delay(T3_POLL_MILLIS)
-                if (!rt.t3Monitor.hasWatches()) continue
-                try {
-                    if (rt.t3Monitor.pollWatchedMachines() > 0) refreshAll()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    rt.logs.log(LogLevel.WARN, "t3", "milestone poll failed: ${e::class.simpleName}")
-                }
-            }
-        }
-    }
-
-    /**
      * Populates the real encrypted [KiraStore] with realistic multi-screen workspace data for
      * debug/uiTest visual verification (never exposed in release builds).
      */
-    fun seedPopulatedWorkspace(includeVisualTourExtras: Boolean = false, selectSampleChat: Boolean = true) {
-        val rt = runtime ?: return
-        val sid = conversationSelection.value.spaceId ?: return
-        scope.launch {
-            val now = rt.clock.nowMillis()
-            val existingChats = rt.store.chats.list(sid.value, state = "active", limit = 50)
-            val createdSampleChats = existingChats.none { it.title == "KMP Architecture Review" }
-            if (createdSampleChats) {
-                val archChat = rt.store.chats.create(sid.value, "KMP Architecture Review")
-                val u1 = rt.store.messages.insertUserMessage(
-                    chatId = archChat.id,
-                    clientMsgId = "seed-u1",
-                    text = "Can you review how Kira separates NativeCmpKit from feature screens and show a clean wrapper example?",
-                )
-                val u1Id = when (u1) {
-                    is dev.kira.core.database.UserMessageInsert.Inserted -> u1.message.id
-                    is dev.kira.core.database.UserMessageInsert.Duplicate -> u1.message.id
-                }
-                val attachment = rt.attachmentStore.put(
-                    spaceId = sid.value,
-                    mimeType = "text/markdown",
-                    rawBytes = "# Architecture notes\nKeep the vendor UI APIs in the design system module.".encodeToByteArray(),
-                )
-                if (attachment is Outcome.Success) {
-                    rt.store.messages.attachPart(u1Id, "attachment", "architecture-notes.md", attachment.value.sha256)
-                }
-                rt.store.messages.transition(u1Id, "sending", "complete")
-
-                val a1 = rt.store.messages.startAssistant(archChat.id, u1Id, null, "seed-a1")
-                rt.store.messages.checkpoint(
-                    a1.id,
-                    0,
-                    "text",
-                    """
-                    ## NativeCmpKit Boundary
-                    Kira keeps all NativeCmpKit imports inside `:ui:designsystem` so feature modules stay clean and portable [mem:ADR-020]:
-                    - Use **`Modifier.kiraClickable`** for native haptics and press feedback across iOS, Android, and Desktop.
-                    - Wrap **`AdaptiveButton`**, **`AdaptiveDropDown`**, and **`AdaptiveBottomSheet`** once inside `KiraControls.kt` [doc:Kira-Architecture-Spec.pdf#p2].
-
-                    | Surface | Framework | Navigation |
-                    | --- | --- | --- |
-                    | Android | Compose + Material 3 | Slide-over Drawer |
-                    | iOS | Compose + NativeCmpKit | Slide-over Drawer |
-                    | Desktop | Compose Desktop | Persistent Rail |
-
-                    ```json
-                    {
-                      "boundary": ":ui:designsystem",
-                      "accent": "#165DFC",
-                      "surfaces": ["android", "ios", "desktop"]
-                    }
-                    ```
-
-                    Both light and dark themes share the same **`#165DFC`** cobalt accent while maintaining WCAG AA contrast.
-                    """.trimIndent(),
-                )
-                rt.store.messages.attachPart(
-                    a1.id,
-                    "reasoning_summary",
-                    "Inspected :ui:designsystem wrappers, Space knowledge chunks, and live T3 threads before drafting the architecture summary.",
-                )
-                val seedRun = rt.store.runs.start(archChat.id, u1Id)
-                val tc1 = rt.store.runs.startToolCall(
-                    seedRun.id,
-                    "knowledge_search",
-                    """{"query":"NativeCmpKit boundary","doc":"Kira-Architecture-Spec.pdf"}""",
-                    tainted = false,
-                )
-                rt.store.runs.finishToolCall(tc1.id, sid.value, "succeeded", null, 184L)
-                val tc2 = rt.store.runs.startToolCall(
-                    seedRun.id,
-                    "t3_list_threads",
-                    """{"machine":"MacBook Pro M3"}""",
-                    tainted = false,
-                )
-                rt.store.runs.finishToolCall(tc2.id, sid.value, "succeeded", null, 240L)
-                rt.store.runs.transition(seedRun.id, "running", "completed")
-                rt.store.messages.attachPart(a1.id, "citation", "ADR-020", "ADR-020 · NativeCmpKit")
-                rt.store.messages.attachPart(a1.id, "citation", "Kira-Architecture-Spec.pdf#p2", "Kira-Architecture-Spec.pdf · p.2")
-                rt.store.messages.transition(a1.id, "streaming", "complete")
-
-                val u2 = rt.store.messages.insertUserMessage(
-                    chatId = archChat.id,
-                    clientMsgId = "seed-u2",
-                    text = "ممتاز! هل تعمل القائمة الجانبية بنفس السلاسة في اتجاه العربية RTL؟",
-                    parentId = a1.id,
-                )
-                val u2Id = when (u2) {
-                    is dev.kira.core.database.UserMessageInsert.Inserted -> u2.message.id
-                    is dev.kira.core.database.UserMessageInsert.Duplicate -> u2.message.id
-                }
-                rt.store.messages.transition(u2Id, "sending", "complete")
-
-                val a2 = rt.store.messages.startAssistant(archChat.id, u2Id, null, "seed-a2")
-                rt.store.messages.checkpoint(
-                    a2.id,
-                    0,
-                    "text",
-                    "نعم — يتم عكس القائمة الجانبية وأيقونات الاتجاه تلقائياً مع **`LayoutDirection.Rtl`** بسلاسة.",
-                )
-                rt.store.messages.transition(a2.id, "streaming", "complete")
-
-                val relChat = rt.store.chats.create(sid.value, "Q4 Release Checklist")
-                val ru = rt.store.messages.insertUserMessage(relChat.id, "seed-rel-u1", "Draft the pre-release QA checklist for Android, iOS, and Desktop.")
-                val ruId = when (ru) {
-                    is dev.kira.core.database.UserMessageInsert.Inserted -> ru.message.id
-                    is dev.kira.core.database.UserMessageInsert.Duplicate -> ru.message.id
-                }
-                rt.store.messages.transition(ruId, "sending", "complete")
-
-                val arChat = rt.store.chats.create(sid.value, "ملاحظات اجتماع التصميم")
-                val aru = rt.store.messages.insertUserMessage(arChat.id, "seed-ar-u1", "لخّص أهم ملاحظات مراجعة واجهة المستخدم.")
-                val aruId = when (aru) {
-                    is dev.kira.core.database.UserMessageInsert.Inserted -> aru.message.id
-                    is dev.kira.core.database.UserMessageInsert.Duplicate -> aru.message.id
-                }
-                rt.store.messages.transition(aruId, "sending", "complete")
-
-            }
-            // Open the sample chat on explicit "Load sample workspace", visual tour, or first-time seeding,
-            // while preserving the active conversation across normal app restarts.
-            if (selectSampleChat || createdSampleChats) {
-                rt.store.chats.list(sid.value, state = "active", limit = 200)
-                    .firstOrNull { it.title == "KMP Architecture Review" }
-                    ?.let { sample ->
-                        conversationSelection.update { current ->
-                            if (current.spaceId == sid) ConversationSelection(sid, ChatId(sample.id)) else current
-                        }
-                        persistActiveChat(rt, sid, ChatId(sample.id))
-                    }
-            }
-
-            if (rt.memoryService.listActive(sid).isEmpty()) {
-                rt.store.memories.create(
-                    spaceId = sid.value,
-                    scope = "space",
-                    type = "preference",
-                    subject = "user",
-                    predicate = "response_style",
-                    valueText = "Concise answers with runnable Kotlin examples",
-                    displayText = "Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
-                )
-                rt.store.memories.create(
-                    spaceId = sid.value,
-                    scope = "space",
-                    type = "fact",
-                    subject = "user",
-                    predicate = "workstation",
-                    valueText = "macOS 15 + Android Studio + Xcode",
-                    displayText = "Primary development workstation runs macOS 15 with Android Studio and Xcode.",
-                )
-                rt.store.memories.create(
-                    spaceId = sid.value,
-                    scope = "space",
-                    type = "commitment",
-                    subject = "user",
-                    predicate = "deadline",
-                    valueText = "Share Q4 release notes by Friday 5 PM",
-                    displayText = "Share the Q4 release summary and screenshots with the team before Friday 5 PM.",
-                )
-                rt.store.memories.create(
-                    spaceId = sid.value,
-                    scope = "space",
-                    type = "preference",
-                    subject = "user",
-                    predicate = "language_personal",
-                    valueText = "Arabic for personal notes",
-                    displayText = "Prefers Arabic summaries for personal notes and reminders.",
-                    sensitivity = "sensitive",
-                    status = "pending_confirmation",
-                )
-            }
-
-            if (rt.store.t3.listMachines().isEmpty()) {
-                rt.store.t3.addMachine(
-                    id = "mac-studio-1",
-                    label = "MacBook Pro M3",
-                    endpointUrl = "https://mbp-m3.tailnet.ts.net:8443",
-                    environmentId = "env-mbp-m3",
-                    oauthClientId = "kira-mobile",
-                    modeLimit = "supervised",
-                    secretRef = SecretRef.t3Machine("mac-studio-1").value,
-                    status = "connected",
-                )
-                rt.store.t3.addMachine(
-                    id = "linux-builder-1",
-                    label = "Linux Build Box",
-                    endpointUrl = "https://builder.tailnet.ts.net:8443",
-                    environmentId = "env-linux-1",
-                    oauthClientId = "kira-mobile",
-                    modeLimit = "read_only",
-                    secretRef = SecretRef.t3Machine("linux-builder-1").value,
-                    status = "connected",
-                )
-                rt.store.t3.upsertThread(
-                    machineId = "mac-studio-1",
-                    threadId = "thr-ui-polish",
-                    projectId = "kirabot",
-                    title = "Floating cobalt nav bar & NativeCmpKit polish",
-                    status = "running",
-                    lastPosition = 18L,
-                    lastSeenPosition = 12L,
-                    itemsJson = """[{"position":18,"role":"assistant","text":"Reviewed the compact navigation and composer on both mobile platforms."}]""",
-                )
-                rt.store.t3.upsertCheckpoint(
-                    machineId = "mac-studio-1",
-                    threadId = "thr-ui-polish",
-                    upToPosition = 18L,
-                    summaryText = "- [pos:18] (assistant): Reviewed the compact navigation and composer on both mobile platforms.",
-                    citationsJson = "[18]",
-                )
-                rt.store.t3.upsertThread(
-                    machineId = "linux-builder-1",
-                    threadId = "thr-ci-verify",
-                    projectId = "kirabot",
-                    title = "Cross-platform UI regression suite",
-                    status = "completed",
-                    lastPosition = 9L,
-                    lastSeenPosition = 9L,
-                )
-            }
-
-            if (rt.store.mcp.listServers().isEmpty()) {
-                rt.store.mcp.addServer(
-                    id = "mcp-github",
-                    label = "GitHub Workspace",
-                    transport = "http",
-                    endpoint = "https://mcp.github.example/v1",
-                    authKind = "oauth",
-                    enabled = true,
-                )
-                rt.store.mcp.upsertTool(
-                    serverId = "mcp-github",
-                    toolName = "list_pull_requests",
-                    description = "Read open pull requests and CI check statuses.",
-                    inputSchemaJson = "{}",
-                    annotationsJson = "{}",
-                    digestSha256 = "sha256:aaa",
-                    pinnedDigestSha256 = "sha256:aaa",
-                    digestChanged = false,
-                    writeLike = false,
-                )
-                rt.store.mcp.upsertTool(
-                    serverId = "mcp-github",
-                    toolName = "create_issue",
-                    description = "Open a new issue in a repository after your approval.",
-                    inputSchemaJson = "{}",
-                    annotationsJson = "{}",
-                    digestSha256 = "sha256:bbb",
-                    pinnedDigestSha256 = "sha256:bbb",
-                    digestChanged = false,
-                    writeLike = true,
-                )
-                rt.store.mcp.upsertTool(
-                    serverId = "mcp-github",
-                    toolName = "delete_branch",
-                    description = "Permanently delete a remote git branch.",
-                    inputSchemaJson = "{}",
-                    annotationsJson = "{}",
-                    digestSha256 = "sha256:ccc",
-                    pinnedDigestSha256 = "sha256:ccc",
-                    digestChanged = false,
-                    writeLike = true,
-                )
-                rt.store.mcp.setPolicy(sid.value, "mcp-github", "list_pull_requests", "allow")
-                rt.store.mcp.setPolicy(sid.value, "mcp-github", "create_issue", "ask")
-                rt.store.mcp.setPolicy(sid.value, "mcp-github", "delete_branch", "deny")
-                rt.store.mcp.addServer(
-                    id = "mcp-legacy-docs",
-                    label = "Legacy Docs MCP",
-                    transport = "http",
-                    endpoint = "https://docs.legacy.example/mcp",
-                    authKind = "header",
-                    enabled = false,
-                )
-                rt.store.mcp.setQuarantined("mcp-legacy-docs", true)
-            }
-
-            if (rt.assistants.listAssistants().isEmpty()) {
-                rt.assistants.upsertAssistant(
-                    KiraAssistant(
-                        id = "",
-                        handle = "coder",
-                        name = "Staff KMP Engineer",
-                        systemPrompt = "Review Kotlin Multiplatform diffs, enforce clean module boundaries, and suggest crisp fixes.",
-                    ),
-                )
-                rt.assistants.upsertAssistant(
-                    KiraAssistant(
-                        id = "",
-                        handle = "researcher",
-                        name = "Deep Analyst",
-                        systemPrompt = "Synthesize Space PDFs, web docs, and T3 workspace logs with explicit citations.",
-                    ),
-                )
-            }
-            if (rt.assistants.listRoutines().isEmpty()) {
-                rt.assistants.upsertRoutine(
-                    KiraRoutine(
-                        id = "",
-                        name = "Morning Brief",
-                        steps = listOf(
-                            RoutineStep("s1", "Gather context", "Summarize today's reminders and active T3 threads."),
-                            RoutineStep("s2", "Action plan", "Turn {{prev}} into 3 prioritized next actions."),
-                        ),
-                    ),
-                )
-                rt.assistants.upsertRoutine(
-                    KiraRoutine(
-                        id = "",
-                        name = "Release Audit",
-                        steps = listOf(
-                            RoutineStep("s1", "Check diffs", "Inspect open changes across Android and iOS targets."),
-                            RoutineStep("s2", "Release notes", "Draft concise user-facing highlights from {{prev}}."),
-                        ),
-                    ),
-                )
-            }
-            if (rt.store.notes.listNotes(sid.value).isEmpty()) {
-                val qaNote = rt.store.notes.createNote(
-                    spaceId = sid.value,
-                    title = "Release QA Checklist",
-                    body = "Verify Dark & Light themes, RTL layout, offline queue recovery, and Linux darwinkit iOS run.",
-                )
-                rt.store.notes.addChecklistItem(sid.value, qaNote.id, "Android KVM 20-flow regression green")
-                rt.store.notes.addChecklistItem(sid.value, qaNote.id, "iOS x86sim darwinkit visual tour verified")
-            }
-            if (!rt.knowledgeIndex.hasDocuments(sid)) {
-                rt.knowledgeIndex.indexDocument(
-                    spaceId = sid,
-                    docId = "seed-doc-arch",
-                    title = "Kira-Architecture-Spec.pdf",
-                    pages = listOf(
-                        1 to "Page 1: Kira uses an encrypted local-first SQLCipher store, EffectBroker HITL approval gates, and a single EgressBroker choke point.",
-                        2 to "Page 2: NativeCmpKit wrappers live exclusively in :ui:designsystem while feature screens expose semantic testTags and WCAG AA contrast.",
-                    ),
-                )
-            }
-            if (rt.store.effects.inState("succeeded").none { it.space_id == sid.value }) {
-                val expiresAt = now + 86_400_000L
-                rt.store.write {
-                    val settled = rt.store.effects.propose(
-                        spaceId = sid.value,
-                        runId = null,
-                        kind = "t3.launch",
-                        target = "MacBook Pro M3 · kirabot",
-                        ceoJson = """{"tool":"t3_launch","expires_at":$expiresAt,"taint":false,"args":{"machine":"mac-studio-1","prompt":"Run UI polish"}}""",
-                        ceoHash = "seed-settled-hash-1",
-                    )
-                    rt.store.effects.transition(settled.id, "proposed", "awaiting_approval")
-                    val approvalId = rt.store.effects.recordDecision(settled.id, approved = true)
-                    rt.store.effects.transition(settled.id, "awaiting_approval", "approved")
-                    rt.store.effects.beginDispatch(settled.id, approvalId)
-                    rt.store.effects.transition(settled.id, "dispatching", "succeeded")
-                }
-            }
-            if (includeVisualTourExtras) {
-                if (rt.store.effects.inState("awaiting_approval").none { it.space_id == sid.value }) {
-                    val expiresAt = now + 86_400_000L
-                    val pending = rt.store.effects.propose(
-                        spaceId = sid.value,
-                        runId = null,
-                        kind = "webhook.call",
-                        target = "https://hooks.kira.internal/release-notify",
-                        ceoJson = """{"tool":"webhook_call","expires_at":$expiresAt,"taint":false,"args":{"url":"https://hooks.kira.internal/release-notify","method":"POST","body":"{\"release\":\"v1.0-rc2\"}"}}""",
-                        ceoHash = "seed-pending-approval-1",
-                    )
-                    rt.store.effects.transition(pending.id, "proposed", "awaiting_approval")
-                }
-                if (rt.store.usage.listBudgets().none { it.account_id == null && it.period_kind == "monthly" }) {
-                    rt.store.usage.createBudget(
-                        accountId = null,
-                        periodKind = "monthly",
-                        limitMicros = 25_000_000L,
-                        warnPercent = 80,
-                        blockOnExceed = true,
-                    )
-                }
-                if (rt.usageService.aggregateSince(now - 30L * 86_400_000L).totalCalls == 0) {
-                    rt.store.usage.record(
-                        spaceId = sid.value,
-                        chatId = null,
-                        runId = null,
-                        accountId = "seed-openai",
-                        routeId = "seed-gpt41",
-                        modelId = "gpt-4.1-mini",
-                        tokensIn = 118_400L,
-                        tokensCached = 42_000L,
-                        tokensCacheWrite = 0L,
-                        tokensOut = 24_400L,
-                        audioInSeconds = 0.0,
-                        audioOutSeconds = 0.0,
-                        costMicros = 4_820_000L,
-                        estimated = false,
-                        priceVersion = "seed",
-                    )
-                }
-            }
-
-            if (rt.store.notifications.listReminders(sid.value).isEmpty()) {
-                val tz = TimeZone.currentSystemDefault()
-                // Due well after any UI job ends (GitHub stops a job at 6 h). A seeded reminder due in 45 minutes fired as a
-                // real notification in the middle of the full iOS replay (47540113713): its banner covered the next
-                // flow's tap target and the tap opened the Inbox instead.
-                val due1 = now + SEEDED_REMINDER_LEAD_MILLIS
-                val due2 = now + SEEDED_REMINDER_LEAD_MILLIS + 2 * 3_600_000L
-                @OptIn(ExperimentalTime::class)
-                val iso1 = Instant.fromEpochMilliseconds(due1).toLocalDateTime(tz).toString().take(16).replace('T', ' ')
-                @OptIn(ExperimentalTime::class)
-                val iso2 = Instant.fromEpochMilliseconds(due2).toLocalDateTime(tz).toString().take(16).replace('T', ' ')
-                rt.store.notifications.createReminder(sid.value, "Review Android & Desktop screenshots", "", due1, tz.id, iso1)
-                rt.store.notifications.createReminder(sid.value, "Sync with design on v1.0 ship list", "", due2, tz.id, iso2)
-            }
-
-            rt.store.notifications.postInboxItem(
-                spaceId = sid.value,
-                kind = "t3_milestone",
-                title = "Cross-platform UI review ready",
-                body = "The latest app screenshots are ready for review.",
-                dedupeKey = "seed:t3:passed:${sid.value}",
-                priority = "normal",
-            )
-            rt.store.notifications.postInboxItem(
-                spaceId = sid.value,
-                kind = "reminder_due",
-                title = "Release notes due before 5 PM",
-                body = "Draft is ready in Q4 Release Checklist.",
-                dedupeKey = "seed:rem:release:${sid.value}",
-                priority = "high",
-            )
-
-            rt.store.settings.put("ui.sample_workspace", "1")
-            _ui.update { prev ->
-                prev.copy(
-                    voice = prev.voice.copy(
-                        captionsText = "You: Summarize what changed in the Kira mobile shell.\n\nKira: Chat is now the primary canvas with a clean slide-over drawer, inline tool work logs, rich Markdown tables, HITL approval cards, and full Arabic RTL mirroring.",
-                    ),
-                )
-            }
-            refreshAll()
-        }
-    }
+    fun seedPopulatedWorkspace(includeVisualTourExtras: Boolean = false, selectSampleChat: Boolean = true) =
+        visualTourSeeder.seedPopulatedWorkspace(includeVisualTourExtras, selectSampleChat)
 
     /** Removes all sample workspace items created by [seedPopulatedWorkspace] without touching user API keys or real chats. */
-    fun clearSampleWorkspace() {
-        val rt = runtime ?: return
-        scope.launch {
-            val sid = conversationSelection.value.spaceId ?: return@launch
-            val sampleChatTitles = setOf("KMP Architecture Review", "Q4 Release Checklist", "ملاحظات اجتماع التصميم")
-            rt.store.chats.list(sid.value, state = "active", limit = 200)
-                .filter { it.title in sampleChatTitles }
-                .forEach { chat ->
-                    rt.store.chats.trash(chat.id)
-                    rt.store.chats.deleteTrashedNow(chat.id)
-                }
-
-            val sampleMemoryTexts = setOf(
-                "Prefers concise technical answers with runnable Kotlin Multiplatform examples.",
-                "Primary development workstation runs macOS 15 with Android Studio and Xcode.",
-                "Share the Q4 release summary and screenshots with the team before Friday 5 PM.",
-                "Prefers Arabic summaries for personal notes and reminders.",
-            )
-            (rt.memoryService.listActive(sid) + rt.memoryService.listPendingConfirmation(sid))
-                .filter { it.displayText in sampleMemoryTexts }
-                .forEach { mem -> rt.memoryService.forget(mem.id) }
-
-            listOf("mac-studio-1", "linux-builder-1").forEach { mid ->
-                runCatching { rt.store.t3.removeMachine(mid) }
-            }
-            listOf("mcp-github", "mcp-legacy-docs").forEach { mcpId ->
-                runCatching { rt.mcpService.removeServer(mcpId) }
-            }
-            runCatching { rt.mcpService.syncToolsInto(rt.toolRegistry) }
-
-            val sampleAssistants = setOf("coder" to "Staff KMP Engineer", "researcher" to "Deep Analyst")
-            rt.assistants.listAssistants()
-                .filter { (it.handle to it.name) in sampleAssistants }
-                .forEach { rt.assistants.deleteAssistant(it.id) }
-
-            val sampleRoutines = setOf("Morning Brief", "Release Audit")
-            rt.assistants.listRoutines()
-                .filter { it.name in sampleRoutines }
-                .forEach { rt.assistants.deleteRoutine(it.id) }
-
-            rt.store.notes.listNotes(sid.value)
-                .filter { it.title == "Release QA Checklist" }
-                .forEach { rt.store.notes.deleteNote(it.id) }
-
-            val sampleReminders = setOf("Review Android & Desktop screenshots", "Sync with design on v1.0 ship list")
-            rt.store.notifications.listReminders(sid.value)
-                .filter { it.title in sampleReminders }
-                .forEach { rt.reminderService.markDone(it.id) }
-
-            val sampleInbox = setOf("Cross-platform UI review ready", "Release notes due before 5 PM")
-            rt.store.notifications.listActiveInbox()
-                .filter { it.title in sampleInbox }
-                .forEach { rt.store.notifications.dismissInboxItem(it.id) }
-
-            rt.store.settings.delete("ui.sample_workspace")
-
-            val nextChat = rt.store.chats.ensureHomeChat(sid.value)
-            conversationSelection.value = ConversationSelection(sid, ChatId(nextChat.id))
-            persistActiveChat(rt, sid, ChatId(nextChat.id))
-
-            _ui.update { prev ->
-                val clearCaptions = prev.voice.captionsText.startsWith("You: Summarize what changed in the Kira mobile shell.")
-                prev.copy(
-                    hasSampleWorkspace = false,
-                    voice = if (clearCaptions) prev.voice.copy(captionsText = "") else prev.voice,
-                )
-            }
-            refreshAll()
-        }
-    }
+    fun clearSampleWorkspace() = visualTourSeeder.clearSampleWorkspace()
 
     private var lockObserver: Job? = null
 
@@ -2906,7 +1938,7 @@ class KiraAppController(
 
     private fun lastActiveChatSettingKey(spaceId: String): String = "ui.last_active_chat.$spaceId"
 
-    private fun persistActiveChat(rt: KiraRuntime, spaceId: SpaceId, chatId: ChatId) {
+    internal fun persistActiveChat(rt: KiraRuntime, spaceId: SpaceId, chatId: ChatId) {
         val row = rt.store.chats.get(chatId.value) ?: return
         if (row.incognito != 0L) return
         rt.store.settings.put(lastActiveChatSettingKey(spaceId.value), chatId.value)
@@ -6806,223 +5838,19 @@ class KiraAppController(
         }
     }
 
-    fun openDaemonSetup() {
-        val rt = runtime ?: return
-        val customRelay = rt.daemonClient.customDefaultRelayUrl().orEmpty()
-        _ui.update {
-            it.copy(
-                daemonSetup = DaemonSetupUiState(
-                    sshSupported = rt.daemonSshBootstrap.nativeSshSupported,
-                    relayUrl = customRelay,
-                    curlCommand = dev.kira.integrations.daemon.DaemonInstallSnippets.oneLineCurlCommand(
-                        relayUrl = customRelay.takeIf { r -> r.isNotBlank() },
-                    ),
-                ),
-            )
-        }
-    }
+    fun openDaemonSetup() = daemonPairingCoordinator.openDaemonSetup()
 
-    fun setDaemonDefaultRelayUrl(rawUrl: String) {
-        val rt = runtime ?: return
-        val trimmed = rawUrl.trim()
-        val effectiveOverride = trimmed.takeIf {
-            it.isNotEmpty() && !it.equals(dev.kira.integrations.daemon.KiraDaemonClient.BUILTIN_DEFAULT_RELAY_URL, ignoreCase = true)
-        }
-        rt.daemonClient.setDefaultRelayUrl(effectiveOverride)
-        _ui.update { s ->
-            s.copy(
-                daemonSetup = s.daemonSetup?.copy(
-                    relayUrl = effectiveOverride.orEmpty(),
-                    curlCommand = dev.kira.integrations.daemon.DaemonInstallSnippets.oneLineCurlCommand(
-                        relayUrl = effectiveOverride,
-                    ),
-                ),
-            )
-        }
-    }
+    fun setDaemonDefaultRelayUrl(rawUrl: String) = daemonPairingCoordinator.setDaemonDefaultRelayUrl(rawUrl)
 
-    fun dismissDaemonSetup() {
-        _ui.update { s -> if (s.daemonSetup?.busy == true) s else s.copy(daemonSetup = null) }
-    }
+    fun dismissDaemonSetup() = daemonPairingCoordinator.dismissDaemonSetup()
 
-    fun probeDaemonSshHostKey(host: String, port: Int) {
-        val rt = runtime ?: return
-        _ui.update { s -> s.copy(daemonSetup = s.daemonSetup?.copy(busy = true, errorMessage = null, statusMessage = null)) }
-        scope.launch {
-            when (val res = rt.daemonSshBootstrap.probeHostKey(host, port)) {
-                is Outcome.Success -> {
-                    val info = res.value
-                    _ui.update { s ->
-                        s.copy(
-                            daemonSetup = s.daemonSetup?.copy(
-                                busy = false,
-                                probedHostKey = DaemonSshFingerprintUi(
-                                    host = info.host,
-                                    port = info.port,
-                                    algorithm = info.algorithm,
-                                    sha256Fingerprint = info.sha256Fingerprint,
-                                ),
-                            ),
-                        )
-                    }
-                }
-                is Outcome.Failure -> {
-                    _ui.update { s ->
-                        s.copy(
-                            daemonSetup = s.daemonSetup?.copy(
-                                busy = false,
-                                errorMessage = res.error.detail ?: res.error.messageKey,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-    }
+    fun probeDaemonSshHostKey(host: String, port: Int) = daemonPairingCoordinator.probeDaemonSshHostKey(host, port)
 
-    fun installDaemonViaSsh(input: DaemonSshInstallInput) {
-        val rt = runtime ?: return
-        _ui.update { s -> s.copy(daemonSetup = s.daemonSetup?.copy(busy = true, errorMessage = null, statusMessage = "Installing & starting kira-daemon…")) }
-        scope.launch {
-            val spec = SshConnectionSpec(
-                host = input.host.trim(),
-                port = input.port,
-                username = input.username.trim(),
-                expectedHostKeySha256 = input.confirmedHostKeySha256.trim(),
-                password = if (input.authKind == DaemonSshAuthKind.PASSWORD) input.password else null,
-                privateKeyPem = if (input.authKind == DaemonSshAuthKind.SSH_KEY) input.privateKeyPem else null,
-            )
-            val configuredRelay = rt.daemonClient.defaultRelayUrl()
-            val res = rt.daemonSshBootstrap.installAndPair(
-                spec = spec,
-                options = SshBootstrapOptions(relayUrl = configuredRelay),
-                onStage = { stage ->
-                    val label = when (stage) {
-                        dev.kira.integrations.daemon.SshBootstrapStage.PROBING_HOST_KEY -> "Verifying SSH host key…"
-                        dev.kira.integrations.daemon.SshBootstrapStage.INSTALLING_DAEMON -> "Installing & starting kira-daemon…"
-                        dev.kira.integrations.daemon.SshBootstrapStage.CLAIMING_PAIRING -> "Pairing securely…"
-                        dev.kira.integrations.daemon.SshBootstrapStage.COMPLETED -> "Connected!"
-                    }
-                    _ui.update { s -> s.copy(daemonSetup = s.daemonSetup?.copy(statusMessage = label)) }
-                },
-            )
-            when (res) {
-                is Outcome.Success -> {
-                    val persisted = withContext(storeDispatcher) { rt.store.daemons.get(res.value.daemon.id) != null }
-                    rt.syncAllDestinations()
-                    if (persisted) {
-                        syncDaemonPushRegistrationsFromSaved(rt, force = true)
-                    }
-                    refreshAll()
-                    if (persisted) {
-                        _ui.update { s -> s.copy(daemonSetup = null) }
-                    } else {
-                        _ui.update { s ->
-                            s.copy(
-                                daemonSetup = s.daemonSetup?.copy(
-                                    busy = false,
-                                    errorMessage = "Pairing succeeded but the daemon record could not be saved locally. Please retry.",
-                                ),
-                            )
-                        }
-                    }
-                }
-                is Outcome.Failure -> {
-                    _ui.update { s ->
-                        s.copy(
-                            daemonSetup = s.daemonSetup?.copy(
-                                busy = false,
-                                errorMessage = res.error.detail ?: res.error.messageKey,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-    }
+    fun installDaemonViaSsh(input: DaemonSshInstallInput) = daemonPairingCoordinator.installDaemonViaSsh(input)
 
-    fun connectDaemonTailscale(input: DaemonTailscaleInput) {
-        val raw = input.nonceOrPairingUrl.trim()
-        val parsed = DaemonPairingUri.parse(raw)
-        if (parsed != null) {
-            val host = input.host.trim()
-            val updated = if (host.isNotBlank()) {
-                val base = if (host.startsWith("http://") || host.startsWith("https://")) host else "https://$host:${input.port}"
-                parsed.copy(
-                    endpointUrl = base.trimEnd('/'),
-                    label = input.label.trim().ifBlank { parsed.label },
-                )
-            } else {
-                parsed.copy(label = input.label.trim().ifBlank { parsed.label })
-            }
-            claimParsedDaemonPairing(updated)
-        } else {
-            _ui.update { s ->
-                s.copy(
-                    daemonSetup = s.daemonSetup?.copy(
-                        errorMessage = "Paste the full kira://pair?... URL printed by kira-daemon init --bootstrap-json",
-                    ),
-                )
-            }
-        }
-    }
+    fun connectDaemonTailscale(input: DaemonTailscaleInput) = daemonPairingCoordinator.connectDaemonTailscale(input)
 
-    fun claimDaemonPairingUrl(rawUrl: String) {
-        val rt = runtime
-        val parsed = DaemonPairingUri.parse(rawUrl)
-        if (parsed == null) {
-            _ui.update { s ->
-                s.copy(daemonSetup = s.daemonSetup?.copy(errorMessage = "Invalid kira://pair URL"))
-            }
-            return
-        }
-        val effective = if (parsed.relayUrl.isNullOrBlank()) {
-            val fallbackRelay = rt?.daemonClient?.defaultRelayUrl()
-            if (!fallbackRelay.isNullOrBlank()) parsed.copy(relayUrl = fallbackRelay) else parsed
-        } else {
-            parsed
-        }
-        claimParsedDaemonPairing(effective)
-    }
-
-    private fun claimParsedDaemonPairing(uri: DaemonPairingUri) {
-        val rt = runtime ?: return
-        _ui.update { s -> s.copy(daemonSetup = s.daemonSetup?.copy(busy = true, errorMessage = null, statusMessage = "Pairing securely…")) }
-        scope.launch {
-            when (val res = rt.daemonClient.claimPairing(uri)) {
-                is Outcome.Success -> {
-                    val persisted = withContext(storeDispatcher) { rt.store.daemons.get(res.value.id) != null }
-                    rt.syncAllDestinations()
-                    if (persisted) {
-                        syncDaemonPushRegistrationsFromSaved(rt, force = true)
-                    }
-                    refreshAll()
-                    if (persisted) {
-                        _ui.update { s -> s.copy(daemonSetup = null) }
-                    } else {
-                        _ui.update { s ->
-                            s.copy(
-                                daemonSetup = s.daemonSetup?.copy(
-                                    busy = false,
-                                    errorMessage = "Pairing succeeded but the daemon record could not be saved locally.",
-                                ),
-                            )
-                        }
-                    }
-                }
-                is Outcome.Failure -> {
-                    _ui.update { s ->
-                        s.copy(
-                            daemonSetup = s.daemonSetup?.copy(
-                                busy = false,
-                                errorMessage = res.error.detail ?: res.error.messageKey,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-    }
+    fun claimDaemonPairingUrl(rawUrl: String) = daemonPairingCoordinator.claimDaemonPairingUrl(rawUrl)
 
     fun runSavedScript(scriptId: String) {
         val rt = runtime ?: return
@@ -7071,27 +5899,7 @@ class KiraAppController(
         }
     }
 
-    fun refreshDaemon(daemonId: String) {
-        val rt = runtime ?: return
-        val started = draftLock.withLock { reconnectingDaemonIds.add(daemonId) }
-        if (!started) return
-        scope.launch(Dispatchers.Default) {
-            refreshAll()
-            try {
-                val res = rt.daemonClient.forceReconnect(daemonId)
-                if (res is Outcome.Success) {
-                    runCatching { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
-                    runCatching { pollDaemonEventsOnce(rt) }
-                    if (rt.clock.nowMillis() - lastDaemonReleaseCheckMs > 15L * 60_000L) {
-                        runCatching { checkLatestDaemonReleaseInternal(rt, daemonId, reportUpToDate = false) }
-                    }
-                }
-            } finally {
-                draftLock.withLock { reconnectingDaemonIds.remove(daemonId) }
-                refreshAll()
-            }
-        }
-    }
+    fun refreshDaemon(daemonId: String) = daemonPairingCoordinator.refreshDaemon(daemonId)
 
     /** Updates rotated SSH credentials and/or persistent Kira Link Relay URL for a paired daemon and reconnects. */
     fun updateDaemonConnection(
@@ -7099,154 +5907,19 @@ class KiraAppController(
         sshUsername: String? = null,
         sshPassword: String? = null,
         relayUrl: String? = null,
-    ) {
-        val rt = runtime ?: return
-        val started = draftLock.withLock { reconnectingDaemonIds.add(daemonId) }
-        if (!started) return
-        scope.launch(Dispatchers.Default) {
-            refreshAll()
-            try {
-                val res = rt.daemonClient.updateConnectionCredentials(
-                    daemonId = daemonId,
-                    sshUsername = sshUsername,
-                    sshPassword = sshPassword,
-                    relayUrl = relayUrl,
-                )
-                if (res is Outcome.Success) {
-                    rt.syncAllDestinations()
-                    runCatching { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
-                    runCatching { pollDaemonEventsOnce(rt) }
-                }
-            } finally {
-                draftLock.withLock { reconnectingDaemonIds.remove(daemonId) }
-                refreshAll()
-            }
-        }
-    }
+    ) = daemonPairingCoordinator.updateDaemonConnection(daemonId, sshUsername, sshPassword, relayUrl)
 
     /** Checks GitHub Releases for a newer official `kira-daemon` binary and updates the daemon card badge. */
-    fun checkDaemonUpdate(daemonId: String) {
-        val rt = runtime ?: return
-        scope.launch {
-            checkLatestDaemonReleaseInternal(rt, daemonId, reportUpToDate = true)
-            refreshAll()
-        }
-    }
-
-    private suspend fun checkLatestDaemonReleaseInternal(
-        rt: KiraRuntime,
-        daemonId: String,
-        reportUpToDate: Boolean,
-    ) {
-        lastDaemonReleaseCheckMs = rt.clock.nowMillis()
-        when (val res = rt.daemonClient.fetchLatestRelease()) {
-            is Outcome.Success -> {
-                latestDaemonRelease = res.value
-                val row = rt.store.daemons.get(daemonId)
-                val newer = row != null && dev.kira.integrations.daemon.KiraDaemonClient.isNewerVersion(res.value.version, row.version)
-                draftLock.withLock {
-                    if (newer) {
-                        daemonUpdateMessages.remove(daemonId)
-                    } else if (reportUpToDate) {
-                        daemonUpdateMessages[daemonId] = "up_to_date"
-                    }
-                }
-            }
-            is Outcome.Failure -> if (reportUpToDate) {
-                draftLock.withLock {
-                    daemonUpdateMessages[daemonId] = res.error.detail?.take(120) ?: "Couldn't check for updates."
-                }
-            }
-        }
-    }
+    fun checkDaemonUpdate(daemonId: String) = daemonPairingCoordinator.checkDaemonUpdate(daemonId)
 
     /** Triggers signed in-place `daemon.self_update` over direct HTTPS or Kira Link Relay, then auto-reconnects. */
-    fun selfUpdateDaemon(daemonId: String) {
-        val rt = runtime ?: return
-        val alreadyRunning = draftLock.withLock { !updatingDaemonIds.add(daemonId) }
-        if (alreadyRunning) return
-        scope.launch {
-            draftLock.withLock { daemonUpdateMessages.remove(daemonId) }
-            refreshAll()
-            try {
-                val targetTag = latestDaemonRelease?.tag
-                when (val res = rt.daemonClient.selfUpdate(daemonId, targetTag)) {
-                    is Outcome.Success -> {
-                        val obj = res.value
-                        val alreadyLatest = obj["alreadyLatest"]?.jsonPrimitive?.contentOrNull == "true"
-                        val toVer = obj["to"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                        if (alreadyLatest) {
-                            draftLock.withLock { daemonUpdateMessages[daemonId] = "up_to_date" }
-                        } else {
-                            delay(1_500L)
-                            var reconnectedVer = toVer
-                            repeat(6) {
-                                when (val h = rt.daemonClient.health(daemonId)) {
-                                    is Outcome.Success -> {
-                                        reconnectedVer = h.value.version.ifBlank { toVer }
-                                        return@repeat
-                                    }
-                                    is Outcome.Failure -> delay(1_500L)
-                                }
-                            }
-                            draftLock.withLock {
-                                daemonUpdateMessages[daemonId] = if (reconnectedVer.isNotBlank()) "updated:$reconnectedVer" else "up_to_date"
-                            }
-                        }
-                    }
-                    is Outcome.Failure -> {
-                        val detail = res.error.detail.orEmpty()
-                        val msg = if (detail.contains("method_not_found", ignoreCase = true) || detail.contains("unknown RPC", ignoreCase = true)) {
-                            "manual_upgrade"
-                        } else {
-                            detail.take(140).ifBlank { "Update failed." }
-                        }
-                        draftLock.withLock { daemonUpdateMessages[daemonId] = msg }
-                    }
-                }
-            } finally {
-                draftLock.withLock { updatingDaemonIds.remove(daemonId) }
-                refreshAll()
-            }
-        }
-    }
+    fun selfUpdateDaemon(daemonId: String) = daemonPairingCoordinator.selfUpdateDaemon(daemonId)
 
-    fun removeDaemon(daemonId: String) {
-        val rt = runtime ?: return
-        scope.launch {
-            rt.daemonClient.disconnectTunnel(daemonId, clearSavedConfig = true)
-            withContext(storeDispatcher) { rt.store.daemons.delete(daemonId) }
-            refreshAll()
-        }
-    }
+    fun removeDaemon(daemonId: String) = daemonPairingCoordinator.removeDaemon(daemonId)
 
-    fun scanDaemonLan() {
-        val rt = runtime ?: return
-        scope.launch {
-            val existing = withContext(storeDispatcher) {
-                rt.store.daemons.list().map { d ->
-                    DaemonLanHostUi(
-                        nodeId = d.id,
-                        label = d.label,
-                        endpointUrl = d.endpoint_url,
-                        version = d.version,
-                        spkiPrefix = d.spki_sha256.take(16),
-                    )
-                }
-            }
-            _ui.update { s -> s.copy(daemonSetup = s.daemonSetup?.copy(discoveredHosts = existing)) }
-        }
-    }
+    fun scanDaemonLan() = daemonPairingCoordinator.scanDaemonLan()
 
-    fun selectDaemonLanHost(host: DaemonLanHostUi) {
-        _ui.update { s ->
-            s.copy(
-                daemonSetup = s.daemonSetup?.copy(
-                    statusMessage = "Selected ${host.label} (${host.endpointUrl}) — paste its kira://pair URL to pair.",
-                ),
-            )
-        }
-    }
+    fun selectDaemonLanHost(host: DaemonLanHostUi) = daemonPairingCoordinator.selectDaemonLanHost(host)
 
     fun setMessageExcludedFromContext(messageId: String, excluded: Boolean, includePairedReply: Boolean = false) {
         val rt = runtime ?: return
@@ -7512,289 +6185,54 @@ class KiraAppController(
         }
     }
 
-    fun refreshMachine(machineId: String) {
-        val rt = runtime ?: return
-        scope.launch {
-            rt.t3Projection.refreshMachine(machineId)
-            refreshAll()
-        }
-    }
+    fun refreshMachine(machineId: String) = t3WorkspaceCoordinator.refreshMachine(machineId)
 
-    fun summarizeThread(machineId: String, threadId: String) {
-        val rt = runtime ?: return
-        scope.launch {
-            rt.t3Projection.syncThread(machineId, threadId)
-            rt.t3Summarizer.summarizeChanges(machineId, threadId)
-            refreshAll()
-        }
-    }
+    fun summarizeThread(machineId: String, threadId: String) = t3WorkspaceCoordinator.summarizeThread(machineId, threadId)
 
-    fun unquarantineMachine(machineId: String) {
-        val rt = runtime ?: return
-        scope.launch {
-            rt.t3Machines.unquarantineMachine(machineId)
-            rt.t3Machines.checkHealth(machineId)
-            refreshAll()
-        }
-    }
+    fun unquarantineMachine(machineId: String) = t3WorkspaceCoordinator.unquarantineMachine(machineId)
 
-    fun setMachineModeLimit(machineId: String, modeWire: String) {
-        val rt = runtime ?: return
-        val limit = T3ModeLimit.entries.firstOrNull { it.wire == modeWire } ?: return
-        if (limit == T3ModeLimit.FULL_ACCESS) return
-        scope.launch {
-            rt.t3Machines.setModeLimit(machineId, limit)
-            refreshAll()
-        }
-    }
+    fun setMachineModeLimit(machineId: String, modeWire: String) = t3WorkspaceCoordinator.setMachineModeLimit(machineId, modeWire)
 
-    fun removeMachine(machineId: String) {
-        val rt = runtime ?: return
-        scope.launch {
-            rt.t3Machines.removeMachine(machineId)
-            refreshAll()
-        }
-    }
+    fun removeMachine(machineId: String) = t3WorkspaceCoordinator.removeMachine(machineId)
 
-    private var pairingJob: Job? = null
-    private var mcpConnectJob: Job? = null
-
-    fun openMachinePairing() {
-        if (runtime == null) return
-        _ui.update { it.copy(machinePairing = it.machinePairing ?: MachinePairingUi()) }
-    }
+    fun openMachinePairing() = t3WorkspaceCoordinator.openMachinePairing()
 
     /** Pairs a T3 Code machine through its approval page in the browser (#55); [donePage] is shown there afterwards. */
-    fun pairMachine(input: MachinePairingInput, donePage: String) {
-        val rt = runtime ?: return
-        if (pairingJob?.isActive == true) return
-        val mode = T3ModeLimit.entries.firstOrNull { it.wire == input.access.wire } ?: return
-        _ui.update { it.copy(machinePairing = MachinePairingUi(busy = true)) }
-        pairingJob = scope.launch {
-            val result = try {
-                rt.t3Pairing.pair(input.name, input.address, mode, input.fullAccessConfirmed, oauthBrowser(), donePage)
-            } catch (e: CancellationException) {
-                _ui.update { s -> s.copy(machinePairing = s.machinePairing?.let { MachinePairingUi(problem = MachinePairingProblem.CANCELLED) }) }
-                throw e
-            }
-            when (result) {
-                is T3PairingFlow.Result.Paired -> {
-                    _ui.update { it.copy(machinePairing = null) }
-                    refreshAll()
-                }
-                is T3PairingFlow.Result.Failed -> {
-                    rt.logs.log(LogLevel.INFO, "t3", "pairing stopped: ${result.reason} ${result.detail.orEmpty()}".trim())
-                    val problem = result.reason.toMachineProblem()
-                    _ui.update { s -> s.copy(machinePairing = s.machinePairing?.let { MachinePairingUi(problem = problem) }) }
-                }
-            }
-        }
-    }
+    fun pairMachine(input: MachinePairingInput, donePage: String) = t3WorkspaceCoordinator.pairMachine(input, donePage)
 
     /** Stops waiting for the browser; the sheet stays open and says pairing was cancelled. */
-    fun cancelMachinePairing() {
-        pairingJob?.cancel()
-    }
+    fun cancelMachinePairing() = t3WorkspaceCoordinator.cancelMachinePairing()
 
-    fun dismissMachinePairing() {
-        pairingJob?.cancel()
-        _ui.update { it.copy(machinePairing = null) }
-    }
+    fun dismissMachinePairing() = t3WorkspaceCoordinator.dismissMachinePairing()
 
-    fun openMcpConnect() {
-        if (runtime == null) return
-        val stdio = runtime?.mcpService?.stdioSupported == true
-        _ui.update { it.copy(mcpConnect = it.mcpConnect ?: McpConnectUi(stdioSupported = stdio)) }
-    }
+    fun openMcpConnect() = mcpHubCoordinator.openMcpConnect()
 
     /** Adds a remote MCP server, signing in through the browser when it asks (#55). */
-    fun connectMcpServer(input: McpConnectInput, donePage: String) {
-        val rt = runtime ?: return
-        if (mcpConnectJob?.isActive == true) return
-        input.local?.let { local ->
-            connectLocalMcpServer(rt, input.name, local)
-            return
-        }
-        _ui.update { it.copy(mcpConnect = McpConnectUi(busy = true, stdioSupported = rt.mcpService.stdioSupported)) }
-        mcpConnectJob = scope.launch {
-            val result = try {
-                rt.mcpConnect.connect(input.name, input.address, input.token.ifEmpty { null }, oauthBrowser(), donePage)
-            } catch (e: CancellationException) {
-                _ui.update { s -> s.copy(mcpConnect = s.mcpConnect?.let { McpConnectUi(problem = McpConnectProblem.CANCELLED) }) }
-                throw e
-            }
-            when (result) {
-                is McpConnectFlow.Result.Connected -> {
-                    rt.mcpService.syncToolsInto(rt.toolRegistry)
-                    refreshAll()
-                    _ui.update { it.copy(mcpConnect = null) }
-                }
-                is McpConnectFlow.Result.Failed -> {
-                    rt.logs.log(LogLevel.INFO, "mcp", "connect stopped: ${result.reason} ${result.detail.orEmpty()}".trim())
-                    val problem = result.reason.toMcpProblem()
-                    _ui.update { s -> s.copy(mcpConnect = s.mcpConnect?.let { McpConnectUi(problem = problem, stdioSupported = it.stdioSupported) }) }
-                }
-            }
-        }
-    }
+    fun connectMcpServer(input: McpConnectInput, donePage: String) = mcpHubCoordinator.connectMcpServer(input, donePage)
 
-    /**
-     * Adds a local server started on this computer (X-02, AT-MCP-03, #99). It is kept only when it starts and lists
-     * its tools; otherwise it is removed again with its stored variables.
-     */
-    private fun connectLocalMcpServer(rt: KiraRuntime, name: String, local: McpLocalInput) {
-        fun stopWith(problem: McpConnectProblem) =
-            _ui.update { s -> s.copy(mcpConnect = s.mcpConnect?.let { McpConnectUi(problem = problem, stdioSupported = true) }) }
-        val env = local.parseVariables()?.takeIf { vars -> vars.keys.all(McpStdioSpec::isValidEnvName) }
-            ?: return stopWith(McpConnectProblem.LOCAL_BAD_VARIABLE)
-        _ui.update { it.copy(mcpConnect = McpConnectUi(busy = true, stdioSupported = true)) }
-        mcpConnectJob = scope.launch {
-            val label = name.ifBlank { local.command.substringAfterLast('/').substringAfterLast('\\') }
-            val spec = McpStdioSpec(local.command, local.args, local.folder)
-            val added = when (val res = rt.mcpService.addStdioServer(label, spec, env)) {
-                is Outcome.Success -> res.value
-                is Outcome.Failure -> {
-                    rt.logs.log(LogLevel.INFO, "mcp", "local server refused: ${res.error.messageKey}")
-                    return@launch stopWith(McpConnectProblem.LOCAL_START_FAILED)
-                }
-            }
-            val synced = try {
-                rt.mcpService.syncTools(added.id)
-            } catch (e: CancellationException) {
-                withContext(NonCancellable) { rt.mcpService.removeServer(added.id) }
-                stopWith(McpConnectProblem.CANCELLED)
-                throw e
-            }
-            when (synced) {
-                is Outcome.Success -> {
-                    rt.mcpService.syncToolsInto(rt.toolRegistry)
-                    _ui.update { it.copy(mcpConnect = null) }
-                    refreshAll()
-                }
-                is Outcome.Failure -> {
-                    rt.logs.log(LogLevel.INFO, "mcp", "local server did not start: ${synced.error.messageKey}")
-                    rt.mcpService.removeServer(added.id)
-                    stopWith(McpConnectProblem.LOCAL_START_FAILED)
-                }
-            }
-        }
-    }
+    fun cancelMcpConnect() = mcpHubCoordinator.cancelMcpConnect()
 
-    fun cancelMcpConnect() {
-        mcpConnectJob?.cancel()
-    }
-
-    fun dismissMcpConnect() {
-        mcpConnectJob?.cancel()
-        _ui.update { it.copy(mcpConnect = null) }
-    }
+    fun dismissMcpConnect() = mcpHubCoordinator.dismissMcpConnect()
 
     /** Lists the server's tools again; changed tools go back to Ask until approved (AT-MCP-04). */
-    fun refreshMcpTools(serverId: String) {
-        val rt = runtime ?: return
-        scope.launch {
-            mcpBusyServerIds.update { it + serverId }
-            refreshAll()
-            try {
-                val synced = rt.mcpService.syncTools(serverId)
-                if (synced is Outcome.Failure) {
-                    KiraLog.w(LogCategory.MCP, "Mcp", "tool refresh failed: ${synced.error.detail ?: synced.error.messageKey}")
-                }
-                rt.mcpService.syncToolsInto(rt.toolRegistry)
-            } finally {
-                mcpBusyServerIds.update { it - serverId }
-                refreshAll()
-            }
-        }
-    }
+    fun refreshMcpTools(serverId: String) = mcpHubCoordinator.refreshMcpTools(serverId)
 
-    fun disableMcpServer(serverId: String) {
-        val rt = runtime ?: return
-        scope.launch {
-            mcpBusyServerIds.update { it + serverId }
-            try {
-                rt.mcpService.disableServer(serverId)
-                rt.mcpService.syncToolsInto(rt.toolRegistry)
-            } finally {
-                mcpBusyServerIds.update { it - serverId }
-                refreshAll()
-            }
-        }
-    }
+    fun disableMcpServer(serverId: String) = mcpHubCoordinator.disableMcpServer(serverId)
 
-    fun reEnableMcpServer(serverId: String) {
-        val rt = runtime ?: return
-        scope.launch {
-            mcpBusyServerIds.update { it + serverId }
-            refreshAll()
-            try {
-                val res = rt.mcpService.reEnableServer(serverId)
-                if (res is Outcome.Failure) {
-                    KiraLog.w(LogCategory.MCP, "Mcp", "reconnect failed: ${res.error.detail ?: res.error.messageKey}")
-                }
-                rt.mcpService.syncToolsInto(rt.toolRegistry)
-            } finally {
-                mcpBusyServerIds.update { it - serverId }
-                refreshAll()
-            }
-        }
-    }
+    fun reEnableMcpServer(serverId: String) = mcpHubCoordinator.reEnableMcpServer(serverId)
 
-    fun unquarantineMcpServer(serverId: String) {
-        val rt = runtime ?: return
-        scope.launch {
-            mcpBusyServerIds.update { it + serverId }
-            refreshAll()
-            try {
-                val res = rt.mcpService.unquarantineServer(serverId)
-                if (res is Outcome.Failure) {
-                    KiraLog.w(LogCategory.MCP, "Mcp", "unquarantine failed: ${res.error.detail ?: res.error.messageKey}")
-                }
-                rt.mcpService.syncToolsInto(rt.toolRegistry)
-            } finally {
-                mcpBusyServerIds.update { it - serverId }
-                refreshAll()
-            }
-        }
-    }
+    fun unquarantineMcpServer(serverId: String) = mcpHubCoordinator.unquarantineMcpServer(serverId)
 
-    private fun oauthBrowser(): OAuthBrowser = koin.getOrNull<PlatformServices>()?.oauthBrowser ?: OAuthBrowser.Unsupported
+    internal fun oauthBrowser(): OAuthBrowser = koin.getOrNull<PlatformServices>()?.oauthBrowser ?: OAuthBrowser.Unsupported
 
-    fun setMcpToolPolicy(serverId: String, toolName: String, policyWire: String) {
-        val rt = runtime ?: return
-        val sid = conversationSelection.value.spaceId ?: return
-        val kind = McpToolPolicyKind.entries.firstOrNull { it.wire == policyWire } ?: return
-        scope.launch {
-            rt.mcpService.setToolPolicy(sid, serverId, toolName, kind)
-            refreshAll()
-        }
-    }
+    fun setMcpToolPolicy(serverId: String, toolName: String, policyWire: String) =
+        mcpHubCoordinator.setMcpToolPolicy(serverId, toolName, policyWire)
 
-    fun approveMcpDigest(serverId: String, toolName: String) {
-        val rt = runtime ?: return
-        scope.launch {
-            rt.mcpService.approveDigest(serverId, toolName)
-            refreshAll()
-        }
-    }
+    fun approveMcpDigest(serverId: String, toolName: String) = mcpHubCoordinator.approveMcpDigest(serverId, toolName)
 
-    fun setMcpServerTrusted(serverId: String, trusted: Boolean) {
-        val rt = runtime ?: return
-        val sid = conversationSelection.value.spaceId ?: return
-        scope.launch {
-            rt.mcpService.setServerTrusted(sid, serverId, trusted)
-            refreshAll()
-        }
-    }
+    fun setMcpServerTrusted(serverId: String, trusted: Boolean) = mcpHubCoordinator.setMcpServerTrusted(serverId, trusted)
 
-    fun removeMcpServer(serverId: String) {
-        val rt = runtime ?: return
-        scope.launch {
-            rt.mcpService.removeServer(serverId)
-            rt.mcpService.syncToolsInto(rt.toolRegistry)
-            refreshAll()
-        }
-    }
+    fun removeMcpServer(serverId: String) = mcpHubCoordinator.removeMcpServer(serverId)
 
     fun startVoiceSession(requestMicrophone: suspend () -> Boolean = { true }) {
         val rt = runtime ?: return
@@ -7854,19 +6292,8 @@ class KiraAppController(
         return true
     }
 
-    suspend fun readThreadItems(machineId: String, threadId: String): List<T3RawItemUi> {
-        val rt = runtime ?: return emptyList()
-        return withContext(Dispatchers.Default) {
-            val cached = rt.t3Projection.cachedItems(machineId, threadId)
-            val items = if (cached.isNotEmpty()) {
-                cached
-            } else {
-                rt.t3Projection.syncThread(machineId, threadId)
-                rt.t3Projection.cachedItems(machineId, threadId)
-            }
-            items.map { T3RawItemUi(it.position, it.role, it.text) }
-        }
-    }
+    suspend fun readThreadItems(machineId: String, threadId: String): List<T3RawItemUi> =
+        t3WorkspaceCoordinator.readThreadItems(machineId, threadId)
 
     fun markReminderDone(reminderId: String) {
         val rt = runtime ?: return
@@ -8778,237 +7205,32 @@ class KiraAppController(
         }
     }
 
-    fun exportDiagnosticsSummary() {
-        val rt = runtime ?: return
-        val hasDiskLogs = KiraLog.diskLogBytes() > 0L
-        if (!hasDiskLogs) {
-            when (val res = rt.diagnosticsService.exportRedactedBundle()) {
-                is Outcome.Success -> {
-                    val bundle = res.value
-                    val text = buildString {
-                        appendLine("=== KIRA DIAGNOSTICS MANIFEST ===")
-                        appendLine(bundle.manifestJson)
-                        appendLine()
-                        appendLine("=== REDACTED LOGS ===")
-                        appendLine(bundle.redactedLogs.ifBlank { "(none)" })
-                        appendLine()
-                        appendLine("=== RECENT EGRESS CSV ===")
-                        append(bundle.recentEgressCsv)
-                    }
-                    runCatching {
-                        val bytes = text.encodeToByteArray()
-                        val blobs = koin.get<PlatformServices>().blobs
-                        blobs.writeAtomic("diagnostics/kira-debug-logs.jsonl", bytes)
-                        blobs.writeAtomic("diagnostics/latest-diagnostics.txt", bytes)
-                    }
-                    _ui.update {
-                        it.copy(
-                            settings = it.settings.copy(
-                                status = SettingsStatus.DiagnosticsReady(bundle.characters),
-                                diagnosticsBundleText = text.take(DiagnosticsService.DEFAULT_PREVIEW_CHARS),
-                                debugDiskBytes = KiraLog.diskLogBytes(),
-                            ),
-                        )
-                    }
-                }
-                is Outcome.Failure -> {
-                    _ui.update { it.copy(settings = it.settings.copy(status = SettingsStatus.DiagnosticsFailed)) }
-                }
-            }
-            return
-        }
-        scope.launch(Dispatchers.Default) {
-            val fullBuffer = StringBuilder(65_536)
-            when (
-                val res = rt.diagnosticsService.exportFullDebugLogs(
-                    maxPreviewChars = DiagnosticsService.DEFAULT_PREVIEW_CHARS,
-                ) { chunk ->
-                    fullBuffer.append(chunk)
-                }
-            ) {
-                is Outcome.Success -> {
-                    val summary = res.value
-                    val fullBytes = fullBuffer.toString().encodeToByteArray()
-                    runCatching {
-                        val blobs = koin.get<PlatformServices>().blobs
-                        blobs.writeAtomic("diagnostics/kira-debug-logs.jsonl", fullBytes)
-                        blobs.writeAtomic("diagnostics/latest-diagnostics.txt", fullBytes)
-                    }
-                    _ui.update {
-                        it.copy(
-                            settings = it.settings.copy(
-                                status = SettingsStatus.DiagnosticsReady(summary.totalBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()),
-                                diagnosticsBundleText = summary.previewText,
-                                debugDiskBytes = KiraLog.diskLogBytes(),
-                            ),
-                        )
-                    }
-                }
-                is Outcome.Failure -> {
-                    _ui.update { it.copy(settings = it.settings.copy(status = SettingsStatus.DiagnosticsFailed)) }
-                }
-            }
-        }
-    }
+    fun exportDiagnosticsSummary() = backupCoordinator.exportDiagnosticsSummary()
 
     /** Saves or shares the latest redacted diagnostics report (full JSONL file when present) via the host OS share/save sheet. */
-    fun saveDiagnosticsToFile(saver: FileSaver) {
-        val preview = _ui.value.settings.diagnosticsBundleText
-        scope.launch {
-            val bytes = withContext(Dispatchers.Default) {
-                runCatching { koin.get<PlatformServices>().blobs.read("diagnostics/kira-debug-logs.jsonl") }.getOrNull()
-                    ?: preview?.encodeToByteArray()
-            } ?: return@launch
-            saver.save("kira-debug-logs.jsonl", "application/x-ndjson", bytes)
-        }
-    }
+    fun saveDiagnosticsToFile(saver: FileSaver) = backupCoordinator.saveDiagnosticsToFile(saver)
 
     /** Encrypts the store with [passphrase] and keeps the archive on this device (AT-BACKUP-01). */
-    fun exportEncryptedBackup(passphrase: String) {
-        val rt = runtime ?: return
-        runBackupOperation(rt) {
-            when (val out = rt.backupVault.export(passphrase)) {
-                is Outcome.Success -> SettingsStatus.BackupExported(
-                    chats = out.value.chats,
-                    memories = out.value.memories,
-                    notes = out.value.notes,
-                    kilobytes = (out.value.bytes + 1023) / 1024,
-                )
-                is Outcome.Failure -> SettingsStatus.BackupFailed(
-                    if (out.error.isTooLarge()) BackupFailure.ARCHIVE_TOO_LARGE else backupFailure(out.error, passphrase),
-                )
-            }
-        }
-    }
+    fun exportEncryptedBackup(passphrase: String) = backupCoordinator.exportEncryptedBackup(passphrase)
 
     /**
      * Restores the device's backup. A wrong passphrase or damaged archive fails before any write, so the store is
      * unchanged and the reason is shown, never a success (#37).
      */
-    fun restoreEncryptedBackup(passphrase: String) {
-        val rt = runtime ?: return
-        runBackupOperation(rt) { restoredStatus(rt, rt.backupVault.restore(passphrase), passphrase) }
-    }
+    fun restoreEncryptedBackup(passphrase: String) = backupCoordinator.restoreEncryptedBackup(passphrase)
 
     /**
      * Copies the device's encrypted backup to a file the user picks. The archive stays encrypted with the passphrase
      * it was made with; a cancelled dialog changes nothing and shows nothing.
      */
-    fun saveBackupToFile(saver: FileSaver) {
-        val rt = runtime ?: return
-        runBackupOperation(rt) {
-            when (val archive = rt.backupVault.archive()) {
-                is Outcome.Failure -> SettingsStatus.BackupFailed(backupFailure(archive.error, ""))
-                is Outcome.Success -> {
-                    val outcome = try {
-                        saver.save(BACKUP_FILE_NAME, BACKUP_MIME_TYPE, archive.value)
-                    } catch (c: CancellationException) {
-                        throw c
-                    } catch (t: Throwable) {
-                        KiraLog.e("Backup", "saveBackupToFile failed: ${t::class.simpleName}: ${t.message}")
-                        FileSaveOutcome.FAILED
-                    }
-                    when (outcome) {
-                        FileSaveOutcome.SAVED -> SettingsStatus.BackupSavedToFile
-                        FileSaveOutcome.FAILED -> SettingsStatus.BackupFileSaveFailed
-                        FileSaveOutcome.CANCELLED -> null
-                    }
-                }
-            }
-        }
-    }
+    fun saveBackupToFile(saver: FileSaver) = backupCoordinator.saveBackupToFile(saver)
 
     /**
      * Restores a backup file the user picks, for example one saved on another device. Like [restoreEncryptedBackup],
      * a wrong passphrase or a damaged file fails before any write.
      */
-    fun restoreBackupFromFile(passphrase: String, open: suspend () -> FilePickResult, maxBytes: Int = MAX_BACKUP_FILE_BYTES) {
-        val rt = runtime ?: return
-        runBackupOperation(rt) {
-            when (val picked = open()) {
-                FilePickResult.Cancelled -> null
-                FilePickResult.Unreadable, FilePickResult.PermissionDenied, FilePickResult.Unavailable ->
-                    SettingsStatus.BackupFailed(BackupFailure.UNREADABLE_FILE)
-                is FilePickResult.Picked -> if (picked.file.bytes.size > maxBytes) {
-                    SettingsStatus.BackupFailed(BackupFailure.FILE_TOO_LARGE)
-                } else {
-                    restoredStatus(rt, rt.backupVault.restoreFrom(picked.file.bytes, passphrase), passphrase)
-                }
-                is FilePickResult.PickedMany -> {
-                    val first = picked.files.firstOrNull()
-                    if (first == null) {
-                        null
-                    } else if (first.bytes.size > maxBytes) {
-                        SettingsStatus.BackupFailed(BackupFailure.FILE_TOO_LARGE)
-                    } else {
-                        restoredStatus(rt, rt.backupVault.restoreFrom(first.bytes, passphrase), passphrase)
-                    }
-                }
-            }
-        }
-    }
-
-    private suspend fun restoredStatus(rt: KiraRuntime, out: Outcome<RestoreReport>, passphrase: String): SettingsStatus {
-        val status = when (out) {
-            is Outcome.Success -> SettingsStatus.BackupRestored(
-                chats = out.value.chatsRestored,
-                memories = out.value.memoriesRestored,
-                notes = out.value.notesRestored,
-                quarantined = out.value.mcpServersQuarantined + out.value.t3MachinesQuarantined,
-            )
-            is Outcome.Failure -> SettingsStatus.BackupFailed(backupFailure(out.error, passphrase))
-        }
-        if (status is SettingsStatus.BackupRestored) {
-            rt.syncAllDestinations()
-            refreshAll()
-        }
-        return status
-    }
-
-    /** Runs one backup action at a time. A null status (a cancelled dialog) leaves no result line. */
-    private fun runBackupOperation(rt: KiraRuntime, operation: suspend () -> SettingsStatus?) {
-        if (_ui.value.settings.backupBusy) return
-        _ui.update { it.copy(settings = it.settings.copy(backupBusy = true, status = null)) }
-        scope.launch {
-            try {
-                val status = operation()
-                val hasBackup = rt.backupVault.hasBackup()
-                cachedBackupAvailable = hasBackup
-                _ui.update {
-                    it.copy(settings = it.settings.copy(status = status, backupAvailable = hasBackup, backupBusy = false))
-                }
-            } catch (c: CancellationException) {
-                throw c
-            } catch (t: Throwable) {
-                KiraLog.e("Backup", "Backup operation failed: ${t::class.simpleName}: ${t.message}")
-                val hasBackup = runCatching { rt.backupVault.hasBackup() }.getOrDefault(cachedBackupAvailable ?: false)
-                cachedBackupAvailable = hasBackup
-                _ui.update {
-                    it.copy(
-                        settings = it.settings.copy(
-                            status = SettingsStatus.BackupFailed(BackupFailure.FAILED),
-                            backupAvailable = hasBackup,
-                            backupBusy = false,
-                        ),
-                    )
-                }
-            } finally {
-                if (_ui.value.settings.backupBusy) {
-                    _ui.update { it.copy(settings = it.settings.copy(backupBusy = false)) }
-                }
-            }
-        }
-    }
-
-    private fun KiraError.isTooLarge() = this is KiraError.Storage && detail == LocalBackupVault.TOO_LARGE
-
-    private fun backupFailure(error: KiraError, passphrase: String): BackupFailure = when {
-        error is KiraError.Storage && error.detail == LocalBackupVault.NO_BACKUP -> BackupFailure.NO_BACKUP
-        error.isTooLarge() -> BackupFailure.FILE_TOO_LARGE
-        error is KiraError.InvalidRequest && passphrase.length < MIN_BACKUP_PASSPHRASE -> BackupFailure.SHORT_PASSPHRASE
-        error is KiraError.Auth -> BackupFailure.WRONG_PASSPHRASE
-        else -> BackupFailure.FAILED
-    }
+    fun restoreBackupFromFile(passphrase: String, open: suspend () -> FilePickResult, maxBytes: Int = MAX_BACKUP_FILE_BYTES) =
+        backupCoordinator.restoreBackupFromFile(passphrase, open, maxBytes)
 
     // Store notifications and UI actions can both request a refresh while a snapshot is being read.
     suspend fun refreshAll() = refreshMutex.withLock {
@@ -9267,47 +7489,8 @@ class KiraAppController(
             )
         }
 
-        val machines = rt.store.t3.listMachines()
-        val threadsByMachine = machines.associate { m -> m.id to rt.store.t3.listThreads(m.id) }
-        val machineUis = machines.map { m ->
-            MachineUi(
-                id = m.id,
-                label = m.label,
-                endpointUrl = m.endpoint_url,
-                status = m.status,
-                modeLimit = m.mode_limit,
-                threadCount = threadsByMachine[m.id].orEmpty().size,
-                quarantined = m.quarantined != 0L,
-            )
-        }
-        val threadUis = machines.flatMap { m ->
-            threadsByMachine[m.id].orEmpty().map { t ->
-                val cp = rt.store.t3.getCheckpoint(m.id, t.thread_id)
-                val bullets = cp?.summary_text?.lines()?.filter { it.isNotBlank() }.orEmpty()
-                T3ThreadUi(m.id, t.thread_id, t.title, t.status, bullets)
-            }
-        }
-
-        val busyMcp = mcpBusyServerIds.value
-        val mcpServers = rt.store.mcp.listServers().map { srv ->
-            val tools = rt.store.mcp.listTools(srv.id).map { t ->
-                val pol = rt.mcpService.effectivePolicy(sid, t).wire
-                McpToolUi(srv.id, t.tool_name, t.description, pol, t.digest_changed != 0L)
-            }
-            McpServerUi(
-                id = srv.id,
-                label = srv.label,
-                transport = srv.transport,
-                endpoint = srv.endpoint,
-                enabled = srv.enabled != 0L,
-                quarantined = srv.quarantined != 0L,
-                tools = tools,
-                trusted = rt.mcpService.isServerTrusted(srv.id),
-                lastError = srv.last_error,
-                consecutiveFailures = srv.consecutive_failures.toInt(),
-                busy = srv.id in busyMcp,
-            )
-        }
+        val (machineUis, threadUis) = t3WorkspaceCoordinator.buildMachinesAndThreadsUi(rt)
+        val mcpServers = mcpHubCoordinator.buildServersUi(rt, sid)
 
         fun listItems(state: String) = rt.store.chats.list(sid.value, state = state, limit = 50).map {
             ChatListItemUi(it.id, it.title.orEmpty(), activeSpaceName, it.pinned != 0L)
@@ -9408,6 +7591,7 @@ class KiraAppController(
             costMicros7d = usage7d.costMicros,
             calls30d = usage30d.totalCalls,
             tokens30d = usage30d.tokensIn + usage30d.tokensOut,
+            cachedTokens30d = usage30d.tokensCached,
             costMicros30d = usage30d.costMicros,
             monthlyBudgetDollars = monthlyBudgetDollars,
         )
@@ -9424,7 +7608,7 @@ class KiraAppController(
                     status = eff.state,
                 )
             }
-        val backupAvailable = cachedBackupAvailable ?: rt.backupVault.hasBackup().also { cachedBackupAvailable = it }
+        val backupAvailable = backupCoordinator.hasBackupCached(rt)
         val voiceDirectSend = rt.store.settings.get(VOICE_DIRECT_SEND_SETTING) == "1"
         val autoDeleteCompleted = rt.store.settings.get(AUTO_DELETE_COMPLETED_SETTING) == "1"
         val showMessageCost = rt.store.settings.get(SHOW_MESSAGE_COST_SETTING) == "1"
@@ -9522,8 +7706,8 @@ class KiraAppController(
         }.getOrDefault(false).also { cachedDebugSinkTokenConfigured = it }
         val debugSinkStatus = rt.debugLogSinkUploader.status.value
         val debugDiskBytes = KiraLog.diskLogBytes()
-        val pushRelayUrl = effectivePushRelayUrl(rt)
-        val pushRelayCustomUrl = customPushRelayUrl(rt)
+        val pushRelayUrl = daemonPairingCoordinator.effectivePushRelayUrl(rt)
+        val pushRelayCustomUrl = daemonPairingCoordinator.customPushRelayUrl(rt)
         val pushNativeStatus = rt.store.settings.get("push.native_status")?.trim().orEmpty()
         val redactLockScreen = quietPolicy.redactOnLockScreen
         val reminderSoundStyle = quietPolicy.reminderSoundStyle.wire
@@ -9547,10 +7731,8 @@ class KiraAppController(
         val transcriptionSelectedLabel = activeTxChoice?.let { "${it.account.label} · ${it.modelId}" }
         val spaceSkills = rt.skills.listForSpace(sid).map { it.toSkillItemUi() }
         val skillSlashCommands = spaceSkills.map { it.slug to it.description.ifBlank { it.name } }
-        val latestVer = latestDaemonRelease?.version
-        val (updatingSnapshot, reconnectingSnapshot, updateMsgSnapshot) = draftLock.withLock {
-            Triple(updatingDaemonIds.toSet(), reconnectingDaemonIds.toSet(), daemonUpdateMessages.toMap())
-        }
+        val latestVer = daemonPairingCoordinator.latestReleaseVersion
+        val (updatingSnapshot, reconnectingSnapshot, updateMsgSnapshot) = daemonPairingCoordinator.statusSnapshots()
         val daemonRows = rt.store.daemons.list()
         val daemonUis = daemonRows.map { d ->
             val avail = latestVer?.takeIf {
@@ -9764,9 +7946,7 @@ class KiraAppController(
                     recentRuns = automationHistorySnap,
                     workspaces = workspaceOptions,
                 ),
-                hasSampleWorkspace = rt.store.settings.get("ui.sample_workspace") == "1" ||
-                    rt.store.chats.list(sid.value, state = "active", limit = 200).any { it.title == "KMP Architecture Review" } ||
-                    rt.store.t3.listMachines().any { it.id == "mac-studio-1" },
+                hasSampleWorkspace = visualTourSeeder.hasSampleWorkspace(rt, sid),
                 machines = MachinesScreenState(
                     machines = machineUis,
                     threads = threadUis,
@@ -9868,7 +8048,7 @@ class KiraAppController(
                     pushNativeStatus = pushNativeStatus,
                     redactLockScreen = redactLockScreen,
                     reminderSoundStyle = reminderSoundStyle,
-                    pushTestStatus = lastPushTestStatus,
+                    pushTestStatus = daemonPairingCoordinator.lastPushTestStatus,
                     hasPairedDaemons = daemonUis.isNotEmpty(),
                     turnExecutionMode = executionSettings.mode.wire,
                     primaryExecutionDaemonId = executionSettings.primaryDaemonId,
@@ -9882,28 +8062,6 @@ class KiraAppController(
             )
         }
     }
-}
-
-private fun RemoteSignInFailure.toMachineProblem(): MachinePairingProblem = when (this) {
-    RemoteSignInFailure.INVALID_URL -> MachinePairingProblem.INVALID_URL
-    RemoteSignInFailure.NEEDS_HTTPS -> MachinePairingProblem.NEEDS_HTTPS
-    RemoteSignInFailure.UNREACHABLE -> MachinePairingProblem.UNREACHABLE
-    RemoteSignInFailure.NO_SIGN_IN, RemoteSignInFailure.NOT_SUPPORTED -> MachinePairingProblem.NOT_T3
-    RemoteSignInFailure.BROWSER_UNAVAILABLE -> MachinePairingProblem.BROWSER_UNAVAILABLE
-    RemoteSignInFailure.CANCELLED -> MachinePairingProblem.CANCELLED
-    RemoteSignInFailure.DENIED -> MachinePairingProblem.DENIED
-    RemoteSignInFailure.FAILED -> MachinePairingProblem.FAILED
-}
-
-private fun RemoteSignInFailure.toMcpProblem(): McpConnectProblem = when (this) {
-    RemoteSignInFailure.INVALID_URL -> McpConnectProblem.INVALID_URL
-    RemoteSignInFailure.NEEDS_HTTPS -> McpConnectProblem.NEEDS_HTTPS
-    RemoteSignInFailure.UNREACHABLE -> McpConnectProblem.UNREACHABLE
-    RemoteSignInFailure.NOT_SUPPORTED -> McpConnectProblem.NOT_MCP
-    RemoteSignInFailure.NO_SIGN_IN, RemoteSignInFailure.DENIED -> McpConnectProblem.DENIED
-    RemoteSignInFailure.BROWSER_UNAVAILABLE -> McpConnectProblem.BROWSER_UNAVAILABLE
-    RemoteSignInFailure.CANCELLED -> McpConnectProblem.CANCELLED
-    RemoteSignInFailure.FAILED -> McpConnectProblem.FAILED
 }
 
 /** Streaming replies show their newest live text, tool worklog, and reasoning; the store holds them only at checkpoints. */
@@ -10448,9 +8606,6 @@ private fun buildTranscriptionModelOptions(
     }
     return seen.values.toList()
 }
-
-/** How long after seeding the sample workspace its first reminder is due: past the end of any UI job (6 h max). */
-internal const val SEEDED_REMINDER_LEAD_MILLIS: Long = 8 * 3_600_000L
 
 private const val DAEMON_ACTIVE_TURNS_SETTING_KEY: String = "daemon.active_turns.v1"
 

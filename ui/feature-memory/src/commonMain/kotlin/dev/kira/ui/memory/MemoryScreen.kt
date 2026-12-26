@@ -69,8 +69,10 @@ import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
+import dev.kira.ui.designsystem.components.formatReminderDueLabel
 import dev.kira.ui.designsystem.components.kiraActionSemantics
 import dev.kira.ui.designsystem.components.kiraClickable
+import dev.kira.ui.designsystem.components.normalizeReminderDueString
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
@@ -1570,10 +1572,7 @@ private fun memoryReminderDueLabel(localIso: String): String {
     val parsed = remember(localIso) { runCatching { LocalDateTime.parse(localIso) }.getOrNull() }
     val language = LocalKiraLanguage.current
     if (parsed == null) {
-        return localIso
-            .replace('T', ' ')
-            .let { if (it.length >= 16) it.substring(0, 16) else it }
-            .replace(" ", " · ")
+        return normalizeReminderDueString(localIso)
     }
     val months = stringArrayResource(Res.array.reminder_months)
     val date = parsed.date
@@ -1587,7 +1586,7 @@ private fun memoryReminderDueLabel(localIso: String): String {
     val hh = time.hour.toString().padStart(2, '0')
     val mm = time.minute.toString().padStart(2, '0')
     val timeLabel = "$hh:$mm".localizedDigits(language)
-    return "$dateLabel · $timeLabel"
+    return formatReminderDueLabel(dateLabel, timeLabel)
 }
 
 private fun String.localizedDigits(language: KiraLanguage): String {

@@ -33,7 +33,7 @@ env:
   GITHUB_ACTOR: ${{ github.actor }}
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   GRADLE_OPTS: -Dorg.gradle.daemon=false
-  UI_HARNESS_REF: f1ea0738a65e9d9a1f022e431010800282baf2f6 # ui-test-actions v5.8.2
+  UI_HARNESS_REF: 1be2c7f9f4daf04f7d323d9ab41616cc767810b9 # ui-test-actions v5.9.1
 
 jobs:
   android-live:
@@ -124,7 +124,7 @@ jobs:
           adb -s emulator-5554 reverse tcp:18080 tcp:18080
 
       - name: Open live interactive ui-test-actions session
-        uses: ui-test-actions/ui-test-actions@f1ea0738a65e9d9a1f022e431010800282baf2f6 # v5.8.2
+        uses: ui-test-actions/ui-test-actions@1be2c7f9f4daf04f7d323d9ab41616cc767810b9 # v5.9.1
         with:
           target: android
           device: emulator-5554

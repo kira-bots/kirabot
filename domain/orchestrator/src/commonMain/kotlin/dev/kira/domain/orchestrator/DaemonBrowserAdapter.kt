@@ -114,11 +114,10 @@ class DaemonBrowserAdapter(
     fun clearExternalSession() = kitAdapter.clearExternalSession()
 
     suspend fun syncSession(
-        exported: ExportedBrowserSession,
+        session: ExportedBrowserSession,
         spaceIdOverride: String? = null,
-        profileIdOverride: String? = null,
     ): Outcome<BrowserSessionSyncResult> =
-        kitAdapter.syncSession(exported, spaceIdOverride, profileIdOverride).toOutcome()
+        kitAdapter.syncSession(session, spaceIdOverride).toOutcome()
 
     override suspend fun pollTakeoverFrame(ackSessionId: Long?): Outcome<RemoteTakeoverFrame> =
         kitAdapter.pollTakeoverFrame(ackSessionId).toOutcome()
@@ -206,9 +205,8 @@ class CompositeBrowserSessionPort(
     suspend fun syncPhoneSessionToDaemon(
         domainOverride: String? = null,
         spaceIdOverride: String? = null,
-        profileIdOverride: String? = null,
     ): Outcome<BrowserSessionSyncResult> =
-        kitComposite.syncPhoneSessionToDaemon(domainOverride, spaceIdOverride, profileIdOverride).toOutcome()
+        kitComposite.syncPhoneSessionToDaemon(domainOverride, spaceIdOverride).toOutcome()
 
     override suspend fun clearPersistentSessionData(): Outcome<Unit> =
         kitComposite.clearPersistentSessionData().toOutcome()

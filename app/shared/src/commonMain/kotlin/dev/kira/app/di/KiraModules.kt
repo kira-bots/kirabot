@@ -57,6 +57,7 @@ import dev.kira.domain.mcp.DaemonMcpClient
 import dev.kira.mcp.core.McpClientPort
 import dev.kira.domain.mcp.McpServerService
 import dev.kira.domain.mcp.RoutingMcpClient
+import dev.kira.domain.mcp.toKiraOutcome
 import dev.kira.domain.memory.AutomaticMemoryExtractor
 import dev.kira.domain.memory.EmbeddingService
 import dev.kira.domain.memory.HybridRetriever
@@ -734,17 +735,17 @@ class KiraRuntime(
                     return@T3TokenRefresher Outcome.Failure(KiraError.InvalidRequest("invalid T3 endpoint"))
                 }
                 // No 401 challenge here to name the metadata URL, so look in the RFC 9728 well-known places for the endpoint.
-                val meta = when (val prm = t3OAuth.discoverProtectedResourceFor(endpointUrl)) {
+                val meta = when (val prm = t3OAuth.discoverProtectedResourceFor(endpointUrl).toKiraOutcome()) {
                     is Outcome.Failure -> return@T3TokenRefresher prm
                     is Outcome.Success -> prm.value
                 }
                 val issuer = meta.authorizationServers.firstOrNull()
                     ?: return@T3TokenRefresher Outcome.Failure(KiraError.Auth("T3 server advertises no authorization server"))
-                val authMeta = when (val asMeta = t3OAuth.discoverAuthServer(issuer)) {
+                val authMeta = when (val asMeta = t3OAuth.discoverAuthServer(issuer).toKiraOutcome()) {
                     is Outcome.Failure -> return@T3TokenRefresher asMeta
                     is Outcome.Success -> asMeta.value
                 }
-                when (val refreshed = t3OAuth.refreshToken(authMeta.tokenEndpoint, oauthClientId, refreshToken, resource = meta.resource)) {
+                when (val refreshed = t3OAuth.refreshToken(authMeta.tokenEndpoint, oauthClientId, refreshToken, resource = meta.resource).toKiraOutcome()) {
                     is Outcome.Failure -> refreshed
                     is Outcome.Success -> Outcome.Success(
                         T3RefreshedToken(

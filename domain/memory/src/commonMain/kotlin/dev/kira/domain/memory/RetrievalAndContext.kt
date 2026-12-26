@@ -1,5 +1,10 @@
 package dev.kira.domain.memory
 
+import dev.kira.agent.memory.Int8Quantizer
+import dev.kira.agent.memory.QuantizedVector
+import dev.kira.agent.memory.VectorHit
+import dev.kira.agent.memory.VectorSearchBackend
+
 import dev.kira.core.common.ArabicNormalizer
 import dev.kira.core.common.KiraClock
 import dev.kira.core.database.KiraStore

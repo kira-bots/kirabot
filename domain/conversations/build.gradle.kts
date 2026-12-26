@@ -11,6 +11,7 @@ kotlin {
             api(projects.domain.providers)
             api(projects.domain.usage)
             api(projects.domain.memory)
+            api(libs.kira.agent.conversations)
             implementation(projects.core.database)
             implementation(projects.core.logging)
             api(libs.kotlinx.coroutines.core)

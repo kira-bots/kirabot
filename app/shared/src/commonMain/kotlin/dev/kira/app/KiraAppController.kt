@@ -59,17 +59,17 @@ import dev.kira.domain.orchestrator.SkillActivation
 import dev.kira.domain.orchestrator.ToolContext
 import dev.kira.domain.orchestrator.ToolOutcome
 import dev.kira.domain.orchestrator.WebSearchTool
-import dev.kira.domain.tools.daemon.BackgroundTurnNotifyPolicy
-import dev.kira.domain.tools.daemon.ChatSyncPolicy
-import dev.kira.domain.tools.daemon.ExecutionDaemonCandidate
-import dev.kira.domain.tools.daemon.ExecutionPlacementResolver
-import dev.kira.domain.tools.daemon.ExecutionSyncSettings
-import dev.kira.domain.tools.daemon.OfflineFallbackPolicy
-import dev.kira.domain.tools.daemon.DaemonToolEventDto
-import dev.kira.domain.tools.daemon.DaemonTurnUsageDto
-import dev.kira.domain.tools.daemon.SyncedChatMessageDto
-import dev.kira.domain.tools.daemon.TurnExecutionMode
-import dev.kira.domain.tools.daemon.TurnPlacementDecision
+import dev.kira.agent.tools.BackgroundTurnNotifyPolicy
+import dev.kira.agent.tools.ChatSyncPolicy
+import dev.kira.agent.tools.ExecutionDaemonCandidate
+import dev.kira.agent.tools.ExecutionPlacementResolver
+import dev.kira.agent.tools.ExecutionSyncSettings
+import dev.kira.agent.tools.OfflineFallbackPolicy
+import dev.kira.agent.tools.DaemonToolEventDto
+import dev.kira.agent.tools.DaemonTurnUsageDto
+import dev.kira.agent.tools.SyncedChatMessageDto
+import dev.kira.agent.tools.TurnExecutionMode
+import dev.kira.agent.tools.TurnPlacementDecision
 import dev.kira.integrations.daemon.DaemonPairingUri
 import dev.kira.integrations.daemon.SshBootstrapOptions
 import dev.kira.integrations.daemon.SshConnectionSpec
@@ -5310,7 +5310,7 @@ class KiraAppController(
     private fun reattachRunningDaemonTurn(
         rt: KiraRuntime,
         entry: PersistedDaemonTurnEntry,
-        initialDto: dev.kira.domain.tools.daemon.DaemonTurnPollDto,
+        initialDto: dev.kira.agent.tools.DaemonTurnPollDto,
     ) {
         val claimed = draftLock.withLock {
             if (activeDaemonTurns[entry.chatId]?.second == entry.turnId) return@withLock false

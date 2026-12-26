@@ -9,6 +9,7 @@ kotlin {
             api(projects.core.model)
             api(projects.core.common)
             api(projects.domain.providers)
+            api(libs.kira.agent.memory)
             implementation(projects.core.database)
             implementation(libs.kira.security.crypto)
             api(libs.kotlinx.coroutines.core)

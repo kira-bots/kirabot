@@ -21,6 +21,8 @@ kotlin {
             implementation(libs.kotlinx.datetime)
             api(libs.kotlinx.coroutines.core)
             api(libs.kotlinx.serialization.json)
+            api(libs.kira.browser.core)
+            api(libs.kira.browser.remote)
         }
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutines.test)

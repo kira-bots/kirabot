@@ -1,177 +1,64 @@
 package dev.kira.domain.orchestrator
 
+import dev.kira.browser.core.BrowserError
+import dev.kira.browser.core.BrowserResult
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.serialization.Serializable
 
-/** Which browser execution tier handles an interactive web session. */
-enum class BrowserTarget(val wire: String) {
-    AUTO("auto"),
-    PHONE("phone"),
-    DAEMON("daemon"),
+typealias BrowserTarget = dev.kira.browser.core.BrowserTarget
+typealias BrowserAgentStatus = dev.kira.browser.core.BrowserAgentStatus
+typealias BrowserSessionState = dev.kira.browser.core.BrowserSessionState
+typealias BrowserRefElement = dev.kira.browser.core.BrowserRefElement
+typealias BrowserSnapshotDiagnostics = dev.kira.browser.core.BrowserSnapshotDiagnostics
+typealias BrowserSnapshotOptions = dev.kira.browser.core.BrowserSnapshotOptions
+typealias BrowserPageSnapshot = dev.kira.browser.core.BrowserPageSnapshot
+typealias BrowserAction = dev.kira.browser.core.BrowserAction
+typealias BrowserScreenshot = dev.kira.browser.core.BrowserScreenshot
+typealias ExportedBrowserCookie = dev.kira.browser.core.ExportedBrowserCookie
+typealias ExportedBrowserSession = dev.kira.browser.core.ExportedBrowserSession
+typealias SyncedCookieDiagnostic = dev.kira.browser.core.SyncedCookieDiagnostic
+typealias BrowserSessionSyncResult = dev.kira.browser.core.BrowserSessionSyncResult
+
+internal fun BrowserError.toKiraError(): KiraError = when (this) {
+    is BrowserError.Policy -> KiraError.Policy(message)
+    is BrowserError.InvalidRequest -> KiraError.InvalidRequest(message)
+    is BrowserError.Network -> KiraError.Network(message)
+    is BrowserError.Storage -> KiraError.Storage(message)
+    is BrowserError.Unavailable -> KiraError.ProviderUnavailable(message)
+    is BrowserError.Timeout -> KiraError.Timeout(message)
+    is BrowserError.Permission -> KiraError.Permission(message)
+    BrowserError.Cancelled -> KiraError.Cancelled
+    is BrowserError.Unknown -> KiraError.Unknown(message)
 }
 
-enum class BrowserAgentStatus(val wire: String) {
-    IDLE("idle"),
-    LOADING("loading"),
-    BROWSING("browsing"),
-    WAITING_APPROVAL("waiting_approval"),
-    USER_CONTROL("user_control"),
-    ERROR("error"),
+internal fun KiraError.toBrowserError(): BrowserError = when (this) {
+    is KiraError.Policy -> BrowserError.Policy(detail ?: messageKey)
+    is KiraError.InvalidRequest -> BrowserError.InvalidRequest(detail ?: messageKey)
+    is KiraError.Network -> BrowserError.Network(detail ?: messageKey)
+    is KiraError.Storage -> BrowserError.Storage(detail ?: messageKey)
+    is KiraError.ProviderUnavailable -> BrowserError.Unavailable(detail ?: messageKey)
+    is KiraError.Timeout -> BrowserError.Timeout(detail ?: messageKey)
+    is KiraError.Permission -> BrowserError.Permission(detail ?: messageKey)
+    KiraError.Cancelled -> BrowserError.Cancelled
+    else -> BrowserError.Unknown(detail ?: messageKey)
 }
 
-data class BrowserSessionState(
-    val url: String,
-    val domain: String,
-    val title: String,
-    val loading: Boolean = false,
-    val status: BrowserAgentStatus = BrowserAgentStatus.IDLE,
-    val target: BrowserTarget = BrowserTarget.PHONE,
-    val userHasControl: Boolean = false,
-    val sheetOpen: Boolean = false,
-    val incognito: Boolean = false,
-    val lastStepLabel: String? = null,
-    val daemonId: String? = null,
-    val ownerChatId: String? = null,
-)
-
-@Serializable
-data class BrowserRefElement(
-    val ref: String,
-    val role: String,
-    val tag: String,
-    val label: String,
-    val inputType: String? = null,
-    val valuePreview: String? = null,
-    val disabled: Boolean = false,
-    val checked: Boolean? = null,
-    val sensitive: Boolean = false,
-    val irreversibleHint: Boolean = false,
-    val testId: String? = null,
-    val expanded: Boolean? = null,
-    val inModal: Boolean = false,
-    val frameDepth: Int = 0,
-    val inShadowDom: Boolean = false,
-)
-
-@Serializable
-data class BrowserSnapshotDiagnostics(
-    val rawCandidates: Int = 0,
-    val droppedAriaHidden: Int = 0,
-    val droppedZeroRect: Int = 0,
-    val droppedOccluded: Int = 0,
-    val iframesTraversed: Int = 0,
-    val shadowRootsTraversed: Int = 0,
-    val crossOriginIframes: Int = 0,
-    val ariaHiddenFallbackUsed: Boolean = false,
-)
-
-@Serializable
-data class BrowserSnapshotOptions(
-    val maxElements: Int = 80,
-    val offset: Int = 0,
-    val batch: Int? = null,
-    val query: String? = null,
-    val selector: String? = null,
-)
-
-@Serializable
-data class BrowserPageSnapshot(
-    val snapshotId: String,
-    val url: String,
-    val title: String,
-    val domain: String,
-    val elements: List<BrowserRefElement>,
-    val visibleTextExcerpt: String,
-    val truncated: Boolean = false,
-    val hasPasswordField: Boolean = false,
-    val hasPaymentField: Boolean = false,
-    val scrollPercent: Int = 0,
-    val activeModalTitle: String? = null,
-    val totalElements: Int = 0,
-    val offset: Int = 0,
-    val batch: Int = 1,
-    val totalBatches: Int = 1,
-    val batchIndex: List<String> = emptyList(),
-    val selectorMatched: Boolean? = null,
-    val matchedRoots: Int? = null,
-    val diagnostics: BrowserSnapshotDiagnostics? = null,
-    val target: String? = null,
-    val sessionHealth: String? = null,
-    val fallbackNote: String? = null,
-)
-
-sealed interface BrowserAction {
-    data class Click(val snapshotId: String, val ref: String) : BrowserAction
-
-    data class Type(val snapshotId: String, val ref: String, val text: String, val submit: Boolean = false) : BrowserAction
-
-    data class Select(val snapshotId: String, val ref: String, val value: String) : BrowserAction
-
-    data class Scroll(val direction: String, val pixels: Int = 600) : BrowserAction
-
-    data class PressEnter(val snapshotId: String, val ref: String) : BrowserAction
-
-    data class PressKey(val snapshotId: String, val key: String, val ref: String? = null) : BrowserAction
-
-    data class Focus(val snapshotId: String, val ref: String) : BrowserAction
-
-    data class Wait(val millis: Int = 500) : BrowserAction
+internal fun <T> BrowserResult<T>.toOutcome(): Outcome<T> = when (this) {
+    is BrowserResult.Success -> Outcome.Success(value)
+    is BrowserResult.Failure -> Outcome.Failure(error.toKiraError())
 }
 
-data class BrowserScreenshot(
-    val mimeType: String,
-    val bytes: ByteArray,
-    val width: Int,
-    val height: Int,
-)
-
-@Serializable
-data class ExportedBrowserCookie(
-    val name: String,
-    val value: String,
-    val domain: String,
-    val path: String = "/",
-    val secure: Boolean = true,
-    val httpOnly: Boolean = false,
-    val sameSite: String? = null,
-    val expires: Double? = null,
-)
-
-@Serializable
-data class ExportedBrowserSession(
-    val url: String,
-    val domain: String,
-    val cookies: List<ExportedBrowserCookie> = emptyList(),
-    val localStorage: Map<String, String> = emptyMap(),
-)
-
-@Serializable
-data class SyncedCookieDiagnostic(
-    val name: String,
-    val domain: String,
-    val httpOnly: Boolean = false,
-    val secure: Boolean = false,
-    val sameSite: String? = null,
-)
-
-@Serializable
-data class BrowserSessionSyncResult(
-    val synced: Boolean,
-    val domain: String,
-    val cookiesApplied: Int,
-    val localStorageApplied: Int,
-    val verifiedInCdpJar: Int = 0,
-    val hasAuthCookies: Boolean = false,
-    val cookieNamesApplied: List<SyncedCookieDiagnostic> = emptyList(),
-)
+internal fun <T> Outcome<T>.toBrowserResult(): BrowserResult<T> = when (this) {
+    is Outcome.Success -> BrowserResult.Success(value)
+    is Outcome.Failure -> BrowserResult.Failure(error.toBrowserError())
+}
 
 /**
- * Unified SPI for both Tier 1 on-device live browser (`WKWebView` / Android `WebView`) and Tier 2
- * authenticated server browser inside `kira-daemon`. Keeps domain tools strictly decoupled from UI/platform.
+ * Kira's domain-level [BrowserSessionPort] bridged directly to `dev.kira.browser.core.BrowserSessionPort`
+ * from `kira-bots/kira-browser-kit`.
  */
 interface BrowserSessionPort {
     val supported: Boolean
@@ -190,10 +77,8 @@ interface BrowserSessionPort {
 
     suspend fun act(action: BrowserAction): Outcome<BrowserPageSnapshot>
 
-    /** Executes an action that already passed explicit user HITL approval (`browser.commit`). */
     suspend fun actApproved(action: BrowserAction): Outcome<BrowserPageSnapshot> = act(action)
 
-    /** Releases hidden WebView/CDP resources when idle or backgrounded while preserving cookies/session storage. */
     suspend fun hibernateIfIdle(idleMillis: Long = 150_000L, force: Boolean = false) = Unit
 
     suspend fun screenshot(highlightRef: String? = null): Outcome<BrowserScreenshot>
@@ -208,10 +93,8 @@ interface BrowserSessionPort {
 
     fun setUserControl(active: Boolean)
 
-    /** Associates the currently active live browser session with [chatId] so it does not leak into other chats. */
     fun setOwnerChatId(chatId: String?) = Unit
 
-    /** Exports domain-scoped cookies (including HttpOnly on iOS) + localStorage for encrypted sync to a paired daemon. */
     suspend fun exportSessionForSync(domainOverride: String? = null): Outcome<ExportedBrowserSession> =
         Outcome.Failure(KiraError.Policy("Browser session export is not supported on this platform"))
 
@@ -247,4 +130,76 @@ interface BrowserSessionPort {
 
         override suspend fun clearPersistentSessionData(): Outcome<Unit> = Outcome.Success(Unit)
     }
+}
+
+/** Adapts a `kira-browser-kit` [dev.kira.browser.core.BrowserSessionPort] to Kira's [BrowserSessionPort]. */
+fun dev.kira.browser.core.BrowserSessionPort.toKiraBrowserPort(): BrowserSessionPort =
+    KitToKiraBrowserSessionPort(this)
+
+/** Adapts Kira's [BrowserSessionPort] to `kira-browser-kit`'s [dev.kira.browser.core.BrowserSessionPort]. */
+fun BrowserSessionPort.toKitBrowserPort(): dev.kira.browser.core.BrowserSessionPort =
+    if (this is KitToKiraBrowserSessionPort) delegate else KiraToKitBrowserSessionPort(this)
+
+private class KitToKiraBrowserSessionPort(
+    val delegate: dev.kira.browser.core.BrowserSessionPort,
+) : BrowserSessionPort {
+    override val supported: Boolean get() = delegate.supported
+    override val session: StateFlow<BrowserSessionState?> get() = delegate.session
+    override suspend fun open(url: String, incognito: Boolean, target: BrowserTarget): Outcome<BrowserPageSnapshot> =
+        delegate.open(url, incognito, target).toOutcome()
+    override suspend fun snapshot(maxElements: Int): Outcome<BrowserPageSnapshot> =
+        delegate.snapshot(maxElements).toOutcome()
+    override suspend fun snapshot(options: BrowserSnapshotOptions): Outcome<BrowserPageSnapshot> =
+        delegate.snapshot(options).toOutcome()
+    override suspend fun act(action: BrowserAction): Outcome<BrowserPageSnapshot> =
+        delegate.act(action).toOutcome()
+    override suspend fun actApproved(action: BrowserAction): Outcome<BrowserPageSnapshot> =
+        delegate.actApproved(action).toOutcome()
+    override suspend fun hibernateIfIdle(idleMillis: Long, force: Boolean) =
+        delegate.hibernateIfIdle(idleMillis, force)
+    override suspend fun screenshot(highlightRef: String?): Outcome<BrowserScreenshot> =
+        delegate.screenshot(highlightRef).toOutcome()
+    override suspend fun navigateBack(): Outcome<BrowserPageSnapshot> =
+        delegate.navigateBack().toOutcome()
+    override suspend fun close() = delegate.close()
+    override fun presentInteractive(userTakeControl: Boolean) = delegate.presentInteractive(userTakeControl)
+    override fun dismissInteractive() = delegate.dismissInteractive()
+    override fun setUserControl(active: Boolean) = delegate.setUserControl(active)
+    override fun setOwnerChatId(chatId: String?) = delegate.setOwnerChatId(chatId)
+    override suspend fun exportSessionForSync(domainOverride: String?): Outcome<ExportedBrowserSession> =
+        delegate.exportSessionForSync(domainOverride).toOutcome()
+    override suspend fun clearPersistentSessionData(): Outcome<Unit> =
+        delegate.clearPersistentSessionData().toOutcome()
+}
+
+private class KiraToKitBrowserSessionPort(
+    private val delegate: BrowserSessionPort,
+) : dev.kira.browser.core.BrowserSessionPort {
+    override val supported: Boolean get() = delegate.supported
+    override val session: StateFlow<BrowserSessionState?> get() = delegate.session
+    override suspend fun open(url: String, incognito: Boolean, target: BrowserTarget): BrowserResult<BrowserPageSnapshot> =
+        delegate.open(url, incognito, target).toBrowserResult()
+    override suspend fun snapshot(maxElements: Int): BrowserResult<BrowserPageSnapshot> =
+        delegate.snapshot(maxElements).toBrowserResult()
+    override suspend fun snapshot(options: BrowserSnapshotOptions): BrowserResult<BrowserPageSnapshot> =
+        delegate.snapshot(options).toBrowserResult()
+    override suspend fun act(action: BrowserAction): BrowserResult<BrowserPageSnapshot> =
+        delegate.act(action).toBrowserResult()
+    override suspend fun actApproved(action: BrowserAction): BrowserResult<BrowserPageSnapshot> =
+        delegate.actApproved(action).toBrowserResult()
+    override suspend fun hibernateIfIdle(idleMillis: Long, force: Boolean) =
+        delegate.hibernateIfIdle(idleMillis, force)
+    override suspend fun screenshot(highlightRef: String?): BrowserResult<BrowserScreenshot> =
+        delegate.screenshot(highlightRef).toBrowserResult()
+    override suspend fun navigateBack(): BrowserResult<BrowserPageSnapshot> =
+        delegate.navigateBack().toBrowserResult()
+    override suspend fun close() = delegate.close()
+    override fun presentInteractive(userTakeControl: Boolean) = delegate.presentInteractive(userTakeControl)
+    override fun dismissInteractive() = delegate.dismissInteractive()
+    override fun setUserControl(active: Boolean) = delegate.setUserControl(active)
+    override fun setOwnerChatId(chatId: String?) = delegate.setOwnerChatId(chatId)
+    override suspend fun exportSessionForSync(domainOverride: String?): BrowserResult<ExportedBrowserSession> =
+        delegate.exportSessionForSync(domainOverride).toBrowserResult()
+    override suspend fun clearPersistentSessionData(): BrowserResult<Unit> =
+        delegate.clearPersistentSessionData().toBrowserResult()
 }

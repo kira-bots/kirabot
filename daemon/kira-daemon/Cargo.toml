@@ -35,7 +35,7 @@ curve25519-dalek = "4"
 ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
 futures-util.workspace = true
 hex.workspace = true
-kira-cdp = { path = "../kira-cdp" }
+kira-cdp = { git = "https://github.com/kira-bots/kira-cdp.git", tag = "v0.1.0" }
 libc.workspace = true
 mdns-sd = "0.23"
 rand.workspace = true

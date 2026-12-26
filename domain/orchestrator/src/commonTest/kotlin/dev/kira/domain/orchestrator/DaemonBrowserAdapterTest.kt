@@ -1,5 +1,11 @@
 package dev.kira.domain.orchestrator
 
+import dev.kira.browser.core.BrowserAgentStatus
+
+import dev.kira.browser.core.BrowserTarget
+
+import dev.kira.browser.core.BrowserAction
+
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.domain.tools.daemon.DaemonBridgePort

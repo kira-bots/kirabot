@@ -7,7 +7,6 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY kira-daemon ./kira-daemon
 COPY kira-ssh-bridge ./kira-ssh-bridge
-COPY kira-cdp ./kira-cdp
 
 RUN cargo build --release --locked --bin kira-daemon && \
     cp target/release/kira-daemon /usr/local/bin/kira-daemon && \

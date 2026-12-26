@@ -1,5 +1,7 @@
 package dev.kira.domain.orchestrator
 
+import dev.kira.browser.core.BrowserAction
+
 import dev.kira.core.common.KiraClock
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.KiraStoreOpener

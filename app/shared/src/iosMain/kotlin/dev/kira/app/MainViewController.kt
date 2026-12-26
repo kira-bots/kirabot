@@ -19,8 +19,9 @@ import dev.kira.core.net.installNativePinnedHttpTransport
 import dev.kira.platform.audio.IosAudioIO
 import dev.kira.platform.audio.IosSpeechPort
 import dev.kira.platform.background.IosBackgroundScheduler
-import dev.kira.platform.browser.IosLiveBrowser
-import dev.kira.platform.browser.installNativeLiveBrowserBridge
+import dev.kira.browser.local.IosLiveBrowser
+import dev.kira.browser.local.installNativeLiveBrowserBridge
+import dev.kira.domain.orchestrator.toKiraBrowserPort
 import dev.kira.platform.calendar.IosCalendarPort
 import dev.kira.platform.keystore.IosUserPresenceVault
 import dev.kira.platform.keystore.KeychainSecretStore
@@ -245,7 +246,7 @@ fun prepareForSurfaceRebuild() {
     KiraShellNavigationMemory.armSurfaceRebuild()
 }
 
-private val iosLiveBrowser = IosLiveBrowser()
+private val iosLiveBrowser = IosLiveBrowser().toKiraBrowserPort()
 
 /** Routes an inbound Universal Link (`NSUserActivityTypeBrowsingWeb` / `onOpenURL`) into a pending OAuth sign-in (#106). */
 @Suppress("unused")

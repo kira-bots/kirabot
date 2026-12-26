@@ -1872,7 +1872,8 @@ dependencies = [
 
 [[package]]
 name = "kira-cdp"
-version = "0.2.2"
+version = "0.1.0"
+source = "git+https://github.com/kira-bots/kira-cdp.git?tag=v0.1.0#f058775ea3cbf46e3e2efa93cf3536a5809dc072"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1891,7 +1892,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tar",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite 0.26.2",

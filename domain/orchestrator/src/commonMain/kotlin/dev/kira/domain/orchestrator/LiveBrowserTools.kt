@@ -1,5 +1,9 @@
 package dev.kira.domain.orchestrator
 
+import dev.kira.browser.core.BrowserTarget
+
+import dev.kira.browser.core.BrowserAction
+
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.logging.KiraLog
 import dev.kira.core.logging.LogCategory

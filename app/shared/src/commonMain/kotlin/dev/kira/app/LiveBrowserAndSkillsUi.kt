@@ -1,14 +1,14 @@
 package dev.kira.app
 
-import dev.kira.domain.orchestrator.BrowserAgentStatus
+import dev.kira.browser.core.BrowserAgentStatus
 import dev.kira.domain.orchestrator.BrowserSessionState
-import dev.kira.domain.orchestrator.BrowserTarget
+import dev.kira.browser.core.BrowserTarget
 import dev.kira.domain.orchestrator.KIND_BROWSER_COMMIT
 import dev.kira.domain.orchestrator.KIND_BROWSER_OPEN
 import dev.kira.domain.orchestrator.SpaceSkill
 import dev.kira.ui.chat.ChatApprovalUi
 import dev.kira.ui.chat.LiveBrowserBarUi
-import dev.kira.ui.chat.LiveBrowserStatusUi
+import dev.kira.browser.ui.LiveBrowserStatusUi
 import dev.kira.ui.memory.SkillItemUi
 
 internal fun BrowserSessionState.toLiveBrowserBarUi(

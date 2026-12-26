@@ -23,8 +23,8 @@ import dev.kira.domain.voice.OpenAiRealtimeTransport
 import dev.kira.domain.voice.PcmFrame
 import dev.kira.domain.voice.VoiceEvent
 import dev.kira.domain.voice.VoiceSessionConfig
-import dev.kira.providers.openai.OpenAiRealtimeSecrets
-import dev.kira.providers.openai.OpenAiTranscription
+import dev.kira.domain.providers.OpenAiRealtimeSecrets
+import dev.kira.domain.providers.OpenAiTranscription
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.takeWhile

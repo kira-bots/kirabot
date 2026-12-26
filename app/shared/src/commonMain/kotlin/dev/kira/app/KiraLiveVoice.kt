@@ -15,7 +15,7 @@ import dev.kira.domain.voice.VoiceCostMeter
 import dev.kira.domain.voice.VoiceEvent
 import dev.kira.domain.voice.VoiceSessionConfig
 import dev.kira.domain.voice.VoiceTransport
-import dev.kira.providers.openai.OpenAiRealtimeSecrets
+import dev.kira.domain.providers.OpenAiRealtimeSecrets
 import dev.kira.ui.voice.VoiceIssue
 import dev.kira.ui.voice.VoiceScreenState
 import kotlinx.coroutines.CancellationException

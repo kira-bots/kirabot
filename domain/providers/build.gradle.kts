@@ -12,9 +12,15 @@ kotlin {
             api(projects.core.net)
             implementation(projects.core.database)
             implementation(projects.core.crypto)
+            implementation(projects.core.logging)
             api(libs.kotlinx.coroutines.core)
             api(libs.kotlinx.serialization.json)
             implementation(libs.ktor.client.core)
+            api(libs.kira.llm.core)
+            api(libs.kira.llm.openai)
+            api(libs.kira.llm.anthropic)
+            api(libs.kira.llm.gemini)
+            api(libs.kira.llm.openai.compatible)
         }
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutines.test)

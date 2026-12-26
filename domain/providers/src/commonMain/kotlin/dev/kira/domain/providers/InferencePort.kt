@@ -60,7 +60,7 @@ class DialectRegistry(ports: Collection<InferencePort>) : DialectPortResolver {
  * Reads an account's credential from [SecretStore] on demand for a single request and zeroes the raw byte buffer
  * immediately after decoding (architecture §13: keys are never held in the database or cached in plaintext).
  */
-class CredentialResolver(private val secrets: SecretStore) {
+class CredentialResolver(internal val secrets: SecretStore) {
     /**
      * Resolves the bearer/API key for [account], returning `Outcome.Success(null)` for [AuthKind.LOCAL_NONE]
      * accounts that require no key.

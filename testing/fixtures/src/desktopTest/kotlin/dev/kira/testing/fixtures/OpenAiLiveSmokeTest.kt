@@ -40,7 +40,7 @@ import dev.kira.domain.providers.ResponseSchema
 import dev.kira.domain.providers.StopReason
 import dev.kira.domain.providers.ToolChoice
 import dev.kira.domain.providers.ToolDefinition
-import dev.kira.providers.openai.OpenAiResponsesAdapter
+import dev.kira.domain.providers.OpenAiResponsesAdapter
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout

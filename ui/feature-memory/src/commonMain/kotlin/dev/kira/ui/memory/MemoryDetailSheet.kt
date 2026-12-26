@@ -39,7 +39,7 @@ import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
-import dev.kira.ui.designsystem.components.kiraWindowSemantics
+import dev.kira.ui.kit.components.kiraWindowSemantics
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
@@ -91,7 +91,7 @@ import dev.kira.ui.designsystem.resources.reminder_date_label
 import dev.kira.ui.designsystem.resources.reminder_months
 import dev.kira.ui.designsystem.resources.retry
 import dev.kira.ui.designsystem.resources.sensitive
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext

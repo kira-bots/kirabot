@@ -21,7 +21,7 @@ import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.ProvideKiraLocale
-import dev.kira.ui.designsystem.theme.KiraTheme
+import dev.kira.ui.kit.theme.KiraTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext

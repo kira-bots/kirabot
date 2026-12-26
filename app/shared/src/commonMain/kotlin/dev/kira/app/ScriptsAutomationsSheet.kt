@@ -105,8 +105,8 @@ import dev.kira.ui.designsystem.resources.cancel
 import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.resources.refresh
 import dev.kira.ui.designsystem.resources.remove
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraRadius
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraRadius
 import org.jetbrains.compose.resources.stringResource
 
 @Immutable

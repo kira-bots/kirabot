@@ -12,6 +12,8 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(projects.core.model)
+            api(libs.kira.markdown)
+            api(libs.kira.ui.kit)
             api(libs.lifecycle.viewmodel)
             api(libs.kotlinx.coroutines.core)
             api(libs.compose.material3)

@@ -5,7 +5,7 @@ package dev.kira.ui.chat
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import dev.kira.ui.designsystem.files.FileSaver
+import dev.kira.ui.kit.files.FileSaver
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -231,7 +231,7 @@ import dev.kira.ui.designsystem.resources.time_now
 import dev.kira.ui.designsystem.resources.time_pm
 import dev.kira.ui.designsystem.resources.untitled_conversation
 import dev.kira.ui.designsystem.resources.what_can_i_help_with
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 

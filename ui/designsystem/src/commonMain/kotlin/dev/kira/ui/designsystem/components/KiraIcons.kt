@@ -24,7 +24,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 
 /** Crisp pure-Compose vector icons for every Kira R1 destination and action (zero external icon-font deps). */
 enum class KiraIconKind(internal val iosSymbol: String, internal val outline: String? = null) {

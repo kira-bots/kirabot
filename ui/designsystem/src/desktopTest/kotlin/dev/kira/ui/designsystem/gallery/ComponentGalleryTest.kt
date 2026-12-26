@@ -21,7 +21,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.LayoutDirection
 import dev.kira.ui.designsystem.components.KiraButton
-import dev.kira.ui.designsystem.theme.KiraTheme
+import dev.kira.ui.kit.theme.KiraTheme
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue

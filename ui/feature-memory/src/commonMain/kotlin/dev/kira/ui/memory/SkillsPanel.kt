@@ -81,8 +81,8 @@ import dev.kira.ui.designsystem.resources.skills_trust_imported
 import dev.kira.ui.designsystem.resources.skills_trust_verified
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.graphics.Color
-import dev.kira.ui.designsystem.theme.KiraSpacing
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.KiraSpacing
+import dev.kira.ui.kit.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
 @Immutable

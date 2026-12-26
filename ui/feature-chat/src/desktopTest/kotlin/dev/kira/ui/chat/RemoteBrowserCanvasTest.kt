@@ -13,7 +13,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.ProvideKiraLocale
-import dev.kira.ui.designsystem.theme.KiraTheme
+import dev.kira.ui.kit.theme.KiraTheme
 import org.w3c.dom.Element
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory

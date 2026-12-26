@@ -36,7 +36,7 @@ import dev.kira.ui.designsystem.resources.find_past_messages_and_attachments_in
 import dev.kira.ui.designsystem.resources.search_your_history
 import dev.kira.ui.designsystem.resources.try_another_keyword_or_clear_the
 import dev.kira.ui.designsystem.resources.with_files
-import dev.kira.ui.designsystem.theme.KiraSpacing
+import dev.kira.ui.kit.theme.KiraSpacing
 import org.jetbrains.compose.resources.stringResource
 
 @Immutable

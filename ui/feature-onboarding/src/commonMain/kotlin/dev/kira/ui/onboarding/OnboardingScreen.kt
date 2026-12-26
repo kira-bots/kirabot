@@ -69,9 +69,9 @@ import dev.kira.ui.designsystem.resources.onboarding_quick_connect
 import dev.kira.ui.designsystem.resources.onboarding_quick_connect_failed
 import dev.kira.ui.designsystem.resources.onboarding_quick_connect_hint
 import dev.kira.ui.designsystem.resources.onboarding_quick_key_placeholder
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraMotion
-import dev.kira.ui.designsystem.theme.KiraSpacing
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraMotion
+import dev.kira.ui.kit.theme.KiraSpacing
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import kotlinx.coroutines.launch

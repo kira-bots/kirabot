@@ -63,7 +63,7 @@ import dev.kira.ui.designsystem.components.KiraPlainIconButton
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraProgress
 import dev.kira.ui.designsystem.components.KiraSheet
-import dev.kira.ui.designsystem.components.KiraSectionActionHeader
+import dev.kira.ui.kit.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraVectorIcon
@@ -152,8 +152,8 @@ import dev.kira.ui.designsystem.resources.refresh
 import dev.kira.ui.designsystem.resources.remote_coding_computers_and_active_agent
 import dev.kira.ui.designsystem.resources.remove
 import dev.kira.ui.designsystem.resources.tap_what_changed_for_a_cited
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraSpacing
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraSpacing
 import org.jetbrains.compose.resources.stringResource
 
 @Immutable

@@ -115,8 +115,8 @@ import dev.kira.ui.designsystem.resources.threads_filter_all
 import dev.kira.ui.designsystem.resources.threads_filter_completed
 import dev.kira.ui.designsystem.resources.threads_filter_running
 import dev.kira.ui.designsystem.resources.threads_filter_waiting
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraSpacing
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraSpacing
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
 

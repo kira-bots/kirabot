@@ -36,9 +36,9 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraRadius
-import dev.kira.ui.designsystem.theme.LocalKiraReducedMotion
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraRadius
+import dev.kira.ui.kit.theme.LocalKiraReducedMotion
 import kotlin.math.PI
 import kotlin.math.sin
 

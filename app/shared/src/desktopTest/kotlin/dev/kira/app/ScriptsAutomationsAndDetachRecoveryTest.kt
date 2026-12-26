@@ -24,9 +24,9 @@ import dev.kira.ui.chat.ActiveChatAutomationUi
 import dev.kira.ui.chat.ChatMessageUi
 import dev.kira.ui.chat.ChatScreen
 import dev.kira.ui.chat.ChatScreenState
-import dev.kira.ui.designsystem.i18n.LocalAppLocale
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraTheme
+import dev.kira.ui.kit.i18n.LocalAppLocale
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import java.io.File

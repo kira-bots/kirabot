@@ -65,7 +65,7 @@ import dev.kira.ui.designsystem.resources.routines_step_count_one
 import dev.kira.ui.designsystem.resources.routines_step_count_other
 import dev.kira.ui.designsystem.resources.routines_step_label_fmt
 import dev.kira.ui.designsystem.resources.routines_step_placeholder
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
 @Immutable

@@ -1,7 +1,7 @@
 package dev.kira.app
 
-import dev.kira.ui.designsystem.files.FileSaveOutcome
-import dev.kira.ui.designsystem.files.FileSaver
+import dev.kira.ui.kit.files.FileSaveOutcome
+import dev.kira.ui.kit.files.FileSaver
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -130,8 +130,8 @@ import dev.kira.ui.designsystem.resources.today_title
 import dev.kira.ui.designsystem.resources.toggle_context_panel
 import dev.kira.ui.designsystem.resources.workspace_overview
 import dev.kira.ui.designsystem.security.KiraLockScreen
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraTheme
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraTheme
 import dev.kira.ui.inbox.InboxScreen
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString

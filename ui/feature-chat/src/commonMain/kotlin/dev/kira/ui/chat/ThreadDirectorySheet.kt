@@ -60,7 +60,7 @@ import dev.kira.ui.designsystem.resources.threads_filter_waiting
 import dev.kira.ui.designsystem.resources.threads_new
 import dev.kira.ui.designsystem.resources.threads_search_placeholder
 import dev.kira.ui.designsystem.resources.threads_title
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
 enum class ThreadDirectoryFilter(val key: String) {

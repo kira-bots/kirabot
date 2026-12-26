@@ -291,8 +291,8 @@ import dev.kira.ui.designsystem.resources.thinking_xhigh
 import dev.kira.ui.designsystem.resources.tools_data
 import dev.kira.ui.designsystem.resources.voice_direct_send_subtitle
 import dev.kira.ui.designsystem.resources.voice_direct_send_title
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraSpacing
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraSpacing
 import org.jetbrains.compose.resources.stringResource
 
 enum class SettingsSection {

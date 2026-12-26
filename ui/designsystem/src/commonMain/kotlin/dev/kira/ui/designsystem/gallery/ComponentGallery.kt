@@ -45,10 +45,10 @@ import dev.kira.ui.designsystem.components.KiraSlider
 import dev.kira.ui.designsystem.components.KiraSwitch
 import dev.kira.ui.designsystem.components.KiraTimePicker
 import dev.kira.ui.designsystem.components.KiraTopBar
-import dev.kira.ui.designsystem.components.kiraWindowSemantics
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraSpacing
-import dev.kira.ui.designsystem.theme.KiraTheme
+import dev.kira.ui.kit.components.kiraWindowSemantics
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraSpacing
+import dev.kira.ui.kit.theme.KiraTheme
 
 /**
  * One gallery entry: a stable [id] (test tag `gallery.<id>`), a title and the component under test. The entries

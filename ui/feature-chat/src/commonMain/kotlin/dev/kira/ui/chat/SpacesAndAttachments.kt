@@ -62,8 +62,8 @@ import dev.kira.ui.designsystem.components.KiraSwitch
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.kiraClickable
-import dev.kira.ui.designsystem.files.FileSaveOutcome
-import dev.kira.ui.designsystem.files.FileSaver
+import dev.kira.ui.kit.files.FileSaveOutcome
+import dev.kira.ui.kit.files.FileSaver
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.chat_attach_destination
@@ -81,7 +81,7 @@ import dev.kira.ui.designsystem.resources.space_name
 import dev.kira.ui.designsystem.resources.space_name_taken
 import dev.kira.ui.designsystem.resources.space_new
 import dev.kira.ui.designsystem.resources.space_new_body
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext

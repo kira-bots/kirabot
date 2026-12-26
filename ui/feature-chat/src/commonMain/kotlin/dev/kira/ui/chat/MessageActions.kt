@@ -87,7 +87,7 @@ import dev.kira.ui.designsystem.resources.chat_regenerate
 import dev.kira.ui.designsystem.resources.chat_send_edited_message
 import dev.kira.ui.designsystem.resources.chat_stop_reading
 import dev.kira.ui.designsystem.resources.chat_version_count
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
 

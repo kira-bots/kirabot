@@ -17,13 +17,13 @@ import dev.kira.ui.chat.ChatActions
 import dev.kira.ui.chat.ChatActionsSheet
 import dev.kira.ui.chat.ChatExportUi
 import dev.kira.ui.chat.ChatOrganizeUi
-import dev.kira.ui.designsystem.files.FileSaveOutcome
-import dev.kira.ui.designsystem.files.FileSaver
-import dev.kira.ui.designsystem.i18n.LocalAppLocale
+import dev.kira.ui.kit.files.FileSaveOutcome
+import dev.kira.ui.kit.files.FileSaver
+import dev.kira.ui.kit.i18n.LocalAppLocale
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.chat_actions_save_failed
 import dev.kira.ui.designsystem.resources.chat_actions_saved
-import dev.kira.ui.designsystem.theme.KiraTheme
+import dev.kira.ui.kit.theme.KiraTheme
 import dev.kira.ui.settings.BackupFailure
 import dev.kira.ui.settings.SettingsStatus
 import kotlinx.coroutines.CompletableDeferred

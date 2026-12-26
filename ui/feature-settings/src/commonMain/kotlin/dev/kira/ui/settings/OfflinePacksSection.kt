@@ -38,7 +38,7 @@ import dev.kira.ui.designsystem.resources.offline_packs_status_failed
 import dev.kira.ui.designsystem.resources.offline_packs_status_installed
 import dev.kira.ui.designsystem.resources.offline_packs_status_not_installed
 import dev.kira.ui.designsystem.resources.offline_packs_status_verifying
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
 enum class OfflinePackCapabilityUi { VAD, STT, EMBEDDINGS }

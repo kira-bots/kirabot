@@ -65,7 +65,7 @@ import dev.kira.ui.designsystem.resources.machines_pair_name
 import dev.kira.ui.designsystem.resources.machines_pair_start
 import dev.kira.ui.designsystem.resources.machines_pair_title
 import dev.kira.ui.designsystem.resources.machines_pair_waiting
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
 /** Why the last pairing attempt stopped (#55). */

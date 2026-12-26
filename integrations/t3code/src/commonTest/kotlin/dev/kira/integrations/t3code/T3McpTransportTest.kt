@@ -7,10 +7,12 @@ import dev.kira.security.net.EgressBroker
 import dev.kira.security.net.EgressLogSink
 import dev.kira.security.secrets.SecretRef
 import dev.kira.security.secrets.SecretStore
-import dev.kira.domain.mcp.McpCallResult
-import dev.kira.domain.mcp.McpClientPort
-import dev.kira.domain.mcp.McpServerEndpoint
-import dev.kira.domain.mcp.McpToolSpec
+import dev.kira.mcp.core.McpCallResult
+import dev.kira.mcp.core.McpClientPort
+import dev.kira.mcp.core.McpError
+import dev.kira.mcp.core.McpOutcome
+import dev.kira.mcp.core.McpServerEndpoint
+import dev.kira.mcp.core.McpToolSpec
 import dev.kira.domain.t3.T3MachineTarget
 import dev.kira.domain.t3.T3ModeLimit
 import kotlinx.coroutines.test.runTest
@@ -44,38 +46,38 @@ class T3McpTransportTest {
         var omitIds = false
 
         val fakeMcp = object : McpClientPort {
-            override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-            override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(emptyList<McpToolSpec>())
+            override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+            override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(emptyList<McpToolSpec>())
             override suspend fun callTool(
                 server: McpServerEndpoint,
                 toolName: String,
                 arguments: JsonObject,
-            ): Outcome<McpCallResult> {
+            ): McpOutcome<McpCallResult> {
                 seenCalls += Triple(toolName, server.extraHeaders, arguments)
                 if (failWithIsError) {
-                    return Outcome.Success(McpCallResult(text = "permission denied by T3", isError = true))
+                    return McpOutcome.Success(McpCallResult(text = "permission denied by T3", isError = true))
                 }
                 return when (toolName) {
-                    "t3_environment_read" -> Outcome.Success(
+                    "t3_environment_read" -> McpOutcome.Success(
                         McpCallResult("""{"environmentId":"env-1","label":"Mac","version":"0.2.0"}"""),
                     )
-                    "t3_thread_launch" -> Outcome.Success(
+                    "t3_thread_launch" -> McpOutcome.Success(
                         McpCallResult(if (omitIds) """{"status":"ok"}""" else """{"threadId":"th-99"}"""),
                     )
-                    "t3_thread_send" -> Outcome.Success(
+                    "t3_thread_send" -> McpOutcome.Success(
                         McpCallResult(if (omitIds) """{"status":"ok"}""" else """{"runId":"run-55"}"""),
                     )
-                    "t3_thread_interrupt" -> Outcome.Success(McpCallResult("""{"interrupted":true}"""))
-                    "t3_thread_wait" -> Outcome.Success(McpCallResult("""{"runId":"run-55","status":"completed"}"""))
-                    "t3_pending_request" -> Outcome.Success(
+                    "t3_thread_interrupt" -> McpOutcome.Success(McpCallResult("""{"interrupted":true}"""))
+                    "t3_thread_wait" -> McpOutcome.Success(McpCallResult("""{"runId":"run-55","status":"completed"}"""))
+                    "t3_pending_request" -> McpOutcome.Success(
                         McpCallResult("""{"requests":[{"requestId":"req-1","kind":"question","summary":"Deploy now?"}]}"""),
                     )
-                    else -> Outcome.Success(McpCallResult("{}"))
+                    else -> McpOutcome.Success(McpCallResult("{}"))
                 }
             }
 
-            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): Outcome<JsonElement> =
-                Outcome.Success(buildJsonObject { put("cursor", "c2"); put("truncated", false) })
+            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): McpOutcome<JsonElement> =
+                McpOutcome.Success(buildJsonObject { put("cursor", "c2"); put("truncated", false) })
         }
 
         val transport = T3McpTransport(fakeMcp)
@@ -132,11 +134,11 @@ class T3McpTransportTest {
         data class Call(val method: String, val name: String?, val extensions: Set<String>, val params: JsonObject)
         val calls = mutableListOf<Call>()
         val fakeMcp = object : McpClientPort {
-            override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-            override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(emptyList<McpToolSpec>())
+            override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+            override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(emptyList<McpToolSpec>())
             override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject) =
-                Outcome.Success(McpCallResult("{}"))
-            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): Outcome<JsonElement> =
+                McpOutcome.Success(McpCallResult("{}"))
+            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): McpOutcome<JsonElement> =
                 error("the session form of events/poll is not served by T3")
             override suspend fun callStateless(
                 server: McpServerEndpoint,
@@ -144,14 +146,14 @@ class T3McpTransportTest {
                 params: JsonObject,
                 name: String?,
                 extensions: Set<String>,
-            ): Outcome<JsonElement> {
+            ): McpOutcome<JsonElement> {
                 calls += Call(method, name, extensions, params)
                 val events = when (name) {
                     "thread.run_settled" -> """[{"eventId":"evt_a","timestamp":"2026-11-30T10:00:02Z","data":{"id":"m1","type":"thread.run_settled","threadId":"th-1","runId":"run-1","outcome":"completed","occurredAt":"2026-11-30T10:00:02Z"}}]"""
                     "thread.needs_input" -> """[{"eventId":"evt_b","timestamp":"2026-11-30T10:00:01Z","data":{"id":"m2","type":"thread.needs_input","threadId":"th-1","requestId":"r1","kind":"approval"}},{"eventId":"evt_c","timestamp":"2026-11-30T10:00:03Z","data":{"id":"m3","type":"thread.needs_input","threadId":null,"requestId":"r2","kind":"user_input"}}]"""
                     else -> "[]"
                 }
-                return Outcome.Success(Json.parseToJsonElement("""{"cursor":"boot.$name","truncated":${name == "thread.input_resolved"},"hasMore":false,"events":$events}"""))
+                return McpOutcome.Success(Json.parseToJsonElement("""{"cursor":"boot.$name","truncated":${name == "thread.input_resolved"},"hasMore":false,"events":$events}"""))
             }
         }
         val transport = T3McpTransport(fakeMcp)
@@ -181,12 +183,12 @@ class T3McpTransportTest {
     @Test fun classifiesT3RefusalCodes() = runTest {
         var body = ""
         val fakeMcp = object : McpClientPort {
-            override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-            override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(emptyList<McpToolSpec>())
+            override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+            override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(emptyList<McpToolSpec>())
             override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject) =
-                Outcome.Success(McpCallResult(text = body, isError = true))
-            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): Outcome<JsonElement> =
-                Outcome.Success(JsonObject(emptyMap()))
+                McpOutcome.Success(McpCallResult(text = body, isError = true))
+            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): McpOutcome<JsonElement> =
+                McpOutcome.Success(JsonObject(emptyMap()))
         }
         val transport = T3McpTransport(fakeMcp)
         suspend fun errorFor(text: String): KiraError {
@@ -210,12 +212,12 @@ class T3McpTransportTest {
     @Test fun listsTheMachinesModelsAndSendsTheChosenModelSelection() = runTest {
         val calls = mutableListOf<Pair<String, JsonObject>>()
         val fakeMcp = object : McpClientPort {
-            override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-            override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(emptyList<McpToolSpec>())
-            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> {
+            override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+            override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(emptyList<McpToolSpec>())
+            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): McpOutcome<McpCallResult> {
                 calls += toolName to arguments
                 return when (toolName) {
-                    "orchestrator_capabilities" -> Outcome.Success(
+                    "orchestrator_capabilities" -> McpOutcome.Success(
                         McpCallResult(
                             """{"parentThreadId":null,"inheritedProviderInstanceId":null,"inheritedModel":null,""" +
                                 """"runtimeMode":"approval-required","interactionMode":"default","providers":[""" +
@@ -225,12 +227,12 @@ class T3McpTransportTest {
                                 """],"features":{"appOwnedSubagents":false,"asyncPolling":true,"cancellation":true,"batchThreadCreation":false,"threadManagement":true,"incrementalThreadRead":true,"scheduledTasks":false,"maxBatchThreads":0}}""",
                         ),
                     )
-                    "t3_thread_launch" -> Outcome.Success(McpCallResult("""{"threadId":"th-1","projectId":"p1"}"""))
-                    else -> Outcome.Success(McpCallResult("{}"))
+                    "t3_thread_launch" -> McpOutcome.Success(McpCallResult("""{"threadId":"th-1","projectId":"p1"}"""))
+                    else -> McpOutcome.Success(McpCallResult("{}"))
                 }
             }
-            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): Outcome<JsonElement> =
-                Outcome.Success(JsonObject(emptyMap()))
+            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): McpOutcome<JsonElement> =
+                McpOutcome.Success(JsonObject(emptyMap()))
         }
         val transport = T3McpTransport(fakeMcp)
 
@@ -268,12 +270,12 @@ class T3McpTransportTest {
             """{"position":3,"itemId":"i3","runId":"run-2","createdBy":"agent","type":"assistant_message","status":"completed","title":null,"text":"Hello","textTruncated":false}""" +
             """],"nextPosition":4,"hasMore":false}"""
         val fakeMcp = object : McpClientPort {
-            override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-            override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(emptyList<McpToolSpec>())
-            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> =
-                Outcome.Success(McpCallResult(if (toolName == "t3_thread_read") payload else "{}"))
-            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): Outcome<JsonElement> =
-                Outcome.Success(JsonObject(emptyMap()))
+            override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+            override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(emptyList<McpToolSpec>())
+            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): McpOutcome<McpCallResult> =
+                McpOutcome.Success(McpCallResult(if (toolName == "t3_thread_read") payload else "{}"))
+            override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject): McpOutcome<JsonElement> =
+                McpOutcome.Success(JsonObject(emptyMap()))
         }
         val thread = assertIs<Outcome.Success<dev.kira.domain.t3.T3ThreadDto>>(T3McpTransport(fakeMcp).readThread(target, "th-7")).value
         assertEquals("Fix the build", thread.title)
@@ -290,27 +292,27 @@ class T3McpTransportTest {
 
     @Test fun hydratesRequestIdsParsesIsoTimestampsAndFramesEffectRpcOverWs() = runTest {
         val fakeMcp = object : McpClientPort {
-            override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-            override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(emptyList<McpToolSpec>())
-            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> =
+            override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+            override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(emptyList<McpToolSpec>())
+            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): McpOutcome<McpCallResult> =
                 when (toolName) {
                     "t3_pending_request" -> when (arguments["action"]?.jsonPrimitive?.content) {
-                        "list" -> Outcome.Success(McpCallResult("""{"requestIds":["req-9"]}"""))
-                        "read" -> Outcome.Success(
+                        "list" -> McpOutcome.Success(McpCallResult("""{"requestIds":["req-9"]}"""))
+                        "read" -> McpOutcome.Success(
                             McpCallResult("""{"request":{"requestId":"req-9","kind":"user_input","questions":[{"question":"Run migrations?"}]}}"""),
                         )
-                        else -> Outcome.Success(McpCallResult("{}"))
+                        else -> McpOutcome.Success(McpCallResult("{}"))
                     }
-                    "t3_thread_read" -> Outcome.Success(
+                    "t3_thread_read" -> McpOutcome.Success(
                         McpCallResult(
                             """{"thread":{"threadId":"th-iso","title":"ISO","status":"idle"},""" +
                                 """"items":[{"position":0,"type":"assistant_message","text":"Done","createdAt":"2026-12-01T12:00:00Z"}],"nextPosition":1}""",
                         ),
                     )
-                    else -> Outcome.Success(McpCallResult("{}"))
+                    else -> McpOutcome.Success(McpCallResult("{}"))
                 }
             override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
-                Outcome.Success(JsonObject(emptyMap()))
+                McpOutcome.Success(JsonObject(emptyMap()))
         }
         val transport = T3McpTransport(fakeMcp)
         val pending = assertIs<Outcome.Success<List<dev.kira.domain.t3.T3PendingRequestDto>>>(
@@ -352,27 +354,27 @@ class T3McpTransportTest {
 
     @Test fun malformedNonPrimitiveJsonFieldsDoNotThrowAndCommandIdsCarryRandomEntropy() = runTest {
         val fakeMcp = object : McpClientPort {
-            override suspend fun initialize(server: McpServerEndpoint) = Outcome.Success(JsonObject(emptyMap()))
-            override suspend fun listTools(server: McpServerEndpoint) = Outcome.Success(emptyList<McpToolSpec>())
-            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): Outcome<McpCallResult> =
+            override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
+            override suspend fun listTools(server: McpServerEndpoint) = McpOutcome.Success(emptyList<McpToolSpec>())
+            override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): McpOutcome<McpCallResult> =
                 when (toolName) {
-                    "t3_environment_read" -> Outcome.Success(McpCallResult("""{"environmentId":{"nested":1}}"""))
-                    "t3_thread_read" -> Outcome.Success(
+                    "t3_environment_read" -> McpOutcome.Success(McpCallResult("""{"environmentId":{"nested":1}}"""))
+                    "t3_thread_read" -> McpOutcome.Success(
                         McpCallResult(
                             """{"thread":{"threadId":"th-bad","title":["bad"],"status":{"x":1}},""" +
                                 """"items":[{"position":0,"role":{"bad":true},"type":[],"text":"hi"}],"nextPosition":1}""",
                         ),
                     )
-                    "t3_thread_launch" -> Outcome.Success(
+                    "t3_thread_launch" -> McpOutcome.Success(
                         McpCallResult(text = """{"_tag":{"bad":1},"code":[]}""", isError = true),
                     )
-                    "t3_pending_request" -> Outcome.Success(
+                    "t3_pending_request" -> McpOutcome.Success(
                         McpCallResult("""{"requests":[{"requestId":{"obj":1},"summary":"ignore me"}]}"""),
                     )
-                    else -> Outcome.Success(McpCallResult("{}"))
+                    else -> McpOutcome.Success(McpCallResult("{}"))
                 }
             override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
-                Outcome.Success(JsonObject(emptyMap()))
+                McpOutcome.Success(JsonObject(emptyMap()))
         }
         val transport = T3McpTransport(fakeMcp)
         assertIs<KiraError.InvalidRequest>(assertIs<Outcome.Failure>(transport.readEnvironment(target)).error)

@@ -11,7 +11,6 @@ dependencies {
     implementation(projects.core.database)
     implementation(libs.kira.security.secrets)
     implementation(projects.domain.mcp)
-    implementation(projects.integrations.mcpClient)
     implementation(projects.platform.audio)
     implementation(projects.platform.background)
     implementation(projects.platform.calendar)

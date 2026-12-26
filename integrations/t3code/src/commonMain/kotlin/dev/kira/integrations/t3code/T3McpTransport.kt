@@ -2,11 +2,12 @@ package dev.kira.integrations.t3code
 
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.domain.mcp.McpAuthKind
-import dev.kira.domain.mcp.McpCallResult
-import dev.kira.domain.mcp.McpClientPort
-import dev.kira.domain.mcp.McpServerEndpoint
-import dev.kira.domain.mcp.McpTransportKind
+import dev.kira.domain.mcp.toKiraOutcome
+import dev.kira.mcp.core.McpAuthKind
+import dev.kira.mcp.core.McpCallResult
+import dev.kira.mcp.core.McpClientPort
+import dev.kira.mcp.core.McpServerEndpoint
+import dev.kira.mcp.core.McpTransportKind
 import dev.kira.domain.t3.T3EnvironmentInfo
 import dev.kira.domain.t3.T3MachineTarget
 import dev.kira.domain.t3.T3MilestoneEvent
@@ -92,7 +93,7 @@ class T3McpTransport(
     }
 
     override suspend fun readEnvironment(target: T3MachineTarget): Outcome<T3EnvironmentInfo> =
-        when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_environment_read", JsonObject(emptyMap()))) {
+        when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_environment_read", JsonObject(emptyMap())).toKiraOutcome()) {
             is Outcome.Failure -> res
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed
@@ -112,7 +113,7 @@ class T3McpTransport(
         }
 
     override suspend fun listProjects(target: T3MachineTarget): Outcome<List<T3ProjectDto>> =
-        when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_project_list", JsonObject(emptyMap()))) {
+        when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_project_list", JsonObject(emptyMap())).toKiraOutcome()) {
             is Outcome.Failure -> res
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed
@@ -137,7 +138,7 @@ class T3McpTransport(
         }
 
     override suspend fun listThreads(target: T3MachineTarget): Outcome<List<T3ThreadDto>> =
-        when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_thread_list", buildJsonObject { put("allProjects", true) })) {
+        when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_thread_list", buildJsonObject { put("allProjects", true) }).toKiraOutcome()) {
             is Outcome.Failure -> res
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed
@@ -190,7 +191,7 @@ class T3McpTransport(
             put("threadId", threadId)
             if (afterPosition >= 0) put("afterPosition", afterPosition)
         }
-        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_thread_read", args)) {
+        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_thread_read", args).toKiraOutcome()) {
             is Outcome.Failure -> res
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed
@@ -258,7 +259,7 @@ class T3McpTransport(
                 put("cursor", cursors[name]?.let { JsonPrimitive(it) } ?: JsonNull)
                 put("maxEvents", MAX_EVENTS_PER_POLL)
             }
-            val res = mcp.callStateless(target.toMcpEndpoint(), "events/poll", params, name = name, extensions = setOf(EVENTS_EXTENSION))
+            val res = mcp.callStateless(target.toMcpEndpoint(), "events/poll", params, name = name, extensions = setOf(EVENTS_EXTENSION)).toKiraOutcome()
             val obj = when (res) {
                 is Outcome.Failure -> return res
                 is Outcome.Success -> res.value as? JsonObject
@@ -332,7 +333,7 @@ class T3McpTransport(
                 })
             }
         }
-        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_thread_launch", args)) {
+        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_thread_launch", args).toKiraOutcome()) {
             is Outcome.Failure -> res
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed
@@ -348,7 +349,7 @@ class T3McpTransport(
     }
 
     override suspend fun listModels(target: T3MachineTarget): Outcome<T3ModelCatalog> =
-        when (val res = mcp.callTool(target.toMcpEndpoint(), "orchestrator_capabilities", JsonObject(emptyMap()))) {
+        when (val res = mcp.callTool(target.toMcpEndpoint(), "orchestrator_capabilities", JsonObject(emptyMap())).toKiraOutcome()) {
             is Outcome.Failure -> res
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed
@@ -387,7 +388,7 @@ class T3McpTransport(
             put("mode", mode)
             put("clientRequestId", clientRequestId)
         }
-        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_thread_send", args)) {
+        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_thread_send", args).toKiraOutcome()) {
             is Outcome.Failure -> res
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed
@@ -413,7 +414,7 @@ class T3McpTransport(
             put("stop", stop)
             put("clientRequestId", clientRequestId)
         }
-        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_thread_interrupt", args)) {
+        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_thread_interrupt", args).toKiraOutcome()) {
             is Outcome.Failure -> res
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed
@@ -433,7 +434,7 @@ class T3McpTransport(
             if (runId != null) put("runId", runId)
             put("timeoutMs", timeoutMs)
         }
-        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_thread_wait", args)) {
+        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_thread_wait", args).toKiraOutcome()) {
             is Outcome.Failure -> res
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed
@@ -461,7 +462,7 @@ class T3McpTransport(
             put("action", "list")
             put("threadId", threadId)
         }
-        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_pending_request", args)) {
+        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_pending_request", args).toKiraOutcome()) {
             is Outcome.Failure -> res
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed
@@ -484,7 +485,7 @@ class T3McpTransport(
                             put("threadId", threadId)
                             put("requestId", reqId)
                         }
-                        val readRes = mcp.callTool(target.toMcpEndpoint(), "t3_pending_request", readArgs)
+                        val readRes = mcp.callTool(target.toMcpEndpoint(), "t3_pending_request", readArgs).toKiraOutcome()
                         if (readRes is Outcome.Failure && (readRes.error is KiraError.Auth || readRes.error is KiraError.Policy)) {
                             return readRes
                         }
@@ -510,7 +511,7 @@ class T3McpTransport(
             put("requestId", requestId)
             put("answers", answers)
         }
-        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_pending_request", args)) {
+        return when (val res = mcp.callTool(target.toMcpEndpoint(), "t3_pending_request", args).toKiraOutcome()) {
             is Outcome.Failure -> res
             is Outcome.Success -> when (val parsed = parseSuccessPayload(res.value)) {
                 is Outcome.Failure -> parsed

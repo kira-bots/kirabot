@@ -11,7 +11,7 @@ import dev.kira.core.model.PartKind
 import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
 import dev.kira.core.testing.InMemorySecretStore
-import dev.kira.domain.mcp.McpTransportKind
+import dev.kira.mcp.core.McpTransportKind
 import dev.kira.domain.orchestrator.ToolContext
 import dev.kira.domain.orchestrator.ToolOutcome
 import dev.kira.domain.tools.effects.Proposal

@@ -54,7 +54,7 @@ import dev.kira.domain.conversations.ConversationEngine
 import dev.kira.domain.conversations.ConversationManagementService
 import dev.kira.domain.conversations.DirectProviderTurnExecutor
 import dev.kira.domain.mcp.DaemonMcpClient
-import dev.kira.domain.mcp.McpClientPort
+import dev.kira.mcp.core.McpClientPort
 import dev.kira.domain.mcp.McpServerService
 import dev.kira.domain.mcp.RoutingMcpClient
 import dev.kira.domain.memory.AutomaticMemoryExtractor
@@ -197,8 +197,8 @@ import dev.kira.domain.voice.VoiceToolBridge
 import dev.kira.integrations.daemon.KiraDaemonClient
 import dev.kira.integrations.daemon.PlatformSshTransport
 import dev.kira.integrations.daemon.SshBootstrapOrchestrator
-import dev.kira.integrations.mcp.McpOAuthClient
-import dev.kira.integrations.mcp.StreamableHttpMcpClient
+import dev.kira.mcp.client.McpOAuthClient
+import dev.kira.mcp.client.StreamableHttpMcpClient
 import dev.kira.integrations.t3code.T3McpTransport
 import dev.kira.integrations.t3code.T3WsRpcBridge
 import dev.kira.security.oauth.OAuthBrowser

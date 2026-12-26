@@ -5,7 +5,7 @@ import dev.kira.app.di.isolatedKira
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.core.testing.InMemorySecretStore
-import dev.kira.domain.mcp.McpToolPolicyKind
+import dev.kira.mcp.core.McpToolPolicyKind
 import dev.kira.domain.memory.ExtractionPolicy
 import dev.kira.domain.memory.UserTurnSample
 import dev.kira.domain.orchestrator.DecisionTurnClassifier

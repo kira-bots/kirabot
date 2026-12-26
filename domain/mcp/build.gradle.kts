@@ -11,6 +11,8 @@ kotlin {
             api(libs.kira.security.crypto)
             api(libs.kira.security.secrets)
             api(projects.core.net)
+            api(libs.kira.mcp.core)
+            api(libs.kira.mcp.client)
             api(projects.domain.orchestrator)
             api(projects.domain.tools)
             implementation(projects.core.database)

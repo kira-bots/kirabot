@@ -32,7 +32,6 @@ kotlin {
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutines.test)
             implementation(projects.core.testing)
-            implementation(projects.integrations.mcpClient)
             implementation(projects.integrations.t3code)
             implementation(projects.integrations.daemonClient)
             implementation(libs.ktor.client.mock)

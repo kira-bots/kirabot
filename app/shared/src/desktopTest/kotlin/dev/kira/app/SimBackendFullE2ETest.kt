@@ -10,7 +10,7 @@ import dev.kira.security.net.EgressPurpose
 import dev.kira.security.net.Origin
 import dev.kira.security.secrets.SecretRef
 import dev.kira.core.testing.InMemorySecretStore
-import dev.kira.domain.mcp.McpToolPolicyKind
+import dev.kira.mcp.core.McpToolPolicyKind
 import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.notifications.CalendarEventDto
 import dev.kira.domain.notifications.CalendarPort

@@ -60,7 +60,7 @@ import dev.kira.ui.designsystem.resources.model_setup_transcription
 import dev.kira.ui.designsystem.resources.save_provider
 import dev.kira.ui.designsystem.resources.server_base_url
 import dev.kira.ui.designsystem.resources.your_api_key_is_stored_in
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 

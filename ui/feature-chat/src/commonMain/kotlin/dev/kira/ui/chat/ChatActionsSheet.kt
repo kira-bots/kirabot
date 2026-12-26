@@ -56,9 +56,9 @@ import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.kiraClickable
-import dev.kira.ui.designsystem.files.FileSaveOutcome
-import dev.kira.ui.designsystem.files.FileSaver
-import dev.kira.ui.designsystem.files.safeFileStem
+import dev.kira.ui.kit.files.FileSaveOutcome
+import dev.kira.ui.kit.files.FileSaver
+import dev.kira.ui.kit.files.safeFileStem
 import dev.kira.ui.designsystem.i18n.localizedChatTitle
 import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
@@ -107,7 +107,7 @@ import dev.kira.ui.designsystem.resources.chats_delete_subchats_body_fmt
 import dev.kira.ui.designsystem.resources.chats_delete_subchats_title
 import dev.kira.ui.designsystem.resources.chats_delete_with_subchats_fmt
 import dev.kira.ui.designsystem.resources.close
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 

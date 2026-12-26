@@ -72,8 +72,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraRadius
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraRadius
 import io.github.apdelrahman1911.kira.ui.ExperimentalKiraUiApi
 import io.github.apdelrahman1911.kira.ui.button.AdaptiveButton
 import io.github.apdelrahman1911.kira.ui.button.AdaptiveIconButton

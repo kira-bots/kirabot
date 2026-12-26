@@ -29,7 +29,7 @@ import dev.kira.ui.designsystem.resources.remote_browser_text_placeholder
 import dev.kira.ui.designsystem.resources.remote_browser_viewport_desktop
 import dev.kira.ui.designsystem.resources.remote_browser_viewport_mobile
 import dev.kira.ui.designsystem.resources.remote_browser_waiting_frame
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
 typealias RemoteViewportMode = dev.kira.browser.ui.RemoteViewportMode

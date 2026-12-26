@@ -54,7 +54,7 @@ import dev.kira.ui.designsystem.resources.reminder_past
 import dev.kira.ui.designsystem.resources.reminder_schedule
 import dev.kira.ui.designsystem.resources.reminder_time
 import dev.kira.ui.designsystem.resources.reminder_title
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.datetime.DateTimeUnit

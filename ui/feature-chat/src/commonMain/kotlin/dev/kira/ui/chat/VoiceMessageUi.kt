@@ -59,7 +59,7 @@ import dev.kira.ui.designsystem.resources.voice_stop_playback
 import dev.kira.ui.designsystem.resources.voice_stop_recording
 import dev.kira.ui.designsystem.resources.voice_transcribing
 import dev.kira.ui.designsystem.resources.voice_transcript
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
 /** Why a voice message has no transcript yet; the recording itself is always kept (AT-VMSG-02). */

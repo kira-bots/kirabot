@@ -19,7 +19,7 @@ import dev.kira.ui.designsystem.resources.browser_takeover_unavailable
 import dev.kira.ui.designsystem.resources.browser_target_daemon
 import dev.kira.ui.designsystem.resources.browser_target_daemon_fmt
 import dev.kira.ui.designsystem.resources.browser_target_phone
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
 typealias LiveBrowserStatusUi = dev.kira.browser.ui.LiveBrowserStatusUi

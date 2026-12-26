@@ -9,8 +9,8 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.runComposeUiTest
-import dev.kira.ui.designsystem.theme.KiraTheme
-import dev.kira.ui.designsystem.theme.LocalKiraReducedMotion
+import dev.kira.ui.kit.theme.KiraTheme
+import dev.kira.ui.kit.theme.LocalKiraReducedMotion
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals

@@ -21,7 +21,7 @@ import dev.kira.ui.designsystem.i18n.ProvideKiraLocale
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.settings_backup_wrong_passphrase
 import dev.kira.ui.designsystem.security.KiraLockScreen
-import dev.kira.ui.designsystem.theme.KiraTheme
+import dev.kira.ui.kit.theme.KiraTheme
 import dev.kira.ui.settings.BackupFailure
 import dev.kira.ui.settings.SettingsStatus
 import dev.kira.ui.settings.StoreRecoverySheet

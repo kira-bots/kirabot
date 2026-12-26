@@ -102,8 +102,8 @@ import dev.kira.ui.designsystem.resources.daemon_tailscale_label
 import dev.kira.ui.designsystem.resources.daemon_tailscale_nonce
 import dev.kira.ui.designsystem.resources.daemon_tailscale_port
 import dev.kira.ui.designsystem.resources.diagnostics_copied
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraRadius
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraRadius
 import org.jetbrains.compose.resources.stringResource
 
 enum class DaemonSetupTab(val tag: String) {

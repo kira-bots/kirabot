@@ -64,7 +64,7 @@ import dev.kira.ui.designsystem.resources.mcp_add_start
 import dev.kira.ui.designsystem.resources.mcp_add_title
 import dev.kira.ui.designsystem.resources.mcp_add_token
 import dev.kira.ui.designsystem.resources.mcp_add_waiting
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
 /** Why the last attempt to add an MCP server stopped (#55). */

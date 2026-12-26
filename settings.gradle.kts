@@ -117,6 +117,23 @@ dependencyResolutionManagement {
                 includeGroup("dev.kira.agent")
             }
         }
+        maven {
+            name = "kiraUiKitGitHubPackages"
+            url = uri("https://maven.pkg.github.com/kira-bots/kira-ui-kit")
+            credentials {
+                username = providers.environmentVariable("GITHUB_ACTOR")
+                    .orElse(providers.gradleProperty("gpr.user"))
+                    .orElse("kira-bots")
+                    .get()
+                password = providers.environmentVariable("GITHUB_TOKEN")
+                    .orElse(providers.gradleProperty("gpr.key"))
+                    .orElse("")
+                    .get()
+            }
+            content {
+                includeGroup("dev.kira.ui")
+            }
+        }
     }
 }
 

@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.height
 import dev.kira.ui.designsystem.components.KiraMessageBubble
 import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.ProvideKiraLocale
-import dev.kira.ui.designsystem.theme.KiraTheme
+import dev.kira.ui.kit.theme.KiraTheme
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

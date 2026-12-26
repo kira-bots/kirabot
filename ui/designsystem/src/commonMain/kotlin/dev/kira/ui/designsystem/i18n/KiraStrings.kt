@@ -1,5 +1,7 @@
 package dev.kira.ui.designsystem.i18n
 
+import dev.kira.ui.kit.i18n.LocalAppLocale
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable

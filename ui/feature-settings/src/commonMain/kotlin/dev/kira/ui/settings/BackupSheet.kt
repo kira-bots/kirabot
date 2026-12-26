@@ -64,7 +64,7 @@ import dev.kira.ui.designsystem.resources.settings_diagnostics_ready
 import dev.kira.ui.designsystem.resources.store_recovery_body
 import dev.kira.ui.designsystem.resources.store_recovery_restore_device
 import dev.kira.ui.designsystem.resources.store_recovery_title
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
 /** Backup passphrases shorter than this are refused by the backup service. */

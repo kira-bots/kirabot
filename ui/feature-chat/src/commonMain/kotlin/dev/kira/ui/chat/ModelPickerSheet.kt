@@ -141,7 +141,7 @@ import dev.kira.ui.designsystem.resources.thinking_medium
 import dev.kira.ui.designsystem.resources.thinking_minimal
 import dev.kira.ui.designsystem.resources.thinking_none
 import dev.kira.ui.designsystem.resources.thinking_xhigh
-import dev.kira.ui.designsystem.theme.Kira
+import dev.kira.ui.kit.theme.Kira
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 

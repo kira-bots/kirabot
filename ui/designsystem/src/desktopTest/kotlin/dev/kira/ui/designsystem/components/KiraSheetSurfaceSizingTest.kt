@@ -1,5 +1,10 @@
 package dev.kira.ui.designsystem.components
 
+import dev.kira.ui.kit.components.sheetFillsPresentationSurface
+import dev.kira.ui.kit.components.kiraSheetSurfaceSizing
+import dev.kira.ui.markdown.isFirstStrongRtl
+import dev.kira.ui.markdown.formatInlineMarkdown
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,8 +28,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraTheme
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraTheme
 import java.io.File
 import javax.imageio.ImageIO
 import kotlin.test.Test

@@ -181,8 +181,8 @@ import dev.kira.ui.designsystem.resources.preferences_facts_and_commitments_from
 import dev.kira.ui.designsystem.resources.sensitive
 import dev.kira.ui.designsystem.resources.switch_back_to_all_to_see
 import dev.kira.ui.designsystem.resources.what_kira_remembers_for_you_stored
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraSpacing
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraSpacing
 import kotlinx.datetime.LocalDateTime
 import org.jetbrains.compose.resources.stringArrayResource
 import org.jetbrains.compose.resources.stringResource

@@ -48,7 +48,7 @@ import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraPlainIconButton
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
-import dev.kira.ui.designsystem.components.KiraSectionActionHeader
+import dev.kira.ui.kit.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
@@ -80,8 +80,8 @@ import dev.kira.ui.designsystem.resources.snooze_15m
 import dev.kira.ui.designsystem.resources.urgent
 import dev.kira.ui.designsystem.resources.worklog_tool_failed
 import dev.kira.ui.designsystem.resources.your_schedule_is_clear_today
-import dev.kira.ui.designsystem.theme.Kira
-import dev.kira.ui.designsystem.theme.KiraSpacing
+import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraSpacing
 import kotlinx.datetime.LocalDateTime
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource

@@ -39,6 +39,7 @@ kira-llm-kit = "0.1.0"
 kira-security-kit = "0.1.0"
 kira-mcp-kit = "0.1.0"
 kira-agent-core = "0.1.0"
+kira-ui-kit = "0.1.0"
 
 android-compileSdk = "37"
 android-targetSdk = "36"
@@ -107,6 +108,8 @@ kira-agent-tools = { module = "dev.kira.agent:agent-tools", version.ref = "kira-
 kira-agent-memory = { module = "dev.kira.agent:agent-memory", version.ref = "kira-agent-core" }
 kira-agent-conversations = { module = "dev.kira.agent:agent-conversations", version.ref = "kira-agent-core" }
 kira-agent-orchestrator = { module = "dev.kira.agent:agent-orchestrator", version.ref = "kira-agent-core" }
+kira-markdown = { module = "dev.kira.ui:kira-markdown", version.ref = "kira-ui-kit" }
+kira-ui-kit = { module = "dev.kira.ui:kira-ui-kit", version.ref = "kira-ui-kit" }
 
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

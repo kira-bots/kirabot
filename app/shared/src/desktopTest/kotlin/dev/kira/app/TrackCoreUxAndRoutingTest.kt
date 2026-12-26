@@ -467,7 +467,7 @@ class TrackCoreUxAndRoutingTest {
             stdioSupported = false,
         )
         setContent {
-            dev.kira.ui.designsystem.theme.KiraTheme(dark = true) {
+            dev.kira.ui.kit.theme.KiraTheme(dark = true) {
                 dev.kira.ui.mcp.McpServersScreen(
                     state = state,
                     onAddServer = {},

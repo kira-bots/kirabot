@@ -936,7 +936,8 @@
         "params": {
           "selector": {
             "resource_id": "machines.remove.mac-studio-1"
-          }
+          },
+          "direction": "up"
         }
       },
       "expect": {

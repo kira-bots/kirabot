@@ -143,15 +143,13 @@ class DaemonBrowserAdapter(
  */
 class CompositeBrowserSessionPort(
     phoneBrowser: BrowserSessionPort,
-    daemonBrowser: DaemonBrowserAdapter,
-    scope: CoroutineScope,
-    autoPreferDaemon: () -> Boolean = { true },
+    daemonBrowser: BrowserSessionPort,
+    scope: CoroutineScope? = null,
 ) : BrowserSessionPort {
     private val kitComposite = dev.kira.browser.remote.CompositeBrowserSessionPort(
         phoneBrowser = phoneBrowser.toKitBrowserPort(),
-        daemonBrowser = daemonBrowser.kitAdapter,
+        daemonBrowser = if (daemonBrowser is DaemonBrowserAdapter) daemonBrowser.kitAdapter else daemonBrowser.toKitBrowserPort(),
         scope = scope,
-        autoPreferDaemon = autoPreferDaemon,
     )
 
     override val supported: Boolean get() = kitComposite.supported

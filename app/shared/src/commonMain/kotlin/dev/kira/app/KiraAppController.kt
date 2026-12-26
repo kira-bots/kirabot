@@ -1,5 +1,7 @@
 package dev.kira.app
 
+import dev.kira.browser.core.BrowserAction
+
 import dev.kira.app.di.KiraRuntime
 import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.SEVEN_DAY_TRASH_MILLIS
@@ -44,7 +46,7 @@ import dev.kira.domain.memory.ChatContextPreset
 import dev.kira.domain.memory.MemoryEdit
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.notifications.ReminderService
-import dev.kira.domain.orchestrator.BrowserTarget
+import dev.kira.browser.core.BrowserTarget
 import dev.kira.domain.orchestrator.ConsultDecisionModelTool
 import dev.kira.domain.orchestrator.DecisionModelConfigResolver
 import dev.kira.domain.orchestrator.KiraAssistant
@@ -107,7 +109,7 @@ import dev.kira.ui.chat.ModelPickerUi
 import dev.kira.ui.chat.PendingAttachmentUi
 import dev.kira.ui.chat.PendingBrowserSecretUi
 import dev.kira.ui.chat.RemoteBrowserCanvasUiState
-import dev.kira.ui.chat.RemoteViewportMode
+import dev.kira.browser.ui.RemoteViewportMode
 import dev.kira.ui.chat.SpawnedThreadCardUi
 import dev.kira.ui.chat.TurnCostItemUi
 import dev.kira.ui.chat.VoiceComposerUi

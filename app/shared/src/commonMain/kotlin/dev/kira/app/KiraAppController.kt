@@ -6,10 +6,10 @@ import dev.kira.app.di.KiraRuntime
 import dev.kira.app.di.PlatformServices
 import dev.kira.app.di.SEVEN_DAY_TRASH_MILLIS
 import dev.kira.app.di.isCleartextAllowedForSearchOrigin
-import dev.kira.core.net.Origin
+import dev.kira.security.net.Origin
 import kotlinx.coroutines.awaitAll
 import dev.kira.core.common.SimpleLock
-import dev.kira.core.crypto.Sha256
+import dev.kira.security.crypto.Sha256
 import dev.kira.core.database.AttachmentStore
 import dev.kira.core.database.SearchQuery
 import dev.kira.core.database.StoreKeyLock
@@ -33,9 +33,9 @@ import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
 import dev.kira.core.model.ThreadStatus
 import dev.kira.core.model.map
-import dev.kira.core.secrets.SecretRef
-import dev.kira.core.secrets.UserAuthAvailability
-import dev.kira.core.secrets.UserAuthResult
+import dev.kira.security.secrets.SecretRef
+import dev.kira.security.secrets.UserAuthAvailability
+import dev.kira.security.secrets.UserAuthResult
 import dev.kira.domain.conversations.ActiveBranchResolver
 import dev.kira.domain.conversations.ConversationEngine
 import dev.kira.domain.conversations.OutgoingAttachment
@@ -89,7 +89,7 @@ import dev.kira.domain.voice.RouteTranscriber
 import dev.kira.domain.voice.TranscriptionRouting
 import dev.kira.domain.voice.VoiceMessageService
 import dev.kira.domain.voice.WavCodec
-import dev.kira.platform.oauth.OAuthBrowser
+import dev.kira.security.oauth.OAuthBrowser
 import dev.kira.platform.sharein.ShareIntakeBridge
 import dev.kira.platform.sharein.SharedPayload
 import dev.kira.ui.chat.ActiveChatAutomationUi
@@ -1085,7 +1085,7 @@ class KiraAppController(
             prev != null && prev.first == nativeTuple && (nowMs - prev.second) in 0L until PUSH_REGISTER_DEDUPE_TTL_MS
         }
         val kid = "k1"
-        val keyRef = dev.kira.core.secrets.SecretRef("push.e2ee.$kid")
+        val keyRef = dev.kira.security.secrets.SecretRef("push.e2ee.$kid")
         val keyBytes = runCatching { rt.secrets.get(keyRef) }.getOrNull()
             ?.takeIf { it.size == 32 }
             ?: dev.kira.core.common.SecureRandomSource.random.nextBytes(32).also { generated ->
@@ -1096,13 +1096,13 @@ class KiraAppController(
         val pushHandle = if (skipRelayRegister) {
             existingHandle
         } else {
-            val origin = dev.kira.core.net.Origin.parse(relayUrl) ?: return
+            val origin = dev.kira.security.net.Origin.parse(relayUrl) ?: return
             rt.policy.replaceForPurposes(
-                setOf(dev.kira.core.net.EgressPurpose.PUSH_RELAY),
+                setOf(dev.kira.security.net.EgressPurpose.PUSH_RELAY),
                 listOf(
-                    dev.kira.core.net.AllowedDestination(
+                    dev.kira.security.net.AllowedDestination(
                         origin = origin,
-                        purposes = setOf(dev.kira.core.net.EgressPurpose.PUSH_RELAY),
+                        purposes = setOf(dev.kira.security.net.EgressPurpose.PUSH_RELAY),
                         allowCleartext = origin.host == "127.0.0.1" || origin.host == "localhost",
                         label = "Kira Push Relay",
                     ),
@@ -1381,7 +1381,7 @@ class KiraAppController(
             }
             Triple(rt.store.daemons.list().filter { it.enabled != 0L }, policy.redactOnLockScreen, sound)
         }
-        val fingerprint = "$relayUrl|$pushHandle|$kid|$redactLockScreen|$soundName|${dev.kira.core.crypto.Sha256.hex(keyB64)}"
+        val fingerprint = "$relayUrl|$pushHandle|$kid|$redactLockScreen|$soundName|${dev.kira.security.crypto.Sha256.hex(keyB64)}"
         val nowMs = rt.clock.nowMillis()
         for (daemon in daemons) {
             if (!force) {

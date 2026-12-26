@@ -2,13 +2,13 @@ package dev.kira.domain.notifications
 
 import dev.kira.core.common.KiraClock
 import dev.kira.core.common.SimpleLock
-import dev.kira.core.crypto.Sha256
-import dev.kira.core.crypto.SymmetricCrypto
+import dev.kira.security.crypto.Sha256
+import dev.kira.security.crypto.SymmetricCrypto
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText

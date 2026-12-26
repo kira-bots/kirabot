@@ -4,8 +4,8 @@ import dev.kira.app.di.isolatedKira
 import dev.kira.core.common.KiraClock
 import dev.kira.core.database.StoreKeyLock
 import dev.kira.core.database.StoreSession
-import dev.kira.core.secrets.SecretRef
-import dev.kira.core.secrets.UserAuthAvailability
+import dev.kira.security.secrets.SecretRef
+import dev.kira.security.secrets.UserAuthAvailability
 import dev.kira.core.testing.FakeUserPresenceVault
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.ui.settings.AppLockFailure

@@ -2,7 +2,7 @@ package dev.kira.integrations.mcp
 
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.secrets.SecretRef
+import dev.kira.security.secrets.SecretRef
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.mcp.McpAuthKind
 import dev.kira.domain.mcp.McpServerEndpoint

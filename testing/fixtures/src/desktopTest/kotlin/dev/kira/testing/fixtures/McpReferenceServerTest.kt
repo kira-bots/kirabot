@@ -10,11 +10,11 @@ import dev.kira.core.model.EffectState
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
-import dev.kira.core.net.DestinationPolicy
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.EgressResult
-import dev.kira.core.net.InMemoryEgressLog
+import dev.kira.security.net.DestinationPolicy
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.EgressResult
+import dev.kira.security.net.InMemoryEgressLog
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.mcp.McpAuthKind
 import dev.kira.domain.mcp.McpServerEndpoint

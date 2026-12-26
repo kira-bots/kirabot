@@ -6,7 +6,7 @@ import dev.kira.core.model.MessageRole
 import dev.kira.core.model.ProviderAccountId
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.WireValue
-import dev.kira.core.secrets.SecretRef
+import dev.kira.security.secrets.SecretRef
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 

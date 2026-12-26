@@ -2,7 +2,7 @@ package dev.kira.domain.orchestrator
 
 import dev.kira.core.model.ProviderAccountId
 import dev.kira.core.model.RouteId
-import dev.kira.core.secrets.SecretRef
+import dev.kira.security.secrets.SecretRef
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.Dialect
 import dev.kira.domain.providers.ModelRole

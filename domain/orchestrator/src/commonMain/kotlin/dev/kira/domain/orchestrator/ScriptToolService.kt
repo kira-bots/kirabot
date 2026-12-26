@@ -4,7 +4,8 @@ import dev.kira.core.common.KiraClock
 import dev.kira.core.database.KiraStore
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.net.EgressBroker
+import dev.kira.core.net.toKiraOutcome
+import dev.kira.security.net.EgressBroker
 import dev.kira.domain.memory.CredentialFilter
 import dev.kira.domain.tools.daemon.DaemonBridgePort
 import dev.kira.domain.tools.effects.DispatchResult
@@ -449,7 +450,7 @@ class ScriptToolService(
                         return failReport(script, index, kind, "http_get only allows https:// URLs (got '$rawUrl')", startedMs, executedCount, lastSnapshot, tainted)
                     }
                     val reader = broker.urlReader(maxRedirects = 3, maxBodyBytes = 512L * 1024L)
-                    when (val fetched = reader.read(rawUrl)) {
+                    when (val fetched = reader.read(rawUrl).toKiraOutcome()) {
                         is Outcome.Failure -> {
                             return failReport(script, index, kind, fetched.error.detail ?: fetched.error.messageKey, startedMs, executedCount, lastSnapshot, tainted)
                         }

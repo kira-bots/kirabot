@@ -8,7 +8,7 @@ kotlin {
         commonMain.dependencies {
             api(projects.core.model)
             api(projects.core.common)
-            api(projects.core.crypto)
+            api(libs.kira.security.crypto)
             api(projects.core.net)
             api(projects.domain.memory)
             api(projects.domain.orchestrator)

@@ -3,10 +3,10 @@ package dev.kira.app
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import dev.kira.app.di.isolatedKira
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.secrets.SecretRef
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.secrets.SecretRef
 import dev.kira.core.testing.InMemorySecretStore
-import dev.kira.platform.oauth.DesktopOAuthBrowser
+import dev.kira.security.oauth.DesktopOAuthBrowser
 import dev.kira.ui.machines.MachineAccess
 import dev.kira.ui.machines.MachinePairingInput
 import dev.kira.ui.machines.MachinePairingProblem

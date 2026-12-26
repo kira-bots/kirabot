@@ -1,15 +1,15 @@
 package dev.kira.domain.notifications
 
-import dev.kira.core.crypto.SymmetricCrypto
+import dev.kira.security.crypto.SymmetricCrypto
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.net.AllowedDestination
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressLogEntry
-import dev.kira.core.net.EgressLogSink
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
-import dev.kira.core.net.DestinationPolicy
+import dev.kira.security.net.AllowedDestination
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressLogEntry
+import dev.kira.security.net.EgressLogSink
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
+import dev.kira.security.net.DestinationPolicy
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.ContentType

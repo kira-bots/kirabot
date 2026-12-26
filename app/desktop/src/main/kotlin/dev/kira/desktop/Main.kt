@@ -31,9 +31,9 @@ import dev.kira.platform.audio.DesktopAudioIO
 import dev.kira.platform.audio.DesktopSpeechPort
 import dev.kira.platform.background.DesktopBackgroundScheduler
 import dev.kira.platform.calendar.DesktopCalendarPort
-import dev.kira.platform.keystore.DesktopSecretStores
+import dev.kira.security.keystore.DesktopSecretStores
 import dev.kira.platform.notifications.DesktopLocalNotifier
-import dev.kira.platform.oauth.DesktopOAuthBrowser
+import dev.kira.security.oauth.DesktopOAuthBrowser
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.awt.GraphicsEnvironment

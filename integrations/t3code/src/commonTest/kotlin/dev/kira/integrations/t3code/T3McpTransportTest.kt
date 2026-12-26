@@ -2,11 +2,11 @@ package dev.kira.integrations.t3code
 
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.net.DestinationPolicy
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressLogSink
-import dev.kira.core.secrets.SecretRef
-import dev.kira.core.secrets.SecretStore
+import dev.kira.security.net.DestinationPolicy
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressLogSink
+import dev.kira.security.secrets.SecretRef
+import dev.kira.security.secrets.SecretStore
 import dev.kira.domain.mcp.McpCallResult
 import dev.kira.domain.mcp.McpClientPort
 import dev.kira.domain.mcp.McpServerEndpoint

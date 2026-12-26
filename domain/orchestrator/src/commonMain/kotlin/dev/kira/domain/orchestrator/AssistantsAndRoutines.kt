@@ -7,9 +7,10 @@ import dev.kira.core.model.MessageRole
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
+import dev.kira.core.net.toKiraOutcome
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
 import dev.kira.domain.memory.CredentialFilter
 import dev.kira.domain.memory.KnowledgeSearcher
 import dev.kira.domain.providers.DialectPortResolver
@@ -649,7 +650,7 @@ fun webhookEffectExecutor(
             headers = headers,
             maxBodyBytes = 64L * 1024L,
             method = methodName,
-        )
+        ).toKiraOutcome()
         when (outcome) {
             is Outcome.Success -> {
                 val resp = outcome.value

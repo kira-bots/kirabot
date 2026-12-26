@@ -8,10 +8,10 @@ kotlin {
         commonMain.dependencies {
             api(projects.core.model)
             api(projects.core.common)
-            api(projects.core.secrets)
+            api(libs.kira.security.secrets)
             api(projects.core.net)
             implementation(projects.core.database)
-            implementation(projects.core.crypto)
+            implementation(libs.kira.security.crypto)
             implementation(projects.core.logging)
             api(libs.kotlinx.coroutines.core)
             api(libs.kotlinx.serialization.json)

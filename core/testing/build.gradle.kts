@@ -7,7 +7,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             implementation(projects.core.database)
-            implementation(projects.core.secrets)
+            implementation(libs.kira.security.secrets)
             implementation(libs.kotlinx.coroutines.core)
         }
     }

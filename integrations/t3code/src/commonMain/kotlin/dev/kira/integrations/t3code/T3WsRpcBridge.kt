@@ -4,11 +4,11 @@ import dev.kira.core.common.SecureRandomSource
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
 import dev.kira.core.net.toKiraError
-import dev.kira.core.secrets.SecretStore
+import dev.kira.security.secrets.SecretStore
 import dev.kira.domain.t3.T3MachineTarget
 import dev.kira.domain.t3.T3RuntimeApprovalDto
 import dev.kira.domain.t3.T3ThreadDiffDto

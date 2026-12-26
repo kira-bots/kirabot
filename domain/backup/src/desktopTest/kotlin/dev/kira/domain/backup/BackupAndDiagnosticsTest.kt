@@ -1,7 +1,7 @@
 package dev.kira.domain.backup
 
-import dev.kira.core.crypto.Ed25519
-import dev.kira.core.crypto.SymmetricCrypto
+import dev.kira.security.crypto.Ed25519
+import dev.kira.security.crypto.SymmetricCrypto
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.KiraStoreOpener
 import dev.kira.core.database.StoreKeyProvider

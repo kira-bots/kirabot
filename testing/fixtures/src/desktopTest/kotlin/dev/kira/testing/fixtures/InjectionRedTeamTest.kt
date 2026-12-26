@@ -19,9 +19,9 @@ import dev.kira.core.model.ProviderAccountId
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
-import dev.kira.core.net.DestinationPolicy
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressLogSink
+import dev.kira.security.net.DestinationPolicy
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressLogSink
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.memory.CredentialFilter
 import dev.kira.domain.memory.ExtractionCandidate

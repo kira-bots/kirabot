@@ -8,16 +8,17 @@ import dev.kira.core.model.ProviderAccountId
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
-import dev.kira.core.net.AllowedDestination
-import dev.kira.core.net.DestinationPolicy
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.EngineFactory
-import dev.kira.core.net.HostResolver
-import dev.kira.core.net.InMemoryEgressLog
-import dev.kira.core.net.IpAddress
-import dev.kira.core.net.Origin
-import dev.kira.core.net.SsrfGuard
+import dev.kira.security.net.AllowedDestination
+import dev.kira.security.net.DestinationPolicy
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.EngineFactory
+import dev.kira.security.net.HostResolver
+import dev.kira.security.net.InMemoryEgressLog
+import dev.kira.security.net.IpAddress
+import dev.kira.security.net.NetOutcome
+import dev.kira.security.net.Origin
+import dev.kira.security.net.SsrfGuard
 import dev.kira.domain.conversations.TurnComplexity
 import dev.kira.domain.providers.AuthKind
 import dev.kira.domain.providers.BackgroundCall
@@ -533,7 +534,7 @@ class DecisionAndWebSearchTest {
 
             // SsrfGuard for url_read MUST stay unweakened against the exact same private LAN address.
             val ssrfBlocked = broker.urlReader().read("http://192.168.1.50:8080/secret")
-            assertTrue(ssrfBlocked is Outcome.Failure, "url_read must still block private LAN IP via SsrfGuard")
+            assertTrue(ssrfBlocked is NetOutcome.Failure, "url_read must still block private LAN IP via SsrfGuard")
 
             // HTTP 403 from SearXNG must emit a clear actionable settings.yml format: json hint.
             searxStatus = HttpStatusCode.Forbidden

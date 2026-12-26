@@ -5,8 +5,8 @@ import dev.kira.browser.core.BrowserSecretVault
 import dev.kira.core.common.KiraClock
 import dev.kira.core.database.KiraStore
 import dev.kira.core.model.Outcome
-import dev.kira.core.secrets.SecretRef
-import dev.kira.core.secrets.SecretStore
+import dev.kira.security.secrets.SecretRef
+import dev.kira.security.secrets.SecretStore
 import kotlinx.coroutines.flow.StateFlow
 
 typealias BrowserSecretEntry = dev.kira.browser.core.BrowserSecretEntry

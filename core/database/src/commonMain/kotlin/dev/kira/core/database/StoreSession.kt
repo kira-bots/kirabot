@@ -1,7 +1,7 @@
 package dev.kira.core.database
 
 import dev.kira.core.model.KiraError
-import dev.kira.core.secrets.SecretStoreException
+import dev.kira.security.secrets.SecretStoreException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow

@@ -1,7 +1,7 @@
 package dev.kira.domain.backup
 
 import dev.kira.core.common.KiraClock
-import dev.kira.core.crypto.Ed25519
+import dev.kira.security.crypto.Ed25519
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.KiraStoreOpener
 import dev.kira.core.database.LifeItemSaveResult
@@ -10,13 +10,13 @@ import dev.kira.core.database.StoreOpenResult
 import dev.kira.core.model.KiraError
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.core.model.Outcome
-import dev.kira.core.net.AllowedDestination
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressLogEntry
-import dev.kira.core.net.EgressLogSink
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
-import dev.kira.core.net.DestinationPolicy
+import dev.kira.security.net.AllowedDestination
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressLogEntry
+import dev.kira.security.net.EgressLogSink
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
+import dev.kira.security.net.DestinationPolicy
 import dev.kira.domain.tools.daemon.DaemonBridgePort
 import dev.kira.domain.tools.daemon.DaemonEventRecord
 import dev.kira.domain.tools.daemon.DaemonHostInfo

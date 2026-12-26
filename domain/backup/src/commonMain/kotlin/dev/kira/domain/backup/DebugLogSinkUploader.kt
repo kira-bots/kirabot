@@ -7,11 +7,11 @@ import dev.kira.core.logging.KiraLog
 import dev.kira.core.logging.LogRedactor
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
-import dev.kira.core.secrets.SecretRef
-import dev.kira.core.secrets.SecretStore
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
+import dev.kira.security.secrets.SecretRef
+import dev.kira.security.secrets.SecretStore
 import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody

@@ -1,10 +1,10 @@
 package dev.kira.core.database
 
-import dev.kira.core.secrets.SecretRef
-import dev.kira.core.secrets.SecretStoreException
-import dev.kira.core.secrets.UserAuthAvailability
-import dev.kira.core.secrets.UserAuthResult
-import dev.kira.core.secrets.UserPresenceVault
+import dev.kira.security.secrets.SecretRef
+import dev.kira.security.secrets.SecretStoreException
+import dev.kira.security.secrets.UserAuthAvailability
+import dev.kira.security.secrets.UserAuthResult
+import dev.kira.security.secrets.UserPresenceVault
 import dev.kira.core.testing.FakeUserPresenceVault
 import dev.kira.core.testing.InMemorySecretStore
 import kotlinx.coroutines.test.runTest

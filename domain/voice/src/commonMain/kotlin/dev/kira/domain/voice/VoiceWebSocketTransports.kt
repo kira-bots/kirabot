@@ -3,9 +3,9 @@ package dev.kira.domain.voice
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.logging.KiraLog
 import dev.kira.core.model.KiraError
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
 import dev.kira.core.net.toKiraError
 import dev.kira.domain.providers.TokenUsage
 import dev.kira.domain.providers.ToolDefinition

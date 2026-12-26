@@ -40,11 +40,11 @@ import dev.kira.platform.background.AndroidBackgroundScheduler
 import dev.kira.browser.local.AndroidLiveBrowser
 import dev.kira.domain.orchestrator.toKiraBrowserPort
 import dev.kira.platform.calendar.AndroidCalendarPort
-import dev.kira.platform.keystore.AndroidKeystoreSecretStore
-import dev.kira.platform.keystore.AndroidUserPresenceVault
+import dev.kira.security.keystore.AndroidKeystoreSecretStore
+import dev.kira.security.keystore.AndroidUserPresenceVault
 import dev.kira.platform.notifications.AndroidLocalNotifier
 import dev.kira.platform.notifications.KiraReminderReceiver
-import dev.kira.platform.oauth.AndroidOAuthBrowser
+import dev.kira.security.oauth.AndroidOAuthBrowser
 import dev.kira.platform.sharein.AndroidShareIntake
 import dev.kira.platform.sharein.ShareIntakeBridge
 import java.io.ByteArrayOutputStream
@@ -415,7 +415,7 @@ class MainActivity : FragmentActivity() {
     }
 
     /** Routes a claimed-HTTPS App Link callback into any pending OAuth sign-in (#106). */
-    private fun handleOAuthCallbackIntent(intent: Intent?, browser: dev.kira.platform.oauth.OAuthBrowser) {
+    private fun handleOAuthCallbackIntent(intent: Intent?, browser: dev.kira.security.oauth.OAuthBrowser) {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
         if (uri.scheme.equals("https", ignoreCase = true)) {

@@ -1,8 +1,8 @@
 package dev.kira.domain.voice
 
-import dev.kira.core.net.DestinationPolicy
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressLogSink
+import dev.kira.security.net.DestinationPolicy
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressLogSink
 import io.ktor.websocket.Frame
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi

@@ -5,10 +5,10 @@ import dev.kira.core.model.ChatId
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
-import dev.kira.core.net.AllowedDestination
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
-import dev.kira.core.secrets.SecretRef
+import dev.kira.security.net.AllowedDestination
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
+import dev.kira.security.secrets.SecretRef
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.mcp.McpToolPolicyKind
 import dev.kira.domain.memory.MemoryType
@@ -33,7 +33,7 @@ import dev.kira.domain.voice.OpenAiRealtimeTransport
 import dev.kira.domain.voice.PcmFrame
 import dev.kira.domain.voice.VoiceEvent
 import dev.kira.domain.voice.VoiceSessionConfig
-import dev.kira.platform.oauth.DesktopOAuthBrowser
+import dev.kira.security.oauth.DesktopOAuthBrowser
 import dev.kira.platform.pdf.PdfExtractor
 import dev.kira.platform.sharein.ShareIntakeBridge
 import dev.kira.platform.sharein.SharedPayload

@@ -11,9 +11,9 @@ import dev.kira.app.di.isolatedKira
 import dev.kira.core.database.ImageExifStripper
 import dev.kira.core.database.StoreSession
 import dev.kira.core.database.UserMessageInsert
-import dev.kira.core.net.EgressDecision
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
+import dev.kira.security.net.EgressDecision
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.ui.chat.ChatIssue
 import kotlinx.coroutines.CoroutineScope

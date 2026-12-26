@@ -6,7 +6,7 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.ProviderAccountId
 import dev.kira.core.model.RouteId
-import dev.kira.core.net.Origin
+import dev.kira.security.net.Origin
 
 /**
  * The in-chat model picker (C-08, architecture §7.4): one section per provider family, built from the configured

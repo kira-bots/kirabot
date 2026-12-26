@@ -1,7 +1,7 @@
 package dev.kira.core.database
 
 import co.touchlab.sqliter.DatabaseFileContext
-import dev.kira.core.crypto.SymmetricCrypto
+import dev.kira.security.crypto.SymmetricCrypto
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned

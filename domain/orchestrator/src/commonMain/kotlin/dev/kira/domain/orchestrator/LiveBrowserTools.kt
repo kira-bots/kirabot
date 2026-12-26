@@ -316,7 +316,7 @@ private fun browserStateDigest(snapshot: BrowserPageSnapshot?, targetElement: Br
         append('|')
         append(snapshot.visibleTextExcerpt.take(180))
     }
-    return dev.kira.core.crypto.Sha256.hex(raw).take(16)
+    return dev.kira.security.crypto.Sha256.hex(raw).take(16)
 }
 
 private fun isTransientBrowserTransportError(detail: String?): Boolean {

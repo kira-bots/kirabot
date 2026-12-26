@@ -1,6 +1,6 @@
 package dev.kira.domain.orchestrator
 
-import dev.kira.core.crypto.Sha256
+import dev.kira.security.crypto.Sha256
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.db.Skill
 import dev.kira.core.model.KiraError

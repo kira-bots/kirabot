@@ -70,7 +70,7 @@ import dev.kira.domain.memory.MemoryStatus
 import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.memory.SqliteVecBackend
 import dev.kira.domain.memory.VectorIndex
-import dev.kira.domain.tools.HtmlReadability
+import dev.kira.agent.tools.HtmlReadability
 import dev.kira.domain.notifications.BackgroundJobKind
 import dev.kira.domain.notifications.BackgroundSchedulerPort
 import dev.kira.domain.notifications.CalendarPort
@@ -116,8 +116,8 @@ import dev.kira.domain.orchestrator.SnapshotHolder
 import dev.kira.domain.orchestrator.ToolRegistry
 import dev.kira.domain.orchestrator.ToolScope
 import dev.kira.domain.orchestrator.TurnRouter
-import dev.kira.domain.orchestrator.WebSearchByokConfig
-import dev.kira.domain.orchestrator.WebSearchResultItem
+import dev.kira.agent.orchestrator.WebSearchByokConfig
+import dev.kira.agent.orchestrator.WebSearchResultItem
 import dev.kira.domain.orchestrator.WebSearchTool
 import dev.kira.domain.orchestrator.browserCommitEffectExecutor
 import dev.kira.domain.orchestrator.browserOpenEffectExecutor

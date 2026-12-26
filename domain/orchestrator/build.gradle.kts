@@ -23,6 +23,7 @@ kotlin {
             api(libs.kotlinx.serialization.json)
             api(libs.kira.browser.core)
             api(libs.kira.browser.remote)
+            api(libs.kira.agent.orchestrator)
         }
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutines.test)

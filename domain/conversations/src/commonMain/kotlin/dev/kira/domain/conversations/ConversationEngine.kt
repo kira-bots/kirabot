@@ -1,5 +1,8 @@
 package dev.kira.domain.conversations
 
+import dev.kira.agent.conversations.ActiveBranchEngine
+import dev.kira.agent.conversations.BranchMessageNode
+
 import dev.kira.core.common.KiraClock
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.database.KiraStore
@@ -79,99 +82,32 @@ import kotlin.coroutines.cancellation.CancellationException
  * Falls back to keeping the latest sibling per `parentId` when legacy messages lack `parentId` chaining.
  */
 object ActiveBranchResolver {
+    private fun List<Message>.toNodes(): List<BranchMessageNode<MessageId>> = map { m ->
+        BranchMessageNode(
+            id = m.id,
+            parentId = m.parentId,
+            versionOf = m.versionOf,
+            createdAt = m.createdAt,
+            isLiveTurnOrUser = m.state == MessageState.STREAMING || m.state == MessageState.SENDING || m.role == MessageRole.USER,
+        )
+    }
+
     /** The latest continuation of a selected version, or the newest branch when no version was selected. */
     fun visible(messages: List<Message>, selected: MessageId?): List<Message> {
         if (messages.isEmpty()) return emptyList()
         if (messages.none { it.versionOf != null }) return messages
         val byId = messages.associateBy { it.id }
-        val effectiveSelected = selected?.takeIf { it in byId }
-        if (effectiveSelected == null) {
-            return resolve(messages, messages.last().id)
-        }
-        val children = messages.groupBy { it.parentId }
-        val descendants = mutableSetOf<MessageId>()
-        val pending = ArrayDeque<MessageId>()
-        pending.addLast(effectiveSelected)
-        while (pending.isNotEmpty()) {
-            val id = pending.removeLast()
-            if (descendants.add(id)) {
-                children[id].orEmpty().forEach { pending.addLast(it.id) }
-            }
-        }
-        val newest = messages.last()
-        val selectedMsg = byId[effectiveSelected]!!
-        // Never hide a newly sent user turn or actively streaming reply behind a stale older branch cursor.
-        if (newest.id !in descendants &&
-            newest.createdAt >= selectedMsg.createdAt &&
-            (newest.state == MessageState.STREAMING || newest.state == MessageState.SENDING || newest.role == MessageRole.USER)
-        ) {
-            return resolve(messages, newest.id)
-        }
-        val leaf = messages.lastOrNull { it.id in descendants } ?: newest
-        return resolve(messages, leaf.id)
+        return ActiveBranchEngine.visibleIds(messages.toNodes(), selected).mapNotNull(byId::get)
     }
 
     /** Includes the original and all subsequent edits or regenerations of the same message. */
-    fun versions(messages: List<Message>): Map<MessageId, List<MessageId>> {
-        val byId = messages.associateBy { it.id }
-        val groups = messages.groupBy { versionRoot(it, byId) }
-        return buildMap {
-            for (group in groups.values) {
-                if (group.size < 2) continue
-                val ids = group.map { it.id }
-                ids.forEach { put(it, ids) }
-            }
-        }
-    }
+    fun versions(messages: List<Message>): Map<MessageId, List<MessageId>> =
+        ActiveBranchEngine.versions(messages.toNodes())
 
     fun resolve(allMessages: List<Message>, leafId: MessageId): List<Message> {
         if (allMessages.isEmpty()) return emptyList()
         val byId = allMessages.associateBy { it.id }
-        val leaf = byId[leafId] ?: return allMessages
-
-        // First walk explicit parent_id chain from leaf back to root.
-        val chain = ArrayDeque<Message>()
-        val visited = mutableSetOf<MessageId>()
-        var cursor: Message? = leaf
-        while (cursor != null && visited.add(cursor.id)) {
-            chain.addFirst(cursor)
-            cursor = cursor.parentId?.let(byId::get)
-        }
-
-        // Older stores may have unlinked turns. Only prepend history preceding the original root,
-        // so previous versions and their descendants cannot enter an edited branch.
-        val originalRoot = versionRoot(chain.first(), byId)
-        val earlier = allMessages.takeWhile { it.id != originalRoot }
-        return deduplicateSiblings(earlier) + chain
-    }
-
-    private fun versionRoot(message: Message, byId: Map<MessageId, Message>): MessageId {
-        var cursor = message
-        val visited = mutableSetOf<MessageId>()
-        while (visited.add(cursor.id)) {
-            cursor = cursor.versionOf?.let(byId::get) ?: return cursor.id
-        }
-        return message.id
-    }
-
-    private fun deduplicateSiblings(messages: List<Message>): List<Message> {
-        val latestAssistantByParent = mutableMapOf<MessageId, MessageId>()
-        for (m in messages) {
-            val pid = m.parentId
-            if (m.role == MessageRole.ASSISTANT && pid != null) {
-                latestAssistantByParent[pid] = m.id
-            }
-        }
-        val replacedIds = messages.mapNotNull { it.versionOf }.toSet()
-        return messages.filter { m ->
-            if (m.id in replacedIds) return@filter false
-            val pid = m.parentId
-            if (m.role == MessageRole.ASSISTANT && pid != null) {
-                latestAssistantByParent[pid] == m.id
-            } else {
-                true
-            }
-        }
+        return ActiveBranchEngine.resolveIds(allMessages.toNodes(), leafId).mapNotNull(byId::get)
     }
 }
 

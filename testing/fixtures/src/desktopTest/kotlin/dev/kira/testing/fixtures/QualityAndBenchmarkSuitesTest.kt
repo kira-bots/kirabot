@@ -27,7 +27,7 @@ import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.conversations.ConversationManagementService
 import dev.kira.domain.memory.ContextAssembler
 import dev.kira.domain.memory.HybridRetriever
-import dev.kira.domain.memory.Int8Quantizer
+import dev.kira.agent.memory.Int8Quantizer
 import dev.kira.domain.memory.MemoryService
 import dev.kira.domain.memory.MemoryType
 import dev.kira.domain.memory.ProfileBlockBuilder

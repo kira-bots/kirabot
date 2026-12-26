@@ -1,13 +1,16 @@
 package dev.kira.domain.tools
 
-import dev.kira.domain.tools.daemon.BackgroundTurnNotifyPolicy
-import dev.kira.domain.tools.daemon.ChatSyncPolicy
-import dev.kira.domain.tools.daemon.ExecutionDaemonCandidate
-import dev.kira.domain.tools.daemon.ExecutionPlacementResolver
-import dev.kira.domain.tools.daemon.ExecutionSyncSettings
-import dev.kira.domain.tools.daemon.OfflineFallbackPolicy
-import dev.kira.domain.tools.daemon.TurnExecutionMode
-import dev.kira.domain.tools.daemon.TurnPlacementDecision
+import dev.kira.agent.tools.HtmlReadability
+import dev.kira.agent.tools.SafeCalculator
+
+import dev.kira.agent.tools.BackgroundTurnNotifyPolicy
+import dev.kira.agent.tools.ChatSyncPolicy
+import dev.kira.agent.tools.ExecutionDaemonCandidate
+import dev.kira.agent.tools.ExecutionPlacementResolver
+import dev.kira.agent.tools.ExecutionSyncSettings
+import dev.kira.agent.tools.OfflineFallbackPolicy
+import dev.kira.agent.tools.TurnExecutionMode
+import dev.kira.agent.tools.TurnPlacementDecision
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

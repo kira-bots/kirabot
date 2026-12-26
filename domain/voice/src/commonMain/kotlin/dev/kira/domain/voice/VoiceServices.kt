@@ -13,7 +13,7 @@ import dev.kira.domain.orchestrator.ToolContext
 import dev.kira.domain.orchestrator.ToolOutcome
 import dev.kira.domain.orchestrator.ToolLookup
 import dev.kira.domain.orchestrator.ToolScope
-import dev.kira.domain.orchestrator.UntrustedDataSanitizer
+import dev.kira.agent.tools.UntrustedDataSanitizer
 import dev.kira.domain.providers.ToolDefinition
 import dev.kira.domain.providers.ModelPricing
 import dev.kira.domain.providers.ProviderAccount

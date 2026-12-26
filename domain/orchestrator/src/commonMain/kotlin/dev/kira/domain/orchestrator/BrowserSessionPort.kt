@@ -28,7 +28,7 @@ internal fun BrowserError.toKiraError(): KiraError = when (this) {
     is BrowserError.Network -> KiraError.Network(message)
     is BrowserError.Storage -> KiraError.Storage(message)
     is BrowserError.Unavailable -> KiraError.ProviderUnavailable(message)
-    is BrowserError.Timeout -> KiraError.Timeout(message)
+    is BrowserError.Timeout -> KiraError.Network(message)
     is BrowserError.Permission -> KiraError.Permission(message)
     BrowserError.Cancelled -> KiraError.Cancelled
     is BrowserError.Unknown -> KiraError.Unknown(message)
@@ -40,7 +40,6 @@ internal fun KiraError.toBrowserError(): BrowserError = when (this) {
     is KiraError.Network -> BrowserError.Network(detail ?: messageKey)
     is KiraError.Storage -> BrowserError.Storage(detail ?: messageKey)
     is KiraError.ProviderUnavailable -> BrowserError.Unavailable(detail ?: messageKey)
-    is KiraError.Timeout -> BrowserError.Timeout(detail ?: messageKey)
     is KiraError.Permission -> BrowserError.Permission(detail ?: messageKey)
     KiraError.Cancelled -> BrowserError.Cancelled
     else -> BrowserError.Unknown(detail ?: messageKey)

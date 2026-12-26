@@ -1,5 +1,9 @@
 package dev.kira.ui.chat
 
+import dev.kira.browser.ui.RemoteTakeoverReasonUi
+
+import dev.kira.browser.ui.RemoteViewportMode
+
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag

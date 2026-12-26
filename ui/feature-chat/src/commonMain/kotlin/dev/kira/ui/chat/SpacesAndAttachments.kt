@@ -1,5 +1,7 @@
 package dev.kira.ui.chat
 
+import dev.kira.browser.ui.decodeJpegToImageBitmap
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border

@@ -37,7 +37,8 @@ import dev.kira.core.database.FileBlobStorage
 import dev.kira.platform.audio.AndroidAudioIO
 import dev.kira.platform.audio.AndroidSpeechPort
 import dev.kira.platform.background.AndroidBackgroundScheduler
-import dev.kira.platform.browser.AndroidLiveBrowser
+import dev.kira.browser.local.AndroidLiveBrowser
+import dev.kira.domain.orchestrator.toKiraBrowserPort
 import dev.kira.platform.calendar.AndroidCalendarPort
 import dev.kira.platform.keystore.AndroidKeystoreSecretStore
 import dev.kira.platform.keystore.AndroidUserPresenceVault
@@ -97,7 +98,7 @@ class MainActivity : FragmentActivity() {
                 browser = AndroidLiveBrowser(
                     appContext = appCtx,
                     activityProvider = { current?.get()?.takeUnless { it.isFinishing || it.isDestroyed } },
-                ),
+                ).toKiraBrowserPort(),
                 logsDir = File(appCtx.noBackupFilesDir, "logs").path,
                 platformName = "android",
             ),

@@ -55,6 +55,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  GITHUB_ACTOR: ${{ github.actor }}
+  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   LAYOUT_LOCALE: ${{ inputs.layout_locale || 'off' }}
   LAYOUT_DEVICE: ${{ inputs.layout_device || 'compact' }}
   VISUAL_TOUR_ONLY: ${{ inputs.visual_tour && 'true' || 'false' }}

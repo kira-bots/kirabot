@@ -69,6 +69,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  GITHUB_ACTOR: ${{ github.actor }}
+  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   DARWINKIT_SDK_OCI_REF: ghcr.io/kira-bots/darwinkit-apple-sdk:xcode-26
   GRADLE_OPTS: -Dorg.gradle.daemon=false
   UI_HARNESS_REF: f1ea0738a65e9d9a1f022e431010800282baf2f6 # ui-test-actions v5.8.2

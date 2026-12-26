@@ -46,7 +46,7 @@ kotlin {
             implementation(projects.integrations.daemonClient)
             implementation(projects.platform.audio)
             implementation(projects.platform.background)
-            implementation(projects.platform.browser)
+            implementation(libs.kira.browser.local)
             implementation(projects.platform.calendar)
             implementation(projects.platform.keystore)
             implementation(projects.platform.notifications)

@@ -13,12 +13,15 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 concurrency:
   group: pr-${{ github.ref }}
   cancel-in-progress: true
 
 env:
+  GITHUB_ACTOR: ${{ github.actor }}
+  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   GRADLE_OPTS: -Dorg.gradle.daemon=false
 
 jobs:

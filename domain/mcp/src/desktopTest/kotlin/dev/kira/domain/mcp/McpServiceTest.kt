@@ -553,10 +553,10 @@ class McpServiceTest {
             val fakeClient = object : McpClientPort {
                 override fun release(serverId: String) { releasedIds += serverId }
                 override suspend fun initialize(server: McpServerEndpoint) = McpOutcome.Success(JsonObject(emptyMap()))
-                override suspend fun listTools(server: McpServerEndpoint) = listOutcome
+                override suspend fun listTools(server: McpServerEndpoint) = listOutcome.toMcpOutcome()
                 override suspend fun callTool(server: McpServerEndpoint, toolName: String, arguments: JsonObject): McpOutcome<McpCallResult> {
                     callAttempts++
-                    return callOutcome
+                    return callOutcome.toMcpOutcome()
                 }
                 override suspend fun callExtension(server: McpServerEndpoint, method: String, params: JsonObject) =
                     McpOutcome.Success(JsonObject(emptyMap()))

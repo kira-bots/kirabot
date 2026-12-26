@@ -898,8 +898,8 @@
     <string name="daemon_badge_direct">Direct</string>
     <string name="daemon_badge_relay">Kira Link Relay</string>
     <string name="daemon_reconnect">Reconnect</string>
-    <string name="workspaces_connect_action">Connect Workspace</string>
-    <string name="workspaces_connect_title">Connect a Workspace</string>
+    <string name="workspaces_connect_action">Connect workspace</string>
+    <string name="workspaces_connect_title">Connect a workspace</string>
     <string name="workspaces_connect_subtitle">Choose whether to pair a 24/7 Kira Daemon server or a T3 Code workstation.</string>
     <string name="workspaces_connect_daemon_desc">Run 24/7 schedules, MCP tools, scripts, and authenticated browser on your VPS or Mac.</string>
     <string name="workspaces_connect_t3_desc">Monitor and control active coding threads on a paired T3 Code machine.</string>
@@ -990,7 +990,7 @@
     <string name="settings_section_notifications">Notifications</string>
     <string name="settings_section_debugging">Debugging</string>
     <string name="settings_section_support">Support &amp; Tools</string>
-    <string name="settings_chat_naming_sheet_title">Chat Naming &amp; Rules</string>
+    <string name="settings_chat_naming_sheet_title">Chat naming &amp; rules</string>
     <string name="settings_chat_naming_summary_auto">Auto-rename on</string>
     <string name="settings_chat_naming_summary_manual">Manual only</string>
     <string name="settings_push_needs_apns">iOS signing profile lacks push entitlement (aps-environment); background catch-up is active.</string>

@@ -226,6 +226,17 @@
       }
     },
     {
+      "summary": "Let the settled reply action bar bind a fresh accessibility snapshot before tapping Regenerate.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Regenerate the existing reply.",
       "action": {
         "selector": {

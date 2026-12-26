@@ -4,6 +4,25 @@
   "inputs": [],
   "steps": [
     {
+      "summary": "Reset font scale to normal before restarting so prior adaptive flows can never cascade.",
+      "action": {
+        "command": "device.configure",
+        "params": {
+          "font_scale": 1.0
+        }
+      }
+    },
+    {
+      "summary": "Ensure portrait orientation before restarting.",
+      "action": {
+        "command": "device.orientation",
+        "params": {
+          "orientation": "portrait",
+          "wait_settled_ms": 1500
+        }
+      }
+    },
+    {
       "summary": "Restart Kira. Notifications were revoked just before this flow, and Kira still holds the reminder from workspace.yaml, so it asks for them at once. The fixture answers each \"Reminder test\" prompt with a reminder_create due minutes ahead.",
       "action": {
         "command": "app.restart",

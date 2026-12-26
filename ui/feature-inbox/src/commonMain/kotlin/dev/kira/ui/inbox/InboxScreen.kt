@@ -53,6 +53,8 @@ import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.LocalKiraOverlayInsets
 import dev.kira.ui.designsystem.components.KiraVectorIcon
+import dev.kira.ui.designsystem.components.formatReminderDueLabel
+import dev.kira.ui.designsystem.components.normalizeReminderDueString
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.reminder_state_scheduled
@@ -268,8 +270,10 @@ fun InboxScreen(
                         }
                         val due = remember(rem.whenLabel) { runCatching { LocalDateTime.parse(rem.whenLabel) }.getOrNull() }
                         val whenLabel = if (due != null) {
-                            "${reminderDateLabel(due.date)} · ${reminderTimeLabel(due.time)}"
-                        } else rem.whenLabel
+                            formatReminderDueLabel(reminderDateLabel(due.date), reminderTimeLabel(due.time))
+                        } else {
+                            normalizeReminderDueString(rem.whenLabel)
+                        }
                         Text(
                             text = whenLabel,
                             style = Kira.typography.caption.copy(

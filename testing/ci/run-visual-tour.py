@@ -351,6 +351,18 @@ class TourDriver:
         self.warn(f"select_memory_subtab({tab_id}): not found after horizontal scroll")
         return False
 
+    def find_id_by_prefix(self, prefix: str) -> str | None:
+        res = self.cmd("tree.snapshot", {"format": "full", "force_refresh": True})
+        nodes = res.get("nodes") or (res.get("result") or {}).get("nodes") or []
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            for key in ("accessibility_id", "resource_id"):
+                val = node.get(key)
+                if isinstance(val, str) and val.startswith(prefix):
+                    return val
+        return None
+
     def check_narrow_columns(self, filename: str) -> None:
         if CHECK_TEXT_COLUMN_BOUNDS is None:
             return
@@ -452,20 +464,26 @@ def run_tour(tour: TourDriver) -> None:
     # 04. Open Code Artifact Preview Sheet (KiraArtifactSheet on JSON snippet)
     # Scroll upward slightly so the JSON code block's Preview button sits well below the sticky header.
     tour.scroll_any([{"accessibility_id": "chat.messages"}, {"accessibility_id": "chat.root"}], direction="up", distance=0.45, repeats=1)
-    if not tour.wait_for({"label": "Preview", "visible": True}, timeout_ms=1200):
+    preview_selectors = [
+        {"accessibility_id": "code.preview.3", "visible": True},
+        {"accessibility_id": "code.preview.2", "visible": True},
+        {"accessibility_id": "code.preview.1", "visible": True},
+        {"accessibility_id": "code.preview.0", "visible": True},
+        {"label": "Preview", "visible": True},
+        {"label_contains": "Preview", "visible": True},
+    ]
+    if not tour.wait_for({"label": "Preview", "visible": True}, timeout_ms=1500):
         tour.scroll_into_view({"label": "Preview"}, direction="up")
-    if not tour.wait_for({"label": "Preview", "visible": True}, timeout_ms=1200):
+    if not tour.wait_for({"label": "Preview", "visible": True}, timeout_ms=1500):
         tour.scroll_into_view({"label": "Preview"}, direction="down")
+    if not tour.wait_for({"label": "Preview", "visible": True}, timeout_ms=1200):
+        tour.scroll_any([{"accessibility_id": "chat.messages"}, {"accessibility_id": "chat.root"}], direction="up", distance=0.35, repeats=1)
     if tour.click_any(
-        [
-            {"accessibility_id": "code.preview.3", "visible": True},
-            {"label": "Preview", "visible": True},
-            {"label_contains": "Preview", "visible": True},
-        ],
-        timeout_ms=4500,
+        preview_selectors,
+        timeout_ms=5000,
         step="open artifact preview",
     ):
-        if tour.wait_for({"accessibility_id": "artifact.sheet"}, timeout_ms=5000) or tour.wait_for({"accessibility_id": "artifact.close"}, timeout_ms=3000):
+        if tour.wait_for({"accessibility_id": "artifact.sheet"}, timeout_ms=6000) or tour.wait_for({"accessibility_id": "artifact.close"}, timeout_ms=3500):
             tour.capture("05-chat-artifact-sheet.png", "KiraArtifactSheet Code Preview")
             tour.dismiss_sheet(
                 "artifact.close",
@@ -475,6 +493,7 @@ def run_tour(tour: TourDriver) -> None:
                     {"label": "Dismiss", "visible": True},
                 ],
             )
+            time.sleep(0.4)
         else:
             tour.warn("open artifact preview: artifact sheet did not appear")
 
@@ -567,30 +586,42 @@ def run_tour(tour: TourDriver) -> None:
     if tour.tap_tab("nav.memory", "Memory", "الذاكرة", "memory.filter.preferences"):
         tour.capture("12-memory-brain-list.png", "Memory Hub: Memories (Search, Filters, Pending & Active)")
 
-        # 13. Memory Detail & History Sheet
-        detail_selectors = [
+        # 13. Memory Detail & History Sheet (Issue #237: deterministic scroll past Pending Confirmation)
+        exact_detail_id = tour.find_id_by_prefix("memory.details.")
+        if not exact_detail_id:
+            for _ in range(4):
+                tour.scroll_any(
+                    [{"accessibility_id": "memory.list"}, {"accessibility_id": "memory.root"}],
+                    direction="down",
+                    distance=0.55,
+                    repeats=1,
+                )
+                tour.settle(300)
+                exact_detail_id = tour.find_id_by_prefix("memory.details.")
+                if exact_detail_id or tour.wait_for({"label_contains": "Details:", "visible": True}, timeout_ms=1000):
+                    break
+        detail_selectors = []
+        if exact_detail_id:
+            detail_selectors.append({"accessibility_id": exact_detail_id, "visible": True})
+        detail_selectors.extend([
             {"label_contains": "Details:", "visible": True},
             {"label_contains": "Prefers concise", "visible": True},
             {"text_contains": "Prefers concise", "visible": True},
             {"label_contains": "Primary development", "visible": True},
             {"text_contains": "Primary development", "visible": True},
-        ]
-        if not tour.wait_for({"label_contains": "Details:", "visible": True}, timeout_ms=1200):
-            tour.scroll_any(
-                [{"accessibility_id": "memory.list"}, {"accessibility_id": "memory.root"}],
-                direction="down",
-                distance=0.55,
-                repeats=2,
-            )
-        if tour.click_any(detail_selectors, timeout_ms=3500, step="open_memory_detail"):
-            if tour.wait_for({"accessibility_id": "memory.detail.sheet"}, timeout_ms=4500):
+        ])
+        if tour.click_any(detail_selectors, timeout_ms=5000, step="open_memory_detail"):
+            if tour.wait_for({"accessibility_id": "memory.detail.sheet"}, timeout_ms=5500) or tour.wait_for({"accessibility_id": "memory.detail.close"}, timeout_ms=3000):
                 tour.capture("13-memory-detail-sheet.png", "Memory Detail & History Sheet")
-                tour.dismiss_sheet("memory.detail.sheet", [{"accessibility_id": "memory.detail.close", "visible": True}])
+                tour.dismiss_sheet(
+                    "memory.detail.sheet",
+                    [{"accessibility_id": "memory.detail.close", "visible": True}, {"label": "Close", "visible": True}],
+                )
             tour.scroll_any(
                 [{"accessibility_id": "memory.list"}, {"accessibility_id": "memory.root"}],
                 direction="up",
-                distance=0.7,
-                repeats=2,
+                distance=0.75,
+                repeats=3,
             )
 
         # 14. Add Memory Sheet
@@ -653,18 +684,26 @@ def run_tour(tour: TourDriver) -> None:
                     "daemon.setup.sheet",
                     [{"accessibility_id": "daemon.setup.close", "visible": True}, {"label": "Close", "visible": True}],
                 )
+                time.sleep(0.5)
             else:
                 tour.dismiss_sheet("machines.connect.sheet", [{"label": "Close", "visible": True}])
+                time.sleep(0.4)
 
-        if tour.click_any([{"accessibility_id": "machines.add", "visible": True}], timeout_ms=3500):
-            tour.wait_for({"accessibility_id": "machines.add_t3", "visible": True}, timeout_ms=4000)
-            if tour.click_any([{"accessibility_id": "machines.add_t3", "visible": True}, {"label": "Pair machine", "visible": True}], timeout_ms=4000, step="open_pair_t3"):
-                if tour.wait_for({"accessibility_id": "machines.pair.name"}, timeout_ms=5000) or tour.wait_for({"accessibility_id": "machines.pair.sheet"}, timeout_ms=3000):
+        if tour.wait_for({"accessibility_id": "machines.add", "visible": True}, timeout_ms=4000) and tour.click_any(
+            [{"accessibility_id": "machines.add", "visible": True}],
+            timeout_ms=4000,
+            step="reopen_workspace_connect_for_t3",
+        ):
+            tour.wait_for({"accessibility_id": "machines.connect.sheet"}, timeout_ms=4500)
+            tour.wait_for({"accessibility_id": "machines.add_t3", "visible": True}, timeout_ms=4500)
+            if tour.click_any([{"accessibility_id": "machines.add_t3", "visible": True}, {"label": "Pair machine", "visible": True}], timeout_ms=4500, step="open_pair_t3"):
+                if tour.wait_for({"accessibility_id": "machines.pair.name"}, timeout_ms=6000) or tour.wait_for({"accessibility_id": "machines.pair.sheet"}, timeout_ms=3500):
                     tour.capture("27-pair-t3-machine-sheet.png", "Pair T3 Code Machine Sheet")
                     tour.dismiss_sheet(
                         "machines.pair.sheet",
                         [{"accessibility_id": "machines.pair.cancel", "visible": True}, {"label": "Cancel", "visible": True}],
                     )
+                    time.sleep(0.4)
                 else:
                     tour.dismiss_sheet("machines.connect.sheet", [{"label": "Close", "visible": True}])
 

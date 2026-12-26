@@ -258,6 +258,16 @@
       }
     },
     {
+      "summary": "Let the rotated landscape sidebar settle before scrolling.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 8000
+        }
+      }
+    },
+    {
       "summary": "Scroll the landscape sidebar until Inbox is visible.",
       "action": {
         "command": "element.scroll_into_view",
@@ -268,9 +278,9 @@
           "selector": {
             "resource_id": "nav.inbox"
           },
-          "direction": "auto",
-          "step_distance": 0.2,
-          "max_scrolls": 20
+          "direction": "down",
+          "step_distance": 0.3,
+          "max_scrolls": 25
         }
       },
       "expect": {

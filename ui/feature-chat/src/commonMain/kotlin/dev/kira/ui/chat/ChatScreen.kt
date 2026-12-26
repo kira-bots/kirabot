@@ -607,7 +607,7 @@ fun ChatScreen(
         val viewportMaxHeight = maxHeight
         val scrollControls = viewportMaxHeight < 320.dp || LocalDensity.current.fontScale >= 1.45f
         val attachmentTrayLimit = viewportMaxHeight * 0.30f
-        val popoverMaxHeight = (viewportMaxHeight * 0.45f).coerceIn(140.dp, 304.dp)
+        val popoverMaxHeight = (viewportMaxHeight * 0.45f).coerceIn(140.dp, 312.dp)
         val overlayInsets = LocalKiraOverlayInsets.current
         val chromeHidden = LocalKiraChromeHidden.current
         val statusBarTop = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
@@ -905,8 +905,9 @@ fun ChatScreen(
             }
             val effectiveTopClearance = if (scrollControls) topInset + 8.dp else maxOf(topControlsHeight, topInset) + 6.dp
             if (state.messages.isEmpty()) {
+                val maxVisibleRecents = if (viewportMaxHeight < 760.dp) 3 else 5
                 val visibleRecents = if (showRecentChats && !state.isIncognito) {
-                    state.chats.filter { it.hasMessages || it.pinned }.take(5)
+                    state.chats.filter { it.hasMessages || it.pinned }.take(maxVisibleRecents)
                 } else {
                     emptyList()
                 }
@@ -1571,8 +1572,9 @@ fun ChatScreen(
                             .background(colors.surfaceElevated)
                             .border(1.dp, colors.borderSubtle, RoundedCornerShape(14.dp))
                             .heightIn(max = popoverMaxHeight)
+                            .padding(top = 4.dp, bottom = 6.dp)
                             .verticalScroll(rememberScrollState())
-                            .padding(vertical = 8.dp)
+                            .padding(top = 4.dp, bottom = 12.dp)
                             .testTag("chat.slash.menu"),
                     ) {
                         commands.forEach { (cmd, desc, action) ->

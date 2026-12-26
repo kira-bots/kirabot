@@ -18,7 +18,7 @@ class KiraNetBridgeTest {
         val ok = NetOutcome.Success("hello").toKiraOutcome()
         assertEquals(Outcome.Success("hello"), ok)
 
-        val denied = EgressDeniedException(DenialReason.PRIVATE_ADDRESS, "127.0.0.1").toKiraError()
+        val denied = EgressDeniedException(DenialReason.NON_PUBLIC_ADDRESS, "127.0.0.1").toKiraError()
         assertIs<KiraError.Policy>(denied)
 
         val rateLimited = NetError.RateLimit(retryAfterMillis = 5_000, detail = "HTTP 429").toKiraError()

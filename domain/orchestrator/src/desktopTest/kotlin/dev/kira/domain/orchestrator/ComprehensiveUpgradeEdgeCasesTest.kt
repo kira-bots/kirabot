@@ -69,10 +69,11 @@ class ComprehensiveUpgradeEdgeCasesTest {
                     add(BrowserRefElement(ref = "e$i", role = "button", tag = "button", label = "Item $i"))
                 }
             }
-            val filtered = if (!opts.query.isNullOrBlank()) {
+            val query = opts.query
+            val filtered = if (!query.isNullOrBlank()) {
                 all.filter {
-                    it.label.contains(opts.query, ignoreCase = true) ||
-                        it.testId.orEmpty().contains(opts.query, ignoreCase = true)
+                    it.label.contains(query, ignoreCase = true) ||
+                        it.testId.orEmpty().contains(query, ignoreCase = true)
                 }
             } else {
                 all

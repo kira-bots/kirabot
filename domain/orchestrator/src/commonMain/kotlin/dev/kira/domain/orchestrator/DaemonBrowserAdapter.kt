@@ -154,6 +154,7 @@ class CompositeBrowserSessionPort(
 
     override val supported: Boolean get() = kitComposite.supported
     override val session: StateFlow<BrowserSessionState?> get() = kitComposite.session
+    val activeTarget: BrowserTarget get() = kitComposite.activeTarget
 
     override suspend fun open(url: String, incognito: Boolean, target: BrowserTarget): Outcome<BrowserPageSnapshot> =
         kitComposite.open(url, incognito, target).toOutcome()

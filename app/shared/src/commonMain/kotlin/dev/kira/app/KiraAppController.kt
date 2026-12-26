@@ -7345,7 +7345,7 @@ class KiraAppController(
                 var injectedNotice = ""
                 if (!ref.isNullOrBlank()) {
                     val actRes = rt.browser.actApproved(
-                        dev.kira.domain.orchestrator.BrowserAction.Type(
+                        dev.kira.browser.core.BrowserAction.Type(
                             snapshotId = snapshotId.orEmpty(),
                             ref = ref,
                             text = value,

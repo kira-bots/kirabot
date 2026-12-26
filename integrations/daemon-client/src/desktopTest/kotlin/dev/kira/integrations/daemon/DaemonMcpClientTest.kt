@@ -11,7 +11,7 @@ import dev.kira.core.model.EffectState
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
-import dev.kira.core.net.DestinationPolicy
+import dev.kira.security.net.DestinationPolicy
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.mcp.DaemonMcpClient
 import dev.kira.domain.mcp.McpServerService

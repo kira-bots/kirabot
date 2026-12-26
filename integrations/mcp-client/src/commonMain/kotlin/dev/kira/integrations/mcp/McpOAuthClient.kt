@@ -2,9 +2,9 @@ package dev.kira.integrations.mcp
 
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
 import dev.kira.core.net.toKiraError
 import dev.kira.domain.providers.OpenRouterAuth
 import dev.kira.domain.providers.PkceSession

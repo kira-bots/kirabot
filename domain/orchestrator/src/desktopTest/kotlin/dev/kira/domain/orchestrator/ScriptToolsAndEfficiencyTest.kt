@@ -11,9 +11,9 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
-import dev.kira.core.net.DestinationPolicy
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.InMemoryEgressLog
+import dev.kira.security.net.DestinationPolicy
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.InMemoryEgressLog
 import dev.kira.core.testing.InMemorySecretStore
 import java.nio.file.Files
 import dev.kira.domain.tools.daemon.DaemonBridgePort
@@ -491,11 +491,11 @@ class ScriptToolsAndEfficiencyTest {
 
     @Test
     fun webhookNamespaceRestrictedZeroizesSecretsAndRoutesOverSendWebhook() = runTest {
-        val resolver = dev.kira.core.net.HostResolver { listOf(dev.kira.core.net.IpAddress.parse("93.184.215.70")!!) }
+        val resolver = dev.kira.security.net.HostResolver { listOf(dev.kira.security.net.IpAddress.parse("93.184.215.70")!!) }
         var capturedWire = ""
-        val transport = dev.kira.core.net.PinnedTransport { _, _, _ ->
+        val transport = dev.kira.security.net.PinnedTransport { _, _, _ ->
             var responseBytes = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".encodeToByteArray()
-            object : dev.kira.core.net.PinnedConnection {
+            object : dev.kira.security.net.PinnedConnection {
                 override suspend fun write(bytes: ByteArray) {
                     capturedWire += bytes.decodeToString()
                 }
@@ -511,8 +511,8 @@ class ScriptToolsAndEfficiencyTest {
         val broker = EgressBroker(
             policy = DestinationPolicy(),
             log = InMemoryEgressLog(),
-            guard = dev.kira.core.net.SsrfGuard(resolver),
-            engines = dev.kira.core.net.EngineFactory { error("must use pinnedTransport on non-allowlisted iOS webhook") },
+            guard = dev.kira.security.net.SsrfGuard(resolver),
+            engines = dev.kira.security.net.EngineFactory { error("must use pinnedTransport on non-allowlisted iOS webhook") },
             pinnedTransport = transport,
         )
 

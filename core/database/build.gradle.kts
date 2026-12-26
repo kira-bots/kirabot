@@ -13,8 +13,8 @@ kotlin {
         commonMain.dependencies {
             api(projects.core.model)
             implementation(projects.core.common)
-            implementation(projects.core.crypto)
-            api(projects.core.secrets)
+            implementation(libs.kira.security.crypto)
+            api(libs.kira.security.secrets)
             api(libs.sqldelight.runtime)
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)

@@ -30,21 +30,22 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
 import dev.kira.core.model.map
-import dev.kira.core.net.AddressClass
-import dev.kira.core.net.AddressClassifier
-import dev.kira.core.net.AllowedDestination
-import dev.kira.core.net.DestinationPolicy
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressLogEntry
-import dev.kira.core.net.EgressLogSink
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.InMemoryEgressLog
-import dev.kira.core.net.IpAddress
-import dev.kira.core.net.Origin
-import dev.kira.core.net.UrlReader
-import dev.kira.core.secrets.SecretRef
-import dev.kira.core.secrets.SecretStore
-import dev.kira.core.secrets.UserPresenceVault
+import dev.kira.core.net.toKiraOutcome
+import dev.kira.security.net.AddressClass
+import dev.kira.security.net.AddressClassifier
+import dev.kira.security.net.AllowedDestination
+import dev.kira.security.net.DestinationPolicy
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressLogEntry
+import dev.kira.security.net.EgressLogSink
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.InMemoryEgressLog
+import dev.kira.security.net.IpAddress
+import dev.kira.security.net.Origin
+import dev.kira.security.net.UrlReader
+import dev.kira.security.secrets.SecretRef
+import dev.kira.security.secrets.SecretStore
+import dev.kira.security.secrets.UserPresenceVault
 import dev.kira.domain.backup.BackupService
 import dev.kira.domain.backup.DebugLogSinkUploader
 import dev.kira.domain.backup.DebugSinkConfig
@@ -200,7 +201,7 @@ import dev.kira.integrations.mcp.McpOAuthClient
 import dev.kira.integrations.mcp.StreamableHttpMcpClient
 import dev.kira.integrations.t3code.T3McpTransport
 import dev.kira.integrations.t3code.T3WsRpcBridge
-import dev.kira.platform.oauth.OAuthBrowser
+import dev.kira.security.oauth.OAuthBrowser
 import dev.kira.platform.sharein.ShareIntakeBridge
 import dev.kira.domain.providers.AnthropicMessagesAdapter
 import dev.kira.domain.providers.GeminiAdapter
@@ -1160,7 +1161,7 @@ class KiraRuntime(
                         ) {
                             cleanTitle.removePrefix("www.").lowercase()
                         } else {
-                            dev.kira.core.net.Origin.parse(url)?.host?.removePrefix("www.") ?: cleanTitle
+                            dev.kira.security.net.Origin.parse(url)?.host?.removePrefix("www.") ?: cleanTitle
                         }
                         out += WebSearchResultItem(
                             title = cleanTitle,
@@ -1191,7 +1192,7 @@ class KiraRuntime(
             effectDispatcher.registerExecutor("web.url_read", EffectExecutor { eff ->
                 val args = json.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject
                 val url = args?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty()
-                when (val r = broker.urlReader().read(url)) {
+                when (val r = broker.urlReader().read(url).toKiraOutcome()) {
                     is Outcome.Success -> {
                         val extracted = HtmlReadability.extract(r.value.body.decodeToString(), maxChars = 4_000)
                         val summary = buildString {
@@ -1917,9 +1918,9 @@ fun foundationModule(platform: PlatformServices): Module = module {
                 val status = entry.status
                 val msg = "${entry.method} ${entry.origin}"
                 when {
-                    entry.result == dev.kira.core.net.EgressResult.BLOCKED ->
+                    entry.result == dev.kira.security.net.EgressResult.BLOCKED ->
                         KiraLog.e(LogCategory.NET, "Egress", msg, kv = fields)
-                    entry.result == dev.kira.core.net.EgressResult.FAILED || (status != null && status >= 500) ->
+                    entry.result == dev.kira.security.net.EgressResult.FAILED || (status != null && status >= 500) ->
                         KiraLog.e(LogCategory.NET, "Egress", msg, kv = fields)
                     status != null && status >= 400 ->
                         KiraLog.w(LogCategory.NET, "Egress", msg, kv = fields)

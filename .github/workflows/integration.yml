@@ -22,10 +22,6 @@ on:
         description: "Run Android emulator device tests"
         type: boolean
         default: true
-      run_secret_service:
-        description: "Run 3-OS desktop secret service tests"
-        type: boolean
-        default: true
       run_mcp:
         description: "Run Kira against the official MCP reference server"
         type: boolean
@@ -132,7 +128,7 @@ jobs:
         run: testing/ci/android-emulator.sh 36
       - name: Device tests
         timeout-minutes: 25
-        run: ./gradlew :core:database:connectedAndroidDeviceTest :platform:keystore:connectedAndroidDeviceTest --continue
+        run: ./gradlew :core:database:connectedAndroidDeviceTest --continue
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -140,41 +136,8 @@ jobs:
           name: android-device-reports
           path: |
             core/database/build/reports/
-            platform/keystore/build/reports/
             core/database/build/outputs/androidTest-results/
-            platform/keystore/build/outputs/androidTest-results/
             ${{ runner.temp }}/emulator.log
-          retention-days: 7
-
-  secret-service:
-    name: Desktop secret service (ubuntu-24.04)
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_secret_service }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: true
-      - name: Secret Service contract (gnome-keyring)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gnome-keyring libsecret-1-0 dbus-x11 >/dev/null
-          dbus-run-session -- bash -c '
-            printf %s "ci-only-keyring" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-            ./gradlew :platform:keystore:desktopTest -Pkira.keystore.required=true'
-      - name: Upload reports
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: secret-service-ubuntu-24.04
-          path: platform/keystore/build/reports/tests/
           retention-days: 7
 
   mcp-reference:

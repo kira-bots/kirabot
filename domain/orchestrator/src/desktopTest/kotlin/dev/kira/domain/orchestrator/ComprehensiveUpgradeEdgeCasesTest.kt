@@ -430,9 +430,9 @@ class ComprehensiveUpgradeEdgeCasesTest {
             }
             registry.register(fakeMcpRead)
 
-            val broker = dev.kira.core.net.EgressBroker(
-                dev.kira.core.net.DestinationPolicy(),
-                dev.kira.core.net.EgressLogSink { _ -> },
+            val broker = dev.kira.security.net.EgressBroker(
+                dev.kira.security.net.DestinationPolicy(),
+                dev.kira.security.net.EgressLogSink { _ -> },
             )
             val scriptService = ScriptToolService(
                 store = store,

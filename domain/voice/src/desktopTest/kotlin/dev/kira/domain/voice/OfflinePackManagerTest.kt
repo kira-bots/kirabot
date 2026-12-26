@@ -1,7 +1,7 @@
 package dev.kira.domain.voice
 
-import dev.kira.core.crypto.Sha256
-import dev.kira.core.crypto.Sha256.toHex
+import dev.kira.security.crypto.Sha256
+import dev.kira.security.crypto.Sha256.toHex
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.KiraStoreOpener
 import dev.kira.core.database.StoreKeyProvider
@@ -9,13 +9,13 @@ import dev.kira.core.database.StoreOpenResult
 import dev.kira.core.model.KiraError
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.core.model.Outcome
-import dev.kira.core.net.AllowedDestination
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressLogEntry
-import dev.kira.core.net.EgressLogSink
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
-import dev.kira.core.net.DestinationPolicy
+import dev.kira.security.net.AllowedDestination
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressLogEntry
+import dev.kira.security.net.EgressLogSink
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
+import dev.kira.security.net.DestinationPolicy
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode

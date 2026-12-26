@@ -1,9 +1,9 @@
 package dev.kira.core.testing
 
-import dev.kira.core.secrets.SecretRef
-import dev.kira.core.secrets.UserAuthAvailability
-import dev.kira.core.secrets.UserAuthResult
-import dev.kira.core.secrets.UserPresenceVault
+import dev.kira.security.secrets.SecretRef
+import dev.kira.security.secrets.UserAuthAvailability
+import dev.kira.security.secrets.UserAuthResult
+import dev.kira.security.secrets.UserPresenceVault
 
 /**
  * Test double for [UserPresenceVault]. [nextAnswer] decides what the next prompt returns; [prompts] counts how

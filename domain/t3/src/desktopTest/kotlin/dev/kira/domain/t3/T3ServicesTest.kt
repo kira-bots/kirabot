@@ -11,7 +11,7 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
-import dev.kira.core.net.DestinationPolicy
+import dev.kira.security.net.DestinationPolicy
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.orchestrator.ToolContext
 import dev.kira.domain.orchestrator.ToolOutcome
@@ -136,10 +136,10 @@ class T3ServicesTest {
             // Spoofed environmentId triggers IDENTITY_MISMATCH and immediately revokes egress allowlist (Issue #26)
             reportedEnvId = "env-evil-99"
             assertEquals(T3ConnectionStatus.IDENTITY_MISMATCH, assertIs<Outcome.Success<T3ConnectionStatus>>(machines.checkHealth(machine.id)).value)
-            assertTrue(policy.destinations.value.none { dev.kira.core.net.EgressPurpose.T3 in it.purposes }, "IDENTITY_MISMATCH must revoke egress allowlist immediately")
+            assertTrue(policy.destinations.value.none { dev.kira.security.net.EgressPurpose.T3 in it.purposes }, "IDENTITY_MISMATCH must revoke egress allowlist immediately")
             reportedEnvId = "env-mac-1"
             assertEquals(T3ConnectionStatus.CONNECTED, assertIs<Outcome.Success<T3ConnectionStatus>>(machines.checkHealth(machine.id)).value)
-            assertTrue(policy.destinations.value.any { dev.kira.core.net.EgressPurpose.T3 in it.purposes })
+            assertTrue(policy.destinations.value.any { dev.kira.security.net.EgressPurpose.T3 in it.purposes })
 
             // Monitor + poll truncation triggers full resync + deduplicated high-priority inbox item
             val projection = T3Projection(store, machines, transport)
@@ -311,7 +311,7 @@ class T3ServicesTest {
 
             // Removing machine wipes token AND all cached threads/checkpoints/watches (AT-T3-07)
             machines.removeMachine(machine.id)
-            assertNull(secrets.get(dev.kira.core.secrets.SecretRef("t3/${machine.id}")))
+            assertNull(secrets.get(dev.kira.security.secrets.SecretRef("t3/${machine.id}")))
             assertTrue(store.t3.listThreads(machine.id).isEmpty())
             assertTrue(store.t3.listWatches().isEmpty())
 
@@ -326,7 +326,7 @@ class T3ServicesTest {
                 secretRef = "t3:$legacyId",
                 status = "connected",
             )
-            val canonicalRef = dev.kira.core.secrets.SecretRef.t3Machine(legacyId)
+            val canonicalRef = dev.kira.security.secrets.SecretRef.t3Machine(legacyId)
             secrets.put(canonicalRef, byteArrayOf(1))
             machines.removeMachine(legacyId)
             assertNull(store.t3.getMachine(legacyId))

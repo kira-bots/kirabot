@@ -14,7 +14,7 @@ kotlin {
             api(projects.domain.orchestrator)
             api(projects.domain.usage)
             implementation(projects.core.database)
-            implementation(projects.core.crypto)
+            implementation(libs.kira.security.crypto)
             implementation(projects.core.logging)
             implementation(libs.ktor.client.core)
             api(libs.kotlinx.coroutines.core)

@@ -1,7 +1,7 @@
 package dev.kira.app
 
 import dev.kira.core.database.StoreSession
-import dev.kira.core.secrets.SecretStoreException
+import dev.kira.security.secrets.SecretStoreException
 import dev.kira.ui.chat.ChatIssue
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow

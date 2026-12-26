@@ -3,7 +3,7 @@ package dev.kira.app
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.database.StoreSession
 import dev.kira.core.model.KiraError
-import dev.kira.core.secrets.SecretStoreException
+import dev.kira.security.secrets.SecretStoreException
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.ui.chat.ChatIssue
 import dev.kira.ui.settings.BackupFailure

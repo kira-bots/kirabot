@@ -6,8 +6,8 @@ import dev.kira.core.model.Outcome
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
 import dev.kira.core.testing.InMemorySecretStore
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
 import dev.kira.domain.orchestrator.DecisionTurnClassifier
 import dev.kira.domain.orchestrator.WebSearchTool
 import dev.kira.domain.providers.DecisionAnswer
@@ -356,7 +356,7 @@ class LiveGeminiFullAppTest {
 
     @OptIn(ExperimentalEncodingApi::class)
     private suspend fun synthesizeSpeechViaGeminiLive(
-        broker: dev.kira.core.net.EgressBroker,
+        broker: dev.kira.security.net.EgressBroker,
         baseUrl: String,
         apiKey: String,
         modelId: String,

@@ -2,7 +2,7 @@ package dev.kira.integrations.mcp
 
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.secrets.SecretStore
+import dev.kira.security.secrets.SecretStore
 import dev.kira.domain.mcp.McpCallResult
 import dev.kira.domain.mcp.McpClientPort
 import dev.kira.domain.mcp.McpServerEndpoint

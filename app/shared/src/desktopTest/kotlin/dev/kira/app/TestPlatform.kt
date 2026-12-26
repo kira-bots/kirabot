@@ -6,8 +6,8 @@ import dev.kira.core.database.FileBlobStorage
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.secrets.SecretStore
-import dev.kira.core.secrets.UserPresenceVault
+import dev.kira.security.secrets.SecretStore
+import dev.kira.security.secrets.UserPresenceVault
 import dev.kira.domain.notifications.BackgroundJobKind
 import dev.kira.domain.notifications.BackgroundSchedulerPort
 import dev.kira.domain.notifications.CalendarEventDto
@@ -18,7 +18,7 @@ import dev.kira.domain.notifications.ScheduledOsNotification
 import dev.kira.domain.voice.AudioIOPort
 import dev.kira.domain.voice.AudioRoute
 import dev.kira.domain.voice.PcmFrame
-import dev.kira.platform.oauth.OAuthBrowser
+import dev.kira.security.oauth.OAuthBrowser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import java.io.File

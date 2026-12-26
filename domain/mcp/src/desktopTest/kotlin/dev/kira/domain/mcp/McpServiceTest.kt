@@ -11,7 +11,7 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
-import dev.kira.core.net.DestinationPolicy
+import dev.kira.security.net.DestinationPolicy
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.orchestrator.EffectClass
 import dev.kira.domain.orchestrator.ToolContext
@@ -373,7 +373,7 @@ class McpServiceTest {
             // The stored endpoint names the variable but never holds its value.
             assertFalse(row.endpoint.contains("s3cret"))
             assertEquals(listOf("API_TOKEN"), McpStdioSpec.parse(row.endpoint)!!.envNames)
-            val ref = dev.kira.core.secrets.SecretRef(row.secret_ref!!)
+            val ref = dev.kira.security.secrets.SecretRef(row.secret_ref!!)
             assertEquals(mapOf("API_TOKEN" to "s3cret"), McpStdioSpec.decodeEnv(secrets.get(ref)!!))
 
             // Removing it deletes the variables and stops its process.

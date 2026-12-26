@@ -66,6 +66,23 @@ dependencyResolutionManagement {
                 includeGroup("dev.kira.llm")
             }
         }
+        maven {
+            name = "kiraSecurityKitGitHubPackages"
+            url = uri("https://maven.pkg.github.com/kira-bots/kira-security-kit")
+            credentials {
+                username = providers.environmentVariable("GITHUB_ACTOR")
+                    .orElse(providers.gradleProperty("gpr.user"))
+                    .orElse("kira-bots")
+                    .get()
+                password = providers.environmentVariable("GITHUB_TOKEN")
+                    .orElse(providers.gradleProperty("gpr.key"))
+                    .orElse("")
+                    .get()
+            }
+            content {
+                includeGroup("dev.kira.security")
+            }
+        }
     }
 }
 
@@ -77,8 +94,6 @@ rootProject.name = "kira"
 include(":core:model")
 include(":core:common")
 include(":core:database")
-include(":core:crypto")
-include(":core:secrets")
 include(":core:net")
 include(":core:logging")
 include(":core:testing")
@@ -99,11 +114,9 @@ include(":integrations:daemon-client")
 include(":platform:audio")
 include(":platform:notifications")
 include(":platform:calendar")
-include(":platform:keystore")
 include(":platform:background")
 include(":platform:share-in")
 include(":platform:pdf")
-include(":platform:oauth-redirect")
 include(":ui:designsystem")
 include(":ui:feature-onboarding")
 include(":ui:feature-chat")

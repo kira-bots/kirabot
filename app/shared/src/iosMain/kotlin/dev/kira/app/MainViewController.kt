@@ -15,7 +15,7 @@ import dev.kira.app.di.startKiraOnce
 import dev.kira.core.database.FileBlobStorage
 import dev.kira.core.database.NativeEncryptedDriverFactory
 import dev.kira.core.logging.KiraLog
-import dev.kira.core.net.installNativePinnedHttpTransport
+import dev.kira.security.net.installNativePinnedHttpTransport
 import dev.kira.platform.audio.IosAudioIO
 import dev.kira.platform.audio.IosSpeechPort
 import dev.kira.platform.background.IosBackgroundScheduler
@@ -23,10 +23,10 @@ import dev.kira.browser.local.IosLiveBrowser
 import dev.kira.browser.local.installNativeLiveBrowserBridge
 import dev.kira.domain.orchestrator.toKiraBrowserPort
 import dev.kira.platform.calendar.IosCalendarPort
-import dev.kira.platform.keystore.IosUserPresenceVault
-import dev.kira.platform.keystore.KeychainSecretStore
+import dev.kira.security.keystore.IosUserPresenceVault
+import dev.kira.security.keystore.KeychainSecretStore
 import dev.kira.platform.notifications.IosLocalNotifier
-import dev.kira.platform.oauth.IosOAuthBrowser
+import dev.kira.security.oauth.IosOAuthBrowser
 import kotlin.coroutines.resume
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.readBytes
@@ -267,7 +267,7 @@ fun installNativeLiveBrowser(
 ) = installNativeLiveBrowserBridge(execute, registerEventSink)
 
 /**
- * Registers the Swift-side `NWConnection` SSRF-pinned HTTP bridge before Koin initializes [dev.kira.core.net.EgressBroker].
+ * Registers the Swift-side `NWConnection` SSRF-pinned HTTP bridge before Koin initializes [dev.kira.security.net.EgressBroker].
  * Keeps all Apple `Network.framework` completion blocks inside Swift so `OS_nw_*` pointers never cross
  * Kotlin/Native's `Kotlin_Interop_refFromObjC` bridge on iOS 27+.
  */

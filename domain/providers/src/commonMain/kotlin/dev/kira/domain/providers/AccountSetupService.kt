@@ -2,15 +2,15 @@ package dev.kira.domain.providers
 
 import dev.kira.core.common.KiraClock
 import dev.kira.core.common.SecureRandomSource
-import dev.kira.core.crypto.Sha256
+import dev.kira.security.crypto.Sha256
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.ProviderAccountId
-import dev.kira.core.net.AllowedDestination
-import dev.kira.core.net.DestinationPolicy
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
+import dev.kira.security.net.AllowedDestination
+import dev.kira.security.net.DestinationPolicy
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
 import dev.kira.core.net.toKiraError
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody

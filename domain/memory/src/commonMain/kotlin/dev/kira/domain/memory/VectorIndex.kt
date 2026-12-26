@@ -1,7 +1,7 @@
 package dev.kira.domain.memory
 
 import dev.kira.core.common.SimpleLock
-import dev.kira.core.crypto.Sha256
+import dev.kira.security.crypto.Sha256
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.db.Memory_item
 import dev.kira.core.model.ChatId

@@ -1,6 +1,6 @@
 package dev.kira.domain.orchestrator
 
-import dev.kira.core.net.Origin
+import dev.kira.security.net.Origin
 
 /** Outcome of validating a URL for the live browser (delegating core logic to `kira-browser-kit`). */
 sealed interface BrowserUrlCheck {

@@ -10,7 +10,7 @@ kotlin {
             api(projects.core.common)
             api(projects.domain.providers)
             implementation(projects.core.database)
-            implementation(projects.core.crypto)
+            implementation(libs.kira.security.crypto)
             api(libs.kotlinx.coroutines.core)
             api(libs.kotlinx.serialization.json)
         }

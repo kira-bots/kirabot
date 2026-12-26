@@ -5,24 +5,25 @@ import dev.kira.core.common.SecureRandomSource
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.logging.KiraLog
 import dev.kira.core.logging.LogCategory
-import dev.kira.core.crypto.Ed25519
-import dev.kira.core.crypto.KiraLinkCrypto
-import dev.kira.core.crypto.Sha256
-import dev.kira.core.crypto.Sha256.toHex
+import dev.kira.security.crypto.Ed25519
+import dev.kira.security.crypto.KiraLinkCrypto
+import dev.kira.security.crypto.Sha256
+import dev.kira.security.crypto.Sha256.toHex
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.db.Kira_daemon
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.net.AllowedDestination
-import dev.kira.core.net.DestinationPolicy
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
-import dev.kira.core.net.isValidSpkiSha256Hex
+import dev.kira.security.net.AllowedDestination
+import dev.kira.security.net.DestinationPolicy
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
+import dev.kira.security.net.isValidSpkiSha256Hex
 import dev.kira.core.net.statusToKiraError
 import dev.kira.core.net.toKiraError
-import dev.kira.core.secrets.SecretRef
-import dev.kira.core.secrets.SecretStore
+import dev.kira.core.net.toKiraOutcome
+import dev.kira.security.secrets.SecretRef
+import dev.kira.security.secrets.SecretStore
 import dev.kira.domain.tools.daemon.DaemonBridgePort
 import dev.kira.domain.tools.daemon.DaemonEventRecord
 import dev.kira.domain.tools.daemon.DaemonHostInfo
@@ -1319,7 +1320,7 @@ class KiraDaemonClient(
                 "Accept" to "application/vnd.github+json",
                 "User-Agent" to "KiraBot-App/1.0",
             ),
-        )
+        ).toKiraOutcome()
         return when (res) {
             is Outcome.Failure -> res
             is Outcome.Success -> {

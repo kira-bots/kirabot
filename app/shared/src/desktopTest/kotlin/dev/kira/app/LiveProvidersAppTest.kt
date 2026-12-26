@@ -2,9 +2,9 @@ package dev.kira.app
 
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.model.PartKind
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.voice.AudioIOPort
 import dev.kira.domain.voice.AudioRoute

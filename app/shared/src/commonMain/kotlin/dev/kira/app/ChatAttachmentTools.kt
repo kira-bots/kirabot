@@ -4,9 +4,9 @@ import dev.kira.core.database.AttachmentStore
 import dev.kira.core.database.KiraStore
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.PartKind
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
 import dev.kira.domain.mcp.McpServerService
 import dev.kira.domain.orchestrator.EffectClass
 import dev.kira.domain.orchestrator.KiraTool

@@ -1,9 +1,9 @@
 package dev.kira.app
 
 import dev.kira.app.di.processKiraControllerOrNull
-import dev.kira.core.secrets.SecretRef
+import dev.kira.security.secrets.SecretRef
 import dev.kira.domain.notifications.QuietHoursPolicy
-import dev.kira.platform.keystore.KeychainSecretStore
+import dev.kira.security.keystore.KeychainSecretStore
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

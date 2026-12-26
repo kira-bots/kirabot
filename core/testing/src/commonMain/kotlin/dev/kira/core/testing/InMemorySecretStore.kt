@@ -1,8 +1,8 @@
 package dev.kira.core.testing
 
-import dev.kira.core.secrets.SecretRef
-import dev.kira.core.secrets.SecretStore
-import dev.kira.core.secrets.SecretStoreException
+import dev.kira.security.secrets.SecretRef
+import dev.kira.security.secrets.SecretStore
+import dev.kira.security.secrets.SecretStoreException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 

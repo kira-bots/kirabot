@@ -2,8 +2,8 @@ package dev.kira.domain.providers
 
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.secrets.SecretStore
-import dev.kira.core.secrets.SecretStoreException
+import dev.kira.security.secrets.SecretStore
+import dev.kira.security.secrets.SecretStoreException
 import kotlinx.coroutines.flow.Flow
 import kotlin.coroutines.cancellation.CancellationException
 

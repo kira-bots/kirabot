@@ -2,8 +2,8 @@ package dev.kira.domain.mcp
 
 import dev.kira.core.common.KiraClock
 import dev.kira.core.common.SimpleLock
-import dev.kira.core.crypto.CanonicalJson
-import dev.kira.core.crypto.Sha256
+import dev.kira.security.crypto.CanonicalJson
+import dev.kira.security.crypto.Sha256
 import dev.kira.core.database.KiraStore
 import dev.kira.core.database.db.Mcp_server
 import dev.kira.core.database.db.Mcp_tool
@@ -11,12 +11,12 @@ import dev.kira.core.model.EffectState
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
-import dev.kira.core.net.AllowedDestination
-import dev.kira.core.net.DestinationPolicy
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
-import dev.kira.core.secrets.SecretRef
-import dev.kira.core.secrets.SecretStore
+import dev.kira.security.net.AllowedDestination
+import dev.kira.security.net.DestinationPolicy
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
+import dev.kira.security.secrets.SecretRef
+import dev.kira.security.secrets.SecretStore
 import dev.kira.domain.orchestrator.EffectClass
 import dev.kira.domain.orchestrator.KiraTool
 import dev.kira.domain.orchestrator.ToolContext

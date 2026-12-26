@@ -39,4 +39,4 @@ jobs:
         with:
           cache-read-only: true
       - name: Verify catalog service and Ed25519 signature checks
-        run: ./gradlew :core:crypto:desktopTest :domain:providers:desktopTest --continue
+        run: ./gradlew :domain:providers:desktopTest --continue

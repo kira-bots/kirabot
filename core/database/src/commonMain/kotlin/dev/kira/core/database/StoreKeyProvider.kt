@@ -1,13 +1,13 @@
 package dev.kira.core.database
 
 import dev.kira.core.common.SecureRandomSource
-import dev.kira.core.secrets.SecretRef
-import dev.kira.core.secrets.SecretStore
-import dev.kira.core.secrets.SecretStoreException
-import dev.kira.core.secrets.UserAuthAvailability
-import dev.kira.core.secrets.UserAuthResult
-import dev.kira.core.secrets.UserPresenceVault
-import dev.kira.core.secrets.notSuccess
+import dev.kira.security.secrets.SecretRef
+import dev.kira.security.secrets.SecretStore
+import dev.kira.security.secrets.SecretStoreException
+import dev.kira.security.secrets.UserAuthAvailability
+import dev.kira.security.secrets.UserAuthResult
+import dev.kira.security.secrets.UserPresenceVault
+import dev.kira.security.secrets.notSuccess
 import kotlin.random.Random
 
 sealed interface StoreKeyResult {

@@ -2,13 +2,13 @@ package dev.kira.app
 
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.net.AllowedDestination
-import dev.kira.core.net.DestinationPolicy
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
+import dev.kira.security.net.AllowedDestination
+import dev.kira.security.net.DestinationPolicy
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
 import dev.kira.integrations.mcp.McpOAuthClient
 import dev.kira.integrations.mcp.OAuthTokenResponse
-import dev.kira.platform.oauth.OAuthBrowser
+import dev.kira.security.oauth.OAuthBrowser
 
 /** Why connecting to a T3 machine or an MCP server stopped; the sheets explain each one. */
 enum class RemoteSignInFailure {

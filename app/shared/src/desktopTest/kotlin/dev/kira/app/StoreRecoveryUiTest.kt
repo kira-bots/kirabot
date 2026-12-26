@@ -11,7 +11,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.database.StoreSession
-import dev.kira.core.secrets.SecretStoreException
+import dev.kira.security.secrets.SecretStoreException
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.ui.chat.ChatIssue
 import dev.kira.ui.designsystem.resources.Res

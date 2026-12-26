@@ -7,9 +7,11 @@ import dev.kira.core.model.ChatId
 import dev.kira.core.model.MessageId
 import dev.kira.core.model.Outcome
 import dev.kira.core.model.SpaceId
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
+import dev.kira.core.net.toKiraOutcome
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.NetOutcome
+import dev.kira.security.net.Origin
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsChannel
@@ -887,7 +889,7 @@ class WebSearchTool(
                                 contentType = "application/x-www-form-urlencoded",
                                 headers = headers,
                             )
-                        } as? Outcome.Success
+                        } as? NetOutcome.Success
                         val liteStatus = liteRes?.value?.status
                         if (liteStatus == 202 || liteStatus == 429) {
                             // Anti-bot challenge detected: enter 5-min DDG cooldown and skip html.duckduckgo.com.
@@ -909,7 +911,7 @@ class WebSearchTool(
                                 contentType = "application/x-www-form-urlencoded",
                                 headers = headers,
                             )
-                        } as? Outcome.Success ?: return@runCatching emptyList()
+                        } as? NetOutcome.Success ?: return@runCatching emptyList()
                         if (htmlRes.value.status == 202 || htmlRes.value.status == 429) {
                             ddgLock.withLock { ddgBlockedAt = kotlin.time.TimeSource.Monotonic.markNow() }
                             return@runCatching emptyList()
@@ -937,7 +939,7 @@ class WebSearchTool(
                             url,
                             headers = mapOf("User-Agent" to SERP_USER_AGENT),
                         )
-                    } as? Outcome.Success ?: return@runCatching emptyList()
+                    } as? NetOutcome.Success ?: return@runCatching emptyList()
                     if (res.value.status !in 200..299) return@runCatching emptyList()
                     parseBingWebRss(res.value.body.decodeToString(), maxItems = limit.coerceAtMost(6))
                 }.getOrDefault(emptyList())
@@ -947,7 +949,7 @@ class WebSearchTool(
                     val url = "https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1"
                     val res = withTimeoutOrNull(6_000L) {
                         reader.read(url, headers = mapOf("User-Agent" to SERP_USER_AGENT))
-                    } as? Outcome.Success ?: return@runCatching emptyList()
+                    } as? NetOutcome.Success ?: return@runCatching emptyList()
                     parseDuckDuckGo(res.value.body.decodeToString())
                 }.getOrDefault(emptyList())
             }
@@ -964,7 +966,7 @@ class WebSearchTool(
                                 "Accept-Language" to if (hasArabic) "ar-EG,ar;q=0.9,en;q=0.6" else "en-US,en;q=0.9",
                             ),
                         )
-                    } as? Outcome.Success ?: return@runCatching emptyList()
+                    } as? NetOutcome.Success ?: return@runCatching emptyList()
                     parseGoogleNewsRss(res.value.body.decodeToString(), maxItems = limit.coerceAtMost(4))
                 }.getOrDefault(emptyList())
             }
@@ -974,7 +976,7 @@ class WebSearchTool(
                     val url = "https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&utf8=&format=json&srlimit=3"
                     val res = withTimeoutOrNull(6_000L) {
                         reader.read(url, headers = mapOf("User-Agent" to "KiraBot/1.0 (https://github.com/kira-bots/kirabot)"))
-                    } as? Outcome.Success ?: return@runCatching emptyList()
+                    } as? NetOutcome.Success ?: return@runCatching emptyList()
                     parseWikipedia(res.value.body.decodeToString(), lang)
                 }.getOrDefault(emptyList())
             }
@@ -1075,7 +1077,7 @@ class WebSearchTool(
     }
 
     private suspend fun searchByok(
-        reader: dev.kira.core.net.UrlReader,
+        reader: dev.kira.security.net.UrlReader,
         cfg: WebSearchByokConfig,
         query: String,
         encodedQuery: String,
@@ -1089,7 +1091,7 @@ class WebSearchTool(
                     "Accept" to "application/json",
                     "X-Subscription-Token" to cfg.apiKey,
                 ),
-            ) as? Outcome.Success ?: return emptyList()
+            ) as? NetOutcome.Success ?: return emptyList()
             if (res.value.status !in 200..299) return emptyList()
             val root = runCatching { json.parseToJsonElement(res.value.body.decodeToString()).jsonObject }.getOrNull() ?: return emptyList()
             ((root["web"] as? JsonObject)?.get("results")?.jsonArray).orEmpty().mapNotNull { el ->
@@ -1108,7 +1110,7 @@ class WebSearchTool(
                 put("max_results", limit.coerceAtMost(10))
                 put("search_depth", "basic")
             }.toString()
-            val res = reader.post("https://api.tavily.com/search", body, "application/json") as? Outcome.Success ?: return emptyList()
+            val res = reader.post("https://api.tavily.com/search", body, "application/json") as? NetOutcome.Success ?: return emptyList()
             if (res.value.status !in 200..299) return emptyList()
             val root = runCatching { json.parseToJsonElement(res.value.body.decodeToString()).jsonObject }.getOrNull() ?: return emptyList()
             root["results"]?.jsonArray.orEmpty().mapNotNull { el ->
@@ -1131,7 +1133,7 @@ class WebSearchTool(
                 body,
                 "application/json",
                 headers = mapOf("x-api-key" to cfg.apiKey),
-            ) as? Outcome.Success ?: return emptyList()
+            ) as? NetOutcome.Success ?: return emptyList()
             if (res.value.status !in 200..299) return emptyList()
             val root = runCatching { json.parseToJsonElement(res.value.body.decodeToString()).jsonObject }.getOrNull() ?: return emptyList()
             root["results"]?.jsonArray.orEmpty().mapNotNull { el ->
@@ -1457,7 +1459,7 @@ class UrlReadTool(private val broker: EgressBroker) : KiraTool {
             )
         }
         val reader = broker.urlReader(maxRedirects = 5, maxBodyBytes = 2L * 1024 * 1024)
-        return when (val res = reader.read(url)) {
+        return when (val res = reader.read(url).toKiraOutcome()) {
             is Outcome.Failure -> ToolOutcome.Error("url_read_blocked", res.error.detail ?: "URL could not be read")
             is Outcome.Success -> {
                 val raw = res.value.body.decodeToString()

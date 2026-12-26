@@ -3,12 +3,12 @@ package dev.kira.app
 import dev.kira.core.common.KiraClock
 import dev.kira.core.database.db.T3_machine
 import dev.kira.core.model.Outcome
-import dev.kira.core.net.AllowedDestination
-import dev.kira.core.net.DestinationPolicy
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.Origin
-import dev.kira.core.secrets.SecretRef
-import dev.kira.core.secrets.SecretStore
+import dev.kira.security.net.AllowedDestination
+import dev.kira.security.net.DestinationPolicy
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.Origin
+import dev.kira.security.secrets.SecretRef
+import dev.kira.security.secrets.SecretStore
 import dev.kira.domain.mcp.McpAuthKind
 import dev.kira.domain.mcp.McpClientPort
 import dev.kira.domain.mcp.McpServerEndpoint
@@ -17,7 +17,7 @@ import dev.kira.domain.t3.MachineService
 import dev.kira.domain.t3.T3MachineTarget
 import dev.kira.domain.t3.T3ModeLimit
 import dev.kira.domain.t3.T3TransportPort
-import dev.kira.platform.oauth.OAuthBrowser
+import dev.kira.security.oauth.OAuthBrowser
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 

@@ -203,7 +203,7 @@ object SqliteVecProbe : SqliteVecOperations {
     /** Builds a deterministic, SQL-safe `vec0` virtual table name for `(ownerKind, modelId, dims)`. */
     fun tableNameFor(ownerKind: String, modelId: String, dims: Int): String {
         val kindClean = ownerKind.lowercase().replace(Regex("[^a-z0-9]"), "_").take(12).ifEmpty { "v" }
-        val hash = dev.kira.core.crypto.Sha256.hex("$ownerKind:$modelId").take(12)
+        val hash = dev.kira.security.crypto.Sha256.hex("$ownerKind:$modelId").take(12)
         return requireValidTableName("kira_vec_${kindClean}_${hash}_$dims")
     }
 

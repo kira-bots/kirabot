@@ -200,7 +200,7 @@ class VoiceServicesTest {
             assertTrue(restrictedBridge.declarations(spaceId).isEmpty())
 
             // OpenAI GA Realtime transport URL encoding & GA event parsing (Issue #11)
-            val rt = OpenAiRealtimeTransport(dev.kira.core.net.EgressBroker(dev.kira.core.net.DestinationPolicy(), dev.kira.core.net.EgressLogSink { }))
+            val rt = OpenAiRealtimeTransport(dev.kira.security.net.EgressBroker(dev.kira.security.net.DestinationPolicy(), dev.kira.security.net.EgressLogSink { }))
             val url = rt.buildRealtimeUrl("https://proxy.example.com/openai/v1", "gpt-realtime/mini v1")
             assertEquals("wss://proxy.example.com:443/openai/v1/realtime?model=gpt-realtime%2Fmini%20v1", url)
             assertEquals(VoiceEvent.UserSpeechStarted, rt.parseServerEvent("""{"type":"input_audio_buffer.speech_started"}"""))
@@ -330,7 +330,7 @@ class VoiceServicesTest {
     }
 
     @Test fun openAiRealtimeEnablesInputTranscriptionAndBargeInCancelsAndDropsStaleChunks() = runTest {
-        val broker = dev.kira.core.net.EgressBroker(dev.kira.core.net.DestinationPolicy(), dev.kira.core.net.InMemoryEgressLog())
+        val broker = dev.kira.security.net.EgressBroker(dev.kira.security.net.DestinationPolicy(), dev.kira.security.net.InMemoryEgressLog())
         val transport = OpenAiRealtimeTransport(broker)
         val cfg = VoiceSessionConfig(
             spaceId = SpaceId("s1"),

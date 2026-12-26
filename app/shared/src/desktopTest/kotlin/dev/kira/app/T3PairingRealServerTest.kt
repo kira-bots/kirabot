@@ -1,11 +1,11 @@
 package dev.kira.app
 
 import dev.kira.app.di.isolatedKira
-import dev.kira.core.secrets.SecretRef
+import dev.kira.security.secrets.SecretRef
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.t3.T3ConnectionStatus
 import dev.kira.domain.t3.T3ModeLimit
-import dev.kira.platform.oauth.DesktopOAuthBrowser
+import dev.kira.security.oauth.DesktopOAuthBrowser
 import dev.kira.ui.machines.MachineAccess
 import dev.kira.ui.machines.MachinePairingInput
 import kotlinx.coroutines.CoroutineScope

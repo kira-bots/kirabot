@@ -2,14 +2,14 @@ package dev.kira.integrations.mcp
 
 import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
-import dev.kira.core.net.AllowedDestination
-import dev.kira.core.net.DestinationPolicy
-import dev.kira.core.net.EgressBroker
-import dev.kira.core.net.EgressLogSink
-import dev.kira.core.net.EgressPurpose
-import dev.kira.core.net.EngineFactory
-import dev.kira.core.net.Origin
-import dev.kira.core.secrets.SecretRef
+import dev.kira.security.net.AllowedDestination
+import dev.kira.security.net.DestinationPolicy
+import dev.kira.security.net.EgressBroker
+import dev.kira.security.net.EgressLogSink
+import dev.kira.security.net.EgressPurpose
+import dev.kira.security.net.EngineFactory
+import dev.kira.security.net.Origin
+import dev.kira.security.secrets.SecretRef
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.domain.mcp.McpAuthKind
 import dev.kira.domain.mcp.McpCallResult

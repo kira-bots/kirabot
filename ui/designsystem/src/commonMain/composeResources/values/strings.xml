@@ -1130,4 +1130,27 @@
     <string name="time_min_short_fmt">%1$dm</string>
     <string name="time_hour_short_fmt">%1$dh</string>
     <string name="time_day_short_fmt">%1$dd</string>
+    <string name="schedule_priority_label">Notification priority</string>
+    <string name="schedule_priority_high">High · Ringtone</string>
+    <string name="schedule_priority_medium">Medium · Ping</string>
+    <string name="schedule_priority_low">Low · Silent</string>
+    <string name="schedule_priority_high_short">High</string>
+    <string name="schedule_priority_medium_short">Medium</string>
+    <string name="schedule_priority_low_short">Low · Silent</string>
+    <string name="schedule_retention_label">History retention cap</string>
+    <string name="schedule_retention_runs_fmt">Keep %1$d runs</string>
+    <string name="schedule_card_runs_fmt">%1$d runs</string>
+    <string name="schedule_card_view_history">View execution history</string>
+    <string name="schedule_history_title">Execution History</string>
+    <string name="schedule_history_showing_fmt">Showing %1$d of %2$d stored runs</string>
+    <string name="schedule_history_load_more">Load older runs</string>
+    <string name="schedule_history_all_loaded">All stored runs loaded</string>
+    <string name="schedule_history_empty">No recorded executions yet for this schedule.</string>
+    <string name="gallery_tab_all">All</string>
+    <string name="gallery_tab_primitives">Primitives</string>
+    <string name="gallery_tab_chat">Chat</string>
+    <string name="gallery_tab_schedules">Schedules</string>
+    <string name="gallery_tab_browser">Browser</string>
+    <string name="gallery_tab_memory">Memory</string>
+    <string name="gallery_tab_workspaces">Workspaces</string>
 </resources>

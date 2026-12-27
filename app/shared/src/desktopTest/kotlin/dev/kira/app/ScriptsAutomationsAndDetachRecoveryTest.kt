@@ -461,4 +461,112 @@ class ScriptsAutomationsAndDetachRecoveryTest {
             assertEquals("m2", savedFromChatId)
         }
     }
+
+    @Test
+    fun updatableScheduleCardOpensPaginatedHistorySheetAndUpdatesPriorityAndRetention() {
+        assertEquals(
+            dev.kira.domain.notifications.NotificationPriority.HIGH,
+            dev.kira.domain.notifications.NotificationPriority.fromWire("high"),
+        )
+        assertEquals(
+            dev.kira.domain.notifications.NotificationPriority.MEDIUM,
+            dev.kira.domain.notifications.NotificationPriority.fromWire(null),
+        )
+        assertEquals(
+            dev.kira.domain.notifications.NotificationPriority.LOW,
+            dev.kira.domain.notifications.NotificationPriority.fromWire("LOW"),
+        )
+
+        var openedScheduleId: String? = null
+        var loadedMore = false
+        var updatedPrio: String? = null
+        var updatedCap: Int? = null
+        runDesktopComposeUiTest(width = 430, height = 932) {
+            setContent {
+                CompositionLocalProvider(
+                    LocalAppLocale provides "en",
+                    LocalLayoutDirection provides LayoutDirection.Ltr,
+                ) {
+                    KiraTheme(dark = true) {
+                        Box(Modifier.fillMaxSize().background(Kira.colors.surface)) {
+                            ChatScreen(
+                                state = ChatScreenState(
+                                    activeChatId = "chat_sched",
+                                    activeRouteLabel = "OpenCode Go",
+                                    messages = listOf(
+                                        ChatMessageUi(
+                                            id = "m_sched_single",
+                                            isUser = false,
+                                            text = "[[kira-schedule|daemon=oblien|daemonId=node_oblien|scheduleId=sched_btc|title=BTC Price Alert|status=completed|priority=high|runs=7|ts=1798360000000]]\nBTC crossed $102,450 (+3.8%).",
+                                            timestampLabel = "11:10 AM",
+                                        ),
+                                    ),
+                                ),
+                                onSelectSpace = {},
+                                onSelectChat = {},
+                                onNewChat = {},
+                                onSend = {},
+                                onStop = {},
+                                onRetry = {},
+                                onOpenVoice = {},
+                                onOpenSettings = {},
+                                onRemoveAttachment = {},
+                                onEditMessage = { _, _ -> },
+                                onRegenerate = {},
+                                onSelectVersion = {},
+                                onOpenScheduleHistory = { _, sid, _, _ -> openedScheduleId = sid },
+                            )
+                        }
+                    }
+                }
+            }
+            waitForIdle()
+            onNodeWithTag("chat.msg.m_sched_single.schedule-history-btn").performClick()
+            waitForIdle()
+            assertEquals("sched_btc", openedScheduleId)
+        }
+
+        runDesktopComposeUiTest(width = 430, height = 932) {
+            setContent {
+                CompositionLocalProvider(
+                    LocalAppLocale provides "en",
+                    LocalLayoutDirection provides LayoutDirection.Ltr,
+                ) {
+                    KiraTheme(dark = true) {
+                        ScheduleHistorySheet(
+                            state = ScheduleHistorySheetUiState(
+                                daemonId = "node_oblien",
+                                daemonLabel = "oblien",
+                                scheduleId = "sched_btc",
+                                title = "BTC Price Alert",
+                                priority = "medium",
+                                maxStoredRuns = 50,
+                                runs = listOf(
+                                    AutomationRunHistoryItemUi("r1", "sched_btc", "BTC Price Alert", "oblien", "completed", "2m ago", "BTC $102,450"),
+                                    AutomationRunHistoryItemUi("r2", "sched_btc", "BTC Price Alert", "oblien", "noop", "7m ago", "No price threshold crossed", isNoop = true),
+                                ),
+                                total = 25,
+                                nextOffset = 2,
+                                hasMore = true,
+                            ),
+                            onLoadMore = { loadedMore = true },
+                            onUpdateSettings = { prio, cap ->
+                                if (prio != null) updatedPrio = prio
+                                if (cap != null) updatedCap = cap
+                            },
+                            onDismiss = {},
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+            onNodeWithTag("schedule.history.priority.high").performClick()
+            onNodeWithTag("schedule.history.cap.100").performClick()
+            onNodeWithTag("schedule.history.load-more").performClick()
+            waitForIdle()
+            assertEquals("high", updatedPrio)
+            assertEquals(100, updatedCap)
+            assertTrue(loadedMore)
+        }
+    }
 }

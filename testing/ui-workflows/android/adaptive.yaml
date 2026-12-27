@@ -165,6 +165,31 @@
       }
     },
     {
+      "summary": "Wait for the encrypted store to open and apply the Arabic RTL layout before typing.",
+      "action": {
+        "command": "element.wait",
+        "params": {
+          "selector": {
+            "resource_id": "chat.actions",
+            "visible": true
+          },
+          "state": "present",
+          "timeout_ms": 20000
+        }
+      }
+    },
+    {
+      "summary": "Let the Arabic RTL layout settle before inserting text.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 400,
+          "timeout_ms": 6000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Type Arabic in the right-to-left composer with the device keyboard path.",
       "action": {
         "command": "text.insert",

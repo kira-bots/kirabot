@@ -1130,4 +1130,27 @@
     <string name="time_min_short_fmt">%1$d د</string>
     <string name="time_hour_short_fmt">%1$d س</string>
     <string name="time_day_short_fmt">%1$d ي</string>
+    <string name="schedule_priority_label">أولوية الإشعار</string>
+    <string name="schedule_priority_high">عالية · رنين</string>
+    <string name="schedule_priority_medium">متوسطة · نغمة قصيرة</string>
+    <string name="schedule_priority_low">منخفضة · صامت</string>
+    <string name="schedule_priority_high_short">عالية</string>
+    <string name="schedule_priority_medium_short">متوسطة</string>
+    <string name="schedule_priority_low_short">منخفضة · صامت</string>
+    <string name="schedule_retention_label">الحد الأقصى لحفظ السجل</string>
+    <string name="schedule_retention_runs_fmt">حفظ %1$d تشغيل</string>
+    <string name="schedule_card_runs_fmt">%1$d تشغيلات</string>
+    <string name="schedule_card_view_history">عرض سجل التنفيذ</string>
+    <string name="schedule_history_title">سجل التنفيذ</string>
+    <string name="schedule_history_showing_fmt">عرض %1$d من %2$d تشغيلاً محفوظاً</string>
+    <string name="schedule_history_load_more">تحميل تشغيلات أقدم</string>
+    <string name="schedule_history_all_loaded">تم تحميل جميع التشغيلات المحفوظة</string>
+    <string name="schedule_history_empty">لا توجد تشغيلات مسجلة لهذه المهمة بعد.</string>
+    <string name="gallery_tab_all">الكل</string>
+    <string name="gallery_tab_primitives">الأساسيات</string>
+    <string name="gallery_tab_chat">المحادثة</string>
+    <string name="gallery_tab_schedules">المهام المجدولة</string>
+    <string name="gallery_tab_browser">المتصفح</string>
+    <string name="gallery_tab_memory">الذاكرة</string>
+    <string name="gallery_tab_workspaces">مساحات العمل</string>
 </resources>

@@ -77,6 +77,14 @@ class ComponentGalleryTest {
         onNodeWithTag("gallery.theme.state").assertTextEquals("Theme: light")
         onNodeWithTag("gallery.dark").assertIsDisplayed().performClick()
         onNodeWithTag("gallery.theme.state").assertTextEquals("Theme: dark")
+
+        // Filterable category tabs cover all 6 component families cleanly.
+        onNodeWithTag("gallery.tab.schedules").performClick()
+        onNodeWithTag("gallery.schedule-cards").assertExists()
+        onNodeWithTag("gallery.schedule-history").assertExists()
+        onNodeWithTag("gallery.button").assertDoesNotExist()
+        onNodeWithTag("gallery.tab.all").performClick()
+        onNodeWithTag("gallery.button").assertExists()
     }
 
     @Test fun theProgressIndicatorRunsOnlyWhileShown() = runComposeUiTest {

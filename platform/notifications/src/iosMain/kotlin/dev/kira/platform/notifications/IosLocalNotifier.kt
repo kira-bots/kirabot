@@ -5,6 +5,7 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.domain.notifications.LocalNotifierPort
 import dev.kira.domain.notifications.NotificationPermissionState
+import dev.kira.domain.notifications.NotificationPriority
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.notifications.ScheduledOsNotification
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -31,15 +32,32 @@ class IosLocalNotifier(
             setTitle(item.title)
             setBody(item.body)
             setCategoryIdentifier(item.category)
-            if (item.highPriority) {
-                val sound = if (item.ringtoneSound) {
-                    UNNotificationSound.soundNamed(QuietHoursPolicy.RINGTONE_IOS_SOUND)
-                } else {
-                    UNNotificationSound.defaultSound()
+            when (item.priority) {
+                NotificationPriority.HIGH -> {
+                    setSound(UNNotificationSound.soundNamed(QuietHoursPolicy.RINGTONE_IOS_SOUND))
+                    setInterruptionLevel(UNNotificationInterruptionLevel.UNNotificationInterruptionLevelTimeSensitive)
+                    setRelevanceScore(1.0)
                 }
-                setSound(sound)
-                setInterruptionLevel(UNNotificationInterruptionLevel.UNNotificationInterruptionLevelTimeSensitive)
-                setRelevanceScore(1.0)
+                NotificationPriority.MEDIUM -> {
+                    setSound(UNNotificationSound.defaultSound())
+                    setInterruptionLevel(UNNotificationInterruptionLevel.UNNotificationInterruptionLevelActive)
+                    setRelevanceScore(0.6)
+                }
+                NotificationPriority.LOW -> {
+                    setSound(null)
+                    setInterruptionLevel(UNNotificationInterruptionLevel.UNNotificationInterruptionLevelPassive)
+                    setRelevanceScore(0.1)
+                }
+                null -> if (item.highPriority) {
+                    val sound = if (item.ringtoneSound) {
+                        UNNotificationSound.soundNamed(QuietHoursPolicy.RINGTONE_IOS_SOUND)
+                    } else {
+                        UNNotificationSound.defaultSound()
+                    }
+                    setSound(sound)
+                    setInterruptionLevel(UNNotificationInterruptionLevel.UNNotificationInterruptionLevelTimeSensitive)
+                    setRelevanceScore(1.0)
+                }
             }
             val info = buildMap<Any?, Any?> {
                 put("deep_link", item.deepLink)

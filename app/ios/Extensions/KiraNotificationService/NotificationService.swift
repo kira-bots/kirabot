@@ -35,10 +35,8 @@ final class NotificationService: UNNotificationServiceExtension {
         // Show full alert details by default unless the user explicitly opted into strict lock-screen redaction.
         let redactOnLockScreen = (defaults?.object(forKey: Self.redactLockScreenDefaultsKey) as? Bool) ?? false
 
-        mutable.interruptionLevel = .timeSensitive
-        if mutable.sound == nil {
-            mutable.sound = UNNotificationSound(named: UNNotificationSoundName("kira_chime.caf"))
-        }
+        let outerPriority = (request.content.userInfo["kira_priority"] as? String)?.lowercased()
+        applyPriority(outerPriority, to: mutable)
 
         guard
             let envelopeB64 = request.content.userInfo["kira_e2ee"] as? String,
@@ -52,6 +50,8 @@ final class NotificationService: UNNotificationServiceExtension {
             contentHandler(mutable)
             return
         }
+
+        applyPriority(payload.priority?.lowercased() ?? outerPriority, to: mutable)
 
         let isApproval = payload.category == Self.hitlApprovalCategory || payload.kind == "approval"
         if isApproval {
@@ -96,6 +96,23 @@ final class NotificationService: UNNotificationServiceExtension {
         mutable.userInfo = userInfo
 
         contentHandler(mutable)
+    }
+
+    private func applyPriority(_ priority: String?, to content: UNMutableNotificationContent) {
+        switch priority {
+        case "low":
+            content.interruptionLevel = .passive
+            content.sound = nil
+            content.relevanceScore = 0.1
+        case "medium":
+            content.interruptionLevel = .active
+            content.sound = .default
+            content.relevanceScore = 0.6
+        default:
+            content.interruptionLevel = .timeSensitive
+            content.sound = UNNotificationSound(named: UNNotificationSoundName("kira_chime.caf"))
+            content.relevanceScore = 1.0
+        }
     }
 
     private func recordSeenEventId(_ eventId: String, defaults: UserDefaults?) {
@@ -232,4 +249,5 @@ private struct DecryptedPushPayload: Decodable {
     let chatId: String?
     let daemonNodeId: String?
     let seq: Int64?
+    let priority: String?
 }

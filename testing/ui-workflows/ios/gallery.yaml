@@ -520,6 +520,94 @@
       }
     },
     {
+      "summary": "Filter Component Gallery to Schedules tab in RTL Dark (High/Medium/Low updatable schedule cards, paginated history, priority & retention cap).",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.tab.schedules",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.schedule-cards"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture expanded Component Gallery Schedules tab in Arabic RTL Dark.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Switch back to LTR (EN) on Schedules tab and capture EN Dark evidence.",
+      "action": {
+        "command": "element.toggle",
+        "params": {
+          "selector": {
+            "resource_id": "gallery.rtl"
+          },
+          "target_state": false
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.layout.state",
+            "text_contains": "Layout: ltr"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture expanded Component Gallery Schedules tab in EN Dark.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
+      "summary": "Filter Component Gallery to Chat tab and capture EN Dark evidence.",
+      "action": {
+        "selector": {
+          "resource_id": "gallery.tab.chat",
+          "visible": true
+        }
+      },
+      "expect": {
+        "element": {
+          "selector": {
+            "resource_id": "gallery.chat-bubbles"
+          },
+          "state": "present"
+        },
+        "timeout_ms": 8000
+      }
+    },
+    {
+      "summary": "Capture expanded Component Gallery Chat tab in EN Dark.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 500,
+          "timeout_ms": 10000
+        }
+      }
+    },
+    {
       "summary": "Close is in view.",
       "expect": {
         "element": {

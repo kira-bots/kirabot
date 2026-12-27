@@ -62,6 +62,21 @@ enum class ReminderSoundStyle(val wire: String) {
     }
 }
 
+enum class NotificationPriority(val wire: String) {
+    HIGH("high"),
+    MEDIUM("medium"),
+    LOW("low"),
+    ;
+
+    companion object {
+        fun fromWire(raw: String?): NotificationPriority = when (raw?.trim()?.lowercase()) {
+            "high" -> HIGH
+            "low" -> LOW
+            else -> MEDIUM
+        }
+    }
+}
+
 data class ScheduledOsNotification(
     val id: String,
     val category: String,
@@ -72,6 +87,7 @@ data class ScheduledOsNotification(
     val highPriority: Boolean = false,
     val ringtoneSound: Boolean = true,
     val publicVisibility: Boolean = true,
+    val priority: NotificationPriority? = null,
 )
 
 enum class NotificationPermissionState { GRANTED, DENIED, EXACT_ALARM_DENIED, UNAVAILABLE }

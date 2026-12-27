@@ -1,9 +1,26 @@
 package dev.kira.core.database
 
+import dev.kira.core.common.SimpleLock
 import dev.kira.core.database.db.Egress_log
 
-/** Persistent egress audit log repository with 30-day retention pruning (T-R1-SEC-03). */
+/** Persistent egress audit log repository with batched writes and bounded retention (T-R1-SEC-03). */
 class EgressLogRepository internal constructor(private val store: KiraStore) {
+    private data class PendingEntry(
+        val at: Long,
+        val purpose: String,
+        val origin: String,
+        val method: String,
+        val result: String,
+        val status: Int?,
+        val requestBytes: Long?,
+        val responseBytes: Long?,
+        val denialReason: String?,
+    )
+
+    private val batchLock = SimpleLock()
+    private val pending = mutableListOf<PendingEntry>()
+    private var lastFlushAtMs: Long = 0L
+
     fun append(
         at: Long,
         purpose: String,
@@ -14,30 +31,70 @@ class EgressLogRepository internal constructor(private val store: KiraStore) {
         requestBytes: Long? = null,
         responseBytes: Long? = null,
         denialReason: String? = null,
-    ) = store.writeQuiet {
-        db.egressLogQueries.insertEntry(
-            at = at,
-            purpose = purpose,
-            origin = origin,
-            method = method,
-            result = result,
-            status = status?.toLong(),
-            request_bytes = requestBytes,
-            response_bytes = responseBytes,
-            denial_reason = denialReason,
-        )
+    ) {
+        val shouldFlushNow = batchLock.withLock {
+            pending += PendingEntry(at, purpose, origin, method, result, status, requestBytes, responseBytes, denialReason)
+            if (lastFlushAtMs == 0L) lastFlushAtMs = at
+            pending.size >= BATCH_FLUSH_THRESHOLD || (at - lastFlushAtMs) >= BATCH_FLUSH_INTERVAL_MS
+        }
+        if (shouldFlushNow) {
+            flushPending()
+        }
     }
 
-    fun listRecent(limit: Long = 200): List<Egress_log> =
-        store.db.egressLogQueries.listRecent(limit).executeAsList()
-
-    fun pruneOlderThan(retentionMillis: Long = DEFAULT_RETENTION_MILLIS) = store.writeQuiet {
-        db.egressLogQueries.pruneBefore(now - retentionMillis)
+    /** Flushes buffered egress entries in a single SQLite transaction and enforces the row cap. */
+    fun flushPending() {
+        val batch = batchLock.withLock {
+            if (pending.isEmpty()) {
+                emptyList()
+            } else {
+                val copy = pending.toList()
+                pending.clear()
+                lastFlushAtMs = copy.last().at
+                copy
+            }
+        }
+        if (batch.isEmpty()) return
+        store.writeQuiet {
+            for (e in batch) {
+                db.egressLogQueries.insertEntry(
+                    at = e.at,
+                    purpose = e.purpose,
+                    origin = e.origin,
+                    method = e.method,
+                    result = e.result,
+                    status = e.status?.toLong(),
+                    request_bytes = e.requestBytes,
+                    response_bytes = e.responseBytes,
+                    denial_reason = e.denialReason,
+                )
+            }
+            db.egressLogQueries.pruneExcess(MAX_STORED_ROWS)
+        }
     }
 
-    fun count(): Long = store.db.egressLogQueries.countAll().executeAsOne()
+    fun listRecent(limit: Long = 200): List<Egress_log> {
+        flushPending()
+        return store.db.egressLogQueries.listRecent(limit).executeAsList()
+    }
+
+    fun pruneOlderThan(retentionMillis: Long = DEFAULT_RETENTION_MILLIS) {
+        flushPending()
+        store.writeQuiet {
+            db.egressLogQueries.pruneBefore(now - retentionMillis)
+            db.egressLogQueries.pruneExcess(MAX_STORED_ROWS)
+        }
+    }
+
+    fun count(): Long {
+        flushPending()
+        return store.db.egressLogQueries.countAll().executeAsOne()
+    }
 
     companion object {
         const val DEFAULT_RETENTION_MILLIS: Long = 30L * 24 * 60 * 60 * 1000
+        private const val BATCH_FLUSH_THRESHOLD: Int = 20
+        private const val BATCH_FLUSH_INTERVAL_MS: Long = 5_000L
+        private const val MAX_STORED_ROWS: Long = 2_000L
     }
 }

@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import platform.Foundation.NSBundle
 import platform.Foundation.NSUserDefaults
+import platform.UIKit.UIApplication
+import platform.UIKit.UIApplicationState
 import platform.UserNotifications.UNNotification
 import platform.UserNotifications.UNNotificationAction
 import platform.UserNotifications.UNNotificationCategory
@@ -354,16 +356,67 @@ private fun registerNotificationCategories(center: UNUserNotificationCenter) {
 /** The center holds its delegate weakly, so this reference keeps it alive for the process. */
 private val notificationDelegate = KiraNotificationDelegate()
 
+private val deepLinkQueueLock = dev.kira.core.common.SimpleLock()
+private var iosSceneActive: Boolean = false
+private val pendingIosDeepLinks = mutableListOf<String>()
+
+private fun isIosApplicationActive(): Boolean =
+    iosSceneActive && UIApplication.sharedApplication.applicationState == UIApplicationState.UIApplicationStateActive
+
+internal fun setIosSceneActive(active: Boolean) {
+    deepLinkQueueLock.withLock { iosSceneActive = active }
+}
+
+/** Flushes buffered notification-tap deep links strictly AFTER the iOS scene reaches `.active` and ComposeRoot mounts. */
+internal fun flushPendingIosDeepLinks() {
+    val queued = deepLinkQueueLock.withLock {
+        if (!isIosApplicationActive() || pendingIosDeepLinks.isEmpty()) {
+            emptyList()
+        } else {
+            pendingIosDeepLinks.toList().also { pendingIosDeepLinks.clear() }
+        }
+    }
+    if (queued.isEmpty()) return
+    dispatch_async(dispatch_get_main_queue()) {
+        if (!isIosApplicationActive()) {
+            deepLinkQueueLock.withLock { pendingIosDeepLinks.addAll(0, queued) }
+            return@dispatch_async
+        }
+        val latest = queued.lastOrNull() ?: return@dispatch_async
+        notificationDelegate.tappedLinks.value = null
+        notificationDelegate.tappedLinks.value = latest
+    }
+}
+
 /** Deep links from tapped notifications and `kira://` URL launches, for [KiraApp]'s `deepLinks`. */
 internal val notificationDeepLinks: StateFlow<String?> get() = notificationDelegate.tappedLinks
 
-/** Routes an inbound `kira://` URL scheme launch (e.g. `kira://voice/start`, `kira://chat/new`) into [KiraApp]. */
+/**
+ * Routes an inbound `kira://` URL scheme launch (e.g. `kira://voice/start`, `kira://chat/new`) into [KiraApp].
+ * When invoked while iOS is `.background` or `.inactive` (e.g., tapping a notification while suspended),
+ * buffers the link until `UIApplicationDidBecomeActiveNotification` + post-rebuild main-runloop tick so
+ * Compose/Skia Metal NEVER renders into an unactivated/purged surface.
+ */
 internal fun publishIosDeepLink(url: String): Boolean {
     val clean = url.trim()
     if (!clean.startsWith("kira://", ignoreCase = true)) return false
-    // Reset to null first so repeated launches of the same deep link (e.g. kira://chat/new) still re-trigger StateFlow.
-    notificationDelegate.tappedLinks.value = null
-    notificationDelegate.tappedLinks.value = clean
+    val emitNow = deepLinkQueueLock.withLock {
+        if (isIosApplicationActive()) {
+            true
+        } else {
+            pendingIosDeepLinks.removeAll { it == clean }
+            pendingIosDeepLinks += clean
+            if (pendingIosDeepLinks.size > 16) pendingIosDeepLinks.removeAt(0)
+            false
+        }
+    }
+    if (emitNow) {
+        dispatch_async(dispatch_get_main_queue()) {
+            // Reset to null first so repeated launches of the same deep link (e.g. kira://chat/new) still re-trigger StateFlow.
+            notificationDelegate.tappedLinks.value = null
+            notificationDelegate.tappedLinks.value = clean
+        }
+    }
     return true
 }
 

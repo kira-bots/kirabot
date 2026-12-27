@@ -370,9 +370,13 @@ internal fun setIosSceneActive(active: Boolean) {
 /** Flushes buffered notification-tap deep links strictly AFTER the iOS scene reaches `.active` and ComposeRoot mounts. */
 internal fun flushPendingIosDeepLinks() {
     val queued = deepLinkQueueLock.withLock {
-        if (!isIosApplicationActive() || pendingIosDeepLinks.isEmpty()) return
-        pendingIosDeepLinks.toList().also { pendingIosDeepLinks.clear() }
+        if (!isIosApplicationActive() || pendingIosDeepLinks.isEmpty()) {
+            emptyList()
+        } else {
+            pendingIosDeepLinks.toList().also { pendingIosDeepLinks.clear() }
+        }
     }
+    if (queued.isEmpty()) return
     dispatch_async(dispatch_get_main_queue()) {
         if (!isIosApplicationActive()) {
             deepLinkQueueLock.withLock { pendingIosDeepLinks.addAll(0, queued) }

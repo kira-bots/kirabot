@@ -45,12 +45,16 @@ class EgressLogRepository internal constructor(private val store: KiraStore) {
     /** Flushes buffered egress entries in a single SQLite transaction and enforces the row cap. */
     fun flushPending() {
         val batch = batchLock.withLock {
-            if (pending.isEmpty()) return
-            val copy = pending.toList()
-            pending.clear()
-            lastFlushAtMs = copy.last().at
-            copy
+            if (pending.isEmpty()) {
+                emptyList()
+            } else {
+                val copy = pending.toList()
+                pending.clear()
+                lastFlushAtMs = copy.last().at
+                copy
+            }
         }
+        if (batch.isEmpty()) return
         store.writeQuiet {
             for (e in batch) {
                 db.egressLogQueries.insertEntry(

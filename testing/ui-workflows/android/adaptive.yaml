@@ -278,8 +278,8 @@
           "selector": {
             "resource_id": "nav.inbox"
           },
-          "direction": "down",
-          "step_distance": 0.3,
+          "direction": "auto",
+          "step_distance": 0.15,
           "max_scrolls": 25
         }
       },

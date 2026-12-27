@@ -1299,7 +1299,7 @@ class KiraAppController(
                                 writeChatBubble == "schedule" ->
                                     dev.kira.domain.notifications.NotificationPriority.fromWire(
                                         payload["priority"]?.jsonPrimitive?.contentOrNull,
-                                    ).wireValue
+                                    ).wire
                                 else -> "high"
                             }
                             runCatching {

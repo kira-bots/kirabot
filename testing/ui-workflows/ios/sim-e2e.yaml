@@ -198,6 +198,27 @@
       }
     },
     {
+      "summary": "Tap the non-interactive sheet title header to dismiss any floating iOS Paste callout before editing model ID.",
+      "action": {
+        "command": "pointer.click",
+        "params": {
+          "x": 120,
+          "y": 115
+        }
+      }
+    },
+    {
+      "summary": "Let any iOS selection callout dismiss before clearing the model ID field.",
+      "action": {
+        "command": "screenshot.capture",
+        "params": {
+          "wait_stable_ms": 350,
+          "timeout_ms": 5000,
+          "bind_snapshot": false
+        }
+      }
+    },
+    {
       "summary": "Clear any existing model ID text.",
       "action": {
         "command": "text.clear",

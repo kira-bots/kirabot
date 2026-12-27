@@ -303,6 +303,32 @@ class TourDriver:
             self.settle(350)
         return ok
 
+    def open_gallery(self, arabic: bool = False) -> bool:
+        self.dismiss_keyboard()
+        more_selectors = (
+            [
+                {"role": "button", "label": "المزيد" if arabic else "More options", "visible": True},
+                {"accessibility_id": "shell.more", "visible": True},
+            ]
+            if self.target == "ios"
+            else [{"accessibility_id": "shell.more", "visible": True}]
+        )
+        if not self.click_any(more_selectors, timeout_ms=2800):
+            self.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input")
+            if not self.click_any(more_selectors, timeout_ms=5000, step="open_more_for_gallery"):
+                return False
+        self.settle(300)
+        item_selectors = [
+            {"label": "معرض المكوّنات" if arabic else "Component gallery", "visible": True},
+            {"label": "Component gallery", "visible": True},
+            {"label_contains": "المكوّنات" if arabic else "gallery", "visible": True},
+        ]
+        ok = self.click_any(item_selectors, timeout_ms=5000, step="open_gallery")
+        if ok:
+            self.wait_for({"accessibility_id": "gallery.root"}, timeout_ms=8000)
+            self.settle(350)
+        return ok
+
     def open_settings_group(self, group_tag: str, expected_tag: str) -> bool:
         self.scroll_into_view({"accessibility_id": group_tag}, direction="down")
         if not self.wait_for({"accessibility_id": group_tag, "visible": True}, timeout_ms=1800):
@@ -904,6 +930,15 @@ def run_tour(tour: TourDriver) -> None:
             tour.wait_for({"label_contains": "Private"}, timeout_ms=5000)
             tour.capture("56-chat-private-ephemeral.png", "Ephemeral / Private Chat Mode")
 
+    # 57 & 58. Expanded Component Gallery (All categories + Schedules & Automations showcase)
+    if tour.open_gallery(arabic=False):
+        tour.capture("57-component-gallery-all-dark.png", "Component Gallery — All Categories & Primitives (Dark)")
+        if tour.click_any([{"accessibility_id": "gallery.tab.schedules", "visible": True}, {"label": "Schedules", "visible": True}], timeout_ms=4000, step="gallery_schedules_tab"):
+            tour.settle(350)
+            tour.capture("58-component-gallery-schedules-dark.png", "Component Gallery — Schedules, Priority & Execution History (Dark)")
+        tour.click_any([{"accessibility_id": "gallery.close", "visible": True}, {"label": "Close gallery", "visible": True}], timeout_ms=5000, step="close_gallery_en")
+        tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=6000)
+
 
 def run_arabic_rtl_tour(tour: TourDriver) -> None:
     """Switch Kira to Arabic RTL in Settings -> Appearance and capture every major surface in RTL layout."""
@@ -1003,6 +1038,15 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
             tour.dismiss_keyboard()
             tour.settle(450)
             tour.capture("ar-13-chat-private-rtl.png", "Private / Ephemeral Chat (Arabic RTL)")
+
+    # 14 & 15. Expanded Component Gallery (Arabic RTL — All + Schedules)
+    if tour.open_gallery(arabic=True):
+        tour.capture("ar-14-component-gallery-rtl-dark.png", "Component Gallery — All Categories (Arabic RTL, Dark)")
+        if tour.click_any([{"accessibility_id": "gallery.tab.schedules", "visible": True}, {"label": "المهام المجدولة", "visible": True}], timeout_ms=4000, step="rtl->gallery_schedules"):
+            tour.settle(350)
+            tour.capture("ar-15-component-gallery-schedules-rtl-dark.png", "Component Gallery — Schedules & Priority (Arabic RTL, Dark)")
+        tour.click_any([{"accessibility_id": "gallery.close", "visible": True}, {"label": "Close gallery", "visible": True}], timeout_ms=5000, step="close_gallery_ar")
+        tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=6000)
 
 
 def main() -> int:

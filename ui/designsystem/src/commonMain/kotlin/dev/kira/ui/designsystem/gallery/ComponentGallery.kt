@@ -4,7 +4,6 @@ package dev.kira.ui.designsystem.gallery
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -462,7 +461,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
 
 /**
  * The NativeCmpKit spike gallery and complete Kira component catalog (T-R1-UI-01, T-R1-UI-02 DoD).
- * Includes pinned RTL/Dark switches and horizontally-scrollable category tabs covering Primitives,
+ * Includes pinned RTL/Dark switches and wrapped category filter chips covering Primitives,
  * Chat & Streaming, Schedules & Automations, Browser & HITL, Memory/Reminders/Spaces, and Workspaces/Settings.
  */
 @Composable
@@ -500,11 +499,10 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                         BasicText("Dark", style = Kira.typography.label.copy(color = Kira.colors.onSurface))
                         KiraSwitch(dark ?: systemDark, { dark = it }, modifier = Modifier.testTag("gallery.dark"))
                     }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         GalleryCategory.entries.forEach { cat ->
                             KiraChip(

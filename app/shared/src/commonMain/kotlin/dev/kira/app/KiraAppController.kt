@@ -1295,7 +1295,7 @@ class KiraAppController(
 
                         if (!isTurn || eventNotifyAllowed) {
                             val inboxPriority = when {
-                                isApproval || ev.eventType == "routine.failed" -> "high"
+                                isApproval || isFailed -> "high"
                                 writeChatBubble == "schedule" ->
                                     dev.kira.domain.notifications.NotificationPriority.fromWire(
                                         payload["priority"]?.jsonPrimitive?.contentOrNull,

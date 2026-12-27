@@ -1250,8 +1250,13 @@ class KiraAppController(
                                 "daemon-event:${daemon.id}:${ev.seq}"
                             }
                             val existingCard = rt.store.messages.byClientMsgId(canonicalScheduleMsgId)
-                            val prevRuns = existingCard?.text?.let { rawText ->
-                                Regex("""\|runs=(\d+)""").find(rawText)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                            val prevRuns = existingCard?.let { card ->
+                                rt.store.messages.parts(card.id)
+                                    .firstOrNull { it.kind == "text" }
+                                    ?.body
+                                    ?.let { rawText ->
+                                        Regex("""\|runs=(\d+)""").find(rawText)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                                    }
                             } ?: 0L
                             val reportedRuns = payload["run_count"]?.jsonPrimitive?.longOrNull ?: 0L
                             val effectiveRuns = maxOf(reportedRuns, prevRuns + 1L)

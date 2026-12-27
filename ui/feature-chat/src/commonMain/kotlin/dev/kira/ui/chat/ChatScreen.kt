@@ -604,6 +604,7 @@ fun ChatScreen(
     ) {
         // With the keyboard or large text, let setup and error notices scroll
         // with the conversation. They must never consume the composer's last available row.
+        val viewportMaxWidth = maxWidth
         val viewportMaxHeight = maxHeight
         val scrollControls = viewportMaxHeight < 320.dp || LocalDensity.current.fontScale >= 1.45f
         val attachmentTrayLimit = viewportMaxHeight * 0.30f
@@ -905,7 +906,7 @@ fun ChatScreen(
             }
             val effectiveTopClearance = if (scrollControls) topInset + 8.dp else maxOf(topControlsHeight, topInset) + 6.dp
             if (state.messages.isEmpty()) {
-                val maxVisibleRecents = if (viewportMaxHeight < 760.dp) 3 else 5
+                val maxVisibleRecents = if (viewportMaxWidth < 600.dp || viewportMaxHeight < 760.dp) 3 else 5
                 val visibleRecents = if (showRecentChats && !state.isIncognito) {
                     state.chats.filter { it.hasMessages || it.pinned }.take(maxVisibleRecents)
                 } else {

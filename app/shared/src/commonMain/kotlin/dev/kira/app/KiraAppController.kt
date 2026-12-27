@@ -253,6 +253,8 @@ data class KiraUiSnapshot(
     val assistants: AssistantsRoutinesUiState = AssistantsRoutinesUiState(),
     val automations: AutomationsHubUiState = AutomationsHubUiState(),
     val showAutomationsHub: Boolean = false,
+    /** Paginated per-schedule execution history bottom sheet when open. */
+    val scheduleHistory: ScheduleHistorySheetUiState? = null,
     /** Set while the encrypted store cannot be opened; the UI shows its localized message and a Retry (Issue #37). */
     val storeIssue: StoreIssue? = null,
     /** The in-chat model picker (C-08): the chip in the chat header and, when open, the picker sheet. */
@@ -390,6 +392,7 @@ class KiraAppController(
     private var cachedAutomationHistory: List<AutomationRunHistoryItemUi> = emptyList()
     @Volatile
     private var appInBackground: Boolean = false
+    private val appForegroundState = MutableStateFlow(true)
     @Volatile
     private var pendingForegroundRefresh: Boolean = false
     private data class PendingDaemonWaitTurn(
@@ -553,18 +556,20 @@ class KiraAppController(
         return false
     }
 
-    /** The app left the foreground: starts the app lock timer (T-R1-SEC-02), flushes drafts and debug logs. */
+    /** The app left the foreground: starts the app lock timer (T-R1-SEC-02), flushes drafts, egress & debug logs. */
     fun onAppBackgrounded() {
         appInBackground = true
+        appForegroundState.value = false
         appLock?.onBackground()
         flushChatDrafts()
         val rt = runtime ?: return
-        scope.launch {
+        scope.launch(Dispatchers.Default) {
             runCatching {
                 if (!_ui.value.chat.streaming) {
                     rt.browser.hibernateIfIdle(idleMillis = 0L, force = true)
                 }
             }
+            runCatching { rt.store.egressLog.flushPending() }
             runCatching { KiraLog.flush(1_500L) }
             runCatching { rt.debugLogSinkUploader.flushNow() }
         }
@@ -573,6 +578,7 @@ class KiraAppController(
     /** The app came back: locks again when it stayed in the background past the timeout, and reconciles work. */
     fun onAppForegrounded() {
         appInBackground = false
+        appForegroundState.value = true
         appLock?.onForeground()
         // Invalidate slow OS caches (Keychain/LAContext/EventKit) on foreground so Settings & Today stay fresh.
         cachedAppLockEnabled = null
@@ -976,23 +982,62 @@ class KiraAppController(
     /**
      * Polls paired `kira-daemon` servers for completed/failed 24/7 scheduled routines, approvals, and background turns
      * so results land cleanly in the originating chat (`origin_chat_id`), Inbox, and deduplicated OS notifications.
-     * Tightens polling to 2s right around active schedule deadlines for sub-3s delivery latency.
+     *
+     * Thermal & battery discipline:
+     * - Suspends completely while the app is in the background (`appForegroundState == false`) — closed-app push
+     *   delivers urgent alerts without keeping the radio hot.
+     * - Uses adaptive exponential idle backoff (`15s -> 30s -> 60s -> 120s`) when idle, tightening to `5s` only
+     *   around active schedule deadlines.
+     * - Skips redundant `sync.chat_delta` POSTs on empty idle ticks (runs delta sync only on foreground resume or
+     *   when `events.poll` actually yields new events), cutting idle relay traffic by >20x.
      */
     private fun watchDaemonEvents(rt: KiraRuntime) {
         scope.launch(Dispatchers.Default) {
-            runCatching { pollDaemonEventsOnce(rt) }
+            runCatching { pollDaemonEventsOnce(rt, includeChatDelta = true) }
+            var idleMisses = 0
             while (true) {
+                if (!appForegroundState.value) {
+                    appForegroundState.first { it }
+                    idleMisses = 0
+                    continue
+                }
                 val now = rt.clock.nowMillis()
                 val nearDeadline = draftLock.withLock {
                     daemonScheduleDeadlines.removeAll { it < now - 60_000L }
                     daemonScheduleDeadlines.any { it in (now - 15_000L)..(now + 45_000L) }
                 }
-                delay(if (nearDeadline) 2_000L else 10_000L)
+                val hasActiveTurn = draftLock.withLock { activeDaemonTurns.isNotEmpty() }
+                val waitMs = when {
+                    nearDeadline -> 5_000L
+                    hasActiveTurn -> 15_000L
+                    idleMisses <= 1 -> 15_000L
+                    idleMisses == 2 -> 30_000L
+                    idleMisses == 3 -> 60_000L
+                    else -> 120_000L
+                }
+                // Wake early if the app returns from background during a long idle sleep.
+                val wokeOnForeground = kotlinx.coroutines.withTimeoutOrNull(waitMs) {
+                    appForegroundState.first { !it }
+                    appForegroundState.first { it }
+                    true
+                } == true
+                if (wokeOnForeground) {
+                    idleMisses = 0
+                    continue
+                }
+                if (!appForegroundState.value) continue
                 try {
-                    if (pollDaemonEventsOnce(rt) > 0) refreshAll()
+                    val count = pollDaemonEventsOnce(rt, includeChatDelta = false)
+                    if (count > 0) {
+                        idleMisses = 0
+                        refreshAll()
+                    } else {
+                        idleMisses = (idleMisses + 1).coerceAtMost(10)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    idleMisses = (idleMisses + 1).coerceAtMost(10)
                     rt.logs.log(LogLevel.WARN, "daemon", "event poll failed: ${e::class.simpleName}")
                     KiraLog.w(LogCategory.NET, "Daemon", "event poll failed: ${e::class.simpleName}: ${e.message}")
                 }
@@ -1000,7 +1045,7 @@ class KiraAppController(
         }
     }
 
-    internal suspend fun pollDaemonEventsOnce(rt: KiraRuntime): Int = daemonPollMutex.withLock {
+    internal suspend fun pollDaemonEventsOnce(rt: KiraRuntime, includeChatDelta: Boolean = true): Int = daemonPollMutex.withLock {
         val daemons = withContext(storeDispatcher) {
             rt.store.daemons.list().filter { it.enabled != 0L }
         }
@@ -1034,8 +1079,10 @@ class KiraAppController(
         }
 
         var delivered = 0
-        val syncedDeltaCount = runCatching { syncDaemonChatsDelta(rt) }.getOrDefault(0)
-        delivered += syncedDeltaCount
+        if (includeChatDelta) {
+            val syncedDeltaCount = runCatching { syncDaemonChatsDelta(rt) }.getOrDefault(0)
+            delivered += syncedDeltaCount
+        }
         for (daemon in daemons) {
             val seqKey = "daemon.event_seq.${daemon.id}"
             val afterSeq = withContext(storeDispatcher) {
@@ -1186,23 +1233,53 @@ class KiraAppController(
                                 ?.let { rt.store.chats.get(it) }
                                 ?.takeIf { it.state != "trashed" }
                                 ?: rt.store.chats.ensureHomeChat(spaceId)
+                            val routineId = payload["routine_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                             val cleanDaemon = daemon.label.replace("|", "/").replace("]]", "")
+                            val cleanDaemonId = daemon.id.replace("|", "/").replace("]]", "")
+                            val cleanRoutineId = routineId.replace("|", "/").replace("]]", "")
                             val cleanTitle = title.replace("|", "/").replace("]]", "")
                             val statusTag = if (isFailed) "failed" else "completed"
+                            val priorityWire = payload["priority"]?.jsonPrimitive?.contentOrNull
+                                ?.trim()
+                                ?.lowercase()
+                                ?.takeIf { it in setOf("high", "medium", "low") }
+                                ?: "medium"
+                            val canonicalScheduleMsgId = if (cleanRoutineId.isNotBlank()) {
+                                "daemon-schedule:${targetChat.id}:${daemon.id}:$cleanRoutineId"
+                            } else {
+                                "daemon-event:${daemon.id}:${ev.seq}"
+                            }
+                            val existingCard = rt.store.messages.byClientMsgId(canonicalScheduleMsgId)
+                            val prevRuns = existingCard?.text?.let { rawText ->
+                                Regex("""\|runs=(\d+)""").find(rawText)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                            } ?: 0L
+                            val reportedRuns = payload["run_count"]?.jsonPrimitive?.longOrNull ?: 0L
+                            val effectiveRuns = maxOf(reportedRuns, prevRuns + 1L)
                             val rawSuffix = if (rawScheduleOutput != null && rawScheduleOutput != body.trim()) {
                                 "\n---kira-raw---\n$rawScheduleOutput"
                             } else {
                                 ""
                             }
-                            val formattedText = "[[kira-schedule|daemon=$cleanDaemon|title=$cleanTitle|status=$statusTag|ts=$finishedAt]]\n$body$rawSuffix"
-                            val lastMsgId = rt.store.messages.list(targetChat.id).lastOrNull()?.id
-                            rt.store.messages.insertSpokenTurn(
-                                chatId = targetChat.id,
-                                clientMsgId = "daemon-event:${daemon.id}:${ev.seq}",
-                                role = "assistant",
-                                text = formattedText,
-                                parentId = lastMsgId,
-                            )
+                            val formattedText = "[[kira-schedule|daemon=$cleanDaemon|daemonId=$cleanDaemonId|scheduleId=$cleanRoutineId|title=$cleanTitle|status=$statusTag|priority=$priorityWire|runs=$effectiveRuns|ts=$finishedAt]]\n$body$rawSuffix"
+                            if (existingCard != null) {
+                                // Single canonical updatable schedule card per schedule_id in this chat:
+                                // update in-place with latest result, timestamp, status, priority, and run count!
+                                rt.store.messages.reconcileDaemonTurn(
+                                    messageId = existingCard.id,
+                                    text = formattedText,
+                                    finalState = "complete",
+                                    errorCode = null,
+                                )
+                            } else {
+                                val lastMsgId = rt.store.messages.list(targetChat.id).lastOrNull()?.id
+                                rt.store.messages.insertSpokenTurn(
+                                    chatId = targetChat.id,
+                                    clientMsgId = canonicalScheduleMsgId,
+                                    role = "assistant",
+                                    text = formattedText,
+                                    parentId = lastMsgId,
+                                )
+                            }
                             if (resolvedDeepLink.isBlank()) {
                                 resolvedDeepLink = "kira://chat/${targetChat.id}?space=$spaceId"
                             }
@@ -1243,6 +1320,15 @@ class KiraAppController(
                             ) && !ev.pushDelivered
                         seenDirty = true
                         if (shouldPostLocal) {
+                            val schedulePriority = if (isApproval) {
+                                dev.kira.domain.notifications.NotificationPriority.HIGH
+                            } else if (writeChatBubble == "schedule") {
+                                dev.kira.domain.notifications.NotificationPriority.fromWire(
+                                    payload["priority"]?.jsonPrimitive?.contentOrNull,
+                                )
+                            } else {
+                                null
+                            }
                             notificationsToPost += dev.kira.domain.notifications.ScheduledOsNotification(
                                 id = localId,
                                 category = if (isApproval) "KIRA_HITL_APPROVAL" else "daemon_schedule",
@@ -1250,7 +1336,9 @@ class KiraAppController(
                                 title = title,
                                 body = body.take(220),
                                 deepLink = resolvedDeepLink,
-                                highPriority = true,
+                                highPriority = schedulePriority != dev.kira.domain.notifications.NotificationPriority.LOW,
+                                ringtoneSound = schedulePriority == null || schedulePriority == dev.kira.domain.notifications.NotificationPriority.HIGH,
+                                priority = schedulePriority,
                             )
                         }
                         userVisibleMutations++
@@ -4538,6 +4626,10 @@ class KiraAppController(
                     val enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: false
                     val notifyPolicy = obj["notify_policy"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                         ?: "action_or_error"
+                    val priority = obj["priority"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+                        ?.takeIf { it in setOf("high", "medium", "low") }
+                        ?: "medium"
+                    val maxStoredRuns = obj["max_stored_runs"]?.jsonPrimitive?.intOrNull?.coerceIn(1, 1000) ?: 50
                     val originChatId = obj["origin_chat_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                     val runCount = obj["run_count"]?.jsonPrimitive?.longOrNull ?: 0L
                     val noopCount = obj["noop_count"]?.jsonPrimitive?.longOrNull ?: 0L
@@ -4558,6 +4650,8 @@ class KiraAppController(
                         intervalLabel = humanizeCronInterval(cron),
                         enabled = enabled,
                         notifyPolicy = notifyPolicy,
+                        priority = priority,
+                        maxStoredRuns = maxStoredRuns,
                         originChatId = originChatId,
                         runCount = runCount,
                         noopCount = noopCount,
@@ -4712,6 +4806,176 @@ class KiraAppController(
         }
     }
 
+    fun updateDaemonRoutineSettings(
+        daemonId: String,
+        routineId: String,
+        priority: String? = null,
+        maxStoredRuns: Int? = null,
+    ) {
+        val rt = runtime ?: return
+        val normPrio = priority?.trim()?.lowercase()?.takeIf { it in setOf("high", "medium", "low") }
+        val clampedCap = maxStoredRuns?.coerceIn(1, 1000)
+        draftLock.withLock {
+            cachedDaemonAutomations = cachedDaemonAutomations.map {
+                if (it.daemonId == daemonId && it.routineId == routineId) {
+                    it.copy(
+                        priority = normPrio ?: it.priority,
+                        maxStoredRuns = clampedCap ?: it.maxStoredRuns,
+                    )
+                } else {
+                    it
+                }
+            }
+        }
+        _ui.update { s ->
+            val h = s.scheduleHistory
+            if (h != null && h.scheduleId == routineId && (daemonId.isBlank() || h.daemonId == daemonId)) {
+                s.copy(
+                    scheduleHistory = h.copy(
+                        priority = normPrio ?: h.priority,
+                        maxStoredRuns = clampedCap ?: h.maxStoredRuns,
+                    ),
+                )
+            } else {
+                s
+            }
+        }
+        scope.launch(Dispatchers.Default) {
+            refreshAll()
+            val resolvedDaemonId = daemonId.ifBlank {
+                withContext(storeDispatcher) { rt.store.daemons.list().firstOrNull { it.enabled != 0L }?.id.orEmpty() }
+            }
+            if (resolvedDaemonId.isNotBlank()) {
+                rt.daemonClient.callRpc(
+                    resolvedDaemonId,
+                    "routines.update_settings",
+                    buildJsonObject {
+                        put("routine_id", routineId)
+                        if (normPrio != null) put("priority", normPrio)
+                        if (clampedCap != null) put("max_stored_runs", clampedCap)
+                    },
+                )
+                runCatching { refreshAutomationsSnapshot(rt) }
+                refreshAll()
+            }
+        }
+    }
+
+    /** Opens the paginated Execution History sheet for a schedule card (loads 20 runs per page). */
+    fun openScheduleHistory(daemonId: String, scheduleId: String, title: String, daemonLabel: String) {
+        val rt = runtime ?: return
+        val cached = draftLock.withLock {
+            cachedDaemonAutomations.firstOrNull { it.routineId == scheduleId && (daemonId.isBlank() || it.daemonId == daemonId) }
+        }
+        val resolvedDaemonId = daemonId.ifBlank { cached?.daemonId.orEmpty() }
+        _ui.update {
+            it.copy(
+                scheduleHistory = ScheduleHistorySheetUiState(
+                    daemonId = resolvedDaemonId,
+                    daemonLabel = daemonLabel.ifBlank { cached?.daemonLabel.orEmpty() },
+                    scheduleId = scheduleId,
+                    title = title.ifBlank { cached?.name ?: scheduleId },
+                    priority = cached?.priority ?: "medium",
+                    maxStoredRuns = cached?.maxStoredRuns ?: 50,
+                    loading = true,
+                ),
+            )
+        }
+        loadScheduleHistoryPage(rt, offset = 0, append = false)
+    }
+
+    fun loadMoreScheduleHistory() {
+        val rt = runtime ?: return
+        val current = _ui.value.scheduleHistory ?: return
+        if (!current.hasMore || current.loadingMore || current.loading) return
+        _ui.update { it.copy(scheduleHistory = current.copy(loadingMore = true)) }
+        loadScheduleHistoryPage(rt, offset = current.nextOffset, append = true)
+    }
+
+    fun dismissScheduleHistory() {
+        _ui.update { it.copy(scheduleHistory = null) }
+    }
+
+    private fun loadScheduleHistoryPage(rt: KiraRuntime, offset: Int, append: Boolean) {
+        val current = _ui.value.scheduleHistory ?: return
+        scope.launch(Dispatchers.Default) {
+            val targetDaemonId = current.daemonId.ifBlank {
+                withContext(storeDispatcher) {
+                    rt.store.daemons.list().firstOrNull {
+                        it.enabled != 0L && (current.daemonLabel.isBlank() || it.label.equals(current.daemonLabel, ignoreCase = true))
+                    }?.id ?: rt.store.daemons.list().firstOrNull { it.enabled != 0L }?.id.orEmpty()
+                }
+            }
+            if (targetDaemonId.isBlank()) {
+                _ui.update { s ->
+                    val h = s.scheduleHistory ?: return@update s
+                    s.copy(scheduleHistory = h.copy(loading = false, loadingMore = false, hasMore = false))
+                }
+                return@launch
+            }
+            val nowMs = rt.clock.nowMillis()
+            val pageSize = 20
+            val res = rt.daemonClient.callRpc(
+                targetDaemonId,
+                "routines.occurrences",
+                buildJsonObject {
+                    put("routine_id", current.scheduleId)
+                    put("limit", pageSize)
+                    put("offset", offset)
+                },
+            )
+            _ui.update { s ->
+                val h = s.scheduleHistory?.takeIf { it.scheduleId == current.scheduleId } ?: return@update s
+                if (res is Outcome.Success) {
+                    val arr = res.value["occurrences"] as? JsonArray ?: JsonArray(emptyList())
+                    val total = res.value["total"]?.jsonPrimitive?.intOrNull ?: (offset + arr.size)
+                    val hasMore = res.value["hasMore"]?.jsonPrimitive?.booleanOrNull ?: ((offset + arr.size) < total)
+                    val nextOffset = res.value["nextOffset"]?.jsonPrimitive?.intOrNull ?: (offset + arr.size)
+                    val mapped = arr.mapNotNull { el ->
+                        val o = el as? JsonObject ?: return@mapNotNull null
+                        val oid = o["occurrence_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        val st = o["status"]?.jsonPrimitive?.contentOrNull ?: "completed"
+                        val ts = o["finished_at"]?.jsonPrimitive?.longOrNull
+                            ?: o["scheduled_for_ms"]?.jsonPrimitive?.longOrNull
+                            ?: nowMs
+                        val summary = o["summary"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: o["last_error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: if (st == "noop") "Checked — no new items" else "Completed"
+                        AutomationRunHistoryItemUi(
+                            id = "${targetDaemonId}:$oid",
+                            routineId = current.scheduleId,
+                            routineName = h.title,
+                            daemonLabel = h.daemonLabel,
+                            status = st,
+                            timeLabel = formatRelativeChatTime(ts, nowMs) ?: "Now",
+                            summary = summary,
+                            isNoop = st == "noop" || st == "skipped_coalesced" || st == "skipped_stale",
+                        )
+                    }
+                    val merged = if (append) {
+                        val seen = h.runs.mapTo(mutableSetOf()) { it.id }
+                        h.runs + mapped.filter { it.id !in seen }
+                    } else {
+                        mapped
+                    }
+                    s.copy(
+                        scheduleHistory = h.copy(
+                            daemonId = targetDaemonId,
+                            runs = merged,
+                            total = total,
+                            nextOffset = nextOffset,
+                            hasMore = hasMore,
+                            loading = false,
+                            loadingMore = false,
+                        ),
+                    )
+                } else {
+                    s.copy(scheduleHistory = h.copy(loading = false, loadingMore = false, hasMore = false))
+                }
+            }
+        }
+    }
+
     fun updateDaemonRoutineNotifyPolicy(daemonId: String, routineId: String, policy: String) {
         val rt = runtime ?: return
         draftLock.withLock {
@@ -4812,6 +5076,8 @@ class KiraAppController(
         cronExpr: String,
         notifyPolicy: String,
         argsJson: String,
+        priority: String = "medium",
+        maxStoredRuns: Int = 50,
     ) {
         val rt = runtime ?: return
         val sel = conversationSelection.value
@@ -4821,6 +5087,8 @@ class KiraAppController(
             .getOrDefault(JsonObject(emptyMap()))
         val routineId = "sched_${rt.store.newId().take(12)}"
         val tz = runCatching { TimeZone.currentSystemDefault().id }.getOrDefault("UTC")
+        val normPrio = priority.trim().lowercase().takeIf { it in setOf("high", "medium", "low") } ?: "medium"
+        val clampedCap = maxStoredRuns.coerceIn(1, 1000)
         scope.launch {
             val res = rt.daemonClient.callRpc(
                 daemonId,
@@ -4834,6 +5102,8 @@ class KiraAppController(
                     put("timezone", tz)
                     put("missed_policy", "coalesce_latest")
                     put("notify_policy", notifyPolicy)
+                    put("priority", normPrio)
+                    put("max_stored_runs", clampedCap)
                     put(
                         "steps",
                         buildJsonArray {
@@ -5541,7 +5811,7 @@ class KiraAppController(
         browserTakeoverUnavailable = false
         updateLiveBrowserBarSyncState(rt)
         remoteTakeoverPollJob?.cancel()
-        remoteTakeoverPollJob = scope.launch {
+        remoteTakeoverPollJob = scope.launch(Dispatchers.Default) {
             try {
                 // Wait briefly for any prior stopTakeover() RPC to settle so rapid Hand Back -> Take Control
                 // cycles never race on kira-cdp's screencast controller.
@@ -5617,7 +5887,7 @@ class KiraAppController(
                 }
                 var consecutiveErrors = 0
                 while (_ui.value.remoteBrowserCanvas != null && draftLock.withLock { remoteTakeoverGeneration == gen }) {
-                    delay(380L)
+                    delay(500L)
                     if (_ui.value.remoteBrowserCanvas == null || draftLock.withLock { remoteTakeoverGeneration != gen }) break
                     when (val polled = rt.remoteTakeover.pollTakeoverFrame(ackSessionId = lastAck)) {
                         is Outcome.Success -> {
@@ -5684,7 +5954,7 @@ class KiraAppController(
         rt.browser.dismissInteractive()
         updateLiveBrowserBarSyncState(rt)
         remoteTakeoverStopJob?.cancel()
-        remoteTakeoverStopJob = scope.launch {
+        remoteTakeoverStopJob = scope.launch(Dispatchers.Default) {
             kotlinx.coroutines.withTimeoutOrNull(2_500L) {
                 runCatching { rt.remoteTakeover.stopTakeover() }
             }
@@ -5693,7 +5963,7 @@ class KiraAppController(
 
     fun remoteBrowserTap(cssX: Double, cssY: Double) {
         val rt = runtime ?: return
-        scope.launch {
+        scope.launch(Dispatchers.Default) {
             val res = rt.remoteTakeover.sendTap(cssX, cssY)
             if (res is Outcome.Success) {
                 _ui.update { s ->
@@ -5715,7 +5985,7 @@ class KiraAppController(
             remoteScrollJob?.isActive != true
         }
         if (shouldStartWorker) {
-            remoteScrollJob = scope.launch {
+            remoteScrollJob = scope.launch(Dispatchers.Default) {
                 while (true) {
                     val batch = draftLock.withLock {
                         val b = pendingRemoteScroll
@@ -5724,7 +5994,7 @@ class KiraAppController(
                     } ?: break
                     if (_ui.value.remoteBrowserCanvas == null) break
                     runCatching { rt.remoteTakeover.sendScroll(batch.x, batch.y, batch.dx, batch.dy) }
-                    delay(180L)
+                    delay(200L)
                 }
             }
         }
@@ -5789,17 +6059,17 @@ class KiraAppController(
 
     fun remoteBrowserInsertText(text: String) {
         val rt = runtime ?: return
-        scope.launch { rt.remoteTakeover.sendInsertText(text) }
+        scope.launch(Dispatchers.Default) { rt.remoteTakeover.sendInsertText(text) }
     }
 
     fun remoteBrowserKey(key: String) {
         val rt = runtime ?: return
-        scope.launch { rt.remoteTakeover.sendKey(key) }
+        scope.launch(Dispatchers.Default) { rt.remoteTakeover.sendKey(key) }
     }
 
     fun remoteBrowserToggleViewport(mode: RemoteViewportMode) {
         val rt = runtime ?: return
-        scope.launch {
+        scope.launch(Dispatchers.Default) {
             val res = rt.remoteTakeover.setViewportMode(mobile = mode == RemoteViewportMode.MOBILE)
             if (res is Outcome.Success) {
                 _ui.update { s ->

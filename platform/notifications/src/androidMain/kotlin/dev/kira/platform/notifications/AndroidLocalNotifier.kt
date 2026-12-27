@@ -20,6 +20,7 @@ import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.domain.notifications.LocalNotifierPort
 import dev.kira.domain.notifications.NotificationPermissionState
+import dev.kira.domain.notifications.NotificationPriority
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.notifications.ScheduledOsNotification
 
@@ -375,10 +376,15 @@ class AndroidLocalNotifier(private val context: Context) : LocalNotifierPort {
             launch,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val channelId = when {
-            !notification.highPriority -> KiraReminderReceiver.CHANNEL_QUIET
-            notification.ringtoneSound -> KiraReminderReceiver.CHANNEL_RINGTONE
-            else -> KiraReminderReceiver.CHANNEL_ID
+        val channelId = when (notification.priority) {
+            NotificationPriority.HIGH -> KiraReminderReceiver.CHANNEL_RINGTONE
+            NotificationPriority.MEDIUM -> KiraReminderReceiver.CHANNEL_ID
+            NotificationPriority.LOW -> KiraReminderReceiver.CHANNEL_QUIET
+            null -> when {
+                !notification.highPriority -> KiraReminderReceiver.CHANNEL_QUIET
+                notification.ringtoneSound -> KiraReminderReceiver.CHANNEL_RINGTONE
+                else -> KiraReminderReceiver.CHANNEL_ID
+            }
         }
         val visibility = if (notification.publicVisibility) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE
         val extras = android.os.Bundle().apply {

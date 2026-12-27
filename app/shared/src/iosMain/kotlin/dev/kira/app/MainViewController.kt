@@ -54,7 +54,8 @@ import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 import platform.UIKit.UIApplicationProtectedDataDidBecomeAvailable
-import platform.UIKit.UIApplicationWillEnterForegroundNotification
+import platform.UIKit.UIApplicationState
+import platform.UIKit.UIApplicationWillResignActiveNotification
 import platform.UIKit.UIBackgroundTaskInvalid
 import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIViewController
@@ -106,28 +107,27 @@ fun MainViewController(
         val host = LocalUIViewController.current
         val filePicker = remember(host) { IosFilePicker { host } }
         remember(host) { iosOAuthBrowser.host = { host } }
-        var foreground by remember { mutableStateOf(true) }
+        var foreground by remember {
+            mutableStateOf(UIApplication.sharedApplication.applicationState == UIApplicationState.UIApplicationStateActive)
+        }
         DisposableEffect(host) {
             val center = NSNotificationCenter.defaultCenter
+            val resignObserver = center.addObserverForName(
+                UIApplicationWillResignActiveNotification, null, NSOperationQueue.mainQueue,
+            ) { foreground = false }
             val backgroundObserver = center.addObserverForName(
                 UIApplicationDidEnterBackgroundNotification, null, NSOperationQueue.mainQueue,
             ) { foreground = false }
-            val foregroundObserver = center.addObserverForName(
-                UIApplicationWillEnterForegroundNotification, null, NSOperationQueue.mainQueue,
-            ) {
-                foreground = true
-                // Prompt UIKit & Skiko's CAMetalLayer hierarchy to refresh its drawable on foreground resume.
-                invalidateViewLayersRecursively(host.view)
-            }
             val activeObserver = center.addObserverForName(
                 UIApplicationDidBecomeActiveNotification, null, NSOperationQueue.mainQueue,
             ) {
                 foreground = true
+                // Prompt UIKit & Skiko's CAMetalLayer hierarchy to refresh strictly after reaching `.active`.
                 invalidateViewLayersRecursively(host.view)
             }
             onDispose {
+                center.removeObserver(resignObserver)
                 center.removeObserver(backgroundObserver)
-                center.removeObserver(foregroundObserver)
                 center.removeObserver(activeObserver)
             }
         }
@@ -246,6 +246,20 @@ fun prepareForSurfaceRebuild() {
     KiraShellNavigationMemory.armSurfaceRebuild()
 }
 
+/** Pauses notification deep-link dispatch and Compose background work when iOS leaves `.active`. */
+@Suppress("unused")
+fun onSceneWillResignActive() {
+    setIosSceneActive(false)
+}
+
+/** Marks the iOS scene `.active` after any `ComposeRoot` rebuild and flushes queued notification deep links. */
+@Suppress("unused")
+fun onSceneDidBecomeActive() {
+    setIosSceneActive(true)
+    KiraAppEvents.notifyForeground()
+    flushPendingIosDeepLinks()
+}
+
 private val iosLiveBrowser = IosLiveBrowser().toKiraBrowserPort()
 
 /** Routes an inbound Universal Link (`NSUserActivityTypeBrowsingWeb` / `onOpenURL`) into a pending OAuth sign-in (#106). */
@@ -355,8 +369,13 @@ private fun registerResumeObservers() {
             }
         }
     }
-    center.addObserverForName(UIApplicationWillEnterForegroundNotification, null, NSOperationQueue.mainQueue) { _ ->
+    center.addObserverForName(UIApplicationWillResignActiveNotification, null, NSOperationQueue.mainQueue) { _ ->
+        setIosSceneActive(false)
+    }
+    center.addObserverForName(UIApplicationDidBecomeActiveNotification, null, NSOperationQueue.mainQueue) { _ ->
+        setIosSceneActive(true)
         KiraAppEvents.notifyForeground()
+        flushPendingIosDeepLinks()
     }
 }
 

@@ -235,6 +235,11 @@ class DaemonScheduleCreateTool(
                 put("description", "Optional JSON arguments passed to script_id when the schedule fires")
             },
             "notify_on" to daemonStrProp("Notification & chat-posting policy: 'action_or_error' (default for recurring script monitors — stays silent on no-op/idle checks), 'every_run' (always notify), or 'errors_only'"),
+            "priority" to daemonStrProp("Notification priority: 'high' (multi-second ringtone + time-sensitive), 'medium' (default short ping), or 'low' (silent banner + card update)"),
+            "max_stored_runs" to buildJsonObject {
+                put("type", "integer")
+                put("description", "Max execution history rows retained in SQLite for this schedule (default 50, range 10..250)")
+            },
             "message" to daemonStrProp("Template text to deliver when the schedule runs (can include {{prev}} from fetch_url, script_id, or prior step)"),
             "prompt" to daemonStrProp("Optional LLM prompt to run on the daemon (uses vaulted BYOK/Ollama grant if configured; can include {{prev}})"),
             "provider" to daemonStrProp("Optional LLM provider for prompt step: gemini | openai | anthropic | ollama"),
@@ -304,6 +309,13 @@ class DaemonScheduleCreateTool(
             else -> if (usesScript && oneShotTriggerMs == null) "action_or_error" else "every_run"
         }
 
+        val effectivePriority = when (args["priority"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()) {
+            "high" -> "high"
+            "low" -> "low"
+            else -> "medium"
+        }
+        val effectiveMaxStoredRuns = (args["max_stored_runs"]?.jsonPrimitive?.intOrNull ?: 50).coerceIn(1, 1000)
+
         val rpcParams = buildJsonObject {
             put("routine_id", routineId)
             put("space_id", ctx.spaceId.value)
@@ -313,6 +325,8 @@ class DaemonScheduleCreateTool(
             put("timezone", timezone)
             put("missed_policy", "coalesce_latest")
             put("notify_policy", effectiveNotifyPolicy)
+            put("priority", effectivePriority)
+            put("max_stored_runs", effectiveMaxStoredRuns)
             put("steps", steps)
             put("enabled", true)
         }

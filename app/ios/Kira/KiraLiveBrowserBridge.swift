@@ -166,7 +166,7 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
 
         case "hibernate":
             let force = (obj["force"] as? Bool) ?? false
-            let idleMs = (obj["idleMillis"] as? Double) ?? 150_000.0
+            let idleMs = (obj["idleMillis"] as? Double) ?? 30_000.0
             self.hibernateParkedWebView(idleSeconds: idleMs / 1000.0, force: force)
             onComplete("{\"ok\":true}", nil)
 
@@ -199,7 +199,8 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         currentIncognito = incognito
         let config = WKWebViewConfiguration()
         config.websiteDataStore = incognito ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore.default()
-        config.allowsInlineMediaPlayback = true
+        config.allowsInlineMediaPlayback = false
+        config.mediaTypesRequiringUserActionForPlayback = .all
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let wv = KiraManagedWKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
@@ -659,6 +660,15 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
             }
         }
         NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.hibernateParkedWebView(idleSeconds: 0, force: true)
+            }
+        }
+        NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil,
             queue: .main
@@ -672,13 +682,15 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
     private func touchActivity() {
         lastActivityAt = Date()
         idleHibernateWork?.cancel()
+        // Hibernate parked background SPAs (e.g. x.com) after 30s of inactivity so hidden WebContent
+        // processes do not spin timers, WebGL, or video decoders while the user is reading chat.
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                self?.hibernateParkedWebView(idleSeconds: 150.0, force: false)
+                self?.hibernateParkedWebView(idleSeconds: 30.0, force: false)
             }
         }
         idleHibernateWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(150), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(30), execute: work)
     }
 
     /// Releases the hidden parked WKWebView (pausing JS timers, WebGL, and media decoders) while

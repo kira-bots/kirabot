@@ -10,7 +10,7 @@ import KiraShared
 struct KiraIOSApp: App {
     @UIApplicationDelegateAdaptor(KiraPushAppDelegate.self) private var appDelegate
     @State private var surfaceGeneration: Int = 0
-    @State private var backgroundedAt: Date? = nil
+    @State private var wasInBackground: Bool = false
     @State private var memoryWarningInBackground: Bool = false
 
     init() {
@@ -27,26 +27,33 @@ struct KiraIOSApp: App {
             ComposeRoot()
                 .id(surfaceGeneration)
                 .ignoresSafeArea()
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                    MainViewControllerKt.onSceneWillResignActive()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-                    backgroundedAt = Date()
+                    wasInBackground = true
+                    MainViewControllerKt.onSceneWillResignActive()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     if UIApplication.shared.applicationState != .active {
                         memoryWarningInBackground = true
                     }
                 }
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-                    // iOS can purge Skia Metal's volatile glyph atlas textures during background memory pressure
-                    // or extended suspension (causing blank Compose text while UIKit chrome stays intact).
-                    // Rebuilding ComposeRoot cleanly recreates GrDirectContext while Koin's KiraAppController
-                    // preserves the exact active chat, route, drafts, and session state.
-                    let bgSeconds = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
-                    if memoryWarningInBackground || bgSeconds >= 15 {
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                    // iOS can purge Skia Metal's volatile glyph/texture atlas on ANY background cycle
+                    // (including brief notification wakes < 15s, causing empty bubbles with missing text/icons).
+                    // Rebuild ComposeRoot strictly AFTER reaching `.active` on EVERY return from background
+                    // while Koin's KiraAppController & KiraShellNavigationMemory preserve route, scroll & drafts,
+                    // then flush queued notification deep links on the next main-runloop tick.
+                    if wasInBackground || memoryWarningInBackground {
+                        wasInBackground = false
                         memoryWarningInBackground = false
                         MainViewControllerKt.prepareForSurfaceRebuild()
                         surfaceGeneration &+= 1
                     }
-                    backgroundedAt = nil
+                    DispatchQueue.main.async {
+                        MainViewControllerKt.onSceneDidBecomeActive()
+                    }
                 }
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
                     if let url = activity.webpageURL {

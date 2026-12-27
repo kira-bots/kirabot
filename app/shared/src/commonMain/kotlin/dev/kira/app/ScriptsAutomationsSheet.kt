@@ -13,12 +13,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -105,6 +110,21 @@ import dev.kira.ui.designsystem.resources.cancel
 import dev.kira.ui.designsystem.resources.dismiss
 import dev.kira.ui.designsystem.resources.refresh
 import dev.kira.ui.designsystem.resources.remove
+import dev.kira.ui.designsystem.resources.schedule_card_view_history
+import dev.kira.ui.designsystem.resources.schedule_history_all_loaded
+import dev.kira.ui.designsystem.resources.schedule_history_empty
+import dev.kira.ui.designsystem.resources.schedule_history_load_more
+import dev.kira.ui.designsystem.resources.schedule_history_showing_fmt
+import dev.kira.ui.designsystem.resources.schedule_history_title
+import dev.kira.ui.designsystem.resources.schedule_priority_high
+import dev.kira.ui.designsystem.resources.schedule_priority_high_short
+import dev.kira.ui.designsystem.resources.schedule_priority_label
+import dev.kira.ui.designsystem.resources.schedule_priority_low
+import dev.kira.ui.designsystem.resources.schedule_priority_low_short
+import dev.kira.ui.designsystem.resources.schedule_priority_medium
+import dev.kira.ui.designsystem.resources.schedule_priority_medium_short
+import dev.kira.ui.designsystem.resources.schedule_retention_label
+import dev.kira.ui.designsystem.resources.schedule_retention_runs_fmt
 import dev.kira.ui.kit.theme.Kira
 import dev.kira.ui.kit.theme.KiraRadius
 import org.jetbrains.compose.resources.stringResource
@@ -119,6 +139,8 @@ data class DaemonAutomationUi(
     val intervalLabel: String,
     val enabled: Boolean,
     val notifyPolicy: String = "action_or_error",
+    val priority: String = "medium",
+    val maxStoredRuns: Int = 50,
     val originChatId: String? = null,
     val runCount: Long = 0L,
     val noopCount: Long = 0L,
@@ -181,6 +203,22 @@ data class AutomationsHubUiState(
 )
 
 @Immutable
+data class ScheduleHistorySheetUiState(
+    val daemonId: String,
+    val daemonLabel: String,
+    val scheduleId: String,
+    val title: String,
+    val priority: String = "medium",
+    val maxStoredRuns: Int = 50,
+    val runs: List<AutomationRunHistoryItemUi> = emptyList(),
+    val total: Int = 0,
+    val nextOffset: Int = 0,
+    val hasMore: Boolean = false,
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+)
+
+@Immutable
 data class ReusableScriptDraft(
     val id: String = "",
     val name: String = "",
@@ -228,6 +266,18 @@ internal fun ScriptsAutomationsSheet(
     ) -> Unit,
     onDeleteScript: (script: ReusableScriptItemUi) -> Unit,
     onClearPrefillDraft: () -> Unit = {},
+    onUpdateRoutineSettings: (daemonId: String, routineId: String, priority: String?, maxStoredRuns: Int?) -> Unit = { _, _, _, _ -> },
+    onOpenRoutineHistory: (daemonId: String, routineId: String, title: String, daemonLabel: String) -> Unit = { _, _, _, _ -> },
+    onScheduleScriptWithOptions: ((
+        script: ReusableScriptItemUi,
+        daemonId: String,
+        name: String,
+        cronExpr: String,
+        notifyPolicy: String,
+        priority: String,
+        maxStoredRuns: Int,
+        argsJson: String,
+    ) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var selectedTab by remember(initialTab, state.prefillScriptDraft) {
@@ -325,6 +375,8 @@ internal fun ScriptsAutomationsSheet(
                         schedules = state.activeSchedules,
                         onToggleEnabled = onToggleRoutineEnabled,
                         onUpdateNotifyPolicy = onUpdateNotifyPolicy,
+                        onUpdateSettings = onUpdateRoutineSettings,
+                        onOpenHistory = onOpenRoutineHistory,
                         onRunNow = onRunRoutineNow,
                         onDelete = onDeleteRoutine,
                         onJumpToScripts = { selectedTab = 1 },
@@ -336,8 +388,12 @@ internal fun ScriptsAutomationsSheet(
                         editingDraft = editingDraft,
                         onStartSchedule = { schedulingScript = it; editingDraft = null },
                         onCancelSchedule = { schedulingScript = null },
-                        onConfirmSchedule = { script, daemonId, name, cronExpr, notifyPolicy, argsJson ->
-                            onScheduleScript(script, daemonId, name, cronExpr, notifyPolicy, argsJson)
+                        onConfirmSchedule = { script, daemonId, name, cronExpr, notifyPolicy, priority, maxStoredRuns, argsJson ->
+                            if (onScheduleScriptWithOptions != null) {
+                                onScheduleScriptWithOptions(script, daemonId, name, cronExpr, notifyPolicy, priority, maxStoredRuns, argsJson)
+                            } else {
+                                onScheduleScript(script, daemonId, name, cronExpr, notifyPolicy, argsJson)
+                            }
                             schedulingScript = null
                             selectedTab = 0
                         },
@@ -388,6 +444,8 @@ private fun ActiveSchedulesTab(
     schedules: List<DaemonAutomationUi>,
     onToggleEnabled: (daemonId: String, routineId: String, enabled: Boolean) -> Unit,
     onUpdateNotifyPolicy: (daemonId: String, routineId: String, policy: String) -> Unit,
+    onUpdateSettings: (daemonId: String, routineId: String, priority: String?, maxStoredRuns: Int?) -> Unit,
+    onOpenHistory: (daemonId: String, routineId: String, title: String, daemonLabel: String) -> Unit,
     onRunNow: (daemonId: String, routineId: String) -> Unit,
     onDelete: (daemonId: String, routineId: String) -> Unit,
     onJumpToScripts: () -> Unit,
@@ -486,7 +544,53 @@ private fun ActiveSchedulesTab(
                 }
             }
 
-            // 1-tap prominent Stop / Resume + Run now + Delete controls
+            // 1-tap notification priority selector (High Ringtone / Medium Ping / Low Silent)
+            Text(
+                text = stringResource(Res.string.schedule_priority_label),
+                style = Kira.typography.caption,
+                color = Kira.colors.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val priorities = listOf(
+                    "high" to stringResource(Res.string.schedule_priority_high_short),
+                    "medium" to stringResource(Res.string.schedule_priority_medium_short),
+                    "low" to stringResource(Res.string.schedule_priority_low_short),
+                )
+                priorities.forEach { (wire, label) ->
+                    KiraChip(
+                        label = label,
+                        selected = item.priority == wire,
+                        onClick = { onUpdateSettings(item.daemonId, item.routineId, wire, null) },
+                        modifier = Modifier.testTag("automations.routine.${item.routineId}.priority.$wire"),
+                    )
+                }
+            }
+
+            // Per-schedule DB retention cap chips (10 / 25 / 50 / 100 / 250)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(Res.string.schedule_retention_runs_fmt, item.maxStoredRuns),
+                    style = Kira.typography.caption,
+                    color = Kira.colors.onSurfaceVariant,
+                )
+                listOf(10, 25, 50, 100, 250).forEach { cap ->
+                    KiraChip(
+                        label = "$cap",
+                        selected = item.maxStoredRuns == cap,
+                        onClick = { onUpdateSettings(item.daemonId, item.routineId, null, cap) },
+                        modifier = Modifier.testTag("automations.routine.${item.routineId}.cap.$cap"),
+                    )
+                }
+            }
+
+            // 1-tap prominent Stop / Resume + Run now + History + Delete controls
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -520,6 +624,13 @@ private fun ActiveSchedulesTab(
                     onClick = { onRunNow(item.daemonId, item.routineId) },
                     modifier = Modifier.testTag("automations.routine.${item.routineId}.run"),
                 )
+                KiraButton(
+                    text = stringResource(Res.string.schedule_history_title),
+                    icon = KiraIconKind.HISTORY,
+                    style = KiraButtonStyle.Secondary,
+                    onClick = { onOpenHistory(item.daemonId, item.routineId, item.name, item.daemonLabel) },
+                    modifier = Modifier.testTag("automations.routine.${item.routineId}.history"),
+                )
                 KiraCircleIconButton(
                     icon = KiraIconKind.DELETE,
                     contentDescriptionText = stringResource(Res.string.remove),
@@ -542,7 +653,7 @@ private fun SavedScriptsTab(
     editingDraft: ReusableScriptDraft?,
     onStartSchedule: (ReusableScriptItemUi) -> Unit,
     onCancelSchedule: () -> Unit,
-    onConfirmSchedule: (ReusableScriptItemUi, String, String, String, String, String) -> Unit,
+    onConfirmSchedule: (ReusableScriptItemUi, String, String, String, String, String, Int, String) -> Unit,
     onStartNewScript: () -> Unit,
     onStartEditScript: (ReusableScriptItemUi) -> Unit,
     onCancelEdit: () -> Unit,
@@ -565,8 +676,8 @@ private fun SavedScriptsTab(
             script = schedulingScript,
             workspaces = workspaces,
             onCancel = onCancelSchedule,
-            onActivate = { daemonId, name, cronExpr, notifyPolicy, argsJson ->
-                onConfirmSchedule(schedulingScript, daemonId, name, cronExpr, notifyPolicy, argsJson)
+            onActivate = { daemonId, name, cronExpr, notifyPolicy, priority, maxStoredRuns, argsJson ->
+                onConfirmSchedule(schedulingScript, daemonId, name, cronExpr, notifyPolicy, priority, maxStoredRuns, argsJson)
             },
         )
         return
@@ -682,7 +793,15 @@ private fun ScheduleScriptCard(
     script: ReusableScriptItemUi,
     workspaces: List<AutomationsWorkspaceOptionUi>,
     onCancel: () -> Unit,
-    onActivate: (daemonId: String, name: String, cronExpr: String, notifyPolicy: String, argsJson: String) -> Unit,
+    onActivate: (
+        daemonId: String,
+        name: String,
+        cronExpr: String,
+        notifyPolicy: String,
+        priority: String,
+        maxStoredRuns: Int,
+        argsJson: String,
+    ) -> Unit,
 ) {
     var name by remember(script.id) { mutableStateOf(script.name) }
     var selectedDaemonId by remember(script.id, workspaces) {
@@ -694,6 +813,8 @@ private fun ScheduleScriptCard(
     }
     var cronExpr by remember(script.id) { mutableStateOf(script.defaultCron.ifBlank { "*/2 * * * *" }) }
     var notifyPolicy by remember(script.id) { mutableStateOf(script.defaultNotifyPolicy.ifBlank { "action_or_error" }) }
+    var priority by remember(script.id) { mutableStateOf("medium") }
+    var maxStoredRuns by remember(script.id) { mutableIntStateOf(50) }
     var argsJson by remember(script.id) { mutableStateOf(script.defaultArgsJson.ifBlank { "{}" }) }
 
     KiraCard(
@@ -781,6 +902,41 @@ private fun ScheduleScriptCard(
             }
         }
         Text(
+            text = stringResource(Res.string.schedule_priority_label),
+            style = Kira.typography.caption,
+            color = Kira.colors.onSurfaceVariant,
+        )
+        val priorityOpts = listOf(
+            "high" to stringResource(Res.string.schedule_priority_high),
+            "medium" to stringResource(Res.string.schedule_priority_medium),
+            "low" to stringResource(Res.string.schedule_priority_low),
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            priorityOpts.forEach { (wire, lbl) ->
+                KiraChip(
+                    label = lbl,
+                    selected = priority == wire,
+                    onClick = { priority = wire },
+                    modifier = Modifier.testTag("automations.schedule.priority.$wire"),
+                )
+            }
+        }
+        Text(
+            text = "${stringResource(Res.string.schedule_retention_label)} (${stringResource(Res.string.schedule_retention_runs_fmt, maxStoredRuns)})",
+            style = Kira.typography.caption,
+            color = Kira.colors.onSurfaceVariant,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(10, 25, 50, 100, 250).forEach { cap ->
+                KiraChip(
+                    label = "$cap",
+                    selected = maxStoredRuns == cap,
+                    onClick = { maxStoredRuns = cap },
+                    modifier = Modifier.testTag("automations.schedule.cap.$cap"),
+                )
+            }
+        }
+        Text(
             text = stringResource(Res.string.automations_schedule_args_label),
             style = Kira.typography.caption,
             color = Kira.colors.onSurfaceVariant,
@@ -807,7 +963,15 @@ private fun ScheduleScriptCard(
                 icon = KiraIconKind.CHECK,
                 enabled = selectedDaemonId.isNotBlank() && name.trim().isNotEmpty() && cronExpr.trim().isNotEmpty(),
                 onClick = {
-                    onActivate(selectedDaemonId, name.trim(), cronExpr.trim(), notifyPolicy, argsJson.trim().ifEmpty { "{}" })
+                    onActivate(
+                        selectedDaemonId,
+                        name.trim(),
+                        cronExpr.trim(),
+                        notifyPolicy,
+                        priority,
+                        maxStoredRuns,
+                        argsJson.trim().ifEmpty { "{}" },
+                    )
                 },
                 modifier = Modifier.weight(1.4f).testTag("automations.schedule.activate"),
             )
@@ -996,5 +1160,185 @@ internal fun humanizeCronInterval(cronExpr: String): String {
         min.all(Char::isDigit) && hour.all(Char::isDigit) && dom == "*" && mon == "*" && dow == "*" ->
             "Daily ${hour.padStart(2, '0')}:${min.padStart(2, '0')}"
         else -> clean
+    }
+}
+
+/**
+ * Paginated **Schedule Execution History** bottom sheet opened by tapping any live in-chat
+ * schedule card or the History button in Automations. Loads 20 runs/page on scroll and lets the
+ * user adjust per-schedule notification priority (`High` / `Medium` / `Low`) and SQLite retention cap.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ScheduleHistorySheet(
+    state: ScheduleHistorySheetUiState,
+    onLoadMore: () -> Unit,
+    onUpdateSettings: (priority: String?, maxStoredRuns: Int?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val listState = rememberLazyListState()
+    val shouldAutoLoadMore by remember(state.hasMore, state.loadingMore, state.runs.size) {
+        derivedStateOf {
+            if (!state.hasMore || state.loadingMore || state.runs.isEmpty()) return@derivedStateOf false
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= (state.runs.size - 3).coerceAtLeast(0)
+        }
+    }
+    LaunchedEffect(shouldAutoLoadMore) {
+        if (shouldAutoLoadMore) onLoadMore()
+    }
+
+    KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("schedule.history.sheet")) { close ->
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KiraSectionHeader(
+                    title = state.title.ifBlank { stringResource(Res.string.schedule_history_title) },
+                    subtitle = if (state.total > 0) {
+                        stringResource(Res.string.schedule_history_showing_fmt, state.runs.size, state.total)
+                    } else {
+                        state.daemonLabel.ifBlank { stringResource(Res.string.schedule_history_title) }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                KiraCircleIconButton(
+                    icon = KiraIconKind.CLOSE,
+                    contentDescriptionText = stringResource(Res.string.dismiss),
+                    onClick = close,
+                    sizeDp = 32,
+                    modifier = Modifier.testTag("schedule.history.close"),
+                )
+            }
+
+            // Inline Priority & Retention Cap controls
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(Res.string.schedule_priority_label),
+                        style = Kira.typography.caption,
+                        color = Kira.colors.onSurfaceVariant,
+                    )
+                    listOf(
+                        "high" to stringResource(Res.string.schedule_priority_high_short),
+                        "medium" to stringResource(Res.string.schedule_priority_medium_short),
+                        "low" to stringResource(Res.string.schedule_priority_low_short),
+                    ).forEach { (wire, lbl) ->
+                        KiraChip(
+                            label = lbl,
+                            selected = state.priority == wire,
+                            onClick = { onUpdateSettings(wire, null) },
+                            modifier = Modifier.testTag("schedule.history.priority.$wire"),
+                        )
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(Res.string.schedule_retention_runs_fmt, state.maxStoredRuns),
+                        style = Kira.typography.caption,
+                        color = Kira.colors.onSurfaceVariant,
+                    )
+                    listOf(10, 25, 50, 100, 250).forEach { cap ->
+                        KiraChip(
+                            label = "$cap",
+                            selected = state.maxStoredRuns == cap,
+                            onClick = { onUpdateSettings(null, cap) },
+                            modifier = Modifier.testTag("schedule.history.cap.$cap"),
+                        )
+                    }
+                }
+            }
+
+            KiraDivider(modifier = Modifier.padding(top = 8.dp))
+
+            if (state.runs.isEmpty() && !state.loading) {
+                Box(modifier = Modifier.fillMaxWidth().padding(24.dp)) {
+                    KiraEmptyState(
+                        title = stringResource(Res.string.schedule_history_title),
+                        subtitle = stringResource(Res.string.schedule_history_empty),
+                        icon = KiraIconKind.HISTORY,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .testTag("schedule.history.list"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(state.runs, key = { it.id }) { run ->
+                        val (statusRes, tone) = when (run.status) {
+                            "failed" -> Res.string.automations_status_failed to KiraPillTone.DANGER
+                            "noop" -> Res.string.automations_status_noop to KiraPillTone.NEUTRAL
+                            else -> Res.string.automations_status_action to KiraPillTone.SUCCESS
+                        }
+                        KiraCard(
+                            containerColor = Kira.colors.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth().testTag("schedule.history.row.${run.id}"),
+                        ) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                KiraStatusPill(
+                                    text = stringResource(statusRes),
+                                    tone = tone,
+                                    showDot = run.status != "noop",
+                                )
+                                Text(
+                                    text = run.timeLabel,
+                                    style = Kira.typography.caption,
+                                    color = Kira.colors.onSurfaceVariant,
+                                )
+                            }
+                            if (run.summary.isNotBlank()) {
+                                Text(
+                                    text = run.summary,
+                                    style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                                    color = if (run.status == "failed") Kira.colors.danger else Kira.colors.onSurface,
+                                )
+                            }
+                        }
+                    }
+                    item(key = "pagination-footer") {
+                        if (state.hasMore) {
+                            KiraButton(
+                                text = stringResource(Res.string.schedule_history_load_more),
+                                style = KiraButtonStyle.Secondary,
+                                busy = state.loadingMore,
+                                onClick = onLoadMore,
+                                modifier = Modifier.fillMaxWidth().testTag("schedule.history.load-more"),
+                            )
+                        } else if (state.runs.isNotEmpty()) {
+                            Text(
+                                text = stringResource(Res.string.schedule_history_all_loaded),
+                                style = Kira.typography.caption,
+                                color = Kira.colors.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

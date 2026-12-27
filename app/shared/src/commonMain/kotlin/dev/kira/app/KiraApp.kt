@@ -43,7 +43,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.zIndex
+import dev.kira.ui.kit.components.dismissPlatformKeyboard
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -312,54 +313,9 @@ fun KiraApp(
     var showInspector by remember { mutableStateOf(true) }
     var openModelSetupFromGuide by remember { mutableStateOf(false) }
 
-    LaunchedEffect(ui.settings.deepDebugMode) {
-        if (!ui.settings.deepDebugMode) return@LaunchedEffect
-        var prevNanos = 0L
-        var lastLogNanos = 0L
-        var suppressUntilNanos = 0L
-        val isForeground = MutableStateFlow(true)
-        val bgJob = launch {
-            KiraAppEvents.background.collect {
-                isForeground.value = false
-                prevNanos = 0L
-            }
-        }
-        val fgJob = launch {
-            KiraAppEvents.foreground.collect {
-                prevNanos = 0L
-                suppressUntilNanos = Long.MAX_VALUE
-                isForeground.value = true
-            }
-        }
-        try {
-            while (true) {
-                if (!isForeground.value) {
-                    isForeground.first { it }
-                }
-                withFrameNanos { nowNanos ->
-                    if (!isForeground.value) return@withFrameNanos
-                    if (suppressUntilNanos == Long.MAX_VALUE) {
-                        suppressUntilNanos = nowNanos + 600_000_000L
-                        prevNanos = nowNanos
-                        return@withFrameNanos
-                    }
-                    if (prevNanos != 0L && nowNanos >= suppressUntilNanos) {
-                        val frameMs = (nowNanos - prevNanos) / 1_000_000L
-                        if (frameMs in 101L..2_500L && (nowNanos - lastLogNanos) >= 1_000_000_000L) {
-                            lastLogNanos = nowNanos
-                            KiraLog.trace(LogCategory.UI, "FrameWatchdog", "frame_stall", durationMs = frameMs) {
-                                mapOf("route" to navigation.current::class.simpleName.orEmpty())
-                            }
-                        }
-                    }
-                    prevNanos = nowNanos
-                }
-            }
-        } finally {
-            bgJob.cancel()
-            fgJob.cancel()
-        }
-    }
+    // FrameWatchdog intentionally does NOT run a continuous `while (true) { withFrameNanos }` loop:
+    // an always-on frame callback forces Skia/Metal CADisplayLink to render at 60-120 FPS even while idle,
+    // causing severe battery drain and thermal throttling on iOS. Compose must idle at 0 FPS when nothing animates.
 
     LaunchedEffect(ui.offerOnboarding, guideFirstLaunch, seedPopulated) {
         if (guideFirstLaunch && ui.offerOnboarding && !seedPopulated && deepLinks?.value == null && route is KiraRoute.Chat) {
@@ -492,12 +448,33 @@ fun KiraApp(
                     onScheduleScript = { script, daemonId, name, cronExpr, notifyPolicy, argsJson ->
                         controller?.scheduleReusableScript(script, daemonId, name, cronExpr, notifyPolicy, argsJson)
                     },
+                    onScheduleScriptWithOptions = { script, daemonId, name, cronExpr, notifyPolicy, priority, maxStoredRuns, argsJson ->
+                        controller?.scheduleReusableScript(script, daemonId, name, cronExpr, notifyPolicy, argsJson, priority, maxStoredRuns)
+                    },
+                    onUpdateRoutineSettings = { did, rid, prio, cap ->
+                        controller?.updateDaemonRoutineSettings(did, rid, prio, cap)
+                    },
+                    onOpenRoutineHistory = { did, rid, title, daemonLabel ->
+                        controller?.openScheduleHistory(did, rid, title, daemonLabel)
+                    },
                     onSaveScript = { id, name, desc, runtime, source, daemonId ->
                         controller?.saveReusableScript(id, name, desc, runtime, source, daemonId)
                     },
                     onDeleteScript = { script -> controller?.deleteReusableScript(script) },
                     onClearPrefillDraft = { controller?.clearAutomationsPrefillDraft() },
                     onDismiss = { controller?.dismissAutomationsHub() },
+                )
+            }
+
+            val scheduleHistory = ui.scheduleHistory
+            if (scheduleHistory != null && !ui.locked) {
+                ScheduleHistorySheet(
+                    state = scheduleHistory,
+                    onLoadMore = { controller?.loadMoreScheduleHistory() },
+                    onUpdateSettings = { prio, cap ->
+                        controller?.updateDaemonRoutineSettings(scheduleHistory.daemonId, scheduleHistory.scheduleId, prio, cap)
+                    },
+                    onDismiss = { controller?.dismissScheduleHistory() },
                 )
             }
 
@@ -563,6 +540,13 @@ fun KiraApp(
                 )
             }
             val remoteBrowser = ui.remoteBrowserCanvas
+            LaunchedEffect(remoteBrowser != null) {
+                // Cleanly drop focus & dismiss native keyboard whenever entering or leaving remote browser takeover.
+                focus.clearFocus(force = true)
+                keyboard?.hide()
+                dismissPlatformKeyboard()
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
             when {
                 ui.locked -> {
                     val reason = stringResource(Res.string.lock_unlock_reason)
@@ -571,38 +555,6 @@ fun KiraApp(
                         message = if (ui.unlockFailed) stringResource(Res.string.lock_not_verified) else null,
                     )
                 }
-                remoteBrowser != null -> RemoteBrowserCanvas(
-                    state = remoteBrowser,
-                    callbacks = object : RemoteBrowserCallbacks {
-                        override fun onTap(cssX: Double, cssY: Double) {
-                            controller?.remoteBrowserTap(cssX, cssY)
-                        }
-
-                        override fun onScroll(cssX: Double, cssY: Double, deltaX: Double, deltaY: Double) {
-                            controller?.remoteBrowserScroll(cssX, cssY, deltaX, deltaY)
-                        }
-
-                        override fun onInsertText(text: String) {
-                            controller?.remoteBrowserInsertText(text)
-                        }
-
-                        override fun onKey(key: String) {
-                            controller?.remoteBrowserKey(key)
-                        }
-
-                        override fun onToggleViewport(mode: RemoteViewportMode) {
-                            controller?.remoteBrowserToggleViewport(mode)
-                        }
-
-                        override fun onContinueOnPhone(url: String) {
-                            controller?.remoteBrowserContinueOnPhone(url)
-                        }
-
-                        override fun onDoneHandBack() {
-                            controller?.returnBrowserControl()
-                        }
-                    },
-                )
                 showGallery && route is KiraRoute.Gallery -> ComponentGallery(onClose = goBack)
                 route is KiraRoute.Onboarding -> OnboardingScreen(
                     onSelectLanguage = { controller?.setLanguage(it) },
@@ -746,6 +698,9 @@ fun KiraApp(
                                         onOpenAutomations = { controller?.openAutomationsHub() },
                                         onStopChatAutomation = { did, rid -> controller?.toggleDaemonRoutineEnabled(did, rid, false) },
                                         onSaveMessageAsScript = { msg -> controller?.openSaveScriptFromMessage(msg) },
+                                        onOpenScheduleHistory = { did, sid, title, label ->
+                                            controller?.openScheduleHistory(did, sid, title, label)
+                                        },
                                         loadAttachmentBytes = remember(controller) {
                                             { sha: String -> controller?.loadAttachmentBytes(sha) }
                                         },
@@ -1578,7 +1533,7 @@ fun KiraApp(
                                     route is KiraRoute.Mcp ||
                                     route is KiraRoute.Settings
                                 ) && !navigation.hasParent
-                            val showBottomTabs = isPrimaryTabRoute && !keyboardVisible
+                            val showBottomTabs = isPrimaryTabRoute && !keyboardVisible && remoteBrowser == null
                             val homeLabel = stringResource(Res.string.tab_home)
                             val chatsLabel = stringResource(Res.string.tab_chats)
                             val workspacesLabel = stringResource(Res.string.tab_workspaces)
@@ -1665,7 +1620,7 @@ fun KiraApp(
                                 backLabel = stringResource(Res.string.back),
                                 searchLabel = strings.tabSearch,
                                 moreLabel = stringResource(Res.string.more_options),
-                                showTopBar = route != KiraRoute.Voice,
+                                showTopBar = route != KiraRoute.Voice && remoteBrowser == null,
                                 onBack = if (navigation.canGoBack) onTopBarBack else null,
                                 onSearch = if (route is KiraRoute.Search || isSettingsDetail) null else ({ navigate(KiraRoute.Search()) }),
                                 menu = if (isSettingsDetail) emptyList() else menuItems,
@@ -1677,6 +1632,51 @@ fun KiraApp(
                         }
                     }
                 }
+            }
+            if (remoteBrowser != null && !ui.locked) {
+                // Render RemoteBrowserCanvas as a full-screen overlay ABOVE KiraMobileScaffold instead of
+                // disposing/remounting NativeCmpKit's AdaptiveScaffold (UIKit UITabBarController/UINavigationController),
+                // preventing the iOS UIKit responder-chain freeze when returning control back to Kira.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(20f)
+                        .background(Kira.colors.surface),
+                ) {
+                    RemoteBrowserCanvas(
+                        state = remoteBrowser,
+                        callbacks = object : RemoteBrowserCallbacks {
+                            override fun onTap(cssX: Double, cssY: Double) {
+                                controller?.remoteBrowserTap(cssX, cssY)
+                            }
+
+                            override fun onScroll(cssX: Double, cssY: Double, deltaX: Double, deltaY: Double) {
+                                controller?.remoteBrowserScroll(cssX, cssY, deltaX, deltaY)
+                            }
+
+                            override fun onInsertText(text: String) {
+                                controller?.remoteBrowserInsertText(text)
+                            }
+
+                            override fun onKey(key: String) {
+                                controller?.remoteBrowserKey(key)
+                            }
+
+                            override fun onToggleViewport(mode: RemoteViewportMode) {
+                                controller?.remoteBrowserToggleViewport(mode)
+                            }
+
+                            override fun onContinueOnPhone(url: String) {
+                                controller?.remoteBrowserContinueOnPhone(url)
+                            }
+
+                            override fun onDoneHandBack() {
+                                controller?.returnBrowserControl()
+                            }
+                        },
+                    )
+                }
+            }
             }
         }
     }

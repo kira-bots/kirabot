@@ -526,6 +526,7 @@ fun ChatScreen(
     onOpenAutomations: (() -> Unit)? = null,
     onStopChatAutomation: ((daemonId: String, routineId: String) -> Unit)? = null,
     onSaveMessageAsScript: ((ChatMessageUi) -> Unit)? = null,
+    onOpenScheduleHistory: ((daemonId: String, scheduleId: String, title: String, daemonLabel: String) -> Unit)? = null,
     /** Loads encrypted attachment bytes on demand for visual image thumbnails and fullscreen preview. */
     loadAttachmentBytes: (suspend (sha256: String) -> ByteArray?)? = null,
     modifier: Modifier = Modifier,
@@ -1134,6 +1135,7 @@ fun ChatScreen(
                                         toolCalls = msg.toolCalls,
                                         onCitationClick = { activeCitation = it },
                                         onPreviewArtifact = { lang, content -> activeArtifact = lang to content },
+                                        onOpenScheduleHistory = onOpenScheduleHistory,
                                     )
                                     if (msg.excludedFromContext) {
                                         Row(

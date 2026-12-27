@@ -25,5 +25,8 @@ SELECT * FROM egress_log ORDER BY at DESC, id DESC LIMIT :limit;
 pruneBefore:
 DELETE FROM egress_log WHERE at < :cutoff;
 
+pruneExcess:
+DELETE FROM egress_log WHERE id NOT IN (SELECT id FROM egress_log ORDER BY at DESC, id DESC LIMIT :keepCount);
+
 countAll:
 SELECT count(*) FROM egress_log;

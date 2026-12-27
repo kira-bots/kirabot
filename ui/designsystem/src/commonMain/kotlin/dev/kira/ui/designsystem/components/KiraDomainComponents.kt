@@ -107,6 +107,11 @@ import dev.kira.ui.designsystem.resources.chat_schedule_badge
 import dev.kira.ui.designsystem.resources.chat_schedule_failed_badge
 import dev.kira.ui.designsystem.resources.chat_schedule_hide_raw
 import dev.kira.ui.designsystem.resources.chat_schedule_show_raw
+import dev.kira.ui.designsystem.resources.schedule_card_runs_fmt
+import dev.kira.ui.designsystem.resources.schedule_card_view_history
+import dev.kira.ui.designsystem.resources.schedule_priority_high_short
+import dev.kira.ui.designsystem.resources.schedule_priority_low_short
+import dev.kira.ui.designsystem.resources.schedule_priority_medium_short
 import dev.kira.ui.designsystem.resources.code_copied
 import dev.kira.ui.designsystem.resources.code_copy
 import dev.kira.ui.designsystem.resources.code_preview
@@ -1197,8 +1202,12 @@ fun KiraWorkLogAccordion(
 
 private data class ScheduledDeliveryMeta(
     val daemon: String,
+    val daemonId: String = "",
+    val scheduleId: String = "",
     val title: String,
     val failed: Boolean,
+    val priority: String = "medium",
+    val runCount: Long = 1L,
     val body: String,
     val rawDetails: String? = null,
 )
@@ -1249,8 +1258,12 @@ private fun parseScheduledDelivery(raw: String): ScheduledDeliveryMeta? {
     }
     return ScheduledDeliveryMeta(
         daemon = fields["daemon"].orEmpty(),
+        daemonId = fields["daemonId"].orEmpty(),
+        scheduleId = fields["scheduleId"].orEmpty(),
         title = fields["title"].orEmpty().ifBlank { "Scheduled Task" },
         failed = fields["status"].equals("failed", ignoreCase = true),
+        priority = fields["priority"]?.trim()?.lowercase()?.takeIf { it in setOf("high", "medium", "low") } ?: "medium",
+        runCount = fields["runs"]?.toLongOrNull()?.coerceAtLeast(1L) ?: 1L,
         body = displayBody,
         rawDetails = rawDetails,
     )
@@ -1289,6 +1302,7 @@ fun KiraMessageBubble(
     attachmentsContent: (@Composable () -> Unit)? = null,
     onCitationClick: ((String) -> Unit)? = null,
     onPreviewArtifact: ((language: String, content: String) -> Unit)? = null,
+    onOpenScheduleHistory: ((daemonId: String, scheduleId: String, title: String, daemonLabel: String) -> Unit)? = null,
 ) {
     val colors = Kira.colors
     val handoff = remember(text) { parseAgentHandoff(text) }
@@ -1346,7 +1360,19 @@ fun KiraMessageBubble(
         val isStreaming = streaming
         val scheduled = remember(displayText) { parseScheduledDelivery(displayText) }
         val markdownText = scheduled?.body ?: displayText
-        val blocks = remember(markdownText) { parseMarkdownBlocks(markdownText) }
+        // Throttle full-document Markdown re-parsing during active token streaming (~80ms) to cut CPU/allocation
+        // overhead and thermal heat on iOS while keeping streaming text crisp and flushing immediately on completion.
+        var throttledMarkdownText by remember(messageId) { mutableStateOf(markdownText) }
+        androidx.compose.runtime.LaunchedEffect(markdownText, isStreaming) {
+            if (!isStreaming) {
+                throttledMarkdownText = markdownText
+            } else {
+                kotlinx.coroutines.delay(80L)
+                throttledMarkdownText = markdownText
+            }
+        }
+        val effectiveMarkdown = if (isStreaming) throttledMarkdownText else markdownText
+        val blocks = remember(effectiveMarkdown) { parseMarkdownBlocks(effectiveMarkdown) }
         val inlineCodeBg = colors.onSurface.copy(alpha = if (colors.isDark) 0.11f else 0.07f)
         val inlineCodeFg = colors.onSurface.copy(alpha = 0.92f)
         val linkColor = colors.primary
@@ -1404,8 +1430,31 @@ fun KiraMessageBubble(
             }
 
             if (scheduled != null) {
-                val accent = if (scheduled.failed) colors.danger else colors.primary
+                val accent = when {
+                    scheduled.failed -> colors.danger
+                    scheduled.priority == "high" -> colors.warning
+                    scheduled.priority == "low" -> colors.onSurfaceVariant
+                    else -> colors.primary
+                }
+                val (priorityLabelRes, priorityTone) = when (scheduled.priority) {
+                    "high" -> Res.string.schedule_priority_high_short to KiraPillTone.WARNING
+                    "low" -> Res.string.schedule_priority_low_short to KiraPillTone.NEUTRAL
+                    else -> Res.string.schedule_priority_medium_short to KiraPillTone.ACCENT
+                }
+                val canOpenHistory = onOpenScheduleHistory != null && scheduled.scheduleId.isNotBlank()
                 val cardShape = RoundedCornerShape(KiraRadius.l)
+                val openHistoryMod = if (canOpenHistory) {
+                    Modifier.kiraClickable(shape = cardShape, role = Role.Button) {
+                        onOpenScheduleHistory?.invoke(
+                            scheduled.daemonId,
+                            scheduled.scheduleId,
+                            scheduled.title,
+                            scheduled.daemon,
+                        )
+                    }
+                } else {
+                    Modifier
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1413,13 +1462,14 @@ fun KiraMessageBubble(
                         .clip(cardShape)
                         .background(colors.surfaceElevated)
                         .border(0.5.dp, colors.borderSubtle, cardShape)
+                        .then(openHistoryMod)
                         .testTag("chat.msg.$messageId.schedule-card"),
                 ) {
                     Box(
                         modifier = Modifier
                             .width(3.dp)
                             .fillMaxHeight()
-                            .background(accent.copy(alpha = 0.82f)),
+                            .background(accent.copy(alpha = 0.85f)),
                     )
                     Column(
                         modifier = Modifier
@@ -1427,18 +1477,29 @@ fun KiraMessageBubble(
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             KiraStatusPill(
                                 text = stringResource(if (scheduled.failed) Res.string.chat_schedule_failed_badge else Res.string.chat_schedule_badge),
                                 tone = if (scheduled.failed) KiraPillTone.DANGER else KiraPillTone.ACCENT,
                                 showDot = true,
                             )
+                            KiraStatusPill(
+                                text = stringResource(priorityLabelRes),
+                                tone = priorityTone,
+                            )
                             if (scheduled.daemon.isNotBlank()) {
                                 KiraStatusPill(text = scheduled.daemon, tone = KiraPillTone.NEUTRAL)
+                            }
+                            if (scheduled.runCount > 1L) {
+                                KiraStatusPill(
+                                    text = stringResource(Res.string.schedule_card_runs_fmt, scheduled.runCount.toInt()),
+                                    tone = KiraPillTone.NEUTRAL,
+                                )
                             }
                         }
                         Text(
@@ -1465,32 +1526,57 @@ fun KiraMessageBubble(
                                 }
                             }
                         }
-                        if (!scheduled.rawDetails.isNullOrBlank()) {
-                            var showRaw by remember(messageId, scheduled.rawDetails) { mutableStateOf(false) }
-                            Text(
-                                text = stringResource(if (showRaw) Res.string.chat_schedule_hide_raw else Res.string.chat_schedule_show_raw),
-                                style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-                                color = colors.primary,
-                                modifier = Modifier
-                                    .kiraClickable(shape = RoundedCornerShape(6.dp)) { showRaw = !showRaw }
-                                    .padding(vertical = 2.dp)
-                                    .testTag("chat.msg.$messageId.schedule-raw-toggle"),
-                            )
-                            if (showRaw) {
-                                Box(
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (canOpenHistory) {
+                                Text(
+                                    text = stringResource(Res.string.schedule_card_view_history),
+                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.primary,
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(KiraRadius.m))
-                                        .background(colors.surface)
-                                        .border(0.5.dp, colors.borderSubtle, RoundedCornerShape(KiraRadius.m))
-                                        .padding(8.dp),
-                                ) {
-                                    SelectionContainer {
-                                        Text(
-                                            text = scheduled.rawDetails,
-                                            style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
-                                            color = colors.onSurfaceVariant,
-                                        )
+                                        .kiraClickable(shape = RoundedCornerShape(6.dp)) {
+                                            onOpenScheduleHistory?.invoke(
+                                                scheduled.daemonId,
+                                                scheduled.scheduleId,
+                                                scheduled.title,
+                                                scheduled.daemon,
+                                            )
+                                        }
+                                        .padding(vertical = 2.dp)
+                                        .testTag("chat.msg.$messageId.schedule-history-btn"),
+                                )
+                            }
+                            if (!scheduled.rawDetails.isNullOrBlank()) {
+                                var showRaw by remember(messageId, scheduled.rawDetails) { mutableStateOf(false) }
+                                Text(
+                                    text = stringResource(if (showRaw) Res.string.chat_schedule_hide_raw else Res.string.chat_schedule_show_raw),
+                                    style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .kiraClickable(shape = RoundedCornerShape(6.dp)) { showRaw = !showRaw }
+                                        .padding(vertical = 2.dp)
+                                        .testTag("chat.msg.$messageId.schedule-raw-toggle"),
+                                )
+                                if (showRaw) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(KiraRadius.m))
+                                            .background(colors.surface)
+                                            .border(0.5.dp, colors.borderSubtle, RoundedCornerShape(KiraRadius.m))
+                                            .padding(8.dp),
+                                    ) {
+                                        SelectionContainer {
+                                            Text(
+                                                text = scheduled.rawDetails,
+                                                style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        }
                                     }
                                 }
                             }

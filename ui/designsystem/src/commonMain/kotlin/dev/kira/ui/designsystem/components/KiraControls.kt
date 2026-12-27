@@ -6,6 +6,7 @@ import dev.kira.ui.kit.components.kiraWindowSemantics
 import dev.kira.ui.kit.components.sheetFillsPresentationSurface
 import dev.kira.ui.kit.components.ConfigureKiraSheetPresentation
 import dev.kira.ui.kit.components.dismissPlatformKeyboard
+import dev.kira.ui.kit.components.kiraDismissKeyboardOnEmptyTap
 import dev.kira.ui.kit.components.kiraSheetSurfaceSizing
 
 import androidx.compose.foundation.background
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
@@ -487,29 +489,7 @@ fun KiraSheet(
         keyboardController?.hide()
         dismissPlatformKeyboard()
     }
-    val sheetScrollDismiss = remember(focusManager, keyboardController) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 16f) {
-                    dismissSheetKeyboard()
-                }
-                return Offset.Zero
-            }
-        }
-    }
-    val sheetKeyboardDismissModifier = Modifier
-        .nestedScroll(sheetScrollDismiss)
-        .pointerInput(Unit) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
-                if (!down.isConsumed) {
-                    val up = waitForUpOrCancellation(pass = PointerEventPass.Final)
-                    if (up != null && !up.isConsumed) {
-                        dismissSheetKeyboard()
-                    }
-                }
-            }
-        }
+    val sheetKeyboardDismissModifier = Modifier.kiraDismissKeyboardOnEmptyTap(dismissOnScrollDown = true)
     val close: () -> Unit = {
         dismissSheetKeyboard()
         scope.launch { state.hide() }.invokeOnCompletion { forceDismissOnce() }
@@ -532,9 +512,10 @@ fun KiraSheet(
         if (sheetFillsPresentationSurface) {
             // UIKit's UISheetPresentationController already adjusts the sheet for the keyboard;
             // consume IME insets so inner .imePadding() modifiers never add a double white gap.
+            // Fill full sheet height so tapping empty space BELOW short sheet forms also dismisses the keyboard!
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .consumeWindowInsets(WindowInsets.ime)
                     .then(sheetKeyboardDismissModifier),
             ) {

@@ -127,7 +127,8 @@
         "params": {
           "selector": {
             "resource_id": "gallery.switch.toggle"
-          }
+          },
+          "step_distance": 0.35
         }
       }
     },
@@ -170,7 +171,8 @@
         "params": {
           "selector": {
             "resource_id": "gallery.progress.toggle"
-          }
+          },
+          "step_distance": 0.35
         }
       }
     },
@@ -254,7 +256,8 @@
         "params": {
           "selector": {
             "resource_id": "gallery.dialog.open"
-          }
+          },
+          "step_distance": 0.35
         }
       }
     },
@@ -323,7 +326,8 @@
         "params": {
           "selector": {
             "resource_id": "gallery.menu.open"
-          }
+          },
+          "step_distance": 0.35
         }
       }
     },
@@ -344,7 +348,8 @@
         "params": {
           "selector": {
             "resource_id": "gallery.sheet.open"
-          }
+          },
+          "step_distance": 0.35
         }
       }
     },

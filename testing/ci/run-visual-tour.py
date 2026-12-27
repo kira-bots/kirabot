@@ -814,8 +814,12 @@ def run_tour(tour: TourDriver) -> None:
                 tour.wait_for({"accessibility_id": "onboarding.next"}, timeout_ms=6000)
                 tour.capture("44-onboarding-step0-language.png", "Onboarding Step 0: Welcome & Language Picker")
                 if tour.click_any([{"accessibility_id": "onboarding.next", "visible": True}], timeout_ms=4000):
+                    tour.wait_for({"accessibility_id": "onboarding.lang.0"}, timeout_ms=4000, state="absent")
                     tour.capture("45-onboarding-step1-privacy.png", "Onboarding Step 1: Private by Design")
                     if tour.click_any([{"accessibility_id": "onboarding.next", "visible": True}], timeout_ms=4000):
+                        if not tour.wait_for({"accessibility_id": "onboarding.finish"}, timeout_ms=3000):
+                            tour.click_any([{"accessibility_id": "onboarding.next", "visible": True}], timeout_ms=2500)
+                            tour.wait_for({"accessibility_id": "onboarding.finish"}, timeout_ms=4000)
                         tour.capture("46-onboarding-step2-quick-connect.png", "Onboarding Step 2: Models & Quick Connect")
                 tour.click_any(
                     [

@@ -1360,15 +1360,22 @@ fun KiraMessageBubble(
         val isStreaming = streaming
         val scheduled = remember(displayText) { parseScheduledDelivery(displayText) }
         val markdownText = scheduled?.body ?: displayText
-        // Throttle full-document Markdown re-parsing during active token streaming (~80ms) to cut CPU/allocation
-        // overhead and thermal heat on iOS while keeping streaming text crisp and flushing immediately on completion.
+        // True 80ms cadence throttle during active token streaming (never a debounce that starves fast
+        // streams!) to cut full-document Markdown parse/allocation CPU and thermal heat on iOS while
+        // keeping live text smooth and updating synchronously when streaming ends or cards update in place.
+        val latestMarkdown by androidx.compose.runtime.rememberUpdatedState(markdownText)
         var throttledMarkdownText by remember(messageId) { mutableStateOf(markdownText) }
-        androidx.compose.runtime.LaunchedEffect(markdownText, isStreaming) {
-            if (!isStreaming) {
-                throttledMarkdownText = markdownText
-            } else {
+        if (!isStreaming && throttledMarkdownText != markdownText) {
+            throttledMarkdownText = markdownText
+        }
+        androidx.compose.runtime.LaunchedEffect(messageId, isStreaming) {
+            if (!isStreaming) return@LaunchedEffect
+            while (true) {
+                val current = latestMarkdown
+                if (throttledMarkdownText != current) {
+                    throttledMarkdownText = current
+                }
                 kotlinx.coroutines.delay(80L)
-                throttledMarkdownText = markdownText
             }
         }
         val effectiveMarkdown = if (isStreaming) throttledMarkdownText else markdownText

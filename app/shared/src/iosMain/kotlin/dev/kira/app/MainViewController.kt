@@ -369,14 +369,10 @@ private fun registerResumeObservers() {
             }
         }
     }
-    center.addObserverForName(UIApplicationWillResignActiveNotification, null, NSOperationQueue.mainQueue) { _ ->
-        setIosSceneActive(false)
-    }
-    center.addObserverForName(UIApplicationDidBecomeActiveNotification, null, NSOperationQueue.mainQueue) { _ ->
-        setIosSceneActive(true)
-        KiraAppEvents.notifyForeground()
-        flushPendingIosDeepLinks()
-    }
+    // `UIApplicationWillResignActiveNotification` and `UIApplicationDidBecomeActiveNotification`
+    // are intentionally sequenced exclusively by `KiraIOSApp.swift` so any post-background
+    // `ComposeRoot` rebuild completes BEFORE `onSceneDidBecomeActive()` flushes queued deep links
+    // and notifies foreground once (avoiding double foreground reconciliation or dropped deep links).
 }
 
 private data class PendingApnsToken(

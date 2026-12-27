@@ -360,6 +360,7 @@ class KiraAppController(
      * the store. Work left running would read a store that is closed, which the driver refuses.
      */
     suspend fun shutdown() {
+        runCatching { runtime?.store?.egressLog?.flushPending() }
         runCatching { runtime?.debugLogSinkUploader?.close() }
         runCatching { KiraLog.flush(1_000L) }
         work.cancelAndJoin()
@@ -595,7 +596,7 @@ class KiraAppController(
             runCatching { daemonPairingCoordinator.syncDaemonPushRegistrationsFromSaved(rt) }
             runCatching { reconcileDetachedDaemonTurns(rt) }
             runCatching { syncDaemonChatsDelta(rt) }
-            runCatching { pollDaemonEventsOnce(rt) }
+            runCatching { pollDaemonEventsOnce(rt, includeChatDelta = false) }
             runCatching { refreshAutomationsSnapshot(rt) }
             runCatching { rt.notificationReconciler.reconcile() }
             runCatching { rt.reminderService.sweepMissed() }
@@ -1293,6 +1294,14 @@ class KiraAppController(
                         }
 
                         if (!isTurn || eventNotifyAllowed) {
+                            val inboxPriority = when {
+                                isApproval || ev.eventType == "routine.failed" -> "high"
+                                writeChatBubble == "schedule" ->
+                                    dev.kira.domain.notifications.NotificationPriority.fromWire(
+                                        payload["priority"]?.jsonPrimitive?.contentOrNull,
+                                    ).wireValue
+                                else -> "high"
+                            }
                             runCatching {
                                 rt.store.notifications.postInboxItem(
                                     spaceId = spaceId,
@@ -1301,7 +1310,7 @@ class KiraAppController(
                                     body = body.take(240),
                                     deepLink = resolvedDeepLink,
                                     dedupeKey = "daemon:${daemon.id}:${ev.seq}",
-                                    priority = "high",
+                                    priority = inboxPriority,
                                 )
                             }.onFailure { err ->
                                 rt.logs.log(LogLevel.WARN, "daemon", "inbox insert failed: ${err::class.simpleName}")
@@ -6103,12 +6112,12 @@ class KiraAppController(
         _ui.update { it.copy(remoteBrowserCanvas = null) }
         updateLiveBrowserBarSyncState(rt)
         remoteTakeoverStopJob?.cancel()
-        remoteTakeoverStopJob = scope.launch {
+        remoteTakeoverStopJob = scope.launch(Dispatchers.Default) {
             kotlinx.coroutines.withTimeoutOrNull(2_000L) {
                 runCatching { rt.remoteTakeover.stopTakeover() }
             }
         }
-        scope.launch {
+        scope.launch(Dispatchers.Default) {
             rt.compositeBrowser.continueOnPhone(url)
         }
     }

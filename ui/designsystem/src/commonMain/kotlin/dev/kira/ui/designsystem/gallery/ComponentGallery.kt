@@ -466,7 +466,9 @@ val galleryEntries: List<GalleryEntry> = listOf(
  */
 @Composable
 fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
-    var rtl by rememberSaveable { mutableStateOf(false) }
+    val systemRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    var rtlOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val rtl = rtlOverride ?: systemRtl
     var dark by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var activeCategory by rememberSaveable { mutableStateOf(GalleryCategory.ALL) }
     val systemDark = Kira.colors.isDark
@@ -495,7 +497,7 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                     ) {
                         KiraButton("Close gallery", onClick = onClose, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("gallery.close"))
                         BasicText(if (rtl) "عربي" else "RTL", style = Kira.typography.label.copy(color = Kira.colors.onSurface))
-                        KiraSwitch(rtl, { rtl = it }, modifier = Modifier.testTag("gallery.rtl"))
+                        KiraSwitch(rtl, { rtlOverride = it }, modifier = Modifier.testTag("gallery.rtl"))
                         BasicText("Dark", style = Kira.typography.label.copy(color = Kira.colors.onSurface))
                         KiraSwitch(dark ?: systemDark, { dark = it }, modifier = Modifier.testTag("gallery.dark"))
                     }

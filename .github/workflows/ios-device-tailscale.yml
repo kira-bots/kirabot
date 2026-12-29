@@ -38,7 +38,7 @@ env:
 jobs:
   install-ios-debug:
     name: Build, sign & install KiraBot Debug on physical iPhone (Linux + Tailscale)
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/feat/')
     runs-on: ubuntu-24.04
     environment: physical-devices
     timeout-minutes: 45

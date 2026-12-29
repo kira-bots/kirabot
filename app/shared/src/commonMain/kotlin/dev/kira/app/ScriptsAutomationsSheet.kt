@@ -21,6 +21,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import dev.kira.ui.designsystem.components.KiraErrorBanner
+import dev.kira.ui.designsystem.resources.rich_running
+import dev.kira.ui.designsystem.resources.rich_pause
+import dev.kira.ui.designsystem.resources.rich_stop
+import dev.kira.ui.designsystem.resources.rich_resume
+import dev.kira.ui.designsystem.resources.rich_delete
+import dev.kira.ui.designsystem.resources.rich_error
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -228,6 +243,31 @@ data class ReusableScriptDraft(
     val daemonId: String? = null,
 )
 
+internal enum class AutomationOperation(val enabled: Boolean? = null) {
+    STOP(false), PAUSE(false), RESUME(true), RUN, DELETE,
+}
+
+internal data class AutomationRow(val daemonId: String?, val id: String, val script: Boolean)
+
+private typealias SubmitOperation = (AutomationRow, AutomationOperation, () -> Unit) -> Unit
+
+@Composable
+private fun PendingOperation(operation: AutomationOperation) {
+    KiraStatusPill(stringResource(when (operation) {
+        AutomationOperation.STOP -> Res.string.rich_stop
+        AutomationOperation.PAUSE -> Res.string.rich_pause
+        AutomationOperation.RESUME -> Res.string.rich_resume
+        AutomationOperation.RUN -> Res.string.rich_running
+        AutomationOperation.DELETE -> Res.string.rich_delete
+    }), tone = KiraPillTone.ACCENT, showDot = true)
+}
+
+private fun AutomationsHubUiState.routine(row: AutomationRow) =
+    activeSchedules.firstOrNull { it.daemonId == row.daemonId && it.routineId == row.id }
+
+private fun AutomationsHubUiState.script(row: AutomationRow) =
+    savedScripts.firstOrNull { it.daemonId == row.daemonId && it.id == row.id }
+
 /**
  * Dedicated **Scripts & Automations Control Center** reachable in 1 tap from Workspaces,
  * Assistants & Routines, and active chat monitor pills.
@@ -278,8 +318,54 @@ internal fun ScriptsAutomationsSheet(
         maxStoredRuns: Int,
         argsJson: String,
     ) -> Unit)? = null,
+    // When supplied this replaces the fire-and-forget callbacks for these five operations.
+    onRowOperation: (suspend (AutomationRow, AutomationOperation) -> Result<Unit>)? = null,
     onDismiss: () -> Unit,
 ) {
+    val pending = remember { mutableStateMapOf<AutomationRow, AutomationOperation>() }
+    val scope = rememberCoroutineScope()
+    val latest by rememberUpdatedState(state)
+    var failed by remember { mutableStateOf(false) }
+    val submit: SubmitOperation = { row, operation, legacy ->
+        if (row !in pending) {
+            pending[row] = operation
+            val before = latest
+            scope.launch {
+                try {
+                    if (onRowOperation != null) {
+                        onRowOperation(row, operation).getOrThrow()
+                    } else {
+                        legacy()
+                        // Legacy callbacks enqueue work. Follow busy transitions and refreshed snapshots.
+                        var sawBusy = false
+                        val result = withTimeoutOrNull(30_000L) {
+                            snapshotFlow { latest }.first { snapshot ->
+                                val routine = snapshot.routine(row)
+                                val script = snapshot.script(row)
+                                val busy = if (row.script) script?.busy == true else routine?.busy == true
+                                if (busy) sawBusy = true
+                                !busy && when {
+                                    operation == AutomationOperation.DELETE -> if (row.script) script == null else routine == null
+                                    operation.enabled != null -> routine?.enabled == operation.enabled || sawBusy
+                                    row.script -> snapshot.statusBanner != before.statusBanner || script != before.script(row)
+                                    else -> sawBusy || routine != before.routine(row)
+                                }
+                            }
+                        }
+                        if (result == null || (operation.enabled != null && result.routine(row)?.enabled != operation.enabled)) {
+                            failed = true
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    failed = true
+                } finally {
+                    pending.remove(row)
+                }
+            }
+        }
+    }
     var selectedTab by remember(initialTab, state.prefillScriptDraft) {
         mutableIntStateOf(if (state.prefillScriptDraft != null) 1 else initialTab.coerceIn(0, 2))
     }
@@ -287,7 +373,9 @@ internal fun ScriptsAutomationsSheet(
     var schedulingScript by remember { mutableStateOf<ReusableScriptItemUi?>(null) }
     var editingDraft by remember(state.prefillScriptDraft) { mutableStateOf(state.prefillScriptDraft) }
 
-    val activeCount = state.activeSchedules.count { it.enabled }
+    val activeCount = state.activeSchedules.count {
+        pending[AutomationRow(it.daemonId, it.routineId, false)]?.enabled ?: it.enabled
+    }
     val colors = Kira.colors
 
     KiraSheet(onDismiss = onDismiss, preferHalfHeight = false, modifier = Modifier.testTag("automations.sheet")) { close ->
@@ -342,6 +430,10 @@ internal fun ScriptsAutomationsSheet(
                 optionTagPrefix = "automations.tab",
             )
 
+            if (failed) {
+                KiraErrorBanner(stringResource(Res.string.rich_error), stringResource(Res.string.dismiss),
+                    onRetry = { failed = false }, modifier = Modifier.padding(horizontal = 16.dp))
+            }
             state.statusBanner?.takeIf { it.isNotBlank() }?.let { banner ->
                 Box(
                     modifier = Modifier
@@ -372,6 +464,8 @@ internal fun ScriptsAutomationsSheet(
             ) {
                 when (selectedTab) {
                     0 -> ActiveSchedulesTab(
+                        pending = pending,
+                        submit = submit,
                         schedules = state.activeSchedules,
                         onToggleEnabled = onToggleRoutineEnabled,
                         onUpdateNotifyPolicy = onUpdateNotifyPolicy,
@@ -382,6 +476,8 @@ internal fun ScriptsAutomationsSheet(
                         onJumpToScripts = { selectedTab = 1 },
                     )
                     1 -> SavedScriptsTab(
+                        pending = pending,
+                        submit = submit,
                         scripts = state.savedScripts,
                         workspaces = state.workspaces,
                         schedulingScript = schedulingScript,
@@ -441,6 +537,8 @@ internal fun ScriptsAutomationsSheet(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActiveSchedulesTab(
+    pending: Map<AutomationRow, AutomationOperation>,
+    submit: SubmitOperation,
     schedules: List<DaemonAutomationUi>,
     onToggleEnabled: (daemonId: String, routineId: String, enabled: Boolean) -> Unit,
     onUpdateNotifyPolicy: (daemonId: String, routineId: String, policy: String) -> Unit,
@@ -460,7 +558,11 @@ private fun ActiveSchedulesTab(
         )
         return
     }
-    schedules.forEach { item ->
+    schedules.forEach { original ->
+        val row = AutomationRow(original.daemonId, original.routineId, false)
+        val operation = pending[row]
+        val item = original.copy(enabled = operation?.enabled ?: original.enabled)
+        val available = operation == null && !item.busy
         KiraCard(
             containerColor = Kira.colors.surfaceVariant,
             modifier = Modifier.fillMaxWidth().testTag("automations.routine.${item.routineId}"),
@@ -497,12 +599,18 @@ private fun ActiveSchedulesTab(
                     }
                 }
                 KiraSwitch(
+                    enabled = available,
                     checked = item.enabled,
-                    onCheckedChange = { next -> onToggleEnabled(item.daemonId, item.routineId, next) },
+                    onCheckedChange = { next ->
+                        submit(row, if (next) AutomationOperation.RESUME else AutomationOperation.PAUSE) {
+                            onToggleEnabled(item.daemonId, item.routineId, next)
+                        }
+                    },
                     modifier = Modifier.testTag("automations.routine.${item.routineId}.switch"),
                 )
             }
 
+            operation?.let { PendingOperation(it) }
             // Silent checks vs actions taken & last run line
             val metricsPart = stringResource(Res.string.automations_metrics_fmt, item.noopCount.toInt(), item.actionCount.toInt())
             val lastRunPart = item.lastRunLabel?.let { stringResource(Res.string.automations_last_run_fmt, it) }
@@ -602,8 +710,8 @@ private fun ActiveSchedulesTab(
                         text = stringResource(Res.string.automations_action_stop),
                         icon = KiraIconKind.STOP,
                         style = KiraButtonStyle.Destructive,
-                        busy = item.busy,
-                        onClick = { onToggleEnabled(item.daemonId, item.routineId, false) },
+                        enabled = available,
+                        onClick = { submit(row, AutomationOperation.STOP) { onToggleEnabled(item.daemonId, item.routineId, false) } },
                         modifier = Modifier.testTag("automations.routine.${item.routineId}.stop"),
                     )
                 } else {
@@ -611,8 +719,8 @@ private fun ActiveSchedulesTab(
                         text = stringResource(Res.string.automations_action_resume),
                         icon = KiraIconKind.PLAY,
                         style = KiraButtonStyle.Primary,
-                        busy = item.busy,
-                        onClick = { onToggleEnabled(item.daemonId, item.routineId, true) },
+                        enabled = available,
+                        onClick = { submit(row, AutomationOperation.RESUME) { onToggleEnabled(item.daemonId, item.routineId, true) } },
                         modifier = Modifier.testTag("automations.routine.${item.routineId}.resume"),
                     )
                 }
@@ -620,8 +728,8 @@ private fun ActiveSchedulesTab(
                     text = stringResource(Res.string.automations_action_run_now),
                     icon = KiraIconKind.SPARKLES,
                     style = KiraButtonStyle.Secondary,
-                    busy = item.busy,
-                    onClick = { onRunNow(item.daemonId, item.routineId) },
+                    enabled = available,
+                    onClick = { submit(row, AutomationOperation.RUN) { onRunNow(item.daemonId, item.routineId) } },
                     modifier = Modifier.testTag("automations.routine.${item.routineId}.run"),
                 )
                 KiraButton(
@@ -634,7 +742,8 @@ private fun ActiveSchedulesTab(
                 KiraCircleIconButton(
                     icon = KiraIconKind.DELETE,
                     contentDescriptionText = stringResource(Res.string.remove),
-                    onClick = { onDelete(item.daemonId, item.routineId) },
+                    enabled = available,
+                    onClick = { submit(row, AutomationOperation.DELETE) { onDelete(item.daemonId, item.routineId) } },
                     sizeDp = 32,
                     compact = true,
                     modifier = Modifier.testTag("automations.routine.${item.routineId}.delete"),
@@ -647,6 +756,8 @@ private fun ActiveSchedulesTab(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SavedScriptsTab(
+    pending: Map<AutomationRow, AutomationOperation>,
+    submit: SubmitOperation,
     scripts: List<ReusableScriptItemUi>,
     workspaces: List<AutomationsWorkspaceOptionUi>,
     schedulingScript: ReusableScriptItemUi?,
@@ -701,6 +812,9 @@ private fun SavedScriptsTab(
     }
 
     scripts.forEach { script ->
+        val row = AutomationRow(script.daemonId, script.id, true)
+        val operation = pending[row]
+        val available = operation == null && !script.busy
         KiraCard(
             containerColor = Kira.colors.surfaceVariant,
             modifier = Modifier.fillMaxWidth().testTag("automations.script.${script.id}"),
@@ -733,6 +847,7 @@ private fun SavedScriptsTab(
                     }
                 }
             }
+            operation?.let { PendingOperation(it) }
             if (script.description.isNotBlank()) {
                 Text(
                     text = script.description,
@@ -751,8 +866,8 @@ private fun SavedScriptsTab(
                 KiraButton(
                     text = stringResource(Res.string.automations_action_run_now),
                     icon = KiraIconKind.PLAY,
-                    busy = script.busy,
-                    onClick = { onRunScriptNow(script) },
+                    enabled = available,
+                    onClick = { submit(row, AutomationOperation.RUN) { onRunScriptNow(script) } },
                     modifier = Modifier.testTag("automations.script.${script.id}.run"),
                 )
                 if (script.target == "daemon" && workspaces.isNotEmpty()) {
@@ -760,6 +875,7 @@ private fun SavedScriptsTab(
                         text = stringResource(Res.string.automations_action_schedule),
                         icon = KiraIconKind.CLOCK,
                         style = KiraButtonStyle.Secondary,
+                        enabled = available,
                         onClick = { onStartSchedule(script) },
                         modifier = Modifier.testTag("automations.script.${script.id}.schedule"),
                     )
@@ -768,6 +884,7 @@ private fun SavedScriptsTab(
                     KiraCircleIconButton(
                         icon = KiraIconKind.EDIT,
                         contentDescriptionText = stringResource(Res.string.automations_action_edit),
+                        enabled = available,
                         onClick = { onStartEditScript(script) },
                         sizeDp = 32,
                         compact = true,
@@ -777,7 +894,8 @@ private fun SavedScriptsTab(
                 KiraCircleIconButton(
                     icon = KiraIconKind.DELETE,
                     contentDescriptionText = stringResource(Res.string.remove),
-                    onClick = { onDeleteScript(script) },
+                    enabled = available,
+                    onClick = { submit(row, AutomationOperation.DELETE) { onDeleteScript(script) } },
                     sizeDp = 32,
                     compact = true,
                     modifier = Modifier.testTag("automations.script.${script.id}.delete"),

@@ -681,6 +681,8 @@ fun MemoryScreen(
                     if (filteredMemories.isEmpty()) {
                         item(key = "memories.empty") {
                             KiraEmptyState(
+                                actionLabel = if (state.activeMemories.isEmpty()) null else stringResource(Res.string.memory_filter_all, state.activeMemories.size),
+                                onAction = { categoryFilter = "all"; searchQuery = "" },
                                 title = if (state.activeMemories.isEmpty()) {
                                     stringResource(Res.string.nothing_saved_yet)
                                 } else {

@@ -794,9 +794,7 @@ fun ChatsDirectoryScreen(
                                                     )
                                                 }
                                             }
-                                            if (status == "running") {
-                                                KiraRunningPill(thread.activeRunLabel)
-                                            } else if (status == "waiting_approval" || status == "failed") {
+                                            if (status == "waiting_approval" || status == "failed") {
                                                 KiraStatusPill(
                                                     text = threadStatusLabel(status),
                                                     tone = threadStatusTone(status),
@@ -810,6 +808,7 @@ fun ChatsDirectoryScreen(
                                                 )
                                             }
                                         }
+                                        if (status == "running") KiraRunningPill(thread.activeRunLabel)
                                         if (snippet.isNotBlank()) {
                                             Text(
                                                 text = snippet,

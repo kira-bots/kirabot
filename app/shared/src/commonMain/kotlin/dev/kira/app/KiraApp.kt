@@ -232,6 +232,8 @@ fun KiraApp(
             }
         }
     }
+    val rootClipboard = LocalClipboardManager.current
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val fileSaver: FileSaver? = remember(saveFile) {
         saveFile?.let { save ->
             FileSaver { name, mime, bytes ->
@@ -463,6 +465,7 @@ fun KiraApp(
                     },
                     onDeleteScript = { script -> controller?.deleteReusableScript(script) },
                     onClearPrefillDraft = { controller?.clearAutomationsPrefillDraft() },
+                    onRowOperation = controller?.let { c -> { row, op -> c.executeAutomationOperation(row, op) } },
                     onDismiss = { controller?.dismissAutomationsHub() },
                 )
             }
@@ -699,7 +702,38 @@ fun KiraApp(
                                         onOpenAutomations = { controller?.openAutomationsHub() },
                                         onStopChatAutomation = { did, rid -> controller?.toggleDaemonRoutineEnabled(did, rid, false) },
                                         onSaveMessageAsScript = { msg -> controller?.openSaveScriptFromMessage(msg) },
-                                        debugReportsEnabled = ui.settings.deepDebugMode,
+                                        onRichUiAction = { actionType, payload, label ->
+                                            val normalized = actionType.trim().lowercase()
+                                            when (normalized) {
+                                                "open_url", "url" -> {
+                                                    if (payload.startsWith("https://") || payload.startsWith("http://")) {
+                                                        runCatching { uriHandler.openUri(payload) }
+                                                    }
+                                                }
+                                                "copy" -> {
+                                                    if (payload.isNotBlank()) {
+                                                        rootClipboard.setText(androidx.compose.ui.text.AnnotatedString(payload))
+                                                    }
+                                                }
+                                                "open_sheet", "navigate" -> when (payload.trim().lowercase()) {
+                                                    "automations", "scripts" -> controller?.openAutomationsHub()
+                                                    "settings" -> navigate(KiraRoute.Settings)
+                                                    "memory" -> navigate(KiraRoute.Memory)
+                                                    "workspaces", "machines" -> navigate(KiraRoute.Machines)
+                                                    else -> Unit
+                                                }
+                                                else -> {
+                                                    val promptText = payload.trim().ifEmpty { label.trim() }
+                                                    if (promptText.isNotEmpty()) {
+                                                        controller?.sendMessage(promptText)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onExportBugReportSlice = { slice ->
+                                            controller?.exportBugReportSlice(slice, fileSaver)
+                                        },
+                                        debugReportsEnabled = showGallery,
                                         onOpenScheduleHistory = { did, sid, title, label ->
                                             controller?.openScheduleHistory(did, sid, title, label)
                                         },

@@ -5239,6 +5239,122 @@ class KiraAppController(
         }
     }
 
+    internal suspend fun executeAutomationOperation(
+        row: AutomationRow,
+        operation: AutomationOperation,
+    ): Result<Unit> = withContext(Dispatchers.Default) {
+        val rt = runtime ?: return@withContext Result.failure(IllegalStateException("Runtime not ready"))
+        val daemonId = row.daemonId
+        if (!row.script) {
+            if (daemonId.isNullOrBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Missing workspace id"))
+            }
+            val outcome = when (operation) {
+                AutomationOperation.STOP, AutomationOperation.PAUSE, AutomationOperation.RESUME -> {
+                    val enabled = operation.enabled ?: false
+                    draftLock.withLock {
+                        cachedDaemonAutomations = cachedDaemonAutomations.map {
+                            if (it.daemonId == daemonId && it.routineId == row.id) it.copy(enabled = enabled, busy = true) else it
+                        }
+                    }
+                    rt.daemonClient.callRpc(
+                        daemonId,
+                        "routines.set_enabled",
+                        buildJsonObject {
+                            put("routine_id", row.id)
+                            put("enabled", enabled)
+                        },
+                    )
+                }
+                AutomationOperation.RUN -> {
+                    draftLock.withLock {
+                        cachedDaemonAutomations = cachedDaemonAutomations.map {
+                            if (it.daemonId == daemonId && it.routineId == row.id) it.copy(busy = true) else it
+                        }
+                    }
+                    rt.daemonClient.callRpc(
+                        daemonId,
+                        "routines.trigger_now",
+                        buildJsonObject { put("routine_id", row.id) },
+                    )
+                }
+                AutomationOperation.DELETE -> {
+                    rt.daemonClient.callRpc(
+                        daemonId,
+                        "routines.delete",
+                        buildJsonObject { put("routine_id", row.id) },
+                    )
+                }
+            }
+            runCatching { refreshAutomationsSnapshot(rt) }
+            refreshAll()
+            return@withContext when (outcome) {
+                is Outcome.Success -> Result.success(Unit)
+                is Outcome.Failure -> Result.failure(IllegalStateException(outcome.error.detail ?: outcome.error.messageKey))
+            }
+        }
+        val script = _ui.value.automations.scripts.firstOrNull {
+            it.id == row.id && (daemonId == null || it.daemonId == daemonId)
+        } ?: return@withContext Result.failure(IllegalStateException("Script not found"))
+        when (operation) {
+            AutomationOperation.RUN -> {
+                if (script.target == "daemon" && !script.daemonId.isNullOrBlank()) {
+                    val parsedArgs = runCatching { Json.parseToJsonElement(script.defaultArgsJson).jsonObject }
+                        .getOrDefault(JsonObject(emptyMap()))
+                    val res = rt.daemonClient.callRpc(
+                        script.daemonId,
+                        "scripts.run",
+                        buildJsonObject {
+                            put("script_id", script.id)
+                            put("args", parsedArgs)
+                        },
+                    )
+                    runCatching { refreshAutomationsSnapshot(rt) }
+                    refreshAll()
+                    when (res) {
+                        is Outcome.Success -> Result.success(Unit)
+                        is Outcome.Failure -> Result.failure(IllegalStateException(res.error.detail ?: res.error.messageKey))
+                    }
+                } else {
+                    runReusableScript(script)
+                    Result.success(Unit)
+                }
+            }
+            AutomationOperation.DELETE -> {
+                val rpcOutcome = if (script.target == "daemon" && !script.daemonId.isNullOrBlank()) {
+                    rt.daemonClient.callRpc(
+                        script.daemonId,
+                        "scripts.delete",
+                        buildJsonObject { put("script_id", script.id) },
+                    )
+                } else {
+                    Outcome.Success(JsonObject(emptyMap()))
+                }
+                runCatching { rt.scripts.deleteScript(script.id, daemonId = script.daemonId) }
+                runCatching { refreshAutomationsSnapshot(rt) }
+                refreshAll()
+                when (rpcOutcome) {
+                    is Outcome.Success -> Result.success(Unit)
+                    is Outcome.Failure -> Result.failure(IllegalStateException(rpcOutcome.error.detail ?: rpcOutcome.error.messageKey))
+                }
+            }
+            else -> Result.success(Unit)
+        }
+    }
+
+    fun exportBugReportSlice(markdownSlice: String, saver: FileSaver?) {
+        val redacted = dev.kira.core.logging.LogRedactor.redact(markdownSlice).trim()
+        if (redacted.isEmpty() || saver == null) {
+            exportDiagnosticsSummary()
+            return
+        }
+        scope.launch {
+            runCatching {
+                saver.save("kira-bug-report.md", "text/markdown", redacted.encodeToByteArray())
+            }
+        }
+    }
+
     fun deleteReusableScript(script: ReusableScriptItemUi) {
         val rt = runtime ?: return
         scope.launch {
@@ -7873,7 +7989,12 @@ class KiraAppController(
         val egressRows = rt.store.egressLog.listRecent(50).map {
             EgressRowUi(it.origin, it.purpose, it.result, it.status?.toInt())
         }
-        val streamingChatIds = rt.conversationEngine.streamingChats.value.mapTo(HashSet()) { it.value }
+        val localStreamingChatIds = rt.conversationEngine.streamingChats.value.mapTo(HashSet()) { it.value }
+        val (activeDaemonChatIds, daemonLabelsSnapshot) = draftLock.withLock {
+            activeDaemonTurns.keys.toSet() to detachedDaemonTurnLabels.toMap()
+        }
+        val liveDaemonTools = daemonTurnLiveTools.value
+        val streamingChatIds = localStreamingChatIds + activeDaemonChatIds
         val approvalChatIds = rt.store.read {
             pendingApprovals.mapNotNull { pa ->
                 rt.store.effects.get(pa.effectId)?.run_id?.let { rid -> rt.store.runs.get(rid)?.chat_id }
@@ -7901,6 +8022,18 @@ class KiraAppController(
                     chatPreviewCache[c.id] = Triple(c.updated_at, preview, hasAny)
                     preview to hasAny
                 }
+                val isRunning = c.id in streamingChatIds
+                val runLabel = when {
+                    c.id in activeDaemonChatIds -> {
+                        val activeTool = liveDaemonTools[c.id]?.lastOrNull { it.status == "running" }?.tool
+                            ?: liveDaemonTools[c.id]?.lastOrNull()?.tool
+                        activeTool?.takeIf { it.isNotBlank() }
+                            ?: daemonLabelsSnapshot[c.id]?.takeIf { it.isNotBlank() }
+                            ?: ""
+                    }
+                    c.id in localStreamingChatIds -> ""
+                    else -> null
+                }
                 ChatListItemUi(
                     id = c.id,
                     title = c.title.orEmpty(),
@@ -7908,7 +8041,8 @@ class KiraAppController(
                     pinned = c.pinned != 0L,
                     preview = lastPreview,
                     hasMessages = hasMessages,
-                    streaming = c.id in streamingChatIds,
+                    streaming = isRunning,
+                    activeRunLabel = runLabel,
                     hasPendingApproval = c.id in approvalChatIds,
                     isHome = c.is_home != 0L,
                     parentChatId = c.parent_chat_id,

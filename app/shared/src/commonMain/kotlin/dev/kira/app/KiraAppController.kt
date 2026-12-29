@@ -387,6 +387,18 @@ class KiraAppController(
     private val daemonTurnLiveReplies = MutableStateFlow<Map<String, String>>(emptyMap())
     private val daemonTurnLiveTools = MutableStateFlow<Map<String, List<WorkLogToolItem>>>(emptyMap())
     private val daemonTurnLiveThinking = MutableStateFlow<Map<String, String>>(emptyMap())
+    internal data class DaemonPendingApprovalEntry(
+        val daemonId: String,
+        val daemonLabel: String,
+        val effectId: String,
+        val kind: String,
+        val target: String,
+        val ceoJson: String,
+        val chatId: String?,
+        val spaceId: String?,
+        val tainted: Boolean,
+    )
+    internal val daemonPendingApprovals = MutableStateFlow<Map<String, DaemonPendingApprovalEntry>>(emptyMap())
     private val provisionedDaemonAuthFingerprints = mutableMapOf<String, String>()
     private var cachedDaemonAutomations: List<DaemonAutomationUi> = emptyList()
     private var cachedDaemonScripts: List<ReusableScriptItemUi> = emptyList()
@@ -1141,11 +1153,11 @@ class KiraAppController(
                         val payload = runCatching {
                             kotlinx.serialization.json.Json.parseToJsonElement(ev.payloadJson).jsonObject
                         }.getOrNull() ?: continue
-                        val spaceId = payload["space_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        val spaceId = (payload["space_id"] ?: payload["spaceId"])?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                             ?: fallbackSpaceId
                             ?: continue
                         val originChatId = ev.chatId?.takeIf { it.isNotBlank() }
-                            ?: payload["origin_chat_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: (payload["origin_chat_id"] ?: payload["chatId"] ?: payload["chat_id"])?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                         val isFailed = ev.kind.endsWith(".failed")
                         val finishedAt = payload["finished_at"]?.jsonPrimitive?.longOrNull
                             ?: ev.createdAt.takeIf { it > 0L }
@@ -1160,18 +1172,43 @@ class KiraAppController(
 
                         val (title, body, deepLink, inboxKind, writeChatBubble) = when {
                             isApproval -> {
-                                val rName = payload["routine_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Scheduled Task"
+                                val effId = (payload["effectId"] ?: payload["effect_id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                                val effKind = payload["kind"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "daemon.action"
+                                val rName = payload["routine_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: effKind
                                 val target = payload["target"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "external action"
+                                if (effId.isNotBlank()) {
+                                    daemonPendingApprovals.update { cur ->
+                                        cur + (
+                                            effId to DaemonPendingApprovalEntry(
+                                                daemonId = daemon.id,
+                                                daemonLabel = daemon.label,
+                                                effectId = effId,
+                                                kind = effKind,
+                                                target = target,
+                                                ceoJson = payload.toString(),
+                                                chatId = originChatId,
+                                                spaceId = spaceId,
+                                                tainted = effKind.startsWith("script.") || effKind == "daemon.exec",
+                                            )
+                                            )
+                                    }
+                                }
+                                val approvalLink = if (!originChatId.isNullOrBlank()) {
+                                    "kira://chat/$originChatId?space=$spaceId"
+                                } else {
+                                    "kira://inbox"
+                                }
                                 listOf(
                                     "Approval needed: $rName",
-                                    "Action $target is waiting for your approval on ${daemon.label}.",
-                                    "kira://inbox",
+                                    "$target is waiting for your approval on ${daemon.label}.",
+                                    approvalLink,
                                     "approval_pending",
                                     "false",
                                 )
                             }
                             isEffect -> {
-                                val target = payload["effectId"]?.jsonPrimitive?.contentOrNull ?: "action"
+                                val target = (payload["effectId"] ?: payload["effect_id"])?.jsonPrimitive?.contentOrNull ?: "action"
+                                daemonPendingApprovals.update { it - target }
                                 val errText = payload["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                                 listOf(
                                     if (isFailed) "Action failed ($target)" else "Action completed ($target)",
@@ -3749,7 +3786,7 @@ class KiraAppController(
                                     val toolName = delta.toolName?.takeIf { it.isNotBlank() } ?: "tool"
                                     val isPartial = delta.summary?.contains("\"partial_failure\":true") == true
                                     val status = when {
-                                        delta.ok != true -> "failed"
+                                        delta.ok == false -> "failed"
                                         isPartial -> "partial_failure"
                                         else -> "succeeded"
                                     }
@@ -3829,6 +3866,29 @@ class KiraAppController(
                                                 isError = isErr,
                                             )
                                         }
+                                    }
+                                }
+                                "approval_required" -> {
+                                    val effId = delta.summary?.takeIf { it.isNotBlank() } ?: "eff_live_${delta.seq}"
+                                    val toolName = delta.toolName?.takeIf { it.isNotBlank() } ?: "daemon_action"
+                                    val entry = buildDaemonApprovalFromDelta(
+                                        daemonId = placement.daemonId,
+                                        daemonLabel = placement.daemonLabel,
+                                        effectId = effId,
+                                        toolName = toolName,
+                                        promptText = delta.text.orEmpty(),
+                                        argsJson = delta.argsJson,
+                                        chatId = cid.value,
+                                        spaceId = sid.value,
+                                    )
+                                    daemonPendingApprovals.update { it + (effId to entry) }
+                                    refreshAll()
+                                }
+                                "approval_resolved" -> {
+                                    val effId = delta.summary?.takeIf { it.isNotBlank() }
+                                    if (effId != null) {
+                                        daemonPendingApprovals.update { it - effId }
+                                        refreshAll()
                                     }
                                 }
                             }
@@ -4436,6 +4496,7 @@ class KiraAppController(
      *   re-attaches a live polling coroutine so streaming resumes seamlessly!
      */
     private suspend fun reconcileDetachedDaemonTurns(rt: KiraRuntime) {
+        runCatching { syncDaemonPendingApprovals(rt) }
         val entries = withContext(storeDispatcher) { loadPersistedDaemonTurnsLocked(rt).values.toList() }
         if (entries.isEmpty()) return
         val cachedRoutes = rt.routes.listCached()
@@ -4610,7 +4671,7 @@ class KiraAppController(
                                         val cid = d.callId?.takeIf { it.isNotBlank() } ?: "call_${d.seq}"
                                         val isPartial = d.summary?.contains("\"partial_failure\":true") == true
                                         val st = when {
-                                            d.ok != true -> "failed"
+                                            d.ok == false -> "failed"
                                             isPartial -> "partial_failure"
                                             else -> "succeeded"
                                         }
@@ -4619,6 +4680,29 @@ class KiraAppController(
                                     }
                                 }
                                 daemonTurnLiveTools.update { it + (entry.assistantMsgId to liveTools.toList()) }
+                            }
+                            for (d in dto.deltas) {
+                                if (d.kind == "approval_required") {
+                                    val effId = d.summary?.takeIf { it.isNotBlank() } ?: "eff_re_${d.seq}"
+                                    val apEntry = buildDaemonApprovalFromDelta(
+                                        daemonId = entry.daemonId,
+                                        daemonLabel = entry.daemonLabel,
+                                        effectId = effId,
+                                        toolName = d.toolName.orEmpty().ifBlank { "daemon_action" },
+                                        promptText = d.text.orEmpty(),
+                                        argsJson = d.argsJson,
+                                        chatId = entry.chatId,
+                                        spaceId = entry.spaceId,
+                                    )
+                                    daemonPendingApprovals.update { it + (effId to apEntry) }
+                                    refreshAll()
+                                } else if (d.kind == "approval_resolved") {
+                                    val effId = d.summary?.takeIf { it.isNotBlank() }
+                                    if (effId != null) {
+                                        daemonPendingApprovals.update { it - effId }
+                                        refreshAll()
+                                    }
+                                }
                             }
                             if (dto.finished) {
                                 val finalState = when (dto.status.lowercase()) {
@@ -5845,12 +5929,178 @@ class KiraAppController(
 
     private val inFlightEffectDecisions = mutableSetOf<String>()
 
+    private fun buildDaemonApprovalFromDelta(
+        daemonId: String,
+        daemonLabel: String,
+        effectId: String,
+        toolName: String,
+        promptText: String,
+        argsJson: String?,
+        chatId: String?,
+        spaceId: String?,
+    ): DaemonPendingApprovalEntry {
+        val kind = when (toolName) {
+            "browser_commit" -> "browser.commit"
+            "daemon_exec", "daemon_workspace_exec" -> "daemon.exec"
+            "kira_script_patch" -> "script.patch"
+            "kira_script_save", "kira_script_update" -> "script.save"
+            "kira_script_delete" -> "script.delete"
+            "kira_script_run" -> "script.run"
+            "daemon_schedule_create" -> "daemon.schedule_create"
+            "daemon_schedule_delete" -> "daemon.routine_delete"
+            "daemon_routine_update" -> "daemon.routine_update"
+            "daemon_routine_control" -> "daemon.routine_control"
+            "daemon_routine_run" -> "daemon.routine_run"
+            else -> toolName
+        }
+        val parsedArgs = argsJson?.let { raw ->
+            runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        }
+        val target = when {
+            kind == "daemon.exec" -> {
+                val cmd = parsedArgs?.get("command")?.jsonPrimitive?.contentOrNull?.take(90).orEmpty()
+                val cwd = parsedArgs?.get("cwd")?.jsonPrimitive?.contentOrNull
+                if (!cwd.isNullOrBlank()) "$daemonLabel ($cwd): $cmd" else "$daemonLabel: $cmd"
+            }
+            promptText.isNotBlank() -> promptText.lineSequence().first().take(120)
+            else -> "$daemonLabel · $kind"
+        }
+        val ceoJson = buildJsonObject {
+            put("tool", toolName)
+            put("host", daemonLabel)
+            if (promptText.isNotBlank()) put("summary", promptText)
+            if (parsedArgs != null) put("args", parsedArgs)
+        }.toString()
+        val tainted = promptText.contains("external content", ignoreCase = true) ||
+            kind.startsWith("script.") ||
+            kind == "daemon.exec"
+        return DaemonPendingApprovalEntry(
+            daemonId = daemonId,
+            daemonLabel = daemonLabel,
+            effectId = effectId,
+            kind = kind,
+            target = target,
+            ceoJson = ceoJson,
+            chatId = chatId,
+            spaceId = spaceId,
+            tainted = tainted,
+        )
+    }
+
+    internal suspend fun syncDaemonPendingApprovals(rt: KiraRuntime) {
+        val daemons = withContext(storeDispatcher) {
+            rt.store.daemons.list().filter { it.enabled != 0L }
+        }
+        if (daemons.isEmpty()) return
+        val nextMap = daemonPendingApprovals.value.toMutableMap()
+        var mutated = false
+        for (daemon in daemons) {
+            val res = rt.daemonBridge.callRpc(
+                daemon.id,
+                "approvals.list",
+                buildJsonObject { put("status", "pending_approval") },
+            )
+            if (res !is Outcome.Success) continue
+            val effectsArr = res.value["effects"] as? JsonArray ?: continue
+            val liveIdsForDaemon = mutableSetOf<String>()
+            for (el in effectsArr) {
+                val obj = el as? JsonObject ?: continue
+                val effId = (obj["effect_id"] ?: obj["effectId"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (effId.isEmpty()) continue
+                val status = obj["status"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (status.isNotEmpty() && status != "pending_approval") continue
+                liveIdsForDaemon += effId
+                val kind = obj["kind"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "daemon.action" }
+                val target = obj["target"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { kind }
+                val payloadRaw = (obj["payload_json"] ?: obj["payloadJson"])?.jsonPrimitive?.contentOrNull.orEmpty()
+                val payloadObj = runCatching { Json.parseToJsonElement(payloadRaw).jsonObject }.getOrNull()
+                val chatId = (payloadObj?.get("chatId") ?: payloadObj?.get("chat_id"))?.jsonPrimitive?.contentOrNull
+                val spaceId = (payloadObj?.get("spaceId") ?: payloadObj?.get("space_id"))?.jsonPrimitive?.contentOrNull
+                val ceoJson = buildJsonObject {
+                    put("host", daemon.label)
+                    payloadObj?.get("diffPreview")?.jsonPrimitive?.contentOrNull?.let { put("diff", it) }
+                    payloadObj?.get("cwd")?.jsonPrimitive?.contentOrNull?.let { put("cwd", it) }
+                    (payloadObj?.get("params") ?: payloadObj?.get("browserParams"))?.let { put("args", it) }
+                }.toString()
+                val entry = DaemonPendingApprovalEntry(
+                    daemonId = daemon.id,
+                    daemonLabel = daemon.label,
+                    effectId = effId,
+                    kind = kind,
+                    target = target,
+                    ceoJson = ceoJson,
+                    chatId = chatId,
+                    spaceId = spaceId,
+                    tainted = kind.startsWith("script.") || kind == "daemon.exec",
+                )
+                if (nextMap[effId] != entry) {
+                    nextMap[effId] = entry
+                    mutated = true
+                }
+            }
+            val staleKeys = nextMap.values
+                .filter { it.daemonId == daemon.id && it.effectId !in liveIdsForDaemon }
+                .map { it.effectId }
+            for (k in staleKeys) {
+                nextMap.remove(k)
+                mutated = true
+            }
+        }
+        if (mutated) {
+            daemonPendingApprovals.value = nextMap
+            refreshAll()
+        }
+    }
+
+    internal suspend fun decideDaemonEffectNow(
+        rt: KiraRuntime,
+        entry: DaemonPendingApprovalEntry,
+        approved: Boolean,
+    ): Boolean {
+        return when (
+            val res = rt.daemonClient.submitApprovalDecision(
+                daemonId = entry.daemonId,
+                effectId = entry.effectId,
+                approved = approved,
+            )
+        ) {
+            is Outcome.Success -> {
+                daemonPendingApprovals.update { it - entry.effectId }
+                true
+            }
+            is Outcome.Failure -> {
+                val detail = res.error.detail ?: res.error.messageKey
+                KiraLog.w(LogCategory.NET, "DaemonApproval", "decision(${entry.effectId}, approved=$approved) failed: $detail")
+                if (detail.contains("not pending_approval", ignoreCase = true) ||
+                    detail.contains("not_found", ignoreCase = true) ||
+                    detail.contains("expired", ignoreCase = true)
+                ) {
+                    daemonPendingApprovals.update { it - entry.effectId }
+                }
+                false
+            }
+        }
+    }
+
     fun approveEffect(effectId: String, createStandingRule: Boolean = false) {
         val rt = runtime ?: return
         val claimed = draftLock.withLock { inFlightEffectDecisions.add(effectId) }
         if (!claimed) return
         scope.launch {
             try {
+                val daemonEntry = daemonPendingApprovals.value[effectId] ?: run {
+                    if (effectId.startsWith("eff_")) {
+                        runCatching { syncDaemonPendingApprovals(rt) }
+                        daemonPendingApprovals.value[effectId]
+                    } else {
+                        null
+                    }
+                }
+                if (daemonEntry != null) {
+                    decideDaemonEffectNow(rt, daemonEntry, approved = true)
+                    refreshAll()
+                    return@launch
+                }
                 val dispatched = rt.effectDispatcher.approveAndDispatch(EffectId(effectId), always = createStandingRule)
                 if (dispatched is Outcome.Success) {
                     syncThreadApprovalStatus(rt, dispatched.value)
@@ -5959,6 +6209,19 @@ class KiraAppController(
         if (!claimed) return
         scope.launch {
             try {
+                val daemonEntry = daemonPendingApprovals.value[effectId] ?: run {
+                    if (effectId.startsWith("eff_")) {
+                        runCatching { syncDaemonPendingApprovals(rt) }
+                        daemonPendingApprovals.value[effectId]
+                    } else {
+                        null
+                    }
+                }
+                if (daemonEntry != null) {
+                    decideDaemonEffectNow(rt, daemonEntry, approved = false)
+                    refreshAll()
+                    return@launch
+                }
                 val denied = rt.effectDispatcher.denyAndSettle(EffectId(effectId))
                 if (denied is Outcome.Success) {
                     syncThreadApprovalStatus(rt, denied.value)
@@ -7990,7 +8253,7 @@ class KiraAppController(
         val routineUis = rt.assistants.listRoutines().map { r ->
             RoutineUi(r.id, r.name, r.steps.size, r.lastStatus, r.lastOutput)
         }
-        val pendingApprovals = rt.effectBroker.approvalSheet.pending(sid).first().map { pa ->
+        val localPendingApprovals = rt.effectBroker.approvalSheet.pending(sid).first().map { pa ->
             PendingApprovalUi(
                 effectId = pa.effect.id.value,
                 kind = pa.effect.kind,
@@ -8000,6 +8263,19 @@ class KiraAppController(
                 expired = rt.clock.nowMillis() >= pa.expiresAt,
             )
         }
+        val daemonApprovalsSnapshot = daemonPendingApprovals.value.values
+            .filter { it.spaceId == null || it.spaceId == sid.value }
+        val daemonPendingApprovalsUi = daemonApprovalsSnapshot.map { da ->
+            PendingApprovalUi(
+                effectId = da.effectId,
+                kind = da.kind,
+                target = da.target,
+                ceoJson = da.ceoJson,
+                tainted = da.tainted,
+                expired = false,
+            )
+        }
+        val pendingApprovals = (localPendingApprovals + daemonPendingApprovalsUi).distinctBy { it.effectId }
 
         val (machineUis, threadUis) = t3WorkspaceCoordinator.buildMachinesAndThreadsUi(rt)
         val mcpServers = mcpHubCoordinator.buildServersUi(rt, sid)
@@ -8041,10 +8317,10 @@ class KiraAppController(
         val liveDaemonTools = daemonTurnLiveTools.value
         val streamingChatIds = localStreamingChatIds + activeDaemonChatIds
         val approvalChatIds = rt.store.read {
-            pendingApprovals.mapNotNull { pa ->
+            localPendingApprovals.mapNotNull { pa ->
                 rt.store.effects.get(pa.effectId)?.run_id?.let { rid -> rt.store.runs.get(rid)?.chat_id }
             }.toSet()
-        }
+        } + daemonApprovalsSnapshot.mapNotNull { it.chatId }.toSet()
         // Cache chat previews by (chat.id, chat.updated_at) to avoid N+1 latest/parts queries on every refresh (#182).
         val activeChatIds = chats.mapTo(HashSet()) { it.id }
         chatPreviewCache.keys.retainAll(activeChatIds)

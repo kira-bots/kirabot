@@ -569,4 +569,50 @@ class ScriptsAutomationsAndDetachRecoveryTest {
             assertTrue(loadedMore)
         }
     }
+
+    @Test
+    fun daemonPendingApprovalSurfacesInChatAndInboxAndResolvesViaSubmitDecision() = runTest {
+        val secrets = InMemorySecretStore()
+        val controller = KiraAppController(isolatedKira(testPlatform(tempDir, secrets)).koin, backgroundScope)
+        try {
+            val rt = assertNotNull(controller.start())
+            val spaceId = rt.store.spaces.list().first().id
+            val chat = rt.store.chats.create(spaceId, "Daemon HITL Test")
+            controller.selectChat(chat.id)
+
+            // Inject a live daemon approval (mirroring `approval_required` delta from `turn.poll`)
+            val entry = KiraAppController.DaemonPendingApprovalEntry(
+                daemonId = "node_oblien",
+                daemonLabel = "oblien",
+                effectId = "eff_exec_test_1",
+                kind = "daemon.exec",
+                target = "oblien (/root/workspace): ls -la",
+                ceoJson = """{"tool":"daemon_workspace_exec","host":"oblien","args":{"command":"ls -la","cwd":"/root/workspace"}}""",
+                chatId = chat.id,
+                spaceId = spaceId,
+                tainted = true,
+            )
+            controller.daemonPendingApprovals.value = mapOf(entry.effectId to entry)
+            controller.refreshAll()
+
+            val snap = controller.ui.first { it.chat.pendingApprovals.any { a -> a.effectId == "eff_exec_test_1" } }
+            val chatCard = snap.chat.pendingApprovals.first { it.effectId == "eff_exec_test_1" }
+            assertEquals("daemon.exec", chatCard.kind)
+            assertTrue(chatCard.target.contains("/root/workspace"))
+            assertTrue(chatCard.tainted)
+            assertTrue(snap.inbox.pendingApprovals.any { it.effectId == "eff_exec_test_1" })
+            assertTrue(snap.chats.first { it.id == chat.id }.hasPendingApproval)
+
+            // Deciding against an unknown/offline daemon returns false cleanly without crashing.
+            val decided = controller.decideDaemonEffectNow(rt, entry, approved = true)
+            assertFalse(decided)
+            // Removing upon resolution clears the approval card from both chat and inbox.
+            controller.daemonPendingApprovals.value = emptyMap()
+            controller.refreshAll()
+            val after = controller.ui.first { it.chat.pendingApprovals.none { a -> a.effectId == "eff_exec_test_1" } }
+            assertFalse(after.inbox.pendingApprovals.any { it.effectId == "eff_exec_test_1" })
+        } finally {
+            controller.shutdown()
+        }
+    }
 }

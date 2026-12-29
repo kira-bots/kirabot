@@ -98,9 +98,9 @@ class ToolBatchTool(
 ) : KiraTool {
     override val name = "tool_batch"
     override val description = "Run up to 8 tool calls in 1 turn: mode='parallel' (reads) or 'sequence' (ordered chain). Supports optional path, pick_fields, max_chars."
-    override val effectClass = EffectClass.EXTERNAL_READ
+    override val effectClass = EffectClass.READ
     override val scope = ToolScope.BASE
-    override val untrustedByDefault = true
+    override val untrustedByDefault = false
     override val inputSchema = buildJsonObject {
         put("type", "object")
         put(
@@ -170,15 +170,57 @@ class ToolBatchTool(
                 )
             }
             val toolArgs = when (val rawArgs = item["args"]) {
+                null -> JsonObject(emptyMap())
                 is JsonObject -> rawArgs
-                is JsonPrimitive -> runCatching { Json.parseToJsonElement(rawArgs.content).jsonObject }.getOrElse { JsonObject(emptyMap()) }
-                else -> JsonObject(emptyMap())
+                is JsonPrimitive -> {
+                    val trimmed = rawArgs.content.trim()
+                    if (trimmed.isEmpty()) {
+                        JsonObject(emptyMap())
+                    } else {
+                        val parsed = runCatching { Json.parseToJsonElement(trimmed) }.getOrNull()
+                        if (parsed is JsonObject) {
+                            parsed
+                        } else {
+                            return BatchItemResult(
+                                index = index,
+                                toolName = targetName,
+                                ok = false,
+                                data = buildJsonObject {
+                                    put("code", "invalid_item_args")
+                                    put("message", "args string is not a valid JSON object")
+                                },
+                                tainted = false,
+                                taintSource = null,
+                            )
+                        }
+                    }
+                }
+                else -> return BatchItemResult(
+                    index = index,
+                    toolName = targetName,
+                    ok = false,
+                    data = buildJsonObject {
+                        put("code", "invalid_item_args")
+                        put("message", "args must be a JSON object")
+                    },
+                    tainted = false,
+                    taintSource = null,
+                )
             }
             val path = item["path"]?.jsonPrimitive?.contentOrNull
             val pickFields = (item["pick_fields"] as? JsonArray)
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull }
                 .orEmpty()
-            val maxChars = item["max_chars"]?.jsonPrimitive?.intOrNull ?: 3_000
+            val defaultMaxChars = if (targetName == "kira_script_inspect" || targetName == "daemon_logs_read") {
+                24_000
+            } else {
+                6_000
+            }
+            val maxChars = (
+                item["max_chars"]?.jsonPrimitive?.intOrNull
+                    ?: toolArgs["max_chars"]?.jsonPrimitive?.intOrNull
+                    ?: defaultMaxChars
+                ).coerceIn(500, 28_000)
             return when (val out = tool.invoke(ctx, toolArgs)) {
                 is ToolOutcome.Result -> BatchItemResult(
                     index = index,
@@ -232,26 +274,52 @@ class ToolBatchTool(
         val anyTainted = results.any { it.tainted }
         val firstTaint = results.firstNotNullOfOrNull { it.taintSource }
         val succeeded = results.count { it.ok }
+        val failed = results.size - succeeded
+        val partialFailure = succeeded > 0 && failed > 0
+        val resultsArray = buildJsonArray {
+            results.forEach { r ->
+                add(buildJsonObject {
+                    put("index", r.index)
+                    put("tool", r.toolName)
+                    put("ok", r.ok)
+                    put("status", if (r.ok) "ok" else "error")
+                    put("result", r.data)
+                })
+            }
+        }
+        if (succeeded == 0 && results.isNotEmpty()) {
+            val detailJson = buildJsonObject {
+                put("status", "error")
+                put("ok", false)
+                put("partial_failure", false)
+                put("mode", mode)
+                put("completed", results.size)
+                put("succeeded", 0)
+                put("failed", failed)
+                put("results", resultsArray)
+            }.toString()
+            return ToolOutcome.Error(
+                code = "tool_batch_failed",
+                message = "All ${results.size} batched tool call(s) failed: $detailJson",
+            )
+        }
         return ToolOutcome.Result(
             data = buildJsonObject {
+                put("status", if (partialFailure) "partial_failure" else "ok")
+                put("ok", true)
+                put("partial_failure", partialFailure)
                 put("mode", mode)
                 put("completed", results.size)
                 put("succeeded", succeeded)
-                put(
-                    "results",
-                    buildJsonArray {
-                        results.forEach { r ->
-                            add(buildJsonObject {
-                                put("index", r.index)
-                                put("tool", r.toolName)
-                                put("ok", r.ok)
-                                put("result", r.data)
-                            })
-                        }
-                    },
-                )
+                put("failed", failed)
+                put("tainted", anyTainted)
+                put("results", resultsArray)
             },
-            displayText = "Executed $succeeded/${results.size} batched tool call(s) ($mode).",
+            displayText = if (partialFailure) {
+                "Executed $succeeded/${results.size} batched tool call(s) ($failed failed, $mode)."
+            } else {
+                "Executed $succeeded/${results.size} batched tool call(s) ($mode)."
+            },
             tainted = anyTainted,
             taintSource = firstTaint,
         )

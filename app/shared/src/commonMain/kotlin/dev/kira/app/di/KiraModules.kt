@@ -100,7 +100,13 @@ import dev.kira.domain.orchestrator.KIND_DAEMON_MCP_CALL
 import dev.kira.domain.orchestrator.KIND_DAEMON_ROUTINE_RUN
 import dev.kira.domain.orchestrator.KIND_DAEMON_SCHEDULE_CREATE
 import dev.kira.domain.orchestrator.KIND_DAEMON_SCHEDULE_DELETE
+import dev.kira.domain.orchestrator.KIND_SCRIPT_DELETE
+import dev.kira.domain.orchestrator.KIND_SCRIPT_PATCH
 import dev.kira.domain.orchestrator.KIND_SCRIPT_RUN
+import dev.kira.domain.orchestrator.KIND_SCRIPT_SAVE
+import dev.kira.domain.orchestrator.scriptDeleteEffectExecutor
+import dev.kira.domain.orchestrator.scriptPatchEffectExecutor
+import dev.kira.domain.orchestrator.scriptSaveEffectExecutor
 import dev.kira.domain.orchestrator.ScriptToolService
 import dev.kira.domain.orchestrator.registerAgentEfficiencyTools
 import dev.kira.domain.orchestrator.registerScriptTools
@@ -1526,6 +1532,9 @@ class KiraRuntime(
             )
             registerScriptTools(toolRegistry, scriptService)
             effectDispatcher.registerExecutor(KIND_SCRIPT_RUN, scriptRunEffectExecutor(scriptService))
+            effectDispatcher.registerExecutor(KIND_SCRIPT_PATCH, scriptPatchEffectExecutor(scriptService))
+            effectDispatcher.registerExecutor(KIND_SCRIPT_SAVE, scriptSaveEffectExecutor(scriptService))
+            effectDispatcher.registerExecutor(KIND_SCRIPT_DELETE, scriptDeleteEffectExecutor(scriptService))
             toolRegistry.register(dev.kira.domain.orchestrator.KiraPresentUiTool())
             dev.kira.domain.orchestrator.registerDebugDiagnosticsTools(
                 registry = toolRegistry,
@@ -1630,8 +1639,7 @@ class KiraRuntime(
                             ImageGenerateTool.TOOL_NAME -> hasGeminiImageBackend
                             SkillLoadTool.TOOL_NAME -> hasSkills
                             in BROWSER_TOOL_NAMES, "domain_hint_save", "domain_hint_get" -> browserSupported
-                            "kira_script_save" -> hasSavedScripts || hasAutomationSurface
-                            "kira_script_run", "kira_script_list", "kira_script_inspect", "kira_script_update", "kira_script_delete" -> hasSavedScripts
+                            "kira_script_save", "kira_script_run", "kira_script_list", "kira_script_inspect", "kira_script_patch", "kira_script_update", "kira_script_delete" -> hasSavedScripts || hasAutomationSurface
                             else -> true
                         }
                     }.sortedBy { it.name }

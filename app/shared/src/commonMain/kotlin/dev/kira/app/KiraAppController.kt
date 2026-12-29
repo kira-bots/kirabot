@@ -1115,6 +1115,16 @@ class KiraAppController(
             var maxSeq = afterSeq
             val notificationsToPost = mutableListOf<dev.kira.domain.notifications.ScheduledOsNotification>()
             val ephemeralPurgesToAck = mutableListOf<String>()
+            data class PendingInboxItem(
+                val spaceId: String,
+                val kind: String,
+                val title: String,
+                val body: String,
+                val deepLink: String,
+                val dedupeKey: String,
+                val priority: String,
+            )
+            val pendingInboxItems = mutableListOf<PendingInboxItem>()
             var userVisibleMutations = 0
             var seenDirty = false
 
@@ -1315,20 +1325,15 @@ class KiraAppController(
                                     ).wire
                                 else -> "high"
                             }
-                            runCatching {
-                                rt.store.notifications.postInboxItem(
-                                    spaceId = spaceId,
-                                    kind = inboxKind,
-                                    title = title,
-                                    body = body.take(240),
-                                    deepLink = resolvedDeepLink,
-                                    dedupeKey = "daemon:${daemon.id}:${ev.seq}",
-                                    priority = inboxPriority,
-                                )
-                            }.onFailure { err ->
-                                rt.logs.log(LogLevel.WARN, "daemon", "inbox insert failed: ${err::class.simpleName}")
-                                KiraLog.w(LogCategory.DB, "Daemon", "inbox insert failed: ${err::class.simpleName}")
-                            }
+                            pendingInboxItems += PendingInboxItem(
+                                spaceId = spaceId,
+                                kind = inboxKind,
+                                title = title,
+                                body = body.take(240),
+                                deepLink = resolvedDeepLink,
+                                dedupeKey = "daemon:${daemon.id}:${ev.seq}",
+                                priority = inboxPriority,
+                            )
                         }
 
                         val canonicalId = dev.kira.domain.notifications.PushEventDedupe.canonicalDaemonEventId(daemon.id, ev.seq)
@@ -1379,6 +1384,29 @@ class KiraAppController(
                     }
                     if (maxSeq > afterSeq) {
                         rt.store.settings.putQuiet(seqKey, maxSeq.toString())
+                    }
+                }
+            }
+
+            // P1-9: Post inbox items OUTSIDE the outer `rt.store.write` transaction to avoid nested SQLite writes.
+            if (pendingInboxItems.isNotEmpty()) {
+                withContext(storeDispatcher) {
+                    for (item in pendingInboxItems) {
+                        runCatching {
+                            rt.store.notifications.postInboxItem(
+                                spaceId = item.spaceId,
+                                kind = item.kind,
+                                title = item.title,
+                                body = item.body,
+                                deepLink = item.deepLink,
+                                dedupeKey = item.dedupeKey,
+                                priority = item.priority,
+                            )
+                        }.onFailure { err ->
+                            val detail = "${err::class.simpleName}: ${err.message.orEmpty()}"
+                            rt.logs.log(LogLevel.WARN, "daemon", "inbox insert failed: $detail")
+                            KiraLog.w(LogCategory.DB, "Daemon", "inbox insert failed: $detail")
+                        }
                     }
                 }
             }
@@ -3513,6 +3541,7 @@ class KiraAppController(
                 "approvalPolicy",
                 buildJsonObject {
                     put("browser", browserAutonomyMode)
+                    put("exec", "ask")
                 },
             )
         }
@@ -3718,12 +3747,20 @@ class KiraAppController(
                                 "tool_end" -> {
                                     val callId = delta.callId?.takeIf { it.isNotBlank() } ?: "call_${delta.seq}"
                                     val toolName = delta.toolName?.takeIf { it.isNotBlank() } ?: "tool"
-                                    val status = if (delta.ok != false) "succeeded" else "failed"
+                                    val isPartial = delta.summary?.contains("\"partial_failure\":true") == true
+                                    val status = when {
+                                        delta.ok == false -> "failed"
+                                        isPartial -> "partial_failure"
+                                        else -> "succeeded"
+                                    }
+                                    val isTaintedDelta = delta.summary?.contains("\"tainted\":true") == true ||
+                                        toolName.startsWith("browser_") || toolName.startsWith("mcp__")
                                     val idx = liveToolItems.indexOfFirst { it.id == callId }
                                     if (idx >= 0) {
                                         liveToolItems[idx] = liveToolItems[idx].copy(
                                             status = status,
                                             durationMs = delta.durationMs,
+                                            tainted = isTaintedDelta,
                                         )
                                     } else {
                                         liveToolItems += WorkLogToolItem(
@@ -3731,7 +3768,7 @@ class KiraAppController(
                                             tool = toolName,
                                             status = status,
                                             durationMs = delta.durationMs,
-                                            tainted = toolName.startsWith("browser_") || toolName.startsWith("mcp__"),
+                                            tainted = isTaintedDelta,
                                         )
                                     }
                                     toolsMutated = true
@@ -3832,7 +3869,7 @@ class KiraAppController(
 
                         if (dto.finished) {
                             val finalState = when (dto.status.lowercase()) {
-                                "completed" -> "complete"
+                                "completed", "paused" -> "complete"
                                 "cancelled" -> "stopped"
                                 else -> "interrupted"
                             }
@@ -3995,6 +4032,7 @@ class KiraAppController(
             revealSignal.trySend(Unit)
             revealJob.cancel()
             draftLock.withLock {
+                bridgedTurnTaints.remove(turnId)
                 if (detachedOnNetwork) {
                     detachedDaemonTurnLabels[assistantMsg.id] = placement.daemonLabel
                 }
@@ -4413,7 +4451,7 @@ class KiraAppController(
                     val dto = pollRes.value
                     if (dto.finished) {
                         val finalState = when (dto.status.lowercase()) {
-                            "completed" -> "complete"
+                            "completed", "paused" -> "complete"
                             "cancelled" -> "stopped"
                             else -> "interrupted"
                         }
@@ -4570,7 +4608,12 @@ class KiraAppController(
                                         }
                                     } else if (d.kind == "tool_end") {
                                         val cid = d.callId?.takeIf { it.isNotBlank() } ?: "call_${d.seq}"
-                                        val st = if (d.ok != false) "succeeded" else "failed"
+                                        val isPartial = d.summary?.contains("\"partial_failure\":true") == true
+                                        val st = when {
+                                            d.ok == false -> "failed"
+                                            isPartial -> "partial_failure"
+                                            else -> "succeeded"
+                                        }
                                         val idx = liveTools.indexOfFirst { it.id == cid }
                                         if (idx >= 0) liveTools[idx] = liveTools[idx].copy(status = st, durationMs = d.durationMs)
                                     }
@@ -4579,7 +4622,7 @@ class KiraAppController(
                             }
                             if (dto.finished) {
                                 val finalState = when (dto.status.lowercase()) {
-                                    "completed" -> "complete"
+                                    "completed", "paused" -> "complete"
                                     "cancelled" -> "stopped"
                                     else -> "interrupted"
                                 }
@@ -6534,16 +6577,18 @@ class KiraAppController(
                 TurnPlacementDecision.OnDevice
             }
             if (placement is TurnPlacementDecision.Daemon) {
+                // P1-3: Create a fresh assistant turn linked to the paused assistant message so
+                // Continue never overwrites the prior turn's summary & tool events in chat_sync_events.
                 val handled = sendMessageViaDaemon(
                     rt = rt,
                     sid = sid,
                     cid = cid,
                     text = "Continue finishing the previous task right where you left off. Do not repeat completed steps.",
                     placement = placement,
-                    activeParentId = pausedMsg?.parent_id?.let(::MessageId),
+                    activeParentId = MessageId(assistantMessageId),
                     clearOptimistic = {},
                     marathon = true,
-                    resumeAssistantMessageId = assistantMessageId,
+                    resumeAssistantMessageId = null,
                 )
                 if (handled) {
                     refreshAll()

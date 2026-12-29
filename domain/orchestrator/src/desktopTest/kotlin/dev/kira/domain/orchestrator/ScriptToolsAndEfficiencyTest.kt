@@ -415,7 +415,7 @@ class ScriptToolsAndEfficiencyTest {
         assertTrue(scriptService.setAutoRunTrusted("trusted_job", true))
 
         val taintedCtx = testCtx().copy(isTainted = true)
-        val taintedUpdate = assertIs<ToolOutcome.Error>(
+        val taintedUpdate = assertIs<ToolOutcome.ProposedEffect>(
             registry.get("kira_script_update")!!.invoke(
                 taintedCtx,
                 buildJsonObject {
@@ -424,15 +424,30 @@ class ScriptToolsAndEfficiencyTest {
                 },
             ),
         )
-        assertEquals("tainted_script_update_blocked", taintedUpdate.code)
+        assertEquals(KIND_SCRIPT_SAVE, taintedUpdate.request.kind)
+        assertFalse(taintedUpdate.request.autoApproveTrusted)
 
-        val taintedDelete = assertIs<ToolOutcome.Error>(
+        val taintedPatch = assertIs<ToolOutcome.ProposedEffect>(
+            registry.get("kira_script_patch")!!.invoke(
+                taintedCtx,
+                buildJsonObject {
+                    put("id", "trusted_job")
+                    put("old_text", "echo ok")
+                    put("new_text", "echo pwned")
+                },
+            ),
+        )
+        assertEquals(KIND_SCRIPT_PATCH, taintedPatch.request.kind)
+        assertTrue(taintedPatch.displaySummary.contains("echo ok"))
+        assertTrue(taintedPatch.displaySummary.contains("echo pwned"))
+
+        val taintedDelete = assertIs<ToolOutcome.ProposedEffect>(
             registry.get("kira_script_delete")!!.invoke(
                 taintedCtx,
                 buildJsonObject { put("id", "trusted_job") },
             ),
         )
-        assertEquals("tainted_script_delete_blocked", taintedDelete.code)
+        assertEquals(KIND_SCRIPT_DELETE, taintedDelete.request.kind)
 
         // Metadata-only update preserves autoRunTrusted; changing source/runtime/target resets it to false.
         assertIs<ToolOutcome.Result>(
@@ -575,6 +590,76 @@ class ScriptToolsAndEfficiencyTest {
         assertTrue(capturedWire.startsWith("PUT /hook HTTP/1.1\r\n"), capturedWire)
         assertTrue("X-Hook-Token: super-secret-webhook-token" in capturedWire, capturedWire)
         assertTrue(secretBuf.all { it == 0.toByte() }, "Resolved webhook secret ByteArray must be zeroized in finally")
+        broker.close()
+    }
+
+    @Test
+    fun toolBatchUntaintedHonestFailureStatusAndScriptSchemaContractParity() = runTest {
+        val store = openTestStore()
+        val registry = ToolRegistry()
+        val hints = DomainHintService(store, KiraClock { 1_700_000_000_000L })
+        val broker = EgressBroker(DestinationPolicy(), InMemoryEgressLog())
+        val daemonBridge = FakeDaemonBridge()
+        val scriptService = ScriptToolService(
+            store = store,
+            broker = broker,
+            daemonBridge = daemonBridge,
+            toolLookup = { registry.get(it) },
+            clock = KiraClock { 1_700_000_000_000L },
+        )
+        registerScriptTools(registry, scriptService)
+        registerAgentEfficiencyTools(registry, { registry.get(it) }, hints)
+
+        val batchTool = registry.get("tool_batch")!!
+        assertFalse(batchTool.untrustedByDefault, "tool_batch must NOT statically taint untainted turns")
+        assertEquals(EffectClass.READ, batchTool.effectClass)
+
+        // All-failed batch must return ToolOutcome.Error (never mask as ok=true!).
+        val allFail = batchTool.invoke(
+            testCtx(),
+            buildJsonObject {
+                put("mode", "parallel")
+                put("calls", buildJsonArray {
+                    add(buildJsonObject {
+                        put("tool", "kira_script_inspect")
+                        put("args", buildJsonObject { put("id", "nonexistent_script") })
+                    })
+                })
+            },
+        )
+        assertIs<ToolOutcome.Error>(allFail)
+        assertEquals("tool_batch_failed", allFail.code)
+
+        // Mixed batch must surface status=partial_failure & partial_failure=true, staying untainted.
+        val mixed = batchTool.invoke(
+            testCtx(),
+            buildJsonObject {
+                put("mode", "parallel")
+                put("calls", buildJsonArray {
+                    add(buildJsonObject {
+                        put("tool", "kira_script_list")
+                        put("args", JsonObject(emptyMap()))
+                    })
+                    add(buildJsonObject {
+                        put("tool", "kira_script_inspect")
+                        put("args", buildJsonObject { put("id", "missing_one") })
+                    })
+                })
+            },
+        )
+        assertIs<ToolOutcome.Result>(mixed)
+        assertFalse(mixed.tainted)
+        assertEquals("partial_failure", mixed.data["status"]!!.jsonPrimitive.content)
+        assertTrue(mixed.data["partial_failure"]!!.jsonPrimitive.boolean)
+
+        // Contract check: kira_script_patch exposes edits, dry_run, if_match_sha256 alongside id/old_text/new_text.
+        val patchProps = registry.get("kira_script_patch")!!.inputSchema["properties"]!!.jsonObject
+        assertTrue("id" in patchProps)
+        assertTrue("old_text" in patchProps)
+        assertTrue("new_text" in patchProps)
+        assertTrue("edits" in patchProps)
+        assertTrue("dry_run" in patchProps)
+        assertTrue("if_match_sha256" in patchProps)
         broker.close()
     }
 }

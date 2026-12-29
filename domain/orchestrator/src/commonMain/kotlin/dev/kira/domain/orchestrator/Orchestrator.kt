@@ -209,6 +209,7 @@ class Orchestrator(
         val stateLock = SimpleLock()
         val callCache = mutableMapOf<String, String>()
         val failedCallKeys = mutableMapOf<String, Int>()
+        val repeatErrorCodeCounts = mutableMapOf<String, Int>()
         val toolErrors = mutableMapOf<String, Int>()
         val unknownWriteTools = mutableSetOf<String>()
         val allowedWebUrls = extractUserWebUrls(userMessage.text).toMutableSet()
@@ -336,6 +337,7 @@ class Orchestrator(
                 var stepStop: StopReason? = null
 
                 var attempt = 0
+                var emptyRetryAttempt = 0
                 while (true) {
                     var emittedAnyContent = false
                     stepFailed = null
@@ -430,6 +432,25 @@ class Orchestrator(
                         delay(backoffMs)
                         continue
                     }
+                    // Auto-retry transient empty provider responses (2x backoff: 1s, 2.5s) unless blocked by safety filter.
+                    if (
+                        failedErr == null &&
+                        pendingCalls.isEmpty() &&
+                        stepText.isBlank() &&
+                        !emittedAnyContent &&
+                        stepStop != StopReason.CONTENT_FILTER &&
+                        stepStop != StopReason.MAX_TOKENS &&
+                        emptyRetryAttempt < 2
+                    ) {
+                        emptyRetryAttempt++
+                        val backoffMs = if (emptyRetryAttempt == 1) 1_000L else 2_500L
+                        KiraLog.w(
+                            "Orchestrator",
+                            "Transient empty provider response on step=$step stop=$stepStop (retry $emptyRetryAttempt/2 in ${backoffMs}ms)",
+                        )
+                        delay(backoffMs)
+                        continue
+                    }
                     break
                 }
 
@@ -456,7 +477,7 @@ class Orchestrator(
                 }
 
                 if (isToollessWrapUp) {
-                    if (finalToollessPass == STEP_LIMIT_WRAPUP_INSTRUCTION) {
+                    if (finalToollessPass == STEP_LIMIT_WRAPUP_INSTRUCTION || finalToollessPass == REPEAT_ERROR_WRAPUP_INSTRUCTION) {
                         if (stepText.isBlank()) {
                             emit(InferenceEvent.TextDelta("I paused after completing several steps. Tap Continue if you want me to finish the remaining steps."))
                         }
@@ -465,13 +486,54 @@ class Orchestrator(
                     break
                 }
 
-                if (pendingCalls.isEmpty()) {
+                // Check CONTENT_FILTER BEFORE `pendingCalls.isEmpty()` so a safety-blocked empty turn
+                // never silently "completes" with a blank bubble (forensic Q4).
+                if (stepStop == StopReason.CONTENT_FILTER) {
+                    if (stepText.isBlank()) {
+                        val note = if (executedTools.isNotEmpty()) {
+                            val receiptBlock = formatExecutedToolsResumeBlock(executedTools)
+                            runCatching {
+                                store.settings.putQuiet(
+                                    "$PARTIAL_TOOLS_RECEIPT_PREFIX${assistantMessageId.value}",
+                                    receiptBlock,
+                                )
+                            }
+                            formatUserVisibleInterruptedToolsNote(executedTools) +
+                                "\n\nThe model provider's safety filter blocked the next output. Tap **Continue** or rephrase to resume."
+                        } else {
+                            "The model provider blocked this response due to a content safety filter (`CONTENT_FILTER`). Please try rephrasing or switching models."
+                        }
+                        emit(InferenceEvent.TextDelta(note))
+                    } else if (pendingCalls.isNotEmpty()) {
+                        emit(InferenceEvent.TextDelta("\n\n[Run stopped: the model was blocked by a content filter before finishing a tool request]"))
+                    }
                     break
                 }
 
-                // A step the provider cut off (output limit) or blocked (content filter) never finished its tool calls,
+                if (pendingCalls.isEmpty()) {
+                    if (stepText.isBlank()) {
+                        val note = if (executedTools.isNotEmpty()) {
+                            val receiptBlock = formatExecutedToolsResumeBlock(executedTools)
+                            runCatching {
+                                store.settings.putQuiet(
+                                    "$PARTIAL_TOOLS_RECEIPT_PREFIX${assistantMessageId.value}",
+                                    receiptBlock,
+                                )
+                            }
+                            formatUserVisibleInterruptedToolsNote(executedTools) +
+                                "\n\nThe model returned an empty response after retries. Tap **Continue** to pick up where I left off."
+                        } else {
+                            "The model returned an empty response after retries. Please tap Retry or try another model."
+                        }
+                        emit(InferenceEvent.TextDelta(note))
+                        if (executedTools.isNotEmpty()) finalStop = StopReason.MAX_TOKENS
+                    }
+                    break
+                }
+
+                // A step the provider cut off (output limit) never finished its tool calls,
                 // so none of them may run, and no further step is started: the reply keeps its text and stop reason (#116).
-                if (stepStop == StopReason.MAX_TOKENS || stepStop == StopReason.CONTENT_FILTER) {
+                if (stepStop == StopReason.MAX_TOKENS) {
                     emit(InferenceEvent.TextDelta("\n\n[Run stopped: the model was cut off before it finished a tool request]"))
                     break
                 }
@@ -552,6 +614,7 @@ class Orchestrator(
                 }
 
                 // Feed tool results back as data (untrusted outputs wrapped) and mark as cache breakpoint for next step.
+                var hitRepeatErrorBreaker = false
                 val resultParts = results.map { res ->
                     executedTools += ExecutedToolReceipt(
                         toolName = res.toolName,
@@ -559,10 +622,23 @@ class Orchestrator(
                         isError = res.isError,
                         awaitingApproval = res.awaitingApproval,
                     )
+                    var contentForModel = res.wrappedContent
+                    if (res.isError) {
+                        val errCode = Regex(""""(?:code|error)"\s*:\s*"([^"]{1,80})"""").find(res.wrappedContent)?.groupValues?.getOrNull(1)
+                            ?: "tool_error"
+                        val key = "${res.toolName}:$errCode"
+                        val count = (repeatErrorCodeCounts[key] ?: 0) + 1
+                        repeatErrorCodeCounts[key] = count
+                        if (count == 2) {
+                            contentForModel += "\n[System Notice: Error '$errCode' repeated twice for ${res.toolName}. Do NOT retry the same failing call; change approach or explain the blocker directly.]"
+                        } else if (count >= 3) {
+                            hitRepeatErrorBreaker = true
+                        }
+                    }
                     InferencePart.ToolResult(
                         callId = res.callId,
                         name = res.toolName,
-                        content = res.wrappedContent,
+                        content = contentForModel,
                         isError = res.isError,
                     )
                 }
@@ -577,6 +653,11 @@ class Orchestrator(
                     // Allow at most ONE tool-less acknowledgment step so the user sees a concise note alongside
                     // the approval card without any possibility of invoking or duplicating more tools.
                     finalToollessPass = AWAITING_APPROVAL_WRAPUP_INSTRUCTION
+                    continue
+                }
+
+                if (hitRepeatErrorBreaker) {
+                    finalToollessPass = REPEAT_ERROR_WRAPUP_INSTRUCTION
                     continue
                 }
 
@@ -1149,6 +1230,9 @@ class Orchestrator(
 
         internal const val STEP_LIMIT_WRAPUP_INSTRUCTION: String =
             "## Step Budget Reached\nYou reached the step budget for this turn. Briefly and helpfully summarize what you accomplished so far and what remains, and let the user know they can tap Continue to keep going. Do NOT call any tools and do NOT output raw bracketed error tags."
+
+        internal const val REPEAT_ERROR_WRAPUP_INSTRUCTION: String =
+            "## Repeat Error Breaker\nThe same tool error repeated 3 times in a row. Do NOT call any more tools. Concisely summarize what succeeded, what exact error blocked progress, and what the user can do next."
 
         internal fun insertBeforeVolatileSections(systemPrompt: String?, note: String): String =
             PromptPrefixSplitter.insertBeforeVolatileSections(systemPrompt, note)

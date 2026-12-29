@@ -30,6 +30,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 const val KIND_SCRIPT_RUN = "script.run"
+const val KIND_SCRIPT_PATCH = "script.patch"
+const val KIND_SCRIPT_SAVE = "script.save"
+const val KIND_SCRIPT_DELETE = "script.delete"
 
 @Serializable
 data class SavedScriptTool(
@@ -238,14 +241,18 @@ class ScriptToolService(
 
     suspend fun patchScript(
         id: String,
-        oldText: String,
-        newText: String,
+        oldText: String = "",
+        newText: String = "",
         replaceAll: Boolean = false,
         daemonId: String? = null,
+        edits: JsonArray? = null,
+        dryRun: Boolean = false,
+        ifMatchSha256: String? = null,
     ): Outcome<JsonObject> {
         val cleanId = id.trim()
-        if (cleanId.isEmpty() || oldText.isEmpty()) {
-            return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("id and non-empty old_text are required"))
+        val hasEdits = edits != null && edits.isNotEmpty()
+        if (cleanId.isEmpty() || (!hasEdits && oldText.isEmpty())) {
+            return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("id and non-empty old_text (or edits[]) are required"))
         }
         val all = listScripts().toMutableList()
         val idx = all.indexOfFirst { it.id == cleanId }
@@ -256,49 +263,90 @@ class ScriptToolService(
         } else {
             null
         }
+        if (local?.target == "daemon" && targetDaemon == null) {
+            return Outcome.Failure(
+                dev.kira.core.model.KiraError.ProviderUnavailable(
+                    "Daemon script '$cleanId' cannot be patched because no paired daemon is currently reachable.",
+                ),
+            )
+        }
         if (targetDaemon != null && (local == null || local.target == "daemon")) {
             val rpcRes = bridge!!.callRpc(
                 targetDaemon.id,
                 "scripts.patch",
                 buildJsonObject {
                     put("script_id", cleanId)
-                    put("old_text", oldText)
-                    put("new_text", newText)
-                    put("replace_all", replaceAll)
+                    if (hasEdits) {
+                        put("edits", edits!!)
+                    } else {
+                        put("old_text", oldText)
+                        put("new_text", newText)
+                        put("replace_all", replaceAll)
+                    }
+                    if (dryRun) put("dry_run", true)
+                    if (!ifMatchSha256.isNullOrBlank()) put("if_match_sha256", ifMatchSha256.trim())
                 },
             )
             if (rpcRes is Outcome.Success) {
-                if (local != null && local.daemonSource != null) {
+                if (!dryRun && local != null && local.daemonSource != null && !hasEdits) {
                     val patchedLocal = if (replaceAll) local.daemonSource.replace(oldText, newText) else local.daemonSource.replaceFirst(oldText, newText)
                     all[idx] = local.copy(daemonSource = patchedLocal, updatedAt = clock.nowMillis())
                     persistScripts(all)
                 }
                 return rpcRes
             }
-            if (local == null) return rpcRes
+            // P1-8: Never silently fall back to patching stale local metadata when daemon RPC failed.
+            return rpcRes
         }
         val existing = local ?: return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("No saved script '$cleanId'"))
-        val src = existing.daemonSource ?: existing.stepsJson
-        val count = Regex(Regex.escape(oldText)).findAll(src).count()
-        if (count == 0) {
-            return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("old_text not found in script '$cleanId'"))
-        }
-        if (count > 1 && !replaceAll) {
-            return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("old_text matched $count places; pass more context or replace_all=true"))
-        }
-        val updatedSrc = if (replaceAll) src.replace(oldText, newText) else src.replaceFirst(oldText, newText)
-        val updated = if (existing.daemonSource != null) {
-            existing.copy(daemonSource = updatedSrc, updatedAt = clock.nowMillis())
+        var updatedSrc = existing.daemonSource ?: existing.stepsJson
+        var totalReplacements = 0
+        if (hasEdits) {
+            for (el in edits!!) {
+                val editObj = el as? JsonObject ?: continue
+                val eOld = (editObj["old_text"] ?: editObj["oldText"])?.jsonPrimitive?.contentOrNull.orEmpty()
+                val eNew = (editObj["new_text"] ?: editObj["newText"])?.jsonPrimitive?.contentOrNull
+                    ?: return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("each edit must include new_text"))
+                val eAll = (editObj["replace_all"] ?: editObj["replaceAll"])?.jsonPrimitive?.booleanOrNull ?: false
+                if (eOld.isEmpty()) {
+                    return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("each edit requires non-empty old_text"))
+                }
+                val cnt = Regex(Regex.escape(eOld)).findAll(updatedSrc).count()
+                if (cnt == 0) {
+                    return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("old_text not found in script '$cleanId'"))
+                }
+                if (cnt > 1 && !eAll) {
+                    return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("old_text matched $cnt places; pass more context or replace_all=true"))
+                }
+                updatedSrc = if (eAll) updatedSrc.replace(eOld, eNew) else updatedSrc.replaceFirst(eOld, eNew)
+                totalReplacements += if (eAll) cnt else 1
+            }
         } else {
-            existing.copy(stepsJson = updatedSrc, updatedAt = clock.nowMillis())
+            val count = Regex(Regex.escape(oldText)).findAll(updatedSrc).count()
+            if (count == 0) {
+                return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("old_text not found in script '$cleanId'"))
+            }
+            if (count > 1 && !replaceAll) {
+                return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("old_text matched $count places; pass more context or replace_all=true"))
+            }
+            updatedSrc = if (replaceAll) updatedSrc.replace(oldText, newText) else updatedSrc.replaceFirst(oldText, newText)
+            totalReplacements = if (replaceAll) count else 1
         }
-        all[idx] = updated
-        persistScripts(all)
+        if (!dryRun) {
+            val updated = if (existing.daemonSource != null) {
+                existing.copy(daemonSource = updatedSrc, updatedAt = clock.nowMillis())
+            } else {
+                existing.copy(stepsJson = updatedSrc, updatedAt = clock.nowMillis())
+            }
+            all[idx] = updated
+            persistScripts(all)
+        }
         return Outcome.Success(
             buildJsonObject {
-                put("scriptId", updated.id)
-                put("patched", true)
-                put("replacements", if (replaceAll) count else 1)
+                put("scriptId", existing.id)
+                put("patched", !dryRun)
+                put("dryRun", dryRun)
+                put("replacements", totalReplacements)
                 put("totalChars", updatedSrc.length)
             },
         )
@@ -893,7 +941,7 @@ class KiraScriptSaveTool(private val service: ScriptToolService) : KiraTool {
     )
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
-        val id = args["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val id = (args["id"] ?: args["script_id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val title = args["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val desc = args["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val target = args["target"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -904,9 +952,28 @@ class KiraScriptSaveTool(private val service: ScriptToolService) : KiraTool {
         val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
 
         if (ctx.isTainted) {
-            return ToolOutcome.Error(
-                "tainted_script_save_blocked",
-                "Refused to save script '$id' (target='$target') during a tainted run that read untrusted external data. Ask the user to confirm in a clean turn.",
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = KIND_SCRIPT_SAVE,
+                    tool = name,
+                    target = "$target/$id",
+                    args = buildJsonObject {
+                        put("id", id)
+                        put("name", title)
+                        put("description", desc)
+                        put("target", target)
+                        put("steps_json", stepsJson)
+                        put("input_schema_json", inputSchemaJson)
+                        if (source != null) put("source", source)
+                        put("runtime", runtime)
+                        if (daemonId != null) put("daemon_id", daemonId)
+                    },
+                    trustedTarget = false,
+                    autoApproveTrusted = false,
+                ),
+                displaySummary = "Save script '$id' ($target) after reading external content",
             )
         }
 
@@ -957,7 +1024,7 @@ class KiraScriptRunTool(private val service: ScriptToolService) : KiraTool {
     )
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
-        val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val id = (args["id"] ?: args["script_id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val script = service.getScript(id)
             ?: return ToolOutcome.Error("script_not_found", "No saved script found with id '$id'. Call kira_script_list to inspect available scripts.")
         val scriptArgs = when (val rawArgs = args["args"]) {
@@ -1073,7 +1140,7 @@ class KiraScriptInspectTool(private val service: ScriptToolService) : KiraTool {
     )
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
-        val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val id = (args["id"] ?: args["script_id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val part = args["part"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase() ?: "all"
         val offset = (args["offset"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
         val limit = args["limit"]?.jsonPrimitive?.intOrNull?.coerceIn(1, 2000)
@@ -1139,38 +1206,94 @@ class KiraScriptInspectTool(private val service: ScriptToolService) : KiraTool {
 
 class KiraScriptPatchTool(private val service: ScriptToolService) : KiraTool {
     override val name = "kira_script_patch"
-    override val description = "Apply a targeted search-and-replace patch to a saved script without rewriting the entire file (prevents truncation corruption on large scripts)."
+    override val description = "Apply a targeted search-and-replace patch (or multi-edit batch) to a saved script without rewriting the entire file. Supports dry_run and if_match_sha256."
     override val effectClass = EffectClass.LOCAL_WRITE
     override val scope = ToolScope.BASE
     override val untrustedByDefault = false
     override val inputSchema = scriptObjSchema(
         mapOf(
             "id" to scriptStrProp("Saved script ID to patch"),
-            "old_text" to scriptStrProp("Exact existing text snippet to replace"),
-            "new_text" to scriptStrProp("Replacement text"),
+            "old_text" to scriptStrProp("Exact existing text snippet to replace (omit when passing edits[])"),
+            "new_text" to scriptStrProp("Replacement text (omit when passing edits[])"),
             "replace_all" to buildJsonObject { put("type", "boolean"); put("description", "Replace all occurrences instead of requiring a unique match (default false)") },
+            "edits" to buildJsonObject {
+                put("type", "array")
+                put("description", "Optional ordered array of {old_text, new_text, replace_all?} edits applied atomically")
+                put("items", buildJsonObject {
+                    put("type", "object")
+                    put("properties", buildJsonObject {
+                        put("old_text", scriptStrProp("Exact existing text snippet"))
+                        put("new_text", scriptStrProp("Replacement text"))
+                        put("replace_all", buildJsonObject { put("type", "boolean"); put("description", "Replace all matches") })
+                    })
+                })
+            },
+            "dry_run" to buildJsonObject { put("type", "boolean"); put("description", "Validate patch without writing to disk/DB") },
+            "if_match_sha256" to scriptStrProp("Optional expected SHA-256 of current source for optimistic concurrency"),
             "daemon_id" to scriptStrProp("Optional paired daemon ID"),
         ),
-        required = listOf("id", "old_text", "new_text"),
+        required = listOf("id"),
     )
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
-        val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        if (ctx.isTainted) {
-            return ToolOutcome.Error(
-                "tainted_script_patch_blocked",
-                "Refused to patch script '$id' during a tainted run that read untrusted external data.",
+        val id = (args["id"] ?: args["script_id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val oldText = args["old_text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val newText = args["new_text"]?.jsonPrimitive?.contentOrNull
+        val replaceAll = args["replace_all"]?.jsonPrimitive?.booleanOrNull ?: false
+        val edits = args["edits"] as? JsonArray
+        val dryRun = args["dry_run"]?.jsonPrimitive?.booleanOrNull ?: false
+        val ifMatchSha256 = args["if_match_sha256"]?.jsonPrimitive?.contentOrNull
+        val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
+        if ((edits == null || edits.isEmpty()) && (oldText.isEmpty() || newText == null)) {
+            return ToolOutcome.Error("invalid_args", "kira_script_patch requires old_text + new_text (or non-empty edits[])")
+        }
+        if (ctx.isTainted && !dryRun) {
+            val preview = if (edits != null && edits.isNotEmpty()) {
+                "${edits.size} edit(s) to '$id'"
+            } else {
+                "- ${oldText.replace("\n", "\\n").take(140)}\n+ ${(newText ?: "").replace("\n", "\\n").take(140)}"
+            }
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = KIND_SCRIPT_PATCH,
+                    tool = name,
+                    target = "script/$id",
+                    args = buildJsonObject {
+                        put("id", id)
+                        if (edits != null && edits.isNotEmpty()) {
+                            put("edits", edits)
+                        } else {
+                            put("old_text", oldText)
+                            put("new_text", newText ?: "")
+                            put("replace_all", replaceAll)
+                        }
+                        if (!ifMatchSha256.isNullOrBlank()) put("if_match_sha256", ifMatchSha256)
+                        if (daemonId != null) put("daemon_id", daemonId)
+                    },
+                    trustedTarget = false,
+                    autoApproveTrusted = false,
+                ),
+                displaySummary = "Approve patch to script '$id':\n$preview",
             )
         }
-        val oldText = args["old_text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val newText = args["new_text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val replaceAll = args["replace_all"]?.jsonPrimitive?.booleanOrNull ?: false
-        val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
-        return when (val res = service.patchScript(id, oldText, newText, replaceAll, daemonId)) {
+        return when (
+            val res = service.patchScript(
+                id = id,
+                oldText = oldText,
+                newText = newText ?: "",
+                replaceAll = replaceAll,
+                daemonId = daemonId,
+                edits = edits,
+                dryRun = dryRun,
+                ifMatchSha256 = ifMatchSha256,
+            )
+        ) {
             is Outcome.Failure -> ToolOutcome.Error("script_patch_failed", res.error.detail ?: res.error.messageKey)
             is Outcome.Success -> ToolOutcome.Result(
                 data = res.value,
-                displayText = "Patched saved script '$id'.",
+                displayText = if (dryRun) "Dry-run patch validated for '$id'." else "Patched saved script '$id'.",
             )
         }
     }
@@ -1206,19 +1329,42 @@ class KiraScriptUpdateTool(private val service: ScriptToolService) : KiraTool {
     )
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
-        val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        if (ctx.isTainted) {
-            return ToolOutcome.Error(
-                "tainted_script_update_blocked",
-                "Refused to update script '$id' during a tainted run that read untrusted external data. Ask the user to confirm in a clean turn.",
-            )
-        }
+        val id = (args["id"] ?: args["script_id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val existing = service.getScript(id)
             ?: return ToolOutcome.Error("script_not_found", "No saved script '$id' to update")
         val nextTarget = (args["target"]?.jsonPrimitive?.contentOrNull ?: existing.target).trim().lowercase()
         val nextStepsJson = (args["steps"] as? JsonArray)?.toString() ?: existing.stepsJson
         val nextSource = args["source"]?.jsonPrimitive?.contentOrNull ?: existing.daemonSource
         val nextRuntime = (args["runtime"]?.jsonPrimitive?.contentOrNull ?: existing.daemonRuntime).trim().lowercase().ifEmpty { "sh" }
+        val nextName = args["name"]?.jsonPrimitive?.contentOrNull ?: existing.name
+        val nextDesc = args["description"]?.jsonPrimitive?.contentOrNull ?: existing.description
+        val nextInputSchema = (args["input_schema"] as? JsonObject)?.toString() ?: existing.inputSchemaJson
+        val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = KIND_SCRIPT_SAVE,
+                    tool = name,
+                    target = "$nextTarget/${existing.id}",
+                    args = buildJsonObject {
+                        put("id", existing.id)
+                        put("name", nextName)
+                        put("description", nextDesc)
+                        put("target", nextTarget)
+                        put("steps_json", nextStepsJson)
+                        put("input_schema_json", nextInputSchema)
+                        if (nextSource != null) put("source", nextSource)
+                        put("runtime", nextRuntime)
+                        if (daemonId != null) put("daemon_id", daemonId)
+                    },
+                    trustedTarget = false,
+                    autoApproveTrusted = false,
+                ),
+                displaySummary = "Approve updating script '${existing.id}' ($nextTarget) after reading external content",
+            )
+        }
         val codeOrTargetChanged =
             nextTarget != existing.target.trim().lowercase() ||
                 nextStepsJson != existing.stepsJson ||
@@ -1226,15 +1372,15 @@ class KiraScriptUpdateTool(private val service: ScriptToolService) : KiraTool {
                 nextRuntime != existing.daemonRuntime.trim().lowercase()
         val res = service.saveScript(
             id = existing.id,
-            name = args["name"]?.jsonPrimitive?.contentOrNull ?: existing.name,
-            description = args["description"]?.jsonPrimitive?.contentOrNull ?: existing.description,
+            name = nextName,
+            description = nextDesc,
             target = nextTarget,
             stepsJson = nextStepsJson,
-            inputSchemaJson = (args["input_schema"] as? JsonObject)?.toString() ?: existing.inputSchemaJson,
+            inputSchemaJson = nextInputSchema,
             daemonSource = nextSource,
             daemonRuntime = nextRuntime,
             autoRunTrusted = if (codeOrTargetChanged) false else existing.autoRunTrusted,
-            daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull,
+            daemonId = daemonId,
         )
         return when (res) {
             is Outcome.Failure -> ToolOutcome.Error("script_update_failed", res.error.detail ?: res.error.messageKey)
@@ -1261,11 +1407,23 @@ class KiraScriptDeleteTool(private val service: ScriptToolService) : KiraTool {
     )
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
-        val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val id = (args["id"] ?: args["script_id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (ctx.isTainted) {
-            return ToolOutcome.Error(
-                "tainted_script_delete_blocked",
-                "Refused to delete script '$id' during a tainted run that read untrusted external data. Ask the user to confirm in a clean turn.",
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = KIND_SCRIPT_DELETE,
+                    tool = name,
+                    target = "script/$id",
+                    args = buildJsonObject {
+                        put("id", id)
+                        args["daemon_id"]?.jsonPrimitive?.contentOrNull?.let { put("daemon_id", it) }
+                    },
+                    trustedTarget = false,
+                    autoApproveTrusted = false,
+                ),
+                displaySummary = "Approve deleting script '$id' after reading external content",
             )
         }
         val deleted = service.deleteScript(id, args["daemon_id"]?.jsonPrimitive?.contentOrNull)
@@ -1277,6 +1435,51 @@ class KiraScriptDeleteTool(private val service: ScriptToolService) : KiraTool {
 }
 
 private val scriptEffectJson = Json { ignoreUnknownKeys = true }
+
+fun scriptPatchEffectExecutor(service: ScriptToolService): EffectExecutor = EffectExecutor { eff ->
+    val root = runCatching { scriptEffectJson.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject }.getOrNull()
+        ?: return@EffectExecutor DispatchResult.Failed("missing script.patch args")
+    val id = (root["id"] ?: root["script_id"])?.jsonPrimitive?.contentOrNull.orEmpty()
+    val oldText = root["old_text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val newText = root["new_text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val replaceAll = root["replace_all"]?.jsonPrimitive?.booleanOrNull ?: false
+    val edits = root["edits"] as? JsonArray
+    val ifMatchSha = root["if_match_sha256"]?.jsonPrimitive?.contentOrNull
+    val daemonId = root["daemon_id"]?.jsonPrimitive?.contentOrNull
+    when (val res = service.patchScript(id, oldText, newText, replaceAll, daemonId, edits, dryRun = false, ifMatchSha256 = ifMatchSha)) {
+        is Outcome.Success -> DispatchResult.Succeeded(res.value.toString().take(3_500))
+        is Outcome.Failure -> DispatchResult.Failed(res.error.detail ?: res.error.messageKey)
+    }
+}
+
+fun scriptSaveEffectExecutor(service: ScriptToolService): EffectExecutor = EffectExecutor { eff ->
+    val root = runCatching { scriptEffectJson.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject }.getOrNull()
+        ?: return@EffectExecutor DispatchResult.Failed("missing script.save args")
+    val id = (root["id"] ?: root["script_id"])?.jsonPrimitive?.contentOrNull.orEmpty()
+    val res = service.saveScript(
+        id = id,
+        name = root["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        description = root["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        target = root["target"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        stepsJson = root["steps_json"]?.jsonPrimitive?.contentOrNull ?: "[]",
+        inputSchemaJson = root["input_schema_json"]?.jsonPrimitive?.contentOrNull ?: """{"type":"object","properties":{}}""",
+        daemonSource = root["source"]?.jsonPrimitive?.contentOrNull,
+        daemonRuntime = root["runtime"]?.jsonPrimitive?.contentOrNull ?: "sh",
+        daemonId = root["daemon_id"]?.jsonPrimitive?.contentOrNull,
+    )
+    when (res) {
+        is Outcome.Success -> DispatchResult.Succeeded("Saved script '${res.value.id}' (${res.value.target}).")
+        is Outcome.Failure -> DispatchResult.Failed(res.error.detail ?: res.error.messageKey)
+    }
+}
+
+fun scriptDeleteEffectExecutor(service: ScriptToolService): EffectExecutor = EffectExecutor { eff ->
+    val root = runCatching { scriptEffectJson.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject }.getOrNull()
+        ?: return@EffectExecutor DispatchResult.Failed("missing script.delete args")
+    val id = (root["id"] ?: root["script_id"])?.jsonPrimitive?.contentOrNull.orEmpty()
+    val deleted = service.deleteScript(id, root["daemon_id"]?.jsonPrimitive?.contentOrNull)
+    DispatchResult.Succeeded(if (deleted) "Deleted script '$id'." else "Script '$id' was not found.")
+}
 
 fun scriptRunEffectExecutor(service: ScriptToolService): EffectExecutor = EffectExecutor { eff ->
     val root = runCatching { scriptEffectJson.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject }.getOrNull()

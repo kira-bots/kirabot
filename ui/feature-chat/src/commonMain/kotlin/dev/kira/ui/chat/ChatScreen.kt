@@ -718,7 +718,10 @@ fun ChatScreen(
                                             color = colors.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics {},
+                                            modifier = Modifier.weight(1f, fill = false).then(
+                                                if (shellActions != null) Modifier.testTag("kira.placeholder")
+                                                else Modifier.clearAndSetSemantics {},
+                                            ),
                                         )
                                         KiraVectorIcon(
                                             kind = KiraIconKind.EDIT,

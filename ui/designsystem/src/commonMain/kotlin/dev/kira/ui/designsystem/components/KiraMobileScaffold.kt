@@ -126,7 +126,7 @@ fun KiraMobileScaffold(
     var menuOpen by remember(title, showTopBar) { mutableStateOf(false) }
     val inlineActions: (@Composable () -> Unit)? = if (inlineChatActions && showTopBar) {
         {
-            androidx.compose.foundation.layout.Row(Modifier.testTag("kira.placeholder")) {
+            androidx.compose.foundation.layout.Row {
                 if (onSearch != null) {
                     KiraCircleIconButton(KiraIconKind.SEARCH, searchLabel, onSearch, sizeDp = 36, compact = true, modifier = Modifier.testTag("nav.search"))
                 }

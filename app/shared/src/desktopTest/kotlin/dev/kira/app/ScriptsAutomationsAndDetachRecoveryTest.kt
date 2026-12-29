@@ -600,17 +600,17 @@ class ScriptsAutomationsAndDetachRecoveryTest {
             assertEquals("daemon.exec", chatCard.kind)
             assertTrue(chatCard.target.contains("/root/workspace"))
             assertTrue(chatCard.tainted)
-            assertTrue(snap.inbox.pendingApprovals.any { it.effectId == "eff_exec_test_1" })
-            assertTrue(snap.chats.first { it.id == chat.id }.hasPendingApproval)
+            assertTrue(snap.memory.pendingApprovals.any { it.effectId == "eff_exec_test_1" })
+            assertTrue(snap.chat.chats.first { it.id == chat.id }.hasPendingApproval)
 
             // Deciding against an unknown/offline daemon returns false cleanly without crashing.
             val decided = controller.decideDaemonEffectNow(rt, entry, approved = true)
             assertFalse(decided)
-            // Removing upon resolution clears the approval card from both chat and inbox.
+            // Removing upon resolution clears the approval card from both chat and approvals sheet.
             controller.daemonPendingApprovals.value = emptyMap()
             controller.refreshAll()
             val after = controller.ui.first { it.chat.pendingApprovals.none { a -> a.effectId == "eff_exec_test_1" } }
-            assertFalse(after.inbox.pendingApprovals.any { it.effectId == "eff_exec_test_1" })
+            assertFalse(after.memory.pendingApprovals.any { it.effectId == "eff_exec_test_1" })
         } finally {
             controller.shutdown()
         }

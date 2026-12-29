@@ -80,6 +80,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -708,26 +709,40 @@ fun ChatScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
-                                        Text(
-                                            text = titleDisplay,
-                                            style = Kira.typography.body.copy(
-                                                fontSize = 15.sp, lineHeight = 20.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                textDirection = TextDirection.Content,
-                                            ),
-                                            color = colors.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false).then(
-                                                if (shellActions != null) Modifier.testTag("kira.placeholder")
-                                                else Modifier.clearAndSetSemantics {},
-                                            ),
+                                        val titleStyle = Kira.typography.body.copy(
+                                            fontSize = 15.sp, lineHeight = 21.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            textDirection = TextDirection.Content,
                                         )
-                                        KiraVectorIcon(
-                                            kind = KiraIconKind.EDIT,
-                                            tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
-                                            size = 11.dp,
-                                        )
+                                        if (shellActions != null) {
+                                            // Measure with the actual face and space remaining after the actions.
+                                            // Give the title the pencil's space before reducing its size.
+                                            BoxWithConstraints(Modifier.weight(1f)) {
+                                                val measurer = rememberTextMeasurer()
+                                                val fitted = (15 downTo 13).firstOrNull { size ->
+                                                    measurer.measure(
+                                                        titleDisplay, style = titleStyle.copy(fontSize = size.sp), softWrap = false,
+                                                    ).size.width <= constraints.maxWidth
+                                                } ?: 13
+                                                Text(
+                                                    titleDisplay, style = titleStyle.copy(fontSize = fitted.sp),
+                                                    color = colors.onSurface,
+                                                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.fillMaxWidth().testTag("kira.placeholder"),
+                                                )
+                                            }
+                                        } else {
+                                            Text(
+                                                titleDisplay, style = titleStyle, color = colors.onSurface,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics {},
+                                            )
+                                            KiraVectorIcon(
+                                                kind = KiraIconKind.EDIT,
+                                                tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                                                size = 11.dp,
+                                            )
+                                        }
                                     }
                                 }
                                 shellActions?.invoke()

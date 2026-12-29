@@ -70,6 +70,11 @@ import dev.kira.ui.designsystem.components.KiraRunningPill
 import dev.kira.ui.designsystem.components.RichChatCard
 import dev.kira.ui.designsystem.components.parseRichChatUi
 import dev.kira.ui.designsystem.resources.rich_gallery
+import dev.kira.ui.designsystem.resources.rich_close_gallery
+import dev.kira.ui.designsystem.resources.rich_dark
+import dev.kira.ui.designsystem.resources.rich_layout_state
+import dev.kira.ui.designsystem.resources.rich_theme_dark
+import dev.kira.ui.designsystem.resources.rich_theme_light
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.gallery_tab_all
 import dev.kira.ui.designsystem.resources.gallery_tab_browser
@@ -503,10 +508,10 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                         verticalArrangement = Arrangement.spacedBy(KiraSpacing.s),
                         itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
-                        KiraButton("Close gallery", onClick = onClose, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("gallery.close"))
+                        KiraButton(stringResource(Res.string.rich_close_gallery), onClick = onClose, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("gallery.close"))
                         BasicText(if (rtl) "عربي" else "RTL", style = Kira.typography.label.copy(color = Kira.colors.onSurface))
                         KiraSwitch(rtl, { rtlOverride = it }, modifier = Modifier.testTag("gallery.rtl"))
-                        BasicText("Dark", style = Kira.typography.label.copy(color = Kira.colors.onSurface))
+                        BasicText(stringResource(Res.string.rich_dark), style = Kira.typography.label.copy(color = Kira.colors.onSurface))
                         KiraSwitch(dark ?: systemDark, { dark = it }, modifier = Modifier.testTag("gallery.dark"))
                     }
                     FlowRow(
@@ -523,9 +528,9 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                             )
                         }
                     }
-                    GalleryState("layout", if (rtl) "Layout: rtl" else "Layout: ltr")
+                    GalleryState("layout", stringResource(Res.string.rich_layout_state, if (rtl) "rtl" else "ltr"))
                     // AXe trees on iOS carry no switch state, so the theme is stated in text a flow can assert (ui 46884532646).
-                    GalleryState("theme", if (dark ?: systemDark) "Theme: dark" else "Theme: light")
+                    GalleryState("theme", stringResource(if (dark ?: systemDark) Res.string.rich_theme_dark else Res.string.rich_theme_light))
                 }
                 Column(
                     Modifier

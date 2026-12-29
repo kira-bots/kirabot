@@ -1179,4 +1179,9 @@
     <string name="rich_error">Could not apply the change. Try again.</string>
     <string name="rich_daemon">Daemon</string>
     <string name="rich_build">Build</string>
+    <string name="rich_close_gallery">Close gallery</string>
+    <string name="rich_dark">Dark</string>
+    <string name="rich_layout_state">Layout: %1$s</string>
+    <string name="rich_theme_dark">Theme: dark</string>
+    <string name="rich_theme_light">Theme: light</string>
 </resources>

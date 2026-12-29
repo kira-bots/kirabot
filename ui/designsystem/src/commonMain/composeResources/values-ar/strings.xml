@@ -1179,4 +1179,9 @@
     <string name="rich_error">تعذّر تطبيق التغيير. حاول مجددًا.</string>
     <string name="rich_daemon">الخدمة</string>
     <string name="rich_build">البناء</string>
+    <string name="rich_close_gallery">إغلاق المعرض</string>
+    <string name="rich_dark">داكن</string>
+    <string name="rich_layout_state">الاتجاه: %1$s</string>
+    <string name="rich_theme_dark">المظهر: داكن</string>
+    <string name="rich_theme_light">المظهر: فاتح</string>
 </resources>

@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -68,19 +69,21 @@ private fun CodePreview(code: String) {
 private fun Fields(items: List<JsonObject>, metrics: Boolean) {
     val clipboard = LocalClipboardManager.current
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val count = if (metrics) (maxWidth.value / 144).toInt().coerceIn(2, 4) else 2
+        val count = if (items.size <= 1) 1 else if (metrics) {
+            (maxWidth.value / 144).toInt().coerceIn(2, minOf(4, items.size))
+        } else 2
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items.chunked(count).forEach { group ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     group.forEach { item ->
                         val value = item.field("value")
-                        Column(Modifier.weight(1f).background(Kira.colors.surface, RoundedCornerShape(12.dp)).padding(10.dp),
+                        Column(Modifier.weight(1f).fillMaxHeight().background(Kira.colors.surface, RoundedCornerShape(12.dp)).padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(item.field("label"), style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
                             RichText(value, heading = metrics)
                             val status = item.field("status")
                             val delta = item.field("delta")
-                            if (delta.isNotBlank()) KiraStatusPill(delta, tone(item.field("trend")))
+                            if (delta.isNotBlank()) KiraStatusPill(delta, tone(item.field("trend")), textDirection = TextDirection.Ltr)
                             if (status.isNotBlank()) KiraStatusPill(status, tone(status))
                             if (!metrics) KiraCircleIconButton(KiraIconKind.COPY, stringResource(Res.string.rich_copy),
                                 onClick = { clipboard.setText(AnnotatedString(value)) })
@@ -136,7 +139,7 @@ private fun Sparkline(data: JsonObject) {
             val y = if (range == 0.0) 0.5f else ((points[i] - low) / range).toFloat()
             return Offset(size.width * (if (layoutDirection == LayoutDirection.Rtl) 1f - fraction else fraction), size.height * (1f - y))
         }
-        for (i in 1..points.lastIndex) drawLine(ink, point(i - 1), point(i), 2.dp.toPx())
+        for (i in 1..points.lastIndex) drawLine(ink, point(i - 1), point(i), 2.dp.toPx(), cap = StrokeCap.Round)
     }
 }
 

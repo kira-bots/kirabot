@@ -18,6 +18,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -869,7 +872,7 @@ class DiagnosticsService(
                         }
                         put("attrs", buildJsonObject {
                             put("effect_kind", eff.kind)
-                            put("tool", eff.tool)
+                            put("attempt", eff.attempt)
                             put("target", LogRedactor.redact(eff.target))
                             put("created_at", eff.created_at)
                         })
@@ -880,7 +883,7 @@ class DiagnosticsService(
 
         // Local recent chats -> runs -> tool calls (capped to keep export fast and bounded)
         val recentChats = runCatching {
-            store.spaces.list().flatMap { sp -> store.chats.listInSpace(sp.id) }.sortedByDescending { it.updated_at }.take(12)
+            store.spaces.list().flatMap { sp -> store.chats.list(sp.id) }.sortedByDescending { it.updated_at }.take(12)
         }.getOrDefault(emptyList())
         for (chat in recentChats) {
             val runs = runCatching { store.runs.forChat(chat.id) }.getOrDefault(emptyList()).takeLast(10)
@@ -918,7 +921,7 @@ class DiagnosticsService(
                         put("chat_id", chat.id)
                         put("dur_ms", tc.duration_ms ?: 0L)
                         put("status", tc.status)
-                        tc.effect_id?.let { put("effect_id", it) }
+                        tc.result_part_ref?.let { put("result_ref", it) }
                         put("attrs", buildJsonObject {
                             put("tool", tc.tool)
                             put("tainted", tc.tainted != 0L)

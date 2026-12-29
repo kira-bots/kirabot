@@ -162,7 +162,7 @@ internal class BackupCoordinator(
             val daemonLines = buildList {
                 if (rt.daemonClient.supported) {
                     val daemons = runCatching {
-                        withContext(controller.storeDispatcher) {
+                        withContext(Dispatchers.Default) {
                             rt.store.daemons.list().filter { it.enabled != 0L }
                         }
                     }.getOrDefault(emptyList())

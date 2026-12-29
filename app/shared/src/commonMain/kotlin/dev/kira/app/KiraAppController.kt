@@ -3390,7 +3390,7 @@ class KiraAppController(
             val chatRow = rt.store.chats.get(cid.value)
             val spaceRow = rt.store.spaces.get(sid.value)
             val activeMemories = rt.memoryService.listActive(sid).take(12)
-            val browserFullAutonomy = rt.store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true"
+            val browserFullAutonomy = rt.store.settings.get(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING) == "true"
             val sys = buildString {
                 append("You are Kira, the user's private personal AI assistant executing on paired workspace daemon ")
                 append(placement.daemonLabel)
@@ -3417,7 +3417,7 @@ class KiraAppController(
                 selected = activeParentId,
             )
             val recent = activeBranchMsgs
-                .filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
+                .filter { it.role == dev.kira.core.model.MessageRole.USER || it.role == dev.kira.core.model.MessageRole.ASSISTANT }
                 .takeLast(24)
                 .mapNotNull { m ->
                     val content = m.text.trim()
@@ -3506,7 +3506,7 @@ class KiraAppController(
             put("notifyThresholdSecs", placement.notifyThresholdSeconds)
             put("phoneConnected", true)
             val browserAutonomyMode = withContext(storeDispatcher) {
-                if (rt.store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true") "full" else "ask"
+                if (rt.store.settings.get(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING) == "true") "full" else "ask"
             }
             put("browserAutonomy", browserAutonomyMode)
             put(

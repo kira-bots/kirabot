@@ -25,10 +25,10 @@ import kotlin.test.assertTrue
 
 class DebugDiagnosticsAndRichUiTest {
 
-    private fun openTestStore(): Pair<KiraStore, java.nio.file.Path> {
+    private suspend fun openTestStore(): Pair<KiraStore, java.nio.file.Path> {
         val dir = Files.createTempDirectory("kira-debug-tools-test")
         val opener = KiraStoreOpener(
-            JvmEncryptedDriverFactory(dir),
+            JvmEncryptedDriverFactory(dir.toFile()),
             StoreKeyProvider(InMemorySecretStore()),
             "0.1.0-test",
             clock = { 1_700_000_000_000L },

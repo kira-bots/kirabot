@@ -44,7 +44,7 @@ internal fun LazyListScope.appearanceSettingsSection(
         val colors = Kira.colors
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsSectionLabel(stringResource(Res.string.settings_section_display))
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(Res.string.language),
@@ -84,7 +84,7 @@ internal fun LazyListScope.appearanceSettingsSection(
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsSectionLabel(stringResource(Res.string.settings_section_notifications))
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 SettingsToggleRow(
                     title = stringResource(Res.string.quiet_hours),
                     subtitle = stringResource(Res.string.hold_non_urgent_reminder_notifications_overn),

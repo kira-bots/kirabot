@@ -256,13 +256,14 @@ private typealias SubmitOperation = (AutomationRow, AutomationOperation, () -> U
 private fun PendingOperation(operation: AutomationOperation) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         KiraProgress(Modifier.size(13.dp))
-        KiraStatusPill(stringResource(when (operation) {
-        AutomationOperation.STOP -> Res.string.rich_stop
-        AutomationOperation.PAUSE -> Res.string.rich_pause
-        AutomationOperation.RESUME -> Res.string.rich_resume
-        AutomationOperation.RUN -> Res.string.rich_running
-        AutomationOperation.DELETE -> Res.string.rich_delete
-        }), tone = KiraPillTone.ACCENT)
+        val label = when (operation) {
+            AutomationOperation.STOP -> Res.string.rich_stop
+            AutomationOperation.PAUSE -> Res.string.rich_pause
+            AutomationOperation.RESUME -> Res.string.rich_resume
+            AutomationOperation.RUN -> Res.string.rich_running
+            AutomationOperation.DELETE -> Res.string.rich_delete
+        }
+        KiraStatusPill(stringResource(label), tone = KiraPillTone.ACCENT)
     }
 }
 

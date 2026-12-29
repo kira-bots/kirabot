@@ -87,7 +87,7 @@ internal fun LazyListScope.modelsSettingsSection(
         val colors = Kira.colors
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsSectionLabel(stringResource(Res.string.settings_section_provider))
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 SettingsGroupRow(
                     title = stringResource(Res.string.model_setup),
                     subtitle = state.activeModel ?: stringResource(Res.string.settings_connect_a_model_provider),
@@ -111,7 +111,7 @@ internal fun LazyListScope.modelsSettingsSection(
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsSectionLabel(stringResource(Res.string.settings_section_roles))
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 SettingsGroupRow(
                     title = stringResource(Res.string.settings_default_chat_model),
                     subtitle = state.defaultChatModel ?: stringResource(Res.string.settings_default_chat_model_auto),
@@ -175,7 +175,7 @@ internal fun LazyListScope.modelsSettingsSection(
         val colors = Kira.colors
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsSectionLabel(stringResource(Res.string.settings_section_behavior))
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 val effortValues = state.supportedThinkingEfforts
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -278,7 +278,6 @@ internal fun LazyListScope.modelsSettingsSection(
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
             KiraCard(
-                containerColor = colors.surfaceVariant,
                 modifier = Modifier.testTag("settings.usage.card"),
             ) {
                 Text(

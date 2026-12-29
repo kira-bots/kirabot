@@ -20,6 +20,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.combinedClickable
 import dev.kira.ui.designsystem.resources.worklog_collapse
+import dev.kira.ui.designsystem.resources.worklog_pending
+import dev.kira.ui.designsystem.resources.worklog_warning
+import dev.kira.ui.designsystem.resources.worklog_partial
+import dev.kira.ui.designsystem.resources.inbox_status_denied
+import dev.kira.ui.designsystem.resources.paused
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -135,6 +140,7 @@ import dev.kira.ui.designsystem.resources.worklog_tool_running
 import dev.kira.ui.designsystem.resources.worklog_tool_waiting
 import dev.kira.ui.designsystem.resources.worklog_tools_count
 import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.LocalKiraReducedMotion
 import dev.kira.ui.kit.theme.KiraMotion
 import dev.kira.ui.kit.theme.KiraRadius
 import dev.kira.ui.kit.theme.KiraSpacing
@@ -1037,7 +1043,7 @@ internal fun workLogTone(status: String): KiraPillTone = when (status.trim().low
 
 @Composable
 private fun WorkLogDot(tone: KiraPillTone, color: Color) {
-    val opacity = if (tone == KiraPillTone.ACCENT) {
+    val opacity = if (tone == KiraPillTone.ACCENT && !LocalKiraReducedMotion.current) {
         rememberInfiniteTransition(label = "tool").animateFloat(
             initialValue = 0.38f, targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(720), RepeatMode.Reverse),
@@ -1177,10 +1183,15 @@ fun KiraWorkLogAccordion(
                         KiraPillTone.WARNING -> colors.warning
                         KiraPillTone.NEUTRAL -> colors.onSurfaceVariant
                     }
-                    val statusBadge = when {
-                        tone == KiraPillTone.ACCENT -> stringResource(Res.string.worklog_tool_running)
-                        tone == KiraPillTone.DANGER -> stringResource(Res.string.worklog_tool_failed)
-                        tc.status == "awaiting_approval" -> stringResource(Res.string.worklog_tool_waiting)
+                    val statusBadge = when (tc.status.trim().lowercase()) {
+                        "running" -> stringResource(Res.string.worklog_tool_running)
+                        "pending" -> stringResource(Res.string.worklog_pending)
+                        "failed", "error" -> stringResource(Res.string.worklog_tool_failed)
+                        "denied" -> stringResource(Res.string.inbox_status_denied)
+                        "paused" -> stringResource(Res.string.paused)
+                        "partial_failure" -> stringResource(Res.string.worklog_partial)
+                        "warning" -> stringResource(Res.string.worklog_warning)
+                        "awaiting_approval" -> stringResource(Res.string.worklog_tool_waiting)
                         else -> tc.durationMs?.takeIf { it > 0 }?.let(::formatCompactDurationMs)
                     }
                     val rowExpanded = expandedToolIdx == idx
@@ -1238,7 +1249,7 @@ fun KiraWorkLogAccordion(
                                 Text(
                                     text = statusBadge,
                                     style = Kira.typography.caption.copy(
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = if (tone == KiraPillTone.SUCCESS || tone == KiraPillTone.NEUTRAL) FontFamily.Monospace else FontFamily.Default,
                                         fontWeight = FontWeight.Medium,
                                     ),
                                     color = if (tone == KiraPillTone.SUCCESS) colors.onSurfaceVariant else statusColor,

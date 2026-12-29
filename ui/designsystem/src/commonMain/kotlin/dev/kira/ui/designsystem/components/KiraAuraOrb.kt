@@ -45,7 +45,7 @@ import kotlin.math.sin
 /** Ultra-subtle 0.5.dp hairline divider for clean Apple-style grouped rows. */
 @Composable
 fun KiraDivider(modifier: Modifier = Modifier) {
-    Box(modifier = modifier.fillMaxWidth().height(0.5.dp).background(Kira.colors.borderSubtle))
+    Box(modifier = modifier.fillMaxWidth().height(0.5.dp).background(KiraLayers.line))
 }
 
 /**
@@ -223,7 +223,9 @@ fun KiraListRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (leadingIcon != null) {
-            KiraVectorIcon(kind = leadingIcon, tint = iconTint, size = 18.dp)
+            Box(Modifier.size(34.dp).background(iconTint.copy(alpha = 0.10f), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+                KiraVectorIcon(kind = leadingIcon, tint = iconTint, size = 18.dp)
+            }
         }
         Column(
             modifier = Modifier.weight(1f),

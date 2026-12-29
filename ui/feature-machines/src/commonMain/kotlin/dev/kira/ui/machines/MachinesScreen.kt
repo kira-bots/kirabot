@@ -526,20 +526,14 @@ fun MachinesScreen(
                     )
                 }
             } else if (state.machines.isNotEmpty()) {
-                itemsIndexed(state.machines, key = { _, m -> m.id }) { idx, m ->
+                itemsIndexed(state.machines, key = { _, m -> m.id }) { _, m ->
                     val statusTone = when (m.status) {
                         "connected" -> KiraPillTone.SUCCESS
                         "identity_mismatch", "incompatible" -> KiraPillTone.DANGER
                         else -> KiraPillTone.WARNING
                     }
                     val modeTone = if (m.modeLimit == "full_access") KiraPillTone.DANGER else KiraPillTone.NEUTRAL
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("machines.item.${m.id}")
-                            .padding(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    KiraCard(modifier = Modifier.testTag("machines.item.${m.id}")) {
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -593,10 +587,6 @@ fun MachinesScreen(
                             ) {
                                 KiraVectorIcon(kind = KiraIconKind.DELETE, tint = Kira.colors.onSurfaceVariant, size = 16.dp)
                             }
-                        }
-                        if (idx < state.machines.lastIndex) {
-                            Spacer(Modifier.height(4.dp))
-                            KiraDivider()
                         }
                     }
                 }

@@ -303,7 +303,7 @@ fun ChatActionsSheet(
             // Per-chat execution override when at least one workspace daemon is paired.
             if (organize.executionDaemons.isNotEmpty()) {
                 SectionTitle(stringResource(Res.string.chat_actions_section_execution))
-                KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                KiraCard {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth().testTag("chat.actions.execution"),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -336,7 +336,7 @@ fun ChatActionsSheet(
 
             // Grouped Chat Actions
             SectionTitle(stringResource(Res.string.chat_actions_section_actions))
-            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+            KiraCard {
                 SheetActionRow(
                     label = stringResource(if (organize.pinned) Res.string.chat_actions_unpin else Res.string.chat_actions_pin),
                     icon = if (organize.pinned) KiraIconKind.UNPIN else KiraIconKind.PIN,
@@ -453,7 +453,7 @@ fun ChatActionsSheet(
 
             if (organize.archived.isNotEmpty()) {
                 SectionTitle(stringResource(Res.string.chat_actions_archived))
-                KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                KiraCard {
                     organize.archived.forEachIndexed { index, chat ->
                         if (index > 0) KiraDivider()
                         ChatLine(chat, index) {
@@ -476,7 +476,7 @@ fun ChatActionsSheet(
                     style = Kira.typography.caption,
                     color = Kira.colors.onSurfaceVariant,
                 )
-                KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                KiraCard {
                     organize.trashed.forEachIndexed { index, chat ->
                         if (index > 0) KiraDivider()
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -546,7 +546,7 @@ fun ChatActionsSheet(
                     modifier = Modifier.testTag("chat.actions.copied"),
                 )
             }
-            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+            KiraCard {
                 SheetActionRow(
                     label = stringResource(Res.string.chat_actions_export_md),
                     icon = KiraIconKind.COPY,
@@ -579,7 +579,7 @@ fun ChatActionsSheet(
             }
 
             SectionTitle(stringResource(Res.string.chat_actions_section_space))
-            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+            KiraCard {
                 SheetActionRow(
                     label = stringResource(Res.string.chat_export_space_markdown),
                     icon = KiraIconKind.COPY,

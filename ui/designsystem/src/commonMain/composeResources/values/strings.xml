@@ -1186,4 +1186,7 @@
     <string name="rich_theme_light">Theme: light</string>
     <string name="worklog_collapse">Tap to collapse</string>
     <string name="memory_confidence_fmt">Confidence %1$d%%</string>
+    <string name="worklog_pending">Pending</string>
+    <string name="worklog_warning">Warning</string>
+    <string name="worklog_partial">Partial failure</string>
 </resources>

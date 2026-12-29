@@ -366,7 +366,7 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
         KiraVectorIcon(kind = KiraIconKind.SPARKLES, tint = if (warn) Kira.colors.warning else Kira.colors.accent, size = 13.dp)
         Text(
             text = label,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            maxLines = 3, overflow = TextOverflow.Ellipsis,
             style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
             color = Kira.colors.onSurface,
             modifier = Modifier.weight(1f, fill = false).testTag("chat.route").clearAndSetSemantics {},

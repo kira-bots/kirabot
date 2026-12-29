@@ -317,7 +317,9 @@ internal fun AssistantsRoutinesSheet(
                                         stringResource(Res.string.routines_step_count_other, r.stepCount)
                                     },
                                 )
-                                r.lastStatus?.let { st ->
+                                if (state.runningRoutineId == r.id) {
+                                    dev.kira.ui.designsystem.components.KiraRunningPill()
+                                } else r.lastStatus?.let { st ->
                                     KiraStatusPill(st, tone = if (st == "completed") KiraPillTone.SUCCESS else KiraPillTone.WARNING)
                                 }
                             }
@@ -340,6 +342,7 @@ internal fun AssistantsRoutinesSheet(
                                 KiraButton(
                                     text = stringResource(Res.string.routines_run),
                                     busy = state.runningRoutineId == r.id,
+                                    enabled = state.runningRoutineId == null,
                                     onClick = { onRunRoutine(r.id) },
                                     modifier = Modifier.testTag("routine.run.${r.id}"),
                                 )

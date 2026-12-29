@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraLayers
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraDatePicker
@@ -495,7 +496,7 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
             Column(
                 modifier
                     .fillMaxSize()
-                    .background(Kira.colors.surface)
+                    .background(KiraLayers.canvas)
                     .safeDrawingPadding(),
             ) {
                 Column(

@@ -84,6 +84,9 @@ val LocalKiraOverlayInsets = compositionLocalOf { PaddingValues(0.dp) }
  */
 val LocalKiraChromeHidden = compositionLocalOf { false }
 
+/** Active conversations place shell actions alongside their editable title. */
+val LocalChatHeaderActions = compositionLocalOf<(@Composable () -> Unit)?> { null }
+
 @Composable
 internal expect fun SizeNativeBarActions(
     leading: List<UIKitUIBarButtonItem>,
@@ -110,6 +113,7 @@ fun KiraMobileScaffold(
     threadsLabel: String = "",
     threadsHasAttention: Boolean = false,
     onOpenThreads: (() -> Unit)? = null,
+    inlineChatActions: Boolean = false,
     reverseScrollCollapse: Boolean = false,
     scrollResetKey: Any? = null,
     content: @Composable (Modifier) -> Unit,
@@ -120,6 +124,19 @@ fun KiraMobileScaffold(
     LaunchedEffect(scrollResetKey) { barState.heightOffset = 0f }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(state = barState)
     var menuOpen by remember(title, showTopBar) { mutableStateOf(false) }
+    val inlineActions: (@Composable () -> Unit)? = if (inlineChatActions && showTopBar) {
+        {
+            androidx.compose.foundation.layout.Row(Modifier.testTag("kira.placeholder")) {
+                if (onSearch != null) {
+                    KiraCircleIconButton(KiraIconKind.SEARCH, searchLabel, onSearch, sizeDp = 36, compact = true, modifier = Modifier.testTag("nav.search"))
+                }
+                if (menu.isNotEmpty()) Box {
+                    KiraCircleIconButton(KiraIconKind.MORE, moreLabel, { menuOpen = true }, sizeDp = 36, compact = true, modifier = Modifier.testTag("shell.more"))
+                    KiraMenu(menuOpen, onDismiss = { menuOpen = false }, items = menu)
+                }
+            }
+        }
+    } else null
     val collapse = onBack == null
     val materialCollapsed by remember(barState, collapse) {
         derivedStateOf { collapse && !nativeBarsAreUIKit && barState.collapsedFraction >= 0.99f }
@@ -216,7 +233,7 @@ fun KiraMobileScaffold(
             contentColor = colors.onSurface,
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
-                if (showTopBar) {
+                if (showTopBar && inlineActions == null) {
                     val (leadingItems, trailingItems) = rememberNativeBarItems(
                         backLabel = backLabel,
                         onBack = onBack,
@@ -329,7 +346,7 @@ fun KiraMobileScaffold(
             } else {
                 guaranteedOverlay
             }
-            val toolbarVisible = showTopBar && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed
+            val toolbarVisible = showTopBar && inlineActions == null && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed
             val scrolledUnderStatusBar = (hiddenOnScroll || materialCollapsed) && statusTop > 0.dp
             val scrimAlpha by animateFloatAsState(
                 targetValue = if (toolbarVisible || statusTop > 0.dp) 1f else 0f,
@@ -354,6 +371,7 @@ fun KiraMobileScaffold(
                 0.85f
             }
             CompositionLocalProvider(
+                LocalChatHeaderActions provides inlineActions,
                 LocalKiraOverlayInsets provides publishedOverlay,
                 LocalKiraChromeHidden provides (hiddenOnScroll || materialCollapsed),
             ) {

@@ -23,7 +23,7 @@ internal fun LazyListScope.serversSettingsSection(
     item(key = "servers-card") {
         val colors = Kira.colors
         val strings = LocalKiraStrings.current
-        KiraCard(containerColor = colors.surfaceVariant) {
+        KiraCard {
             SettingsGroupRow(
                 title = strings.mcpTitle,
                 subtitle = stringResource(Res.string.manage_connected_tool_servers_and_approval),

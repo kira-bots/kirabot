@@ -36,7 +36,7 @@ internal fun LazyListScope.voiceWebSettingsSection(
 ) {
     item(key = "voice-web-card") {
         val colors = Kira.colors
-        KiraCard(containerColor = colors.surfaceVariant) {
+        KiraCard {
             SettingsGroupRow(
                 title = stringResource(Res.string.settings_live_voice_model),
                 subtitle = state.liveVoiceModel ?: stringResource(Res.string.settings_no_models_available),

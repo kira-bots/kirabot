@@ -1186,4 +1186,7 @@
     <string name="rich_theme_light">المظهر: فاتح</string>
     <string name="worklog_collapse">اضغط للإخفاء</string>
     <string name="memory_confidence_fmt">الثقة %1$d٪</string>
+    <string name="worklog_pending">قيد الانتظار</string>
+    <string name="worklog_warning">تحذير</string>
+    <string name="worklog_partial">فشل جزئي</string>
 </resources>

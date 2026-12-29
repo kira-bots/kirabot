@@ -837,12 +837,12 @@ internal fun SettingsIconBadge(
     val colors = Kira.colors
     Box(
         modifier = modifier
-            .size(30.dp)
+            .size(34.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(tint.copy(alpha = if (colors.isDark) 0.20f else 0.10f)),
         contentAlignment = Alignment.Center,
     ) {
-        KiraVectorIcon(kind = icon, tint = tint, size = 16.dp)
+        KiraVectorIcon(kind = icon, tint = tint, size = 18.dp)
     }
 }
 
@@ -871,8 +871,8 @@ internal fun SettingsGroupRow(
         modifier = modifier
             .fillMaxWidth()
             .kiraClickable(shape = RoundedCornerShape(10.dp), role = Role.Button, onClick = onClick)
-            .heightIn(min = 52.dp)
-            .padding(horizontal = 4.dp, vertical = 7.dp),
+            .heightIn(min = 54.dp)
+            .padding(horizontal = 2.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

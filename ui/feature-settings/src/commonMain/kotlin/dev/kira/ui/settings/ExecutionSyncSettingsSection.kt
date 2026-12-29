@@ -83,7 +83,7 @@ internal fun LazyListScope.executionSyncSettingsSection(
             "on_device_only" -> stringResource(Res.string.settings_execution_mode_device_desc)
             else -> stringResource(Res.string.settings_execution_mode_auto_desc)
         }
-        KiraCard(containerColor = colors.surfaceVariant) {
+        KiraCard {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -115,7 +115,7 @@ internal fun LazyListScope.executionSyncSettingsSection(
 
     item(key = "execution-workspace-card") {
         val colors = Kira.colors
-        KiraCard(containerColor = colors.surfaceVariant) {
+        KiraCard {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -191,7 +191,7 @@ internal fun LazyListScope.executionSyncSettingsSection(
 
     item(key = "execution-sync-notify-card") {
         val colors = Kira.colors
-        KiraCard(containerColor = colors.surfaceVariant) {
+        KiraCard {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -280,7 +280,7 @@ internal fun LazyListScope.executionSyncSettingsSection(
         val colors = Kira.colors
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsSectionLabel(stringResource(Res.string.settings_execution_security_section))
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),

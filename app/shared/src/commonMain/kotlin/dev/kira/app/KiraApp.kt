@@ -72,6 +72,7 @@ import dev.kira.ui.chat.VoiceMessageActions
 import dev.kira.ui.chat.effectiveThreadStatus
 import dev.kira.ui.chat.threadStatusLabel
 import dev.kira.ui.chat.threadStatusTone
+import dev.kira.ui.designsystem.components.KiraLayers
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
 import dev.kira.ui.designsystem.components.KiraDivider
@@ -595,7 +596,7 @@ fun KiraApp(
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Kira.colors.surface)
+                            .background(KiraLayers.canvas)
                             .testTag("kira.root"),
                     ) {
                         val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 2f)
@@ -604,7 +605,7 @@ fun KiraApp(
                         val canShowInspector = maxWidth >= (900 + 300 * (fontScale - 1)).dp
 
                         val bodyContent: @Composable (Modifier) -> Unit = { mod ->
-                            Box(modifier = mod.background(Kira.colors.surface)) {
+                            Box(modifier = mod.background(KiraLayers.canvas)) {
                                 when (route) {
                                     is KiraRoute.Chat -> ChatScreen(
                                         // A store that can't open is explained in the user's language; Retry reopens it.
@@ -1028,7 +1029,7 @@ fun KiraApp(
                                     modifier = Modifier
                                         .width(252.dp)
                                         .fillMaxHeight()
-                                        .background(Kira.colors.surfaceVariant)
+                                        .background(KiraLayers.card)
                                         .padding(horizontal = 12.dp, vertical = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
@@ -1183,7 +1184,7 @@ fun KiraApp(
                                                         .clip(RoundedCornerShape(10.dp))
                                                         .background(
                                                             if (homeSelected) Kira.colors.navPill.copy(alpha = 0.16f)
-                                                            else Kira.colors.surfaceElevated,
+                                                            else KiraLayers.raised,
                                                         )
                                                         .kiraClickable(
                                                             shape = RoundedCornerShape(10.dp),
@@ -1278,7 +1279,7 @@ fun KiraApp(
                                                                     navigate(KiraRoute.Chat(chat.id))
                                                                 },
                                                             )
-                                                            .background(if (selected) Kira.colors.surfaceElevated else Color.Transparent)
+                                                            .background(if (selected) KiraLayers.raised else Color.Transparent)
                                                             .padding(horizontal = 10.dp, vertical = 7.dp),
                                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                                     ) {
@@ -1661,6 +1662,9 @@ fun KiraApp(
                                 onSearch = if (route is KiraRoute.Search || isSettingsDetail) null else ({ navigate(KiraRoute.Search()) }),
                                 menu = if (isSettingsDetail) emptyList() else menuItems,
                                 destinations = bottomDestinations,
+                                inlineChatActions = route is KiraRoute.Chat && !navigation.canGoBack &&
+                                    !ui.chat.isHomeChat && ui.chat.activeChatId != null && ui.chatOrganize.title.isNotBlank() &&
+                                    controller != null && fontScale < 1.45f && viewportHeight >= 420.dp,
                                 reverseScrollCollapse = route is KiraRoute.Chat,
                                 scrollResetKey = if (route is KiraRoute.Chat) (ui.chat.activeChatId to ui.chat.messages.isEmpty()) else route,
                                 content = bodyContent,
@@ -1677,7 +1681,7 @@ fun KiraApp(
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(20f)
-                        .background(Kira.colors.surface),
+                        .background(KiraLayers.canvas),
                 ) {
                     RemoteBrowserCanvas(
                         state = remoteBrowser,
@@ -1742,7 +1746,7 @@ private fun DesktopContextInspector(
 
     Column(
         modifier = modifier
-            .background(Kira.colors.surfaceVariant)
+            .background(KiraLayers.card)
             .verticalScroll(rememberScrollState())
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1753,7 +1757,7 @@ private fun DesktopContextInspector(
             color = Kira.colors.onSurfaceVariant,
         )
 
-        KiraCard(containerColor = Kira.colors.surfaceElevated, onClick = onOpenSettings) {
+        KiraCard(containerColor = KiraLayers.raised, onClick = onOpenSettings) {
             Text(
                 text = stringResource(Res.string.active_model),
                 style = Kira.typography.caption,
@@ -1766,7 +1770,7 @@ private fun DesktopContextInspector(
             )
         }
 
-        KiraCard(containerColor = Kira.colors.surfaceElevated) {
+        KiraCard(containerColor = KiraLayers.raised) {
             KiraListRow(
                 title = stringResource(Res.string.tab_memory),
                 subtitle = stringResource(

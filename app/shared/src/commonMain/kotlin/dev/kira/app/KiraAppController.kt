@@ -2373,8 +2373,8 @@ class KiraAppController(
 
     fun runRoutine(id: String) {
         val rt = runtime ?: return
+        _ui.update { it.copy(assistants = it.assistants.copy(runningRoutineId = id)) }
         scope.launch {
-            _ui.update { it.copy(assistants = it.assistants.copy(runningRoutineId = id)) }
             try {
                 rt.routineEngine.run(id, background = false)
             } finally {
@@ -3718,7 +3718,7 @@ class KiraAppController(
                                 "tool_end" -> {
                                     val callId = delta.callId?.takeIf { it.isNotBlank() } ?: "call_${delta.seq}"
                                     val toolName = delta.toolName?.takeIf { it.isNotBlank() } ?: "tool"
-                                    val status = if (delta.ok != false) "succeeded" else "failed"
+                                    val status = if (delta.ok == true) "succeeded" else "failed"
                                     val idx = liveToolItems.indexOfFirst { it.id == callId }
                                     if (idx >= 0) {
                                         liveToolItems[idx] = liveToolItems[idx].copy(
@@ -4570,7 +4570,7 @@ class KiraAppController(
                                         }
                                     } else if (d.kind == "tool_end") {
                                         val cid = d.callId?.takeIf { it.isNotBlank() } ?: "call_${d.seq}"
-                                        val st = if (d.ok != false) "succeeded" else "failed"
+                                        val st = if (d.ok == true) "succeeded" else "failed"
                                         val idx = liveTools.indexOfFirst { it.id == cid }
                                         if (idx >= 0) liveTools[idx] = liveTools[idx].copy(status = st, durationMs = d.durationMs)
                                     }

@@ -277,10 +277,15 @@ val galleryEntries: List<GalleryEntry> = listOf(
             isUser = false,
             timestampLabel = "9:41 AM",
             messageId = "gal-ai-1",
-            reasoningSummary = "Verified all 4 library tags and checked daemon health.",
+            reasoningSummary = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+                "راجعت إصدارات المكتبات وحالة الاتصال. استجاب المضيف، لكن بعض الأدوات لم تكمل الفحص. احتفظت بنتائج الخطوات الناجحة وأدرجت العمليات التي تحتاج إلى إعادة المحاولة."
+            } else {
+                "I checked the four library versions and the workspace connection. The host responded, but some checks did not finish. I kept the completed results and listed the steps that need another attempt."
+            },
             toolCalls = listOf(
-                WorkLogToolItem("tc1", "daemon_exec", "completed", 320L, false, "kira-daemon --version"),
-                WorkLogToolItem("tc2", "web_search", "completed", 480L, true, "BTC spot USD"),
+                WorkLogToolItem("tc1", "daemon_host_status", "succeeded", 320L, false, "kira-daemon --version"),
+                WorkLogToolItem("tc2", "tool_batch", "partial_failure", 480L, true, "BTC spot USD"),
+                WorkLogToolItem("tc3", "tool_batch", "failed", 0L),
             ),
             citations = listOf("https://github.com/kira-bots/kirabot"),
         )

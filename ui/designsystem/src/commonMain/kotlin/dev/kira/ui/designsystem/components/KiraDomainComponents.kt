@@ -21,6 +21,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.combinedClickable
 import dev.kira.ui.designsystem.resources.worklog_collapse
 import dev.kira.ui.designsystem.resources.worklog_pending
+import dev.kira.ui.designsystem.resources.rich_details
 import dev.kira.ui.designsystem.resources.worklog_warning
 import dev.kira.ui.designsystem.resources.worklog_partial
 import dev.kira.ui.designsystem.resources.inbox_status_denied
@@ -933,7 +934,9 @@ fun KiraErrorBanner(
     modifier: Modifier = Modifier,
     /** Test tag for the action, so UI workflows can press it without matching translated text. */
     retryTestTag: String? = null,
+    detail: String? = null,
 ) {
+    var showDetail by remember(message, detail) { mutableStateOf(false) }
     val shape = RoundedCornerShape(KiraRadius.m)
     val isDark = Kira.colors.isDark
     val bannerSurface = Kira.colors.danger.copy(alpha = if (isDark) 0.09f else 0.06f).compositeOver(KiraLayers.card)
@@ -951,12 +954,32 @@ fun KiraErrorBanner(
         Box(Modifier.size(18.dp).background(Kira.colors.danger.copy(alpha = 0.14f), CircleShape), contentAlignment = Alignment.Center) {
             Text("!", color = Kira.colors.danger, style = Kira.typography.caption.copy(fontWeight = FontWeight.Bold))
         }
-        Text(
-            text = message,
-            style = Kira.typography.caption.copy(lineHeight = 18.sp, textDirection = TextDirection.Content),
-            color = Kira.colors.onSurface,
-            modifier = Modifier.weight(1f),
-        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = message,
+                style = Kira.typography.caption.copy(lineHeight = 18.sp, textDirection = TextDirection.Content),
+                color = Kira.colors.onSurface,
+            )
+            if (!detail.isNullOrBlank()) {
+                Row(
+                    Modifier.kiraClickable(shape = shape) { showDetail = !showDetail }.padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        stringResource(if (showDetail) Res.string.approval_hide_details else Res.string.rich_details),
+                        style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant,
+                    )
+                    KiraVectorIcon(
+                        kind = if (showDetail) KiraIconKind.CHEVRON_UP else KiraIconKind.CHEVRON_DOWN,
+                        tint = Kira.colors.onSurfaceVariant, size = 11.dp,
+                    )
+                }
+                if (showDetail) SelectionContainer {
+                    Text(detail, style = Kira.typography.caption.copy(textDirection = TextDirection.Content), color = Kira.colors.onSurfaceVariant)
+                }
+            }
+        }
         if (retryLabel != null && onRetry != null) {
             Text(
                 text = retryLabel,
@@ -1042,7 +1065,7 @@ internal fun workLogTone(status: String): KiraPillTone = when (status.trim().low
 }
 
 @Composable
-private fun WorkLogDot(tone: KiraPillTone, color: Color) {
+private fun WorkLogDot(tone: KiraPillTone, color: Color, modifier: Modifier) {
     val opacity = if (tone == KiraPillTone.ACCENT && !LocalKiraReducedMotion.current) {
         rememberInfiniteTransition(label = "tool").animateFloat(
             initialValue = 0.38f, targetValue = 1f,
@@ -1050,7 +1073,7 @@ private fun WorkLogDot(tone: KiraPillTone, color: Color) {
             label = "tool activity",
         ).value
     } else 1f
-    Box(Modifier.size(7.dp).background(color.copy(alpha = opacity), CircleShape))
+    Box(modifier.size(7.dp).background(color.copy(alpha = opacity), CircleShape))
 }
 
 /**
@@ -1065,6 +1088,7 @@ fun KiraWorkLogAccordion(
     toolCalls: List<WorkLogToolItem>,
     streaming: Boolean,
     modifier: Modifier = Modifier,
+    onReasoningExpand: () -> Unit = {},
     onReasoningCollapse: () -> Unit = {},
 ) {
     if (reasoningSummary.isNullOrBlank() && toolCalls.isEmpty()) return
@@ -1073,7 +1097,7 @@ fun KiraWorkLogAccordion(
     var expandedToolIdx by remember(messageId) { mutableStateOf<Int?>(null) }
     val colors = Kira.colors
     val toggle = {
-        if (expanded) onReasoningCollapse()
+        if (expanded) onReasoningCollapse() else onReasoningExpand()
         expanded = !expanded
     }
     val totalMs = toolCalls.mapNotNull { it.durationMs }.sum().takeIf { it > 0L }
@@ -1219,7 +1243,7 @@ fun KiraWorkLogAccordion(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
-                            WorkLogDot(tone, statusColor)
+                            WorkLogDot(tone, statusColor, Modifier.testTag("chat.msg.$messageId.tool.${tc.id}.dot"))
                             KiraVectorIcon(
                                 kind = friendlyToolIcon(tc.tool),
                                 tint = colors.onSurfaceVariant,
@@ -1387,6 +1411,7 @@ fun KiraMessageBubble(
     onRichUiAction: ((actionType: String, payload: String, label: String) -> Unit)? = null,
     onExportBugReportSlice: ((String) -> Unit)? = null,
     debugReportsEnabled: Boolean = false,
+    onReasoningExpand: () -> Unit = {},
     onReasoningCollapse: () -> Unit = {},
     onOpenScheduleHistory: ((daemonId: String, scheduleId: String, title: String, daemonLabel: String) -> Unit)? = null,
 ) {
@@ -1690,6 +1715,7 @@ fun KiraMessageBubble(
                     reasoningSummary = reasoningSummary,
                     toolCalls = toolCalls,
                     streaming = isStreaming,
+                    onReasoningExpand = onReasoningExpand,
                     onReasoningCollapse = onReasoningCollapse,
                 )
             }

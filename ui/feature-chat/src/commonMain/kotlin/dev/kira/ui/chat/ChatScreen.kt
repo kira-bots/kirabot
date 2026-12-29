@@ -896,10 +896,9 @@ fun ChatScreen(
                             ChatIssue.SPACE_CREATE_FAILED, ChatIssue.MICROPHONE, ChatIssue.MICROPHONE_FAILED, ChatIssue.VOICE_UNAVAILABLE -> null
                             else -> strings.retry to onRetry
                         }
-                        val baseMessage = stringResource(issue.message)
-                        val bannerMessage = state.issueDetail?.takeIf { it.isNotBlank() }?.let { "$baseMessage\n$it" } ?: baseMessage
                         KiraErrorBanner(
-                            message = bannerMessage,
+                            message = stringResource(issue.message),
+                            detail = state.issueDetail,
                             retryLabel = action?.first,
                             onRetry = action?.second,
                             modifier = Modifier.testTag("chat.error"),
@@ -1081,6 +1080,9 @@ fun ChatScreen(
                     ) {
                         if (scrollControls) item(key = "chat-context-controls") { controls() }
                         itemsIndexed(reversedMessages, key = { _, m -> m.id }) { revIdx, msg ->
+                            // Keep the worklog visible after the lazy item is measured at its new height.
+                            // Reverse layout measures from the bottom of the unobscured message area.
+                            var anchorAfterResize by remember(msg.id) { mutableStateOf(false) }
                             val isVeryFirstMessage = revIdx == reversedMessages.lastIndex
                             val isNewTurnStart = msg.isUser && !isVeryFirstMessage
                             val isPrimaryActions = if (expandedActions == null) {
@@ -1091,6 +1093,15 @@ fun ChatScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .onSizeChanged { size ->
+                                        if (anchorAfterResize) {
+                                            anchorAfterResize = false
+                                            val layout = listState.layoutInfo
+                                            val available = layout.viewportEndOffset - layout.afterContentPadding
+                                            val index = revIdx + if (scrollControls) 1 else 0
+                                            listState.requestScrollToItem(index, size.height - available)
+                                        }
+                                    }
                                     .padding(top = if (isNewTurnStart) 14.dp else 0.dp),
                             ) {
                                 MessageActionHost(
@@ -1139,12 +1150,14 @@ fun ChatScreen(
                                         streaming = msg.stateLabel == "streaming" || msg.stateLabel?.startsWith("running_on_workspace") == true,
                                         messageId = msg.id,
                                         reasoningSummary = msg.reasoningSummary,
+                                        onReasoningExpand = { anchorAfterResize = true },
                                         onReasoningCollapse = {
                                             // In reverse layout offsets start at the bottom. A clipped top
                                             // extends beyond viewportEndOffset, including the sticky header.
                                             val layout = listState.layoutInfo
                                             val item = layout.visibleItemsInfo.firstOrNull { it.key == msg.id }
                                             if (item != null && item.offset + item.size > layout.viewportEndOffset - layout.afterContentPadding) {
+                                                anchorAfterResize = true
                                                 listState.requestScrollToItem(item.index)
                                             }
                                         },

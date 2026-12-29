@@ -6,7 +6,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
+import dev.kira.ui.kit.theme.Kira
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -43,6 +47,24 @@ class WorkLogInteractionTest {
         body.performTouchInput { click() }
         body.assertDoesNotExist()
         assertEquals(1, collapses)
+    }
+
+    @Test fun renderedToolDotsUseTheSemanticPalette() = runComposeUiTest {
+        val states = listOf("succeeded", "partial_failure", "failed")
+        var expected = emptyList<Int>()
+        setContent {
+            KiraTheme(dark = true) {
+                expected = listOf(Kira.colors.success, Kira.colors.warning, Kira.colors.danger).map { it.toArgb() }
+                KiraWorkLogAccordion(
+                    "test", null, states.map { WorkLogToolItem(it, "tool_batch", it, 0L) }, false,
+                )
+            }
+        }
+        onNodeWithTag("chat.msg.test.worklog").performClick()
+        states.forEachIndexed { index, state ->
+            val pixels = onNodeWithTag("chat.msg.test.tool.$state.dot", useUnmergedTree = true).captureToImage().toPixelMap()
+            assertEquals(expected[index], pixels[pixels.width / 2, pixels.height / 2].toArgb(), state)
+        }
     }
 
     @Test fun onlyExplicitSuccessIsGreen() {

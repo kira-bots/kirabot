@@ -245,7 +245,7 @@ class ScriptToolService(
     ): Outcome<JsonObject> {
         val cleanId = id.trim()
         if (cleanId.isEmpty() || oldText.isEmpty()) {
-            return Outcome.Failure(dev.kira.core.model.KiraError.Validation("id and non-empty old_text are required"))
+            return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("id and non-empty old_text are required"))
         }
         val all = listScripts().toMutableList()
         val idx = all.indexOfFirst { it.id == cleanId }
@@ -277,14 +277,14 @@ class ScriptToolService(
             }
             if (local == null) return rpcRes
         }
-        val existing = local ?: return Outcome.Failure(dev.kira.core.model.KiraError.NotFound("No saved script '$cleanId'"))
+        val existing = local ?: return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("No saved script '$cleanId'"))
         val src = existing.daemonSource ?: existing.stepsJson
         val count = Regex(Regex.escape(oldText)).findAll(src).count()
         if (count == 0) {
-            return Outcome.Failure(dev.kira.core.model.KiraError.Validation("old_text not found in script '$cleanId'"))
+            return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("old_text not found in script '$cleanId'"))
         }
         if (count > 1 && !replaceAll) {
-            return Outcome.Failure(dev.kira.core.model.KiraError.Validation("old_text matched $count places; pass more context or replace_all=true"))
+            return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("old_text matched $count places; pass more context or replace_all=true"))
         }
         val updatedSrc = if (replaceAll) src.replace(oldText, newText) else src.replaceFirst(oldText, newText)
         val updated = if (existing.daemonSource != null) {

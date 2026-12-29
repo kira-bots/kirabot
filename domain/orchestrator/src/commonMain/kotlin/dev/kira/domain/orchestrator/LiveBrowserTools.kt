@@ -1350,8 +1350,8 @@ fun browserCommitEffectExecutor(
     val expectedUrl = args["expected_url"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
     val currentUrl = browserPort.session.value?.url?.trim().orEmpty()
     if (expectedUrl != null && currentUrl.isNotEmpty() && currentUrl != expectedUrl) {
-        val expHost = BrowserOrigin.parseHttps(BrowserUrlGuard.normalizeUrl(expectedUrl))?.host
-        val curHost = BrowserOrigin.parseHttps(BrowserUrlGuard.normalizeUrl(currentUrl))?.host
+        val expHost = dev.kira.browser.core.BrowserOrigin.parseHttps(dev.kira.browser.core.BrowserUrlGuard.normalizeUrl(expectedUrl))?.host
+        val curHost = dev.kira.browser.core.BrowserOrigin.parseHttps(dev.kira.browser.core.BrowserUrlGuard.normalizeUrl(currentUrl))?.host
         if (expHost != null && curHost != null && expHost != curHost) {
             return@EffectExecutor DispatchResult.Failed("page_changed: expected $expHost but browser is now on $curHost")
         }

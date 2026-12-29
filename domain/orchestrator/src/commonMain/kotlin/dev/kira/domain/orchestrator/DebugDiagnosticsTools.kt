@@ -163,11 +163,19 @@ class KiraDebugQueryLogsTool(
             }
         }
 
-        val rawLines = KiraLog.exportText()
+        val collected = StringBuilder()
+        runCatching {
+            KiraLog.exportDiskLogsChunkedSuspending { chunk ->
+                if (collected.length < 131_072) {
+                    collected.append(chunk)
+                }
+            }
+        }
+        val rawLines = collected.toString()
             .lineSequence()
-            .map { LogRedactor.redact(it.trim()) }
-            .filter { it.isNotEmpty() && !LogRedactor.containsSensitivePattern(it) }
-            .filter { query == null || it.lowercase().contains(query) }
+            .map { line -> LogRedactor.redact(line.trim()) }
+            .filter { line -> line.isNotEmpty() && !LogRedactor.containsSensitivePattern(line) }
+            .filter { line -> query == null || line.lowercase().contains(query) }
             .toList()
         val tail = rawLines.takeLast(limit)
         return ToolOutcome.Result(
@@ -176,7 +184,7 @@ class KiraDebugQueryLogsTool(
                 put("redacted", true)
                 put("total_matched", rawLines.size)
                 put("count", tail.size)
-                put("lines", buildJsonArray { tail.forEach { add(JsonPrimitive(it)) } })
+                put("lines", buildJsonArray { tail.forEach { line -> add(JsonPrimitive(line)) } })
             },
             displayText = "Matched ${tail.size} of ${rawLines.size} redacted mobile log lines.",
         )

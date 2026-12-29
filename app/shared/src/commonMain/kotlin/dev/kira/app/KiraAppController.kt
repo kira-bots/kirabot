@@ -5293,7 +5293,7 @@ class KiraAppController(
                 is Outcome.Failure -> Result.failure(IllegalStateException(outcome.error.detail ?: outcome.error.messageKey))
             }
         }
-        val script = _ui.value.automations.scripts.firstOrNull {
+        val script = _ui.value.automations.savedScripts.firstOrNull {
             it.id == row.id && (daemonId == null || it.daemonId == daemonId)
         } ?: return@withContext Result.failure(IllegalStateException("Script not found"))
         when (operation) {

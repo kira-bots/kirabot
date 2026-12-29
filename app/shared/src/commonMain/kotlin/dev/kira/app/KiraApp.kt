@@ -719,13 +719,13 @@ fun KiraApp(
                                                     "automations", "scripts" -> controller?.openAutomationsHub()
                                                     "settings" -> navigate(KiraRoute.Settings)
                                                     "memory" -> navigate(KiraRoute.Memory)
-                                                    "workspaces", "machines" -> navigate(KiraRoute.Machines)
+                                                    "workspaces", "machines" -> navigate(KiraRoute.Machines())
                                                     else -> Unit
                                                 }
                                                 else -> {
                                                     val promptText = payload.trim().ifEmpty { label.trim() }
                                                     if (promptText.isNotEmpty()) {
-                                                        controller?.sendMessage(promptText)
+                                                        attachScope.launch { controller?.sendMessage(promptText) }
                                                     }
                                                 }
                                             }

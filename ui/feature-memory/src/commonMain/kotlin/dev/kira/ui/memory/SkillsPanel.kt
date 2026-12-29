@@ -197,7 +197,6 @@ private fun SkillCard(
 ) {
     val colors = Kira.colors
     KiraCard(
-        containerColor = colors.surfaceVariant,
         borderColor = if (skill.isImported) colors.warning.copy(alpha = 0.35f) else Color.Transparent,
         modifier = Modifier.padding(horizontal = KiraSpacing.l).testTag("skills.item.${skill.slug}"),
     ) {
@@ -537,7 +536,7 @@ internal fun SkillReviewSheet(
                 style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
                 color = Kira.colors.onSurfaceVariant,
             )
-            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+            KiraCard {
                 Text(
                     text = skill.bodyMd,
                     style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),

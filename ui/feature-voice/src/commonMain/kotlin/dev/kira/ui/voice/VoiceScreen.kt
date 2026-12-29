@@ -266,7 +266,7 @@ fun VoiceScreen(
                 Text(guidance, style = Kira.typography.body, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
                 if (showExpandedTranscript) {
                     Spacer(Modifier.height(12.dp))
-                    KiraCard(modifier = Modifier.fillMaxWidth().testTag("voice.captions"), containerColor = colors.surfaceVariant) {
+                    KiraCard(modifier = Modifier.fillMaxWidth().testTag("voice.captions")) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),

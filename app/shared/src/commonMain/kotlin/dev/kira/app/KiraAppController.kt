@@ -2401,8 +2401,8 @@ class KiraAppController(
 
     fun runRoutine(id: String) {
         val rt = runtime ?: return
+        _ui.update { it.copy(assistants = it.assistants.copy(runningRoutineId = id)) }
         scope.launch {
-            _ui.update { it.copy(assistants = it.assistants.copy(runningRoutineId = id)) }
             try {
                 rt.routineEngine.run(id, background = false)
             } finally {
@@ -3749,7 +3749,7 @@ class KiraAppController(
                                     val toolName = delta.toolName?.takeIf { it.isNotBlank() } ?: "tool"
                                     val isPartial = delta.summary?.contains("\"partial_failure\":true") == true
                                     val status = when {
-                                        delta.ok == false -> "failed"
+                                        delta.ok != true -> "failed"
                                         isPartial -> "partial_failure"
                                         else -> "succeeded"
                                     }
@@ -4610,7 +4610,7 @@ class KiraAppController(
                                         val cid = d.callId?.takeIf { it.isNotBlank() } ?: "call_${d.seq}"
                                         val isPartial = d.summary?.contains("\"partial_failure\":true") == true
                                         val st = when {
-                                            d.ok == false -> "failed"
+                                            d.ok != true -> "failed"
                                             isPartial -> "partial_failure"
                                             else -> "succeeded"
                                         }
@@ -7966,10 +7966,10 @@ class KiraAppController(
             (rt.routeSelector.select(ModelRole.MAIN, spaceDefaultRouteId = spaceDefault) is Outcome.Success)
 
         val activeMems = rt.memoryService.listActive(sid).map {
-            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive", it.pinned)
+            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive", it.pinned, confidence = it.confidence)
         }
         val pendingMems = rt.memoryService.listPendingConfirmation(sid).map {
-            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive", it.pinned)
+            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive", it.pinned, confidence = it.confidence)
         }
         val spaceNotes = rt.store.read {
             val checklistsByNote = rt.store.notes.listChecklistForSpace(sid.value)

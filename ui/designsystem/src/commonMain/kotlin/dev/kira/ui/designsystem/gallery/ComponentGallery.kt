@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraLayers
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraDatePicker
@@ -276,16 +277,21 @@ val galleryEntries: List<GalleryEntry> = listOf(
             isUser = false,
             timestampLabel = "9:41 AM",
             messageId = "gal-ai-1",
-            reasoningSummary = "Verified all 4 library tags and checked daemon health.",
+            reasoningSummary = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+                "راجعت إصدارات المكتبات وحالة الاتصال. استجاب المضيف، لكن بعض الأدوات لم تكمل الفحص. احتفظت بنتائج الخطوات الناجحة وأدرجت العمليات التي تحتاج إلى إعادة المحاولة."
+            } else {
+                "I checked the four library versions and the workspace connection. The host responded, but some checks did not finish. I kept the completed results and listed the steps that need another attempt."
+            },
             toolCalls = listOf(
-                WorkLogToolItem("tc1", "daemon_exec", "completed", 320L, false, "kira-daemon --version"),
-                WorkLogToolItem("tc2", "web_search", "completed", 480L, true, "BTC spot USD"),
+                WorkLogToolItem("tc1", "daemon_host_status", "succeeded", 320L, false, "kira-daemon --version"),
+                WorkLogToolItem("tc2", "tool_batch", "partial_failure", 480L, true, "BTC spot USD"),
+                WorkLogToolItem("tc3", "tool_batch", "failed", 0L),
             ),
             citations = listOf("https://github.com/kira-bots/kirabot"),
         )
     },
     GalleryEntry("chat-hitl", "HITL approval & streaming state", GalleryCategory.CHAT) {
-        KiraCard(containerColor = Kira.colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        KiraCard(modifier = Modifier.fillMaxWidth()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KiraStatusPill("Approval required", tone = KiraPillTone.WARNING, showDot = true)
                 KiraStatusPill("oblien", tone = KiraPillTone.NEUTRAL)
@@ -335,7 +341,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
         var priority by remember { mutableStateOf("medium") }
         var retentionCap by remember { mutableIntStateOf(50) }
         var visibleCount by remember { mutableIntStateOf(3) }
-        KiraCard(containerColor = Kira.colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        KiraCard(modifier = Modifier.fillMaxWidth()) {
             Text("Notification priority", style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("high" to "High · Ringtone", "medium" to "Medium · Ping", "low" to "Low · Silent").forEach { (k, lbl) ->
@@ -366,7 +372,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
         GalleryState("schedule-history", "Priority: $priority · Cap: $retentionCap · Rows: $visibleCount")
     },
     GalleryEntry("schedule-automations", "Active automation pill & reusable script card", GalleryCategory.SCHEDULES) {
-        KiraCard(containerColor = Kira.colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        KiraCard(modifier = Modifier.fillMaxWidth()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 KiraStatusPill("Active · Every 2 min", tone = KiraPillTone.SUCCESS, showDot = true)
                 KiraStatusPill("python3", tone = KiraPillTone.ACCENT)
@@ -385,7 +391,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
         RichGallery()
     },
     GalleryEntry("browser-bar", "Live browser bar (Phone / Daemon) & Passkey notice", GalleryCategory.BROWSER) {
-        KiraCard(containerColor = Kira.colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        KiraCard(modifier = Modifier.fillMaxWidth()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 KiraStatusPill("Daemon · oblien", tone = KiraPillTone.ACCENT, showDot = true)
                 KiraStatusPill("Human Control · AI Blind", tone = KiraPillTone.WARNING, showDot = true)
@@ -419,7 +425,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
                 KiraChip(label = sp, selected = selectedSpace == sp, onClick = { selectedSpace = sp })
             }
         }
-        KiraCard(containerColor = Kira.colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        KiraCard(modifier = Modifier.fillMaxWidth()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 KiraStatusPill("Preference", tone = KiraPillTone.ACCENT)
                 KiraStatusPill("High confidence", tone = KiraPillTone.SUCCESS)
@@ -443,7 +449,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
     // --- 6. Workspaces, MCP & Settings ---
     GalleryEntry("workspaces-settings", "Paired daemon, MCP server & settings rows", GalleryCategory.WORKSPACES) {
         var remoteOffload by remember { mutableStateOf(true) }
-        KiraCard(containerColor = Kira.colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        KiraCard(modifier = Modifier.fillMaxWidth()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KiraStatusPill("Online · oblien", tone = KiraPillTone.SUCCESS, showDot = true)
                 KiraStatusPill("v0.2.3", tone = KiraPillTone.ACCENT)
@@ -495,7 +501,7 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
             Column(
                 modifier
                     .fillMaxSize()
-                    .background(Kira.colors.surface)
+                    .background(KiraLayers.canvas)
                     .safeDrawingPadding(),
             ) {
                 Column(

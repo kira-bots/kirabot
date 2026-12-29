@@ -130,11 +130,12 @@ internal fun AssistantsRoutinesSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 5.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 KiraSectionHeader(
+                    icon = KiraIconKind.SPARKLES,
                     title = stringResource(Res.string.assistants_title),
                     subtitle = stringResource(Res.string.assistants_subtitle),
                     modifier = Modifier.weight(1f),
@@ -198,7 +199,7 @@ internal fun AssistantsRoutinesSheet(
                     }
                     val layoutStartAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                     state.assistants.forEach { a ->
-                        KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                        KiraCard {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -242,7 +243,7 @@ internal fun AssistantsRoutinesSheet(
                         }
                     }
                     if (showCreateAssistant) {
-                        KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                        KiraCard {
                             Text(
                                 stringResource(Res.string.assistants_add),
                                 style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),
@@ -295,7 +296,7 @@ internal fun AssistantsRoutinesSheet(
                         )
                     }
                     state.routines.forEach { r ->
-                        KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                        KiraCard {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -316,7 +317,9 @@ internal fun AssistantsRoutinesSheet(
                                         stringResource(Res.string.routines_step_count_other, r.stepCount)
                                     },
                                 )
-                                r.lastStatus?.let { st ->
+                                if (state.runningRoutineId == r.id) {
+                                    dev.kira.ui.designsystem.components.KiraRunningPill()
+                                } else r.lastStatus?.let { st ->
                                     KiraStatusPill(st, tone = if (st == "completed") KiraPillTone.SUCCESS else KiraPillTone.WARNING)
                                 }
                             }
@@ -339,6 +342,7 @@ internal fun AssistantsRoutinesSheet(
                                 KiraButton(
                                     text = stringResource(Res.string.routines_run),
                                     busy = state.runningRoutineId == r.id,
+                                    enabled = state.runningRoutineId == null,
                                     onClick = { onRunRoutine(r.id) },
                                     modifier = Modifier.testTag("routine.run.${r.id}"),
                                 )
@@ -354,7 +358,7 @@ internal fun AssistantsRoutinesSheet(
                         }
                     }
                     if (showCreateRoutine) {
-                        KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                        KiraCard {
                             Text(
                                 stringResource(Res.string.routines_add),
                                 style = Kira.typography.label.copy(fontWeight = FontWeight.SemiBold),

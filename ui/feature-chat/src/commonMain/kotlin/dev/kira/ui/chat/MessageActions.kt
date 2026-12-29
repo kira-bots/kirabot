@@ -169,7 +169,8 @@ internal fun MessageActionHost(
                 if (accessibleActions.isEmpty()) Modifier else Modifier
                     .pointerInput(message.id, expanded) {
                         awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
+                            // Let children such as the reasoning copy target own their long press.
+                            val down = awaitFirstDown(requireUnconsumed = true)
                             // Leaving touch slop, starting a scroll or lifting early cancels the long press.
                             val held = awaitLongPressOrCancellation(down.id)
                             if (held != null) {
@@ -391,7 +392,7 @@ internal fun DeleteMessageSheet(
                     Text(includeLabel, style = Kira.typography.body, color = Kira.colors.onSurface)
                 }
             }
-            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+            KiraCard {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(excludeTitle, style = Kira.typography.label, color = Kira.colors.onSurface)
                     Text(excludeSubtitle, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
@@ -407,7 +408,7 @@ internal fun DeleteMessageSheet(
                 }
             }
             KiraDivider()
-            KiraCard(containerColor = Kira.colors.surfaceVariant) {
+            KiraCard {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         stringResource(Res.string.chat_delete_permanently),

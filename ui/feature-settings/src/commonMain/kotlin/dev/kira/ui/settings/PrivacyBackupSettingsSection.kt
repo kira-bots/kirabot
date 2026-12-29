@@ -51,7 +51,7 @@ internal fun LazyListScope.privacyBackupSettingsSection(
     item(key = "privacy-card") {
         val colors = Kira.colors
         val strings = LocalKiraStrings.current
-        KiraCard(containerColor = colors.surfaceVariant) {
+        KiraCard {
             var needsDivider = false
             if (state.appLockSupport != AppLockSupport.UNSUPPORTED || state.appLockEnabled) {
                 val needsScreenLock = state.appLockSupport == AppLockSupport.NEEDS_SCREEN_LOCK && !state.appLockEnabled
@@ -133,7 +133,7 @@ internal fun LazyListScope.privacyBackupSettingsSection(
     if (state.egressLog.isEmpty()) {
         item(key = "egress-empty") {
             val colors = Kira.colors
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 Text(
                     text = stringResource(Res.string.no_outbound_network_requests_recorded_yet),
                     style = Kira.typography.body,

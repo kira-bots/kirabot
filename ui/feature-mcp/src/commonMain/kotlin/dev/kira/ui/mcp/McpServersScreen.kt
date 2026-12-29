@@ -243,7 +243,6 @@ fun McpServersScreen(
                     }
                     item(key = "srv:${srv.id}") {
                         KiraCard(
-                            containerColor = Kira.colors.surfaceVariant,
                             modifier = Modifier.fillMaxWidth().testTag("mcp.server.${srv.id}"),
                         ) {
                             Row(
@@ -486,7 +485,6 @@ fun McpServersScreen(
                     if (toolsExpanded && visibleTools.isNotEmpty()) {
                         items(visibleTools, key = { t -> "tool:${srv.id}:${t.name}" }) { t ->
                             KiraCard(
-                                containerColor = Kira.colors.surfaceVariant,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("mcp.tool.${srv.id}.${t.name}"),
@@ -559,7 +557,7 @@ fun McpServersScreen(
                 }
                 state.lastScriptMessage?.takeIf { it.isNotBlank() }?.let { msg ->
                     item {
-                        KiraCard(containerColor = Kira.colors.surfaceVariant) {
+                        KiraCard {
                             Text(
                                 text = msg,
                                 style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace),
@@ -572,7 +570,6 @@ fun McpServersScreen(
                 itemsIndexed(state.savedScripts, key = { _, s -> "script_${s.id}" }) { _, script ->
                     KiraCard(
                         modifier = Modifier.fillMaxWidth().testTag("scripts.item.${script.id}"),
-                        containerColor = Kira.colors.surfaceVariant,
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             FlowRow(

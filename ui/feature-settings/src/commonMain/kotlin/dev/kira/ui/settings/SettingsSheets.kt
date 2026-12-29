@@ -274,7 +274,7 @@ internal fun SettingsChatNamingSheet(
                     sizeDp = 32,
                 )
             }
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 SettingsGroupRow(
                     title = stringResource(Res.string.settings_chat_naming_model),
                     subtitle = modelLabel,
@@ -427,7 +427,7 @@ internal fun SettingsPushNotificationsSheet(
                     color = colors.onSurfaceVariant,
                 )
             }
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(Res.string.settings_notif_sound_title),
@@ -452,7 +452,7 @@ internal fun SettingsPushNotificationsSheet(
                     )
                 }
             }
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 SettingsToggleRow(
                     title = stringResource(Res.string.settings_push_redact_title),
                     subtitle = stringResource(Res.string.settings_push_redact_subtitle),
@@ -477,7 +477,7 @@ internal fun SettingsPushNotificationsSheet(
                     modifier = Modifier.testTag("settings.push.status"),
                 )
             }
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -584,7 +584,7 @@ internal fun SettingsDebugSinkSheet(
                     sizeDp = 32,
                 )
             }
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 SettingsToggleRow(
                     title = stringResource(Res.string.settings_debug_sink_title),
                     subtitle = stringResource(Res.string.settings_debug_sink_subtitle),

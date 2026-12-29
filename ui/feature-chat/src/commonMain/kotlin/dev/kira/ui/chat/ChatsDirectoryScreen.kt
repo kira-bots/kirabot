@@ -5,6 +5,7 @@
 
 package dev.kira.ui.chat
 
+import dev.kira.ui.designsystem.components.KiraLayers
 import dev.kira.ui.designsystem.components.richChatPreview
 
 import androidx.compose.animation.core.animateFloatAsState
@@ -517,7 +518,7 @@ fun ChatsDirectoryScreen(
                         stringResource(Res.string.chats_empty)
                     }
                     Box(modifier = Modifier.padding(horizontal = KiraSpacing.l)) {
-                        KiraCard(containerColor = colors.surfaceVariant) {
+                        KiraCard {
                             Text(
                                 text = emptyCopy,
                                 style = Kira.typography.body,
@@ -570,7 +571,7 @@ fun ChatsDirectoryScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(IntrinsicSize.Min)
-                                .clip(RoundedCornerShape(14.dp)),
+                                .clip(RoundedCornerShape(18.dp)),
                         ) {
                             // Revealed Swipe Action Tray (only mounted when row is actively dragged/swiped open)
                             if (!multiSelectMode && (animatedOffset > 2f || animatedOffset < -2f)) {
@@ -643,12 +644,12 @@ fun ChatsDirectoryScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .offset { IntOffset(animatedOffset.roundToInt(), 0) }
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(18.dp))
                                     .background(
                                         when {
                                             isChecked -> colors.primary.copy(alpha = 0.14f)
                                             selected -> colors.navPill.copy(alpha = 0.14f)
-                                            else -> colors.surfaceVariant
+                                            else -> KiraLayers.card
                                         },
                                     )
                                     .then(
@@ -656,10 +657,10 @@ fun ChatsDirectoryScreen(
                                             Modifier.border(
                                                 width = 1.dp,
                                                 color = if (isChecked) colors.primary.copy(alpha = 0.45f) else colors.primary.copy(alpha = 0.30f),
-                                                shape = RoundedCornerShape(14.dp),
+                                                shape = RoundedCornerShape(18.dp),
                                             )
                                         } else {
-                                            Modifier
+                                            Modifier.border(0.5.dp, KiraLayers.line, RoundedCornerShape(18.dp))
                                         },
                                     )
                                     .then(
@@ -759,12 +760,13 @@ fun ChatsDirectoryScreen(
                                                 KiraVectorIcon(
                                                     kind = KiraIconKind.PIN,
                                                     tint = colors.primary,
-                                                    size = 12.dp,
+                                                    size = 15.dp,
                                                 )
                                             }
                                             Text(
                                                 text = localizedChatTitle(thread.title),
-                                                style = Kira.typography.label.copy(
+                                                style = Kira.typography.body.copy(
+                                                    fontSize = 16.sp, lineHeight = 22.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     textDirection = TextDirection.Content,
                                                 ),

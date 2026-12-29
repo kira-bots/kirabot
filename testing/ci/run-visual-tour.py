@@ -387,7 +387,7 @@ class TourDriver:
         self.warn(f"select_memory_subtab({tab_id}): not found after horizontal scroll")
         return False
 
-    def find_id_by_prefix(self, prefix: str) -> str | None:
+    def find_id_by_prefix(self, prefix: str, suffix: str = "") -> str | None:
         res = self.cmd("tree.snapshot", {"format": "full", "force_refresh": True})
         nodes = res.get("nodes") or (res.get("result") or {}).get("nodes") or []
         for node in nodes:
@@ -395,7 +395,7 @@ class TourDriver:
                 continue
             for key in ("accessibility_id", "resource_id"):
                 val = node.get(key)
-                if isinstance(val, str) and val.startswith(prefix):
+                if isinstance(val, str) and val.startswith(prefix) and val.endswith(suffix):
                     return val
         return None
 
@@ -543,6 +543,12 @@ def run_tour(tour: TourDriver) -> None:
             distance=0.7,
             repeats=3,
         )
+    # A node can report visible while it is behind the pinned header. Bring the
+    # first turn all the way below it before tapping or capturing the summary.
+    messages = [{"accessibility_id": "chat.messages"}, {"accessibility_id": "chat.root"}]
+    tour.scroll_any(messages, direction="up", distance=0.65, repeats=2)
+    tour.settle()
+    tour.capture("04a-thinking-collapsed.png", "Collapsed reasoning and tool summary")
     if tour.click_any(
         [
             {"label_contains": "2 tools", "visible": True},
@@ -552,16 +558,23 @@ def run_tour(tour: TourDriver) -> None:
         timeout_ms=4000,
         step="expand worklog accordion",
     ):
-        tour.wait_for({"label_contains": "Knowledge search"}, timeout_ms=3000)
-        tour.scroll_any(
-            [{"accessibility_id": "chat.messages"}, {"accessibility_id": "chat.root"}],
-            direction="up",
-            distance=0.35,
-            repeats=1,
-        )
-        tour.capture("04-chat-worklog-markdown-table.png", "Expanded Work Log Accordion & Markdown Table")
-    else:
-        tour.capture("04-chat-worklog-markdown-table.png", "Rich Markdown & Work Log View", note="accordion fallback")
+        tour.settle()
+        body_id = tour.find_id_by_prefix("chat.msg.", ".reasoning")
+        if not body_id:
+            tour.scroll_any(messages, direction="up", distance=0.45)
+            tour.settle()
+            body_id = tour.find_id_by_prefix("chat.msg.", ".reasoning")
+        reasoning = {"accessibility_id": body_id, "visible": True} if body_id else {
+            "label_contains": "Inspected :ui:designsystem", "visible": True,
+        }
+        if tour.wait_for(reasoning, timeout_ms=3000):
+            tour.capture("04-chat-worklog-markdown-table.png", "Expanded Work Log Accordion & Markdown Table")
+            if tour.click(reasoning) and tour.wait_for(reasoning, state="absent", timeout_ms=3000):
+                tour.capture("04b-thinking-after-tap.png", "Reasoning after tapping the body")
+            else:
+                tour.warn("Reasoning did not collapse after body tap")
+        else:
+            tour.warn("Expanded reasoning was not visible in the first turn")
 
     # 06. In-Chat Model Picker Sheet
     if tour.click_any([{"accessibility_id": "chat.model", "visible": True}], timeout_ms=4000, step="open_model_picker"):
@@ -943,6 +956,11 @@ def run_tour(tour: TourDriver) -> None:
     # 57 & 58. Expanded Component Gallery (All categories + Schedules & Automations showcase)
     if tour.open_gallery(arabic=False):
         tour.capture("57-component-gallery-all-dark.png", "Component Gallery — All Categories & Primitives (Dark)")
+        if tour.click_any([{"accessibility_id": "gallery.tab.chat", "visible": True}, {"label": "Chat", "visible": True}], step="gallery_chat"):
+            if tour.click({"accessibility_id": "chat.msg.gal-ai-1.worklog", "visible": True}):
+                if tour.wait_for({"accessibility_id": "chat.msg.gal-ai-1.reasoning"}, timeout_ms=2500):
+                    tour.capture("57a-worklog-outcomes.png", "Tool success, partial failure and failure")
+                    tour.click({"accessibility_id": "chat.msg.gal-ai-1.reasoning"})
         if tour.click_any([{"accessibility_id": "gallery.tab.schedules", "visible": True}, {"label": "Schedules", "visible": True}], timeout_ms=4000, step="gallery_schedules_tab"):
             tour.settle(350)
             tour.capture("58-component-gallery-schedules-dark.png", "Component Gallery — Schedules, Priority & Execution History (Dark)")
@@ -1061,6 +1079,11 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
     # 14 & 15. Expanded Component Gallery (Arabic RTL — All + Schedules)
     if tour.open_gallery(arabic=True):
         tour.capture("ar-14-component-gallery-rtl-dark.png", "Component Gallery — All Categories (Arabic RTL, Dark)")
+        if tour.click_any([{"accessibility_id": "gallery.tab.chat", "visible": True}, {"label": "المحادثة", "visible": True}], step="gallery_chat"):
+            if tour.click({"accessibility_id": "chat.msg.gal-ai-1.worklog", "visible": True}):
+                if tour.wait_for({"accessibility_id": "chat.msg.gal-ai-1.reasoning"}, timeout_ms=2500):
+                    tour.capture("ar-14a-worklog-outcomes.png", "Tool success, partial failure and failure")
+                    tour.click({"accessibility_id": "chat.msg.gal-ai-1.reasoning"})
         if tour.click_any([{"accessibility_id": "gallery.tab.schedules", "visible": True}, {"label": "المهام المجدولة", "visible": True}], timeout_ms=4000, step="rtl->gallery_schedules"):
             tour.settle(350)
             tour.capture("ar-15-component-gallery-schedules-rtl-dark.png", "Component Gallery — Schedules & Priority (Arabic RTL, Dark)")

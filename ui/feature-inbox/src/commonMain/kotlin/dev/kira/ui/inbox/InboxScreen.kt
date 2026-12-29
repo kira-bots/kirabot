@@ -199,7 +199,6 @@ fun InboxScreen(
             item {
                 KiraCard(
                     modifier = Modifier.testTag("inbox.today"),
-                    containerColor = Kira.colors.surfaceVariant,
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -238,15 +237,9 @@ fun InboxScreen(
 
             if (state.reminders.isNotEmpty()) {
                 item { KiraSectionHeader(stringResource(Res.string.reminders)) }
-                itemsIndexed(state.reminders, key = { _, rem -> rem.id }) { idx, rem ->
+                itemsIndexed(state.reminders, key = { _, rem -> rem.id }) { _, rem ->
                     val layoutStartAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("inbox.reminder.${rem.id}")
-                            .padding(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
+                    KiraCard(modifier = Modifier.testTag("inbox.reminder.${rem.id}")) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -301,10 +294,6 @@ fun InboxScreen(
                                     modifier = Modifier.heightIn(min = 40.dp),
                                 )
                             }
-                        }
-                        if (idx < state.reminders.lastIndex) {
-                            Spacer(Modifier.height(4.dp))
-                            KiraDivider()
                         }
                     }
                 }

@@ -83,7 +83,7 @@ fun OfflinePacksSection(
             color = colors.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
-        KiraCard(containerColor = colors.surfaceVariant) {
+        KiraCard {
             Text(
                 text = stringResource(Res.string.offline_packs_section_subtitle),
                 style = Kira.typography.caption,

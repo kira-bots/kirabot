@@ -84,6 +84,9 @@ val LocalKiraOverlayInsets = compositionLocalOf { PaddingValues(0.dp) }
  */
 val LocalKiraChromeHidden = compositionLocalOf { false }
 
+/** Active conversations place shell actions alongside their editable title. */
+val LocalChatHeaderActions = compositionLocalOf<(@Composable () -> Unit)?> { null }
+
 @Composable
 internal expect fun SizeNativeBarActions(
     leading: List<UIKitUIBarButtonItem>,
@@ -110,6 +113,7 @@ fun KiraMobileScaffold(
     threadsLabel: String = "",
     threadsHasAttention: Boolean = false,
     onOpenThreads: (() -> Unit)? = null,
+    inlineChatActions: Boolean = false,
     reverseScrollCollapse: Boolean = false,
     scrollResetKey: Any? = null,
     content: @Composable (Modifier) -> Unit,
@@ -120,6 +124,19 @@ fun KiraMobileScaffold(
     LaunchedEffect(scrollResetKey) { barState.heightOffset = 0f }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(state = barState)
     var menuOpen by remember(title, showTopBar) { mutableStateOf(false) }
+    val inlineActions: (@Composable () -> Unit)? = if (inlineChatActions && showTopBar) {
+        {
+            androidx.compose.foundation.layout.Row {
+                if (onSearch != null) {
+                    KiraCircleIconButton(KiraIconKind.SEARCH, searchLabel, onSearch, sizeDp = 36, compact = true, modifier = Modifier.testTag("nav.search"))
+                }
+                if (menu.isNotEmpty()) Box {
+                    KiraCircleIconButton(KiraIconKind.MORE, moreLabel, { menuOpen = true }, sizeDp = 36, compact = true, modifier = Modifier.testTag("shell.more"))
+                    KiraMenu(menuOpen, onDismiss = { menuOpen = false }, items = menu)
+                }
+            }
+        }
+    } else null
     val collapse = onBack == null
     val materialCollapsed by remember(barState, collapse) {
         derivedStateOf { collapse && !nativeBarsAreUIKit && barState.collapsedFraction >= 0.99f }
@@ -212,11 +229,11 @@ fun KiraMobileScaffold(
                     else -> Modifier.nestedScroll(nativeScroll).nestedScroll(scrollBehavior.nestedScrollConnection)
                 },
             ),
-            containerColor = colors.surface,
+            containerColor = KiraLayers.canvas,
             contentColor = colors.onSurface,
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
-                if (showTopBar) {
+                if (showTopBar && inlineActions == null) {
                     val (leadingItems, trailingItems) = rememberNativeBarItems(
                         backLabel = backLabel,
                         onBack = onBack,
@@ -232,7 +249,7 @@ fun KiraMobileScaffold(
                             if (!materialCollapsed) {
                                 Text(
                                     title,
-                                    style = Kira.typography.title,
+                                    style = Kira.typography.title.copy(fontSize = 18.sp, lineHeight = 23.sp),
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
@@ -277,11 +294,11 @@ fun KiraMobileScaffold(
                                 KiraMenu(menuOpen, onDismiss = { menuOpen = false }, items = menu)
                             }
                         },
-                        expandedHeight = with(LocalDensity.current) { maxOf(48.dp, Kira.typography.title.lineHeight.toDp() + 12.dp) },
+                        expandedHeight = with(LocalDensity.current) { maxOf(44.dp, Kira.typography.title.lineHeight.toDp() + 12.dp) },
                         scrollBehavior = scrollBehavior.takeIf { collapse && !reverseScrollCollapse },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = colors.surface,
-                            scrolledContainerColor = colors.surface,
+                            containerColor = KiraLayers.canvas,
+                            scrolledContainerColor = KiraLayers.canvas,
                             titleContentColor = colors.onSurface,
                         ),
                         iosTitle = title,
@@ -329,7 +346,7 @@ fun KiraMobileScaffold(
             } else {
                 guaranteedOverlay
             }
-            val toolbarVisible = showTopBar && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed
+            val toolbarVisible = showTopBar && inlineActions == null && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed
             val scrolledUnderStatusBar = (hiddenOnScroll || materialCollapsed) && statusTop > 0.dp
             val scrimAlpha by animateFloatAsState(
                 targetValue = if (toolbarVisible || statusTop > 0.dp) 1f else 0f,
@@ -354,6 +371,7 @@ fun KiraMobileScaffold(
                 0.85f
             }
             CompositionLocalProvider(
+                LocalChatHeaderActions provides inlineActions,
                 LocalKiraOverlayInsets provides publishedOverlay,
                 LocalKiraChromeHidden provides (hiddenOnScroll || materialCollapsed),
             ) {
@@ -373,9 +391,9 @@ fun KiraMobileScaffold(
                                 .height(scrimHeight)
                                 .background(
                                     Brush.verticalGradient(
-                                        0.0f to colors.surface.copy(alpha = topBackdropAlpha),
-                                        solidStop to colors.surface.copy(alpha = topBackdropAlpha),
-                                        (solidStop + (1f - solidStop) * 0.5f) to colors.surface.copy(alpha = 0.55f * scrimAlpha),
+                                        0.0f to KiraLayers.canvas.copy(alpha = topBackdropAlpha),
+                                        solidStop to KiraLayers.canvas.copy(alpha = topBackdropAlpha),
+                                        (solidStop + (1f - solidStop) * 0.5f) to KiraLayers.canvas.copy(alpha = 0.55f * scrimAlpha),
                                         1.0f to Color.Transparent,
                                     ),
                                 ),
@@ -390,9 +408,9 @@ fun KiraMobileScaffold(
                                 .background(
                                     Brush.verticalGradient(
                                         0.0f to Color.Transparent,
-                                        0.28f to colors.surface.copy(alpha = 0.88f),
-                                        0.55f to colors.surface,
-                                        1.0f to colors.surface,
+                                        0.28f to KiraLayers.canvas.copy(alpha = 0.88f),
+                                        0.55f to KiraLayers.canvas,
+                                        1.0f to KiraLayers.canvas,
                                     ),
                                 ),
                         )
@@ -406,9 +424,9 @@ fun KiraMobileScaffold(
                                 .background(
                                     Brush.verticalGradient(
                                         0.0f to Color.Transparent,
-                                        0.38f to colors.surface.copy(alpha = 0.72f),
-                                        0.76f to colors.surface.copy(alpha = 0.92f),
-                                        1.0f to colors.surface.copy(alpha = 0.98f),
+                                        0.38f to KiraLayers.canvas.copy(alpha = 0.72f),
+                                        0.76f to KiraLayers.canvas.copy(alpha = 0.92f),
+                                        1.0f to KiraLayers.canvas.copy(alpha = 0.98f),
                                     ),
                                 ),
                         )
@@ -441,7 +459,7 @@ private fun MobileTabs(destinations: List<KiraNavDestination>, compactLabels: Bo
     }
     AdaptiveNavigationBar(
         modifier = Modifier.testTag("nav.floating-bar"),
-        containerColor = colors.surface,
+        containerColor = KiraLayers.card,
         contentColor = colors.onSurfaceVariant,
         tonalElevation = 0.dp,
         iosItems = nativeItems,
@@ -460,7 +478,7 @@ private fun MobileTabs(destinations: List<KiraNavDestination>, compactLabels: Bo
                 modifier = Modifier.testTag(tab.testTag),
                 icon = {
                     Box(contentAlignment = Alignment.TopEnd) {
-                        KiraVectorIcon(tab.icon, tint, size = 20.dp)
+                        KiraVectorIcon(tab.icon, tint, size = 22.dp)
                         if (tab.badgeDot && !tab.selected) {
                             Box(
                                 Modifier

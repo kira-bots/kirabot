@@ -237,7 +237,12 @@ class BackupAndDiagnosticsTest {
             )
             val streamed = StringBuilder()
             val summary = assertIs<Outcome.Success<DiagnosticsSummary>>(
-                service.exportFullDebugLogs(maxPreviewChars = 512) { chunk ->
+                service.exportFullDebugLogs(
+                    maxPreviewChars = 512,
+                    daemonForensicLines = listOf(
+                        """{"v":1,"ts":1700,"src":"daemon","kind":"routine.tick","msg":"noop Authorization: Bearer sk-proj-daemonsecret123456"}""",
+                    ),
+                ) { chunk ->
                     streamed.append(chunk)
                 },
             ).value
@@ -245,17 +250,20 @@ class BackupAndDiagnosticsTest {
             assertTrue(flushed, "exportFullDebugLogs must flush KiraLog before streaming")
             val fullText = streamed.toString()
             assertEquals(fullText.encodeToByteArray().size.toLong(), summary.totalBytes)
-            assertTrue(summary.totalLines in 10L..20L, "Expected rotated ring lines, got ${summary.totalLines}")
+            assertTrue(summary.totalLines in 11L..25L, "Expected manifest + daemon + rotated ring lines, got ${summary.totalLines}")
             assertEquals(512, summary.previewText.length, "Preview text must stay capped at maxPreviewChars")
             assertTrue(summary.previewTruncated)
-            assertTrue("=== KIRA DIAGNOSTICS MANIFEST ===" in fullText)
-            assertTrue("=== RECENT EGRESS CSV ===" in fullText)
-            assertTrue("=== REDACTED DEBUG LOGS (JSONL) ===" in fullText)
+            val lines = fullText.lineSequence().filter { it.isNotBlank() }.toList()
+            assertEquals(summary.totalLines.toInt(), lines.size)
+            assertTrue(lines.all { it.startsWith("{") && it.endsWith("}") }, "Unified forensic export must be pure JSONL")
+            assertTrue(""""kind":"manifest"""" in lines.first())
+            assertTrue(lines.any { """"src":"daemon"""" in it && """"kind":"routine.tick"""" in it })
             assertFalse("rawtok_" in fullText)
+            assertFalse("daemonsecret123456" in fullText)
             assertFalse(LogRedactor.containsSensitivePattern(fullText))
             // Verify chronological order (.1 before .0) and rotation evicted oldest entries
             val seqs = Regex(""""seq":(\d+)""").findAll(fullText).map { it.groupValues[1].toInt() }.toList()
-            assertEquals(summary.totalLines.toInt(), seqs.size)
+            assertTrue(seqs.size >= 10, "Expected rotated disk ring lines, got ${seqs.size}")
             assertEquals(seqs.sorted(), seqs)
             assertTrue(seqs.first() > 1, "Expected oldest entries evicted across rotation")
             assertEquals(40, seqs.last())

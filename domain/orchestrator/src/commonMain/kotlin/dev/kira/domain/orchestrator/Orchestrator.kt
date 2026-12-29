@@ -816,28 +816,61 @@ class Orchestrator(
                     )
                     if (existing != null) {
                         val duration = clock.nowMillis() - t0
-                        store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.SUCCEEDED.wire, existing.id, duration)
                         val alreadyDone = existing.state == EffectState.SUCCEEDED.wire ||
                             existing.state == EffectState.RECONCILED_SUCCEEDED.wire
+                        val alreadyDenied = existing.state == EffectState.DENIED.wire
+                        val alreadyFailed = existing.state == EffectState.FAILED.wire ||
+                            existing.state == EffectState.RECONCILED_FAILED.wire
+                        store.runs.finishToolCall(
+                            row.id,
+                            spaceId.value,
+                            if (alreadyDenied) ToolCallStatus.DENIED.wire else if (alreadyFailed) ToolCallStatus.FAILED.wire else ToolCallStatus.SUCCEEDED.wire,
+                            existing.id,
+                            duration,
+                        )
                         val dedupJson = buildJsonObject {
-                            put("status", if (alreadyDone) "already_executed" else "awaiting_approval")
+                            put(
+                                "status",
+                                when {
+                                    alreadyDone -> "already_executed"
+                                    alreadyDenied -> "already_denied"
+                                    alreadyFailed -> "already_failed"
+                                    else -> "awaiting_approval"
+                                },
+                            )
                             put("effect_id", existing.id)
-                            if (alreadyDone) {
-                                existing.last_error?.takeIf { it.isNotBlank() }?.let { put("result", it.take(3_000)) }
-                                put(
-                                    "note",
-                                    "This exact approved action already succeeded for this user message. Do NOT propose or repeat it; use the result above and respond to the user.",
-                                )
-                            } else {
-                                put("note", "This exact action is already awaiting user approval.")
+                            when {
+                                alreadyDone -> {
+                                    existing.last_error?.takeIf { it.isNotBlank() }?.let { put("result", it.take(3_000)) }
+                                    put(
+                                        "note",
+                                        "This exact approved action already succeeded for this user message. Do NOT propose or repeat it; use the result above and respond to the user.",
+                                    )
+                                }
+                                alreadyDenied -> {
+                                    put(
+                                        "note",
+                                        "The user already denied this exact action for this user message. Do NOT propose or repeat it; respect the denial and respond concisely.",
+                                    )
+                                }
+                                alreadyFailed -> {
+                                    existing.last_error?.takeIf { it.isNotBlank() }?.let { put("error", it.take(1_000)) }
+                                    put(
+                                        "note",
+                                        "This exact action already failed for this user message. Do NOT blindly repeat it; report the failure or try a different approach.",
+                                    )
+                                }
+                                else -> {
+                                    put("note", "This exact action is already awaiting user approval.")
+                                }
                             }
                         }.toString()
                         return ToolExecResult(
                             callId = call.callId,
                             toolName = call.name,
                             wrappedContent = dedupJson,
-                            isError = false,
-                            awaitingApproval = !alreadyDone,
+                            isError = alreadyDenied || alreadyFailed,
+                            awaitingApproval = !alreadyDone && !alreadyDenied && !alreadyFailed,
                         )
                     }
                     val proposalOutcome = effectBroker.propose(outcome.request)
@@ -981,6 +1014,9 @@ class Orchestrator(
         val states = listOf(
             EffectState.SUCCEEDED.wire,
             EffectState.RECONCILED_SUCCEEDED.wire,
+            EffectState.DENIED.wire,
+            EffectState.FAILED.wire,
+            EffectState.RECONCILED_FAILED.wire,
             EffectState.AWAITING_APPROVAL.wire,
             EffectState.APPROVED.wire,
             EffectState.DISPATCHING.wire,

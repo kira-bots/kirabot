@@ -1051,11 +1051,18 @@ class Orchestrator(
             .filter { it.key !in ignoredKeys }
             .sortedBy { it.key }
             .joinToString("&") { (k, v) ->
-                val rawVal = (v as? JsonPrimitive)?.contentOrNull ?: v.toString()
+                val rawVal = (v as? JsonPrimitive)?.contentOrNull ?: canonicalElementString(v)
                 val normVal = if (k == "ref") rawVal.trim().removePrefix("@").lowercase() else rawVal.trim()
                 "$k=$normVal"
             }
         return "$kind|$target|$normalized"
+    }
+
+    private fun canonicalElementString(el: kotlinx.serialization.json.JsonElement): String = when (el) {
+        is JsonObject -> el.entries.sortedBy { it.key }
+            .joinToString(prefix = "{", postfix = "}") { (k, v) -> "${JsonPrimitive(k)}:${canonicalElementString(v)}" }
+        is kotlinx.serialization.json.JsonArray -> el.joinToString(prefix = "[", postfix = "]") { canonicalElementString(it) }
+        else -> el.toString()
     }
 
     private fun errorJson(code: String, message: String): String = buildJsonObject {

@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.kira.ui.designsystem.resources.*
 import dev.kira.ui.kit.theme.Kira
 import kotlinx.serialization.json.*
@@ -44,14 +45,14 @@ private fun tone(value: String) = when (value.lowercase()) {
 private fun RichText(value: String, heading: Boolean = false) {
     if (value.isNotBlank()) Text(
         value, color = Kira.colors.onSurface,
-        style = (if (heading) Kira.typography.title else Kira.typography.body).copy(textDirection = TextDirection.Content),
+        style = (if (heading) Kira.typography.title else Kira.typography.body).copy(textDirection = TextDirection.Content, lineHeight = 23.sp),
     )
 }
 
 @Composable
 private fun CodePreview(code: String) {
     val colors = Kira.colors
-    Column(Modifier.fillMaxWidth().background(colors.surface, RoundedCornerShape(10.dp)).padding(8.dp)) {
+    Column(Modifier.fillMaxWidth().background(KiraLayers.canvas, RoundedCornerShape(14.dp)).padding(12.dp)) {
         code.lines().take(200).forEach { line ->
             val tint = when (line.firstOrNull()) {
                 '+' -> colors.success
@@ -77,7 +78,7 @@ private fun Fields(items: List<JsonObject>, metrics: Boolean) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     group.forEach { item ->
                         val value = item.field("value")
-                        Column(Modifier.weight(1f).fillMaxHeight().background(Kira.colors.surface, RoundedCornerShape(12.dp)).padding(10.dp),
+                        Column(Modifier.weight(1f).fillMaxHeight().background(KiraLayers.canvas, RoundedCornerShape(14.dp)).padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(item.field("label"), style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
                             RichText(value, heading = metrics)
@@ -133,7 +134,7 @@ private fun Sparkline(data: JsonObject) {
     val range = points.max().toDouble() - low
     val ink = Kira.colors.primary
     RichText(points.last().toString(), true)
-    Canvas(Modifier.fillMaxWidth().height(64.dp).padding(3.dp)) {
+    Canvas(Modifier.fillMaxWidth().height(86.dp).padding(6.dp)) {
         fun point(i: Int): Offset {
             val fraction = i.toFloat() / points.lastIndex
             val y = if (range == 0.0) 0.5f else ((points[i] - low) / range).toFloat()

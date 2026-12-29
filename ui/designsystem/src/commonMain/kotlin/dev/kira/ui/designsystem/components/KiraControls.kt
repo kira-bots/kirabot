@@ -173,11 +173,11 @@ fun KiraButton(
 ) {
     val colors = Kira.colors
     if (style == KiraButtonStyle.Secondary) {
-        // Soft tonal capsule/pill backed by NativeCmpKit adaptiveClickable; crisp 1dp border in Light theme.
-        val shape = RoundedCornerShape(999.dp)
+        // Keep secondary actions quieter than the primary call to action.
+        val shape = RoundedCornerShape(14.dp)
         val interactive = enabled && !busy
         val bg = if (interactive) {
-            colors.surfaceElevated
+            colors.primary.copy(alpha = 0.075f)
         } else if (colors.isDark) {
             colors.surfaceVariant
         } else {
@@ -444,7 +444,7 @@ fun KiraDialog(
             null
         },
         shape = RoundedCornerShape(KiraRadius.l),
-        containerColor = Kira.colors.surfaceElevated,
+        containerColor = KiraLayers.raised,
         titleContentColor = Kira.colors.onSurface,
         textContentColor = Kira.colors.onSurfaceVariant,
         tonalElevation = 0.dp,
@@ -506,7 +506,7 @@ fun KiraSheet(
             .kiraWindowSemantics()
             .kiraSheetSurfaceSizing(),
         adaptiveSheetState = state,
-        containerColor = Kira.colors.surfaceElevated,
+        containerColor = KiraLayers.canvas,
     ) {
         ConfigureKiraSheetPresentation(preferHalfHeight)
         if (sheetFillsPresentationSurface) {
@@ -519,7 +519,7 @@ fun KiraSheet(
                     .consumeWindowInsets(WindowInsets.ime)
                     .then(sheetKeyboardDismissModifier),
             ) {
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(12.dp))
                 content(close)
             }
         } else {
@@ -586,7 +586,7 @@ fun BoxScope.KiraMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<Kira
         iosItems = rememberNativeMenuItems(items, onDismiss),
         modifier = modifier.kiraWindowSemantics(),
         shape = RoundedCornerShape(KiraRadius.l),
-        containerColor = Kira.colors.surfaceElevated,
+        containerColor = KiraLayers.raised,
         border = BorderStroke(1.dp, Kira.colors.borderSubtle),
     ) {
         items.forEach { item ->

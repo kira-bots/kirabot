@@ -1,5 +1,6 @@
 package dev.kira.ui.settings
 
+import dev.kira.ui.designsystem.components.KiraLayers
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -418,7 +419,7 @@ fun SettingsScreen(
                             ?: stringResource(Res.string.settings_group_voice_web_subtitle)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             SettingsSectionLabel(stringResource(Res.string.settings_section_ai))
-                            KiraCard(containerColor = colors.surfaceVariant) {
+                            KiraCard {
                                 SettingsGroupRow(
                                     title = stringResource(Res.string.settings_group_models_title),
                                     subtitle = modelsSummary,
@@ -456,7 +457,7 @@ fun SettingsScreen(
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             SettingsSectionLabel(stringResource(Res.string.settings_section_connections))
-                            KiraCard(containerColor = colors.surfaceVariant) {
+                            KiraCard {
                                 SettingsGroupRow(
                                     title = stringResource(Res.string.settings_group_execution_sync_title),
                                     subtitle = execSummary,
@@ -499,7 +500,7 @@ fun SettingsScreen(
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             SettingsSectionLabel(stringResource(Res.string.settings_section_app))
-                            KiraCard(containerColor = colors.surfaceVariant) {
+                            KiraCard {
                                 SettingsGroupRow(
                                     title = stringResource(Res.string.settings_group_appearance_title),
                                     subtitle = appearanceSummary,
@@ -623,8 +624,8 @@ fun SettingsScreen(
                         horizontal = KiraSpacing.l,
                         vertical = overlay.calculateBottomPadding() + KiraSpacing.m,
                     )
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.surfaceElevated)
+                    .clip(RoundedCornerShape(19.dp))
+                    .background(KiraLayers.card)
                     .padding(4.dp),
             ) {
                 SettingsStatusPill(status, modifier = Modifier.testTag("settings.status"))
@@ -837,8 +838,8 @@ internal fun SettingsIconBadge(
     Box(
         modifier = modifier
             .size(30.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(tint.copy(alpha = if (colors.isDark) 0.16f else 0.12f)),
+            .clip(RoundedCornerShape(10.dp))
+            .background(tint.copy(alpha = if (colors.isDark) 0.20f else 0.10f)),
         contentAlignment = Alignment.Center,
     ) {
         KiraVectorIcon(kind = icon, tint = tint, size = 16.dp)

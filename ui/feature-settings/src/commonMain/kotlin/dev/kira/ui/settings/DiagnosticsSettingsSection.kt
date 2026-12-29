@@ -76,7 +76,7 @@ internal fun LazyListScope.diagnosticsSettingsSection(
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsSectionLabel(stringResource(Res.string.settings_section_debugging))
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 SettingsToggleRow(
                     title = stringResource(Res.string.settings_debug_mode_title),
                     subtitle = stringResource(Res.string.settings_debug_mode_subtitle),
@@ -120,7 +120,7 @@ internal fun LazyListScope.diagnosticsSettingsSection(
         val strings = LocalKiraStrings.current
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsSectionLabel(stringResource(Res.string.settings_section_support))
-            KiraCard(containerColor = colors.surfaceVariant) {
+            KiraCard {
                 SettingsGroupRow(
                     title = stringResource(Res.string.settings_debug_export_full),
                     subtitle = stringResource(Res.string.create_a_redacted_troubleshooting_report_wit),

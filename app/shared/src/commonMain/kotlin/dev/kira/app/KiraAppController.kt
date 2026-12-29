@@ -7921,10 +7921,10 @@ class KiraAppController(
             (rt.routeSelector.select(ModelRole.MAIN, spaceDefaultRouteId = spaceDefault) is Outcome.Success)
 
         val activeMems = rt.memoryService.listActive(sid).map {
-            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive", it.pinned)
+            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive", it.pinned, confidence = it.confidence)
         }
         val pendingMems = rt.memoryService.listPendingConfirmation(sid).map {
-            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive", it.pinned)
+            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive", it.pinned, confidence = it.confidence)
         }
         val spaceNotes = rt.store.read {
             val checklistsByNote = rt.store.notes.listChecklistForSpace(sid.value)

@@ -285,7 +285,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
         )
     },
     GalleryEntry("chat-hitl", "HITL approval & streaming state", GalleryCategory.CHAT) {
-        KiraCard(containerColor = Kira.colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        KiraCard(modifier = Modifier.fillMaxWidth()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KiraStatusPill("Approval required", tone = KiraPillTone.WARNING, showDot = true)
                 KiraStatusPill("oblien", tone = KiraPillTone.NEUTRAL)
@@ -335,7 +335,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
         var priority by remember { mutableStateOf("medium") }
         var retentionCap by remember { mutableIntStateOf(50) }
         var visibleCount by remember { mutableIntStateOf(3) }
-        KiraCard(containerColor = Kira.colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        KiraCard(modifier = Modifier.fillMaxWidth()) {
             Text("Notification priority", style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("high" to "High · Ringtone", "medium" to "Medium · Ping", "low" to "Low · Silent").forEach { (k, lbl) ->
@@ -366,7 +366,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
         GalleryState("schedule-history", "Priority: $priority · Cap: $retentionCap · Rows: $visibleCount")
     },
     GalleryEntry("schedule-automations", "Active automation pill & reusable script card", GalleryCategory.SCHEDULES) {
-        KiraCard(containerColor = Kira.colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        KiraCard(modifier = Modifier.fillMaxWidth()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 KiraStatusPill("Active · Every 2 min", tone = KiraPillTone.SUCCESS, showDot = true)
                 KiraStatusPill("python3", tone = KiraPillTone.ACCENT)
@@ -385,7 +385,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
         RichGallery()
     },
     GalleryEntry("browser-bar", "Live browser bar (Phone / Daemon) & Passkey notice", GalleryCategory.BROWSER) {
-        KiraCard(containerColor = Kira.colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        KiraCard(modifier = Modifier.fillMaxWidth()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 KiraStatusPill("Daemon · oblien", tone = KiraPillTone.ACCENT, showDot = true)
                 KiraStatusPill("Human Control · AI Blind", tone = KiraPillTone.WARNING, showDot = true)
@@ -419,7 +419,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
                 KiraChip(label = sp, selected = selectedSpace == sp, onClick = { selectedSpace = sp })
             }
         }
-        KiraCard(containerColor = Kira.colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        KiraCard(modifier = Modifier.fillMaxWidth()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 KiraStatusPill("Preference", tone = KiraPillTone.ACCENT)
                 KiraStatusPill("High confidence", tone = KiraPillTone.SUCCESS)
@@ -443,7 +443,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
     // --- 6. Workspaces, MCP & Settings ---
     GalleryEntry("workspaces-settings", "Paired daemon, MCP server & settings rows", GalleryCategory.WORKSPACES) {
         var remoteOffload by remember { mutableStateOf(true) }
-        KiraCard(containerColor = Kira.colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+        KiraCard(modifier = Modifier.fillMaxWidth()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 KiraStatusPill("Online · oblien", tone = KiraPillTone.SUCCESS, showDot = true)
                 KiraStatusPill("v0.2.3", tone = KiraPillTone.ACCENT)

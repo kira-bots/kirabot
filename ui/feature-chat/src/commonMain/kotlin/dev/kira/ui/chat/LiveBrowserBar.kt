@@ -1,5 +1,6 @@
 package dev.kira.ui.chat
 
+import dev.kira.ui.designsystem.components.KiraLayers
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import dev.kira.browser.ui.BrowserUiColors
@@ -48,10 +49,10 @@ fun KiraLiveBrowserBar(
         onSyncToWorkspace = onSyncToWorkspace,
         modifier = modifier,
         colors = BrowserUiColors(
-            surface = c.surface,
-            surfaceElevated = c.surfaceElevated,
-            surfaceVariant = c.surfaceVariant,
-            borderSubtle = c.borderSubtle,
+            surface = KiraLayers.canvas,
+            surfaceElevated = KiraLayers.card,
+            surfaceVariant = KiraLayers.raised,
+            borderSubtle = KiraLayers.line,
             primary = c.primary,
             onPrimary = c.onPrimary,
             onSurface = c.onSurface,

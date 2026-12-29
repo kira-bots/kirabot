@@ -212,7 +212,7 @@ fun KiraMobileScaffold(
                     else -> Modifier.nestedScroll(nativeScroll).nestedScroll(scrollBehavior.nestedScrollConnection)
                 },
             ),
-            containerColor = colors.surface,
+            containerColor = KiraLayers.canvas,
             contentColor = colors.onSurface,
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
@@ -232,7 +232,7 @@ fun KiraMobileScaffold(
                             if (!materialCollapsed) {
                                 Text(
                                     title,
-                                    style = Kira.typography.title,
+                                    style = Kira.typography.title.copy(fontSize = 18.sp, lineHeight = 23.sp),
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
@@ -277,11 +277,11 @@ fun KiraMobileScaffold(
                                 KiraMenu(menuOpen, onDismiss = { menuOpen = false }, items = menu)
                             }
                         },
-                        expandedHeight = with(LocalDensity.current) { maxOf(48.dp, Kira.typography.title.lineHeight.toDp() + 12.dp) },
+                        expandedHeight = with(LocalDensity.current) { maxOf(44.dp, Kira.typography.title.lineHeight.toDp() + 12.dp) },
                         scrollBehavior = scrollBehavior.takeIf { collapse && !reverseScrollCollapse },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = colors.surface,
-                            scrolledContainerColor = colors.surface,
+                            containerColor = KiraLayers.canvas,
+                            scrolledContainerColor = KiraLayers.canvas,
                             titleContentColor = colors.onSurface,
                         ),
                         iosTitle = title,
@@ -373,9 +373,9 @@ fun KiraMobileScaffold(
                                 .height(scrimHeight)
                                 .background(
                                     Brush.verticalGradient(
-                                        0.0f to colors.surface.copy(alpha = topBackdropAlpha),
-                                        solidStop to colors.surface.copy(alpha = topBackdropAlpha),
-                                        (solidStop + (1f - solidStop) * 0.5f) to colors.surface.copy(alpha = 0.55f * scrimAlpha),
+                                        0.0f to KiraLayers.canvas.copy(alpha = topBackdropAlpha),
+                                        solidStop to KiraLayers.canvas.copy(alpha = topBackdropAlpha),
+                                        (solidStop + (1f - solidStop) * 0.5f) to KiraLayers.canvas.copy(alpha = 0.55f * scrimAlpha),
                                         1.0f to Color.Transparent,
                                     ),
                                 ),
@@ -390,9 +390,9 @@ fun KiraMobileScaffold(
                                 .background(
                                     Brush.verticalGradient(
                                         0.0f to Color.Transparent,
-                                        0.28f to colors.surface.copy(alpha = 0.88f),
-                                        0.55f to colors.surface,
-                                        1.0f to colors.surface,
+                                        0.28f to KiraLayers.canvas.copy(alpha = 0.88f),
+                                        0.55f to KiraLayers.canvas,
+                                        1.0f to KiraLayers.canvas,
                                     ),
                                 ),
                         )
@@ -406,9 +406,9 @@ fun KiraMobileScaffold(
                                 .background(
                                     Brush.verticalGradient(
                                         0.0f to Color.Transparent,
-                                        0.38f to colors.surface.copy(alpha = 0.72f),
-                                        0.76f to colors.surface.copy(alpha = 0.92f),
-                                        1.0f to colors.surface.copy(alpha = 0.98f),
+                                        0.38f to KiraLayers.canvas.copy(alpha = 0.72f),
+                                        0.76f to KiraLayers.canvas.copy(alpha = 0.92f),
+                                        1.0f to KiraLayers.canvas.copy(alpha = 0.98f),
                                     ),
                                 ),
                         )
@@ -441,7 +441,7 @@ private fun MobileTabs(destinations: List<KiraNavDestination>, compactLabels: Bo
     }
     AdaptiveNavigationBar(
         modifier = Modifier.testTag("nav.floating-bar"),
-        containerColor = colors.surface,
+        containerColor = KiraLayers.card,
         contentColor = colors.onSurfaceVariant,
         tonalElevation = 0.dp,
         iosItems = nativeItems,
@@ -460,7 +460,7 @@ private fun MobileTabs(destinations: List<KiraNavDestination>, compactLabels: Bo
                 modifier = Modifier.testTag(tab.testTag),
                 icon = {
                     Box(contentAlignment = Alignment.TopEnd) {
-                        KiraVectorIcon(tab.icon, tint, size = 20.dp)
+                        KiraVectorIcon(tab.icon, tint, size = 22.dp)
                         if (tab.badgeDot && !tab.selected) {
                             Box(
                                 Modifier

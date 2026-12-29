@@ -1,5 +1,6 @@
 package dev.kira.ui.onboarding
 
+import dev.kira.ui.designsystem.components.KiraLayers
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -117,7 +118,7 @@ fun OnboardingScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.surface)
+            .background(KiraLayers.canvas)
             .safeDrawingPadding()
             .padding(horizontal = KiraSpacing.l)
             .testTag("onboarding.root"),
@@ -162,11 +163,11 @@ fun OnboardingScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                KiraLogoMark(size = if (step == 0) 76.dp else 56.dp, modifier = Modifier.testTag("onboarding.brand"))
+                KiraLogoMark(size = if (step == 0) 86.dp else 60.dp, modifier = Modifier.testTag("onboarding.brand"))
                 Text(
                     text = headline,
                     modifier = Modifier.fillMaxWidth(),
-                    style = Kira.typography.title,
+                    style = Kira.typography.display,
                     color = colors.onSurface,
                     textAlign = TextAlign.Center,
                 )
@@ -187,7 +188,7 @@ fun OnboardingScreen(
                     Box(
                         modifier = Modifier
                             .height(5.dp)
-                            .width(if (idx == step) 20.dp else 5.dp)
+                            .width(if (idx == step) 28.dp else 7.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(
                                 if (idx == step) {
@@ -201,7 +202,7 @@ fun OnboardingScreen(
             }
 
             KiraCard(
-                containerColor = colors.surfaceElevated,
+                containerColor = KiraLayers.card,
                 borderColor = colors.borderSubtle,
             ) {
                 when (step) {

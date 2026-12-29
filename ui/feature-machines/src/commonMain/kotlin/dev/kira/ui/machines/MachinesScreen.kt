@@ -298,7 +298,6 @@ fun MachinesScreen(
             if (onOpenAutomations != null) {
                 item(key = "automations-hub-entry") {
                     KiraCard(
-                        containerColor = Kira.colors.surfaceVariant,
                         modifier = Modifier
                             .fillMaxWidth()
                             .kiraClickable(role = Role.Button, onClick = onOpenAutomations)
@@ -359,7 +358,6 @@ fun MachinesScreen(
                         else -> null
                     }
                     KiraCard(
-                        containerColor = Kira.colors.surfaceVariant,
                         modifier = Modifier.fillMaxWidth().testTag("machines.daemon.${d.id}"),
                     ) {
                         Row(
@@ -367,6 +365,7 @@ fun MachinesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            KiraVectorIcon(kind = KiraIconKind.MACHINES, tint = Kira.colors.primary, size = 21.dp)
                             Text(
                                 text = d.label.ifBlank { d.id },
                                 style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
@@ -384,7 +383,7 @@ fun MachinesScreen(
                                 itemVerticalAlignment = Alignment.CenterVertically,
                             ) {
                                 transportBadge?.let { (label, tone) ->
-                                    KiraStatusPill(label, tone = tone)
+                                    KiraStatusPill(label, tone = tone, showDot = true)
                                 }
                                 val sysMeta = listOfNotNull(
                                     d.version.takeIf { it.isNotBlank() }?.let { "v$it" },
@@ -716,7 +715,6 @@ fun MachinesScreen(
                     )
                 }
                 KiraCard(
-                    containerColor = Kira.colors.surfaceVariant,
                     onClick = {
                         pendingConnectAction = onAddDaemon
                         close()
@@ -735,7 +733,6 @@ fun MachinesScreen(
                     )
                 }
                 KiraCard(
-                    containerColor = Kira.colors.surfaceVariant,
                     onClick = {
                         pendingConnectAction = onAddMachine
                         close()

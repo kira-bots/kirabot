@@ -2,6 +2,7 @@
 
 package dev.kira.ui.memory
 
+import dev.kira.ui.designsystem.components.KiraLayers
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -77,6 +78,8 @@ import dev.kira.ui.designsystem.i18n.KiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.memory_confidence_fmt
+import kotlin.math.roundToInt
 import dev.kira.ui.designsystem.resources.commitments
 import dev.kira.ui.designsystem.resources.confirm_details_kira_noticed_before_saving
 import dev.kira.ui.designsystem.resources.dismiss
@@ -198,6 +201,7 @@ data class MemoryItemUi(
     val status: String,
     val sensitive: Boolean,
     val pinned: Boolean = false,
+    val confidence: Double? = null,
 )
 
 @Immutable
@@ -705,14 +709,15 @@ fun MemoryScreen(
                             val detailsDesc = stringResource(Res.string.memory_details_named, mem.displayText)
                             val openDetails = { memoryToInspect = MemoryInspection(mem.id) }
                             val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
-                            val shape = RoundedCornerShape(14.dp)
+                            val shape = RoundedCornerShape(18.dp)
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = KiraSpacing.l)
                                     .clip(shape)
-                                    .background(Kira.colors.surfaceVariant)
-                                    .padding(horizontal = 14.dp, vertical = 11.dp)
+                                    .background(KiraLayers.card)
+                                    .border(0.5.dp, KiraLayers.line, shape)
+                                    .padding(horizontal = 16.dp, vertical = 13.dp)
                                     .testTag("memory.item.${mem.id}"),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -747,14 +752,10 @@ fun MemoryScreen(
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                         itemVerticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(
-                                            text = "${memoryTypeLabel(mem.type)} · $scopeLabel",
-                                            style = Kira.typography.caption.copy(
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                            ),
-                                            color = Kira.colors.primary.copy(alpha = 0.9f),
-                                        )
+                                        KiraStatusPill("${memoryTypeLabel(mem.type)} · $scopeLabel", tone = KiraPillTone.ACCENT)
+                                        mem.confidence?.takeIf { it in 0.0..1.0 }?.let {
+                                            KiraStatusPill(stringResource(Res.string.memory_confidence_fmt, (it * 100).roundToInt()))
+                                        }
                                         if (mem.pinned) {
                                             KiraStatusPill(stringResource(Res.string.memory_pinned), tone = KiraPillTone.SUCCESS)
                                         }
@@ -839,7 +840,6 @@ fun MemoryScreen(
                                 else -> if (entry.staleDays != null) KiraPillTone.WARNING else KiraPillTone.ACCENT
                             }
                             KiraCard(
-                                containerColor = Kira.colors.surfaceVariant,
                                 borderColor = if (entry.staleDays != null) Kira.colors.warning.copy(alpha = 0.3f) else Color.Transparent,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("life_hub.item.${entry.id}"),
                             ) {
@@ -946,7 +946,6 @@ fun MemoryScreen(
                     } else {
                         items(state.notes, key = { "note:${it.id}" }) { note ->
                             KiraCard(
-                                containerColor = Kira.colors.surfaceVariant,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("memory.note.${note.id}"),
                             ) {
                                 Row(
@@ -1013,7 +1012,6 @@ fun MemoryScreen(
                         items(state.reminders, key = { "rem:${it.id}" }) { rem ->
                             val isDone = rem.state == "done"
                             KiraCard(
-                                containerColor = Kira.colors.surfaceVariant,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("memory.reminder.${rem.id}"),
                             ) {
                                 Row(
@@ -1109,7 +1107,6 @@ fun MemoryScreen(
                     } else {
                         items(state.knowledgeDocs, key = { "doc:${it.docId}" }) { doc ->
                             KiraCard(
-                                containerColor = Kira.colors.surfaceVariant,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("memory.doc.${doc.docId}"),
                             ) {
                                 Row(
@@ -1229,7 +1226,6 @@ fun MemoryScreen(
                                 stringResource(Res.string.memory_trash_days_left, item.daysRemaining)
                             }
                             KiraCard(
-                                containerColor = Kira.colors.surfaceVariant,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("memory.trash.${item.kind}.${item.id}"),
                             ) {
                                 FlowRow(

@@ -2,6 +2,7 @@
 
 package dev.kira.ui.chat
 
+import dev.kira.ui.designsystem.components.KiraLayers
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -349,9 +350,8 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
                 role = Role.Button,
                 onClick = onClick,
             )
-            .heightIn(min = 34.dp)
-            .padding(vertical = 2.dp)
-            .background(if (warn) Kira.colors.warning.copy(alpha = 0.14f) else Kira.colors.surfaceElevated, shape)
+            .heightIn(min = 26.dp)
+            .background(if (warn) Kira.colors.warning.copy(alpha = 0.14f) else KiraLayers.raised, shape)
             .then(
                 when {
                     warn -> Modifier.border(0.75.dp, Kira.colors.warning.copy(alpha = 0.6f), shape)
@@ -359,18 +359,19 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
                     else -> Modifier
                 },
             )
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         KiraVectorIcon(kind = KiraIconKind.SPARKLES, tint = if (warn) Kira.colors.warning else Kira.colors.accent, size = 13.dp)
         Text(
             text = label,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
             color = Kira.colors.onSurface,
             modifier = Modifier.weight(1f, fill = false).testTag("chat.route").clearAndSetSemantics {},
         )
-        KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = Kira.colors.onSurfaceVariant, size = 12.dp)
+        KiraVectorIcon(kind = KiraIconKind.CHEVRON_DOWN, tint = Kira.colors.onSurfaceVariant, size = 11.dp)
     }
 }
 

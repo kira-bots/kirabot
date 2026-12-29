@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
+import dev.kira.ui.designsystem.components.KiraProgress
 import dev.kira.ui.designsystem.components.KiraCard
 import dev.kira.ui.designsystem.components.KiraChip
 import dev.kira.ui.designsystem.components.KiraCircleIconButton
@@ -253,13 +254,16 @@ private typealias SubmitOperation = (AutomationRow, AutomationOperation, () -> U
 
 @Composable
 private fun PendingOperation(operation: AutomationOperation) {
-    KiraStatusPill(stringResource(when (operation) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        KiraProgress(Modifier.size(13.dp))
+        KiraStatusPill(stringResource(when (operation) {
         AutomationOperation.STOP -> Res.string.rich_stop
         AutomationOperation.PAUSE -> Res.string.rich_pause
         AutomationOperation.RESUME -> Res.string.rich_resume
         AutomationOperation.RUN -> Res.string.rich_running
         AutomationOperation.DELETE -> Res.string.rich_delete
-    }), tone = KiraPillTone.ACCENT, showDot = true)
+        }), tone = KiraPillTone.ACCENT)
+    }
 }
 
 private fun AutomationsHubUiState.routine(row: AutomationRow) =
@@ -387,11 +391,12 @@ internal fun ScriptsAutomationsSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 5.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 KiraSectionHeader(
+                    icon = KiraIconKind.TERMINAL,
                     title = stringResource(Res.string.automations_title),
                     subtitle = stringResource(Res.string.automations_subtitle),
                     modifier = Modifier.weight(1f),
@@ -564,7 +569,6 @@ private fun ActiveSchedulesTab(
         val item = original.copy(enabled = operation?.enabled ?: original.enabled)
         val available = operation == null && !item.busy
         KiraCard(
-            containerColor = Kira.colors.surfaceVariant,
             modifier = Modifier.fillMaxWidth().testTag("automations.routine.${item.routineId}"),
         ) {
             Row(
@@ -816,7 +820,6 @@ private fun SavedScriptsTab(
         val operation = pending[row]
         val available = operation == null && !script.busy
         KiraCard(
-            containerColor = Kira.colors.surfaceVariant,
             modifier = Modifier.fillMaxWidth().testTag("automations.script.${script.id}"),
         ) {
             Row(
@@ -936,7 +939,6 @@ private fun ScheduleScriptCard(
     var argsJson by remember(script.id) { mutableStateOf(script.defaultArgsJson.ifBlank { "{}" }) }
 
     KiraCard(
-        containerColor = Kira.colors.surfaceVariant,
         modifier = Modifier.fillMaxWidth().testTag("automations.schedule.form"),
     ) {
         Text(
@@ -1120,7 +1122,6 @@ private fun ScriptEditorCard(
     }
 
     KiraCard(
-        containerColor = Kira.colors.surfaceVariant,
         modifier = Modifier.fillMaxWidth().testTag("automations.script.editor"),
     ) {
         Text(
@@ -1227,7 +1228,6 @@ private fun RecentHistoryTab(
             else -> Res.string.automations_status_action to KiraPillTone.SUCCESS
         }
         KiraCard(
-            containerColor = Kira.colors.surfaceVariant,
             modifier = Modifier.fillMaxWidth().testTag("automations.history.${run.id}"),
         ) {
             FlowRow(
@@ -1311,11 +1311,12 @@ internal fun ScheduleHistorySheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 5.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 KiraSectionHeader(
+                    icon = KiraIconKind.TERMINAL,
                     title = state.title.ifBlank { stringResource(Res.string.schedule_history_title) },
                     subtitle = if (state.total > 0) {
                         stringResource(Res.string.schedule_history_showing_fmt, state.runs.size, state.total)
@@ -1409,7 +1410,6 @@ internal fun ScheduleHistorySheet(
                             else -> Res.string.automations_status_action to KiraPillTone.SUCCESS
                         }
                         KiraCard(
-                            containerColor = Kira.colors.surfaceVariant,
                             modifier = Modifier.fillMaxWidth().testTag("schedule.history.row.${run.id}"),
                         ) {
                             FlowRow(

@@ -543,6 +543,7 @@ def run_tour(tour: TourDriver) -> None:
             distance=0.7,
             repeats=3,
         )
+    tour.capture("04a-thinking-collapsed.png", "Collapsed reasoning and tool summary")
     if tour.click_any(
         [
             {"label_contains": "2 tools", "visible": True},
@@ -560,6 +561,10 @@ def run_tour(tour: TourDriver) -> None:
             repeats=1,
         )
         tour.capture("04-chat-worklog-markdown-table.png", "Expanded Work Log Accordion & Markdown Table")
+        reasoning = {"label_contains": "Inspected :ui:designsystem", "visible": True}
+        if tour.click_any([reasoning], timeout_ms=3500, step="collapse reasoning body"):
+            tour.wait_for(reasoning, state="absent", timeout_ms=3000)
+            tour.capture("04b-thinking-after-tap.png", "Reasoning after tapping the body")
     else:
         tour.capture("04-chat-worklog-markdown-table.png", "Rich Markdown & Work Log View", note="accordion fallback")
 

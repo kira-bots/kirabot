@@ -2,6 +2,7 @@
 
 package dev.kira.ui.chat
 
+import dev.kira.ui.designsystem.components.KiraLayers
 import dev.kira.ui.designsystem.components.richChatPreview
 
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -626,7 +627,7 @@ fun ChatScreen(
             imeBottom + 4.dp
         } else {
             val tabBottom = overlayInsets.calculateBottomPadding()
-            if (tabBottom > navBottom) tabBottom + 12.dp else (navBottom - 12.dp).coerceAtLeast(8.dp)
+            if (tabBottom > navBottom) tabBottom + 6.dp else (navBottom - 12.dp).coerceAtLeast(8.dp)
         }
         val keepControlsVisible = noModelConfigured || state.issue != null || state.isIncognito || state.messages.isEmpty()
         val collapseControls = chromeHidden && !keepControlsVisible && !scrollControls
@@ -667,116 +668,109 @@ fun ChatScreen(
                             modifier = Modifier.testTag("chat.incognito.badge"),
                         )
                     }
-                    if (!state.isHomeChat && organize.title.isNotBlank() && state.activeChatId != null && chatActions !== ChatActions.None) {
-                        val titleDisplay = localizedChatTitle(organize.title, isHome = false)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 28.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .kiraClickable(
-                                    shape = RoundedCornerShape(8.dp),
-                                    role = Role.Button,
-                                    contentDescriptionText = titleDisplay,
-                                    onClick = { showChatActions = true },
-                                )
-                                .padding(horizontal = 4.dp, vertical = 4.dp)
-                                .testTag("chat.active-title"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text(
-                                text = titleDisplay,
-                                style = Kira.typography.caption.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    textDirection = TextDirection.Content,
-                                ),
-                                color = colors.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics {},
-                            )
-                            KiraVectorIcon(
-                                kind = KiraIconKind.EDIT,
-                                tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
-                                size = 11.dp,
-                            )
-                        }
-                    }
-                    // Compact control bar: fits on one crisp row in standard sizes and wraps cleanly inside the top
-                    // scrim at 2x accessibility font scale so long model/space names never clip.
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        FlowRow(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            itemVerticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (!state.isHomeChat && state.activeChatId != null && onBackToHome != null) {
-                                val backDesc = state.parentChatTitle?.takeIf { it.isNotBlank() }?.let {
-                                    stringResource(Res.string.chat_parent_back_fmt, it)
-                                } ?: stringResource(Res.string.chat_back_to_home)
-                                KiraCircleIconButton(
-                                    icon = KiraIconKind.BACK,
-                                    contentDescriptionText = backDesc,
-                                    onClick = onBackToHome,
-                                    sizeDp = 30,
-                                    compact = true,
-                                    modifier = Modifier.testTag("chat.back-to-home"),
-                                )
-                            }
-                            ModelChip(picker = modelPicker, onClick = modelActions::open)
-                            Box {
-                                val spaceLabel = localizedSpaceName(state.activeSpace)
-                                val openSpaces = { showSpaces = true }
-                                val spacePillShape = RoundedCornerShape(999.dp)
-                                val spaceAction = if (spaceMenu) {
-                                    Modifier.kiraActionSemantics(spaceLabel, Role.Button, onClick = openSpaces)
-                                        .kiraClickable(shape = spacePillShape, role = Role.Button, onClick = openSpaces)
-                                } else {
-                                    Modifier.clearAndSetSemantics { contentDescription = spaceLabel }
-                                }
-                                Box(
+                        if (!state.isHomeChat && state.activeChatId != null && onBackToHome != null) {
+                            val backDesc = state.parentChatTitle?.takeIf { it.isNotBlank() }?.let {
+                                stringResource(Res.string.chat_parent_back_fmt, it)
+                            } ?: stringResource(Res.string.chat_back_to_home)
+                            KiraCircleIconButton(
+                                icon = KiraIconKind.BACK,
+                                contentDescriptionText = backDesc,
+                                onClick = onBackToHome,
+                                sizeDp = 30,
+                                compact = true,
+                                modifier = Modifier.testTag("chat.back-to-home"),
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
+                            if (!state.isHomeChat && organize.title.isNotBlank() && state.activeChatId != null && chatActions !== ChatActions.None) {
+                                val titleDisplay = localizedChatTitle(organize.title, isHome = false)
+                                Row(
                                     modifier = Modifier
-                                        .testTag("chat.space")
-                                        .clip(spacePillShape)
-                                        .background(colors.surfaceElevated)
-                                        .then(
-                                            if (!colors.isDark) {
-                                                Modifier.border(1.dp, colors.outline.copy(alpha = 0.25f), spacePillShape)
-                                            } else {
-                                                Modifier
-                                            },
+                                        .fillMaxWidth()
+                                        .heightIn(min = 24.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .kiraClickable(
+                                            shape = RoundedCornerShape(8.dp),
+                                            role = Role.Button,
+                                            contentDescriptionText = titleDisplay,
+                                            onClick = { showChatActions = true },
                                         )
-                                        .then(spaceAction)
-                                        .heightIn(min = 30.dp)
-                                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                                    contentAlignment = Alignment.Center,
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        .testTag("chat.active-title"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Text(
-                                        spaceLabel,
-                                        modifier = Modifier.testTag("chat.space.label").clearAndSetSemantics {},
-                                        style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium, textDirection = TextDirection.Content),
-                                        color = colors.onSurfaceVariant,
+                                        text = titleDisplay,
+                                        style = Kira.typography.body.copy(
+                                            fontSize = 15.sp, lineHeight = 20.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            textDirection = TextDirection.Content,
+                                        ),
+                                        color = colors.onSurface,
                                         maxLines = 1,
-                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false).clearAndSetSemantics {},
+                                    )
+                                    KiraVectorIcon(
+                                        kind = KiraIconKind.EDIT,
+                                        tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                                        size = 11.dp,
                                     )
                                 }
-                                if (spaceMenu) {
-                                    val newSpaceLabel = stringResource(Res.string.space_new)
-                                    KiraMenu(
-                                        expanded = showSpaces,
-                                        onDismiss = { showSpaces = false },
-                                        items = state.spaceNames.map { space ->
-                                            KiraMenuItem(localizedSpaceName(space), onClick = { onSelectSpace(space) })
-                                        } + listOfNotNull(
-                                            onCreateSpace?.let { KiraMenuItem(newSpaceLabel, icon = KiraIconKind.PLUS, onClick = { showNewSpace = true }) },
-                                        ),
-                                    )
+                            }
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(0.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ModelChip(picker = modelPicker, onClick = modelActions::open)
+                                Box {
+                                    val spaceLabel = localizedSpaceName(state.activeSpace)
+                                    val openSpaces = { showSpaces = true }
+                                    val spacePillShape = RoundedCornerShape(999.dp)
+                                    val spaceAction = if (spaceMenu) {
+                                        Modifier.kiraActionSemantics(spaceLabel, Role.Button, onClick = openSpaces)
+                                            .kiraClickable(shape = spacePillShape, role = Role.Button, onClick = openSpaces)
+                                    } else {
+                                        Modifier.clearAndSetSemantics { contentDescription = spaceLabel }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .testTag("chat.space")
+                                            .clip(spacePillShape)
+                                            .then(spaceAction)
+                                            .heightIn(min = 26.dp)
+                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            spaceLabel,
+                                            modifier = Modifier.testTag("chat.space.label").clearAndSetSemantics {},
+                                            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium, textDirection = TextDirection.Content),
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    if (spaceMenu) {
+                                        val newSpaceLabel = stringResource(Res.string.space_new)
+                                        KiraMenu(
+                                            expanded = showSpaces,
+                                            onDismiss = { showSpaces = false },
+                                            items = state.spaceNames.map { space ->
+                                                KiraMenuItem(localizedSpaceName(space), onClick = { onSelectSpace(space) })
+                                            } + listOfNotNull(
+                                                onCreateSpace?.let { KiraMenuItem(newSpaceLabel, icon = KiraIconKind.PLUS, onClick = { showNewSpace = true }) },
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -819,11 +813,7 @@ fun ChatScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 4.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(colors.primary.copy(alpha = if (colors.isDark) 0.14f else 0.09f))
-                                .border(0.5.dp, colors.primary.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
-                                .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
                                 .testTag("chat.active-automation-pill"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -869,7 +859,7 @@ fun ChatScreen(
                                     color = colors.danger,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(colors.danger.copy(alpha = 0.14f))
+                                        .background(colors.danger.copy(alpha = 0.075f))
                                         .kiraClickable(
                                             shape = RoundedCornerShape(999.dp),
                                             role = Role.Button,
@@ -883,7 +873,7 @@ fun ChatScreen(
                     }
 
                     state.issue?.let { issue ->
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(4.dp))
                         val action = when (issue) {
                             ChatIssue.STORE_UPDATE_REQUIRED -> null
                             ChatIssue.STORE_KEY_MISSING -> onRecoverStore?.let { stringResource(Res.string.store_recovery_action) to it } ?: (strings.retry to onRetry)
@@ -945,12 +935,12 @@ fun ChatScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             KiraLogoMark(
-                                size = (viewportHeight * .17f).coerceIn(48.dp, 92.dp),
+                                size = (viewportHeight * .13f).coerceIn(44.dp, 76.dp),
                                 modifier = Modifier.testTag("chat.welcome.logo"),
                             )
                             Text(
                                 text = stringResource(Res.string.what_can_i_help_with),
-                                style = Kira.typography.display,
+                                style = Kira.typography.display.copy(fontSize = 28.sp, lineHeight = 35.sp, fontWeight = FontWeight.SemiBold),
                                 color = colors.onSurface,
                                 textAlign = TextAlign.Center,
                             )
@@ -963,7 +953,7 @@ fun ChatScreen(
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                                 modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp).padding(top = 6.dp),
                             ) {
                                 shortcuts.forEachIndexed { idx, item ->
@@ -984,8 +974,11 @@ fun ChatScreen(
 
                         if (visibleRecents.isNotEmpty()) {
                             Column(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.fillMaxWidth()
+                                    .background(KiraLayers.card, RoundedCornerShape(20.dp))
+                                    .border(0.5.dp, KiraLayers.line, RoundedCornerShape(20.dp))
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
@@ -1076,7 +1069,7 @@ fun ChatScreen(
                             .fillMaxSize()
                             .testTag("chat.messages"),
                         reverseLayout = true,
-                        contentPadding = PaddingValues(top = effectiveTopClearance, bottom = bottomDockHeight + 30.dp),
+                        contentPadding = PaddingValues(top = effectiveTopClearance, bottom = bottomDockHeight + 14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (scrollControls) item(key = "chat-context-controls") { controls() }
@@ -1139,6 +1132,15 @@ fun ChatScreen(
                                         streaming = msg.stateLabel == "streaming" || msg.stateLabel?.startsWith("running_on_workspace") == true,
                                         messageId = msg.id,
                                         reasoningSummary = msg.reasoningSummary,
+                                        onReasoningCollapse = {
+                                            // In reverse layout offsets start at the bottom. A clipped top
+                                            // extends beyond viewportEndOffset, including the sticky header.
+                                            val layout = listState.layoutInfo
+                                            val item = layout.visibleItemsInfo.firstOrNull { it.key == msg.id }
+                                            if (item != null && item.offset + item.size > layout.viewportEndOffset - layout.afterContentPadding) {
+                                                listState.requestScrollToItem(item.index)
+                                            }
+                                        },
                                         toolCalls = msg.toolCalls,
                                         onCitationClick = { activeCitation = it },
                                         onPreviewArtifact = { lang, content -> activeArtifact = lang to content },
@@ -1321,7 +1323,7 @@ fun ChatScreen(
             }
 
             if (!scrollControls) {
-                val topHeaderBackdrop = colors.surface
+                val topHeaderBackdrop = KiraLayers.canvas
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -1336,7 +1338,7 @@ fun ChatScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(topHeaderBackdrop)
-                            .padding(top = topInset + 4.dp, bottom = 6.dp),
+                            .padding(top = topInset, bottom = 3.dp),
                     ) {
                         controls()
                     }
@@ -1362,9 +1364,9 @@ fun ChatScreen(
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
-                            0.14f to colors.surface.copy(alpha = 0.96f),
-                            0.28f to colors.surface,
-                            1.0f to colors.surface,
+                            0.14f to KiraLayers.canvas.copy(alpha = 0.96f),
+                            0.28f to KiraLayers.canvas,
+                            1.0f to KiraLayers.canvas,
                         ),
                     )
                     .padding(top = 10.dp, bottom = composerBottomPadding),
@@ -1552,7 +1554,7 @@ fun ChatScreen(
                     onReturnControl = onBrowserReturnControl,
                     onClose = onBrowserClose,
                     onSyncToWorkspace = onBrowserSyncToWorkspace,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                    modifier = Modifier.padding(bottom = 2.dp),
                 )
             }
 

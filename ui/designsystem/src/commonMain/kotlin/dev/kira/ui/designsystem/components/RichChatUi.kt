@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDirection
@@ -32,7 +33,7 @@ fun KiraRunningPill(context: String? = null) {
 
 private fun tone(value: String) = when (value.lowercase()) {
     "positive", "completed", "success" -> KiraPillTone.SUCCESS
-    "negative", "failed", "danger", "high", "critical" -> KiraPillTone.DANGER
+    "negative", "failed", "danger", "high", "critical", "مرتفعة" -> KiraPillTone.DANGER
     "warning", "medium" -> KiraPillTone.WARNING
     "active", "info" -> KiraPillTone.ACCENT
     else -> KiraPillTone.NEUTRAL
@@ -153,7 +154,14 @@ internal fun RichChatCard(
             return@KiraCard
         }
         val data = part.data
-        val items = data.rows()
+        val items = data.rows().ifEmpty {
+            data.rows(when (part.type) {
+                "timeline" -> "steps"
+                "comparison" -> "columns"
+                "summary", "key_value" -> "fields"
+                else -> part.type
+            })
+        }
         RichText(data.field("title"), true)
         when (part.type) {
             "metrics" -> Fields(items, true)
@@ -181,7 +189,7 @@ internal fun RichChatCard(
                 KiraChip(stringResource(Res.string.rich_details), open, { open = !open })
                 if (open) RichText(data.field("body"))
             }
-            "diff" -> CodePreview(data.field("code"))
+            "diff" -> CodePreview(data.field("code").ifBlank { data.field("diff") })
             "sparkline" -> Sparkline(data)
             "bars" -> items.forEach { item ->
                 val p = item.field("value").toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: return@forEach
@@ -206,7 +214,7 @@ internal fun RichChatCard(
                     KiraButton(label, {
                         if (action != null) action(type, payload, label)
                         else if (type == "copy") clipboard.setText(AnnotatedString(payload))
-                    }, enabled = action != null || type == "copy", style = KiraButtonStyle.Secondary)
+                    }, modifier = Modifier.testTag("rich.action.$type"), enabled = action != null || type == "copy", style = KiraButtonStyle.Secondary)
                 }
             }
         }
@@ -218,14 +226,18 @@ internal fun KiraBugReportCard(data: JsonObject, onExportBugReportSlice: ((Strin
     val clipboard = LocalClipboardManager.current
     val severity = data.field("severity")
     val summary = data.field("rootCause").ifBlank { data.field("summary") }
-    val evidence = data.field("evidence")
+    val evidence = listOf("tool", "rpc", "evidence").map { data.field(it) }.filter { it.isNotBlank() }.joinToString("\n")
     val slice = data.field("logSlice")
-    val versions = listOf("buildSha", "daemonVersion", "buildId").mapNotNull { name ->
-        data.field(name).takeIf { it.isNotBlank() }?.let { "$name · $it" }
+    val versions = listOf(
+        "buildSha" to "SHA",
+        "daemonVersion" to stringResource(Res.string.rich_daemon),
+        "buildId" to stringResource(Res.string.rich_build),
+    ).mapNotNull { (name, label) ->
+        data.field(name).takeIf { it.isNotBlank() }?.let { "$label · \u2066$it\u2069" }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         KiraStatusPill(severity, tone(severity), showDot = true)
-        versions.forEach { KiraStatusPill(it, textDirection = TextDirection.Ltr) }
+        versions.forEach { KiraStatusPill(it, textDirection = TextDirection.Content) }
     }
     RichText(summary)
     var open by remember(data) { mutableStateOf(false) }
@@ -237,5 +249,5 @@ internal fun KiraBugReportCard(data: JsonObject, onExportBugReportSlice: ((Strin
         clipboard.setText(AnnotatedString("# $heading · $severity\n\n${versions.joinToString("\n\n")}\n\n$summary\n\n```\n$logs\n```"))
     })
     KiraButton(stringResource(Res.string.rich_export), { onExportBugReportSlice?.invoke(slice) },
-        enabled = onExportBugReportSlice != null && slice.isNotBlank(), style = KiraButtonStyle.Secondary)
+        modifier = Modifier.testTag("rich.report.export"), enabled = onExportBugReportSlice != null && slice.isNotBlank(), style = KiraButtonStyle.Secondary)
 }

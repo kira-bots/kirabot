@@ -2,6 +2,8 @@
 
 package dev.kira.ui.chat
 
+import dev.kira.ui.designsystem.components.richChatPreview
+
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -1016,7 +1018,7 @@ fun ChatScreen(
                                         ?: chat.preview.ifBlank { localizedSpaceName(chat.spaceName) }
                                     KiraListRow(
                                         title = displayTitle,
-                                        subtitle = displaySub,
+                                        subtitle = richChatPreview(displaySub).ifBlank { localizedSpaceName(chat.spaceName) },
                                         runningContext = if (effectiveThreadStatus(chat) == "running") chat.activeRunLabel.orEmpty() else null,
                                         leadingIcon = KiraIconKind.CHAT,
                                         showChevron = true,

@@ -79,3 +79,15 @@ internal fun parseRichChatUi(text: String, streaming: Boolean): List<RichPart> =
         offset = close + end.length
     }
 }
+
+/** List previews may end mid-block. Never expose a report, raw payload or partial delimiter. */
+fun richChatPreview(text: String): String {
+    if ("[[" !in text && "```" !in text) return text
+    return parseRichChatUi(text, streaming = true).mapNotNull {
+        when (it) {
+            is RichPart.Markdown -> it.text.trim()
+            is RichPart.Card -> if (it.type == "bug_report") null else it.data.field("title")
+            else -> null
+        }
+    }.filter { it.isNotBlank() }.joinToString(" ")
+}

@@ -41,4 +41,21 @@ class RichChatUiParserTest {
         val card = parseRichChatUi("""[[kira-ui]]{"type":"tabs","body":"[[/kira-ui]]"}[[/kira-ui]]""", false)
         assertIs<RichPart.Card>(card.single())
     }
+
+    @Test fun directoryPreviewHidesReportsAndPartialPayloads() {
+        assertEquals("قبل", richChatPreview("قبل [[kira-ui]]{"))
+        assertEquals("Done", richChatPreview("""[[kira-bug-report]]{"logSlice":"private"}[[/kira-bug-report]] Done"""))
+        assertEquals("CPU", richChatPreview("""[[kira-ui]]{"type":"metrics","title":"CPU"}[[/kira-ui]]"""))
+    }
+
+    @Test fun rendersAdjacentBlocksAndPreservesActionPayloads() {
+        val raw = """[[kira-ui]]{"type":"actions","items":[{"actionType":"prompt","payload":"اعرض النتيجة","label":"التالي"}]}[[/kira-ui]]"""
+        val parts = parseRichChatUi(raw + raw, true)
+        assertEquals(2, parts.size)
+        for (part in parts) {
+            val action = assertIs<RichPart.Card>(part).data.rows().single()
+            assertEquals("prompt", action.field("actionType"))
+            assertEquals("اعرض النتيجة", action.field("payload"))
+        }
+    }
 }

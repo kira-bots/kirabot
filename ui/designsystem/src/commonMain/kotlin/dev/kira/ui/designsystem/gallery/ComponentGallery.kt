@@ -578,5 +578,9 @@ private fun RichGallery() {
             "[[kira-bug-report]]$report[[/kira-bug-report]]", false)
     }
     KiraRunningPill(t("Workspace", "مساحة العمل"))
-    sample.forEach { RichChatCard(it, true, null, null) }
+    sample.forEachIndexed { index, part ->
+        Column(Modifier.fillMaxWidth().testTag(if (index == sample.lastIndex) "gallery.rich.report" else "gallery.rich.$index")) {
+            RichChatCard(part, true, null, null)
+        }
+    }
 }

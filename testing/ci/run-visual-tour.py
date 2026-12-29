@@ -939,6 +939,12 @@ def run_tour(tour: TourDriver) -> None:
         if tour.click_any([{"accessibility_id": "gallery.tab.rich-ui", "visible": True}, {"label": "Rich UI & Debug", "visible": True}], timeout_ms=4000, step="gallery_rich_en"):
             tour.settle(350)
             tour.capture("59-component-gallery-rich-ui-dark.png", "Component Gallery — Rich UI & Debug (en, Dark)")
+            if tour.scroll_into_view({"accessibility_id": "gallery.rich.report"}):
+                tour.settle(350)
+                tour.capture("60-component-gallery-debug-dark.png", "Component Gallery — Bug report (en, Dark)")
+                if tour.click_any([{"accessibility_id": "gallery.dark", "visible": True}], step="gallery_debug_light"):
+                    tour.settle(350)
+                    tour.capture("61-component-gallery-debug-light.png", "Component Gallery — Bug report (Light)")
         tour.click_any([{"accessibility_id": "gallery.close", "visible": True}, {"label": "Close gallery", "visible": True}], timeout_ms=5000, step="close_gallery_en")
         tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=6000)
 
@@ -1051,6 +1057,9 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
         if tour.click_any([{"accessibility_id": "gallery.tab.rich-ui", "visible": True}, {"label": "العرض التفاعلي والتشخيص", "visible": True}], timeout_ms=4000, step="gallery_rich_ar"):
             tour.settle(350)
             tour.capture("ar-16-component-gallery-rich-ui-rtl-dark.png", "Component Gallery — Rich UI & Debug (ar, Dark)")
+            if tour.scroll_into_view({"accessibility_id": "gallery.rich.report"}):
+                tour.settle(350)
+                tour.capture("ar-17-component-gallery-debug-rtl-dark.png", "Component Gallery — Bug report (ar, Dark)")
         tour.click_any([{"accessibility_id": "gallery.close", "visible": True}, {"label": "Close gallery", "visible": True}], timeout_ms=5000, step="close_gallery_ar")
         tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=6000)
 

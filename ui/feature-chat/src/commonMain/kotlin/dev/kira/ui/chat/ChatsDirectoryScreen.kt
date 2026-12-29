@@ -5,6 +5,8 @@
 
 package dev.kira.ui.chat
 
+import dev.kira.ui.designsystem.components.richChatPreview
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -132,7 +134,7 @@ private data class ChatTreeNode(
 private val TREE_PREVIEW_STRIP_REGEX = Regex("""(\*\*|__|~~|[*`#>_]+|\[\[kira-[^\]]+]]|\[(?:m|mem|doc):[^\]]+])""")
 
 private fun cleanThreadSnippet(raw: String): String =
-    raw.replace(TREE_PREVIEW_STRIP_REGEX, "").replace(Regex("""\s+"""), " ").trim()
+    richChatPreview(raw).replace(TREE_PREVIEW_STRIP_REGEX, "").replace(Regex("""\s+"""), " ").trim()
 
 /**
  * Dedicated full-screen native Chats & Hierarchical Threads directory for the `Chats` bottom tab:

@@ -59,6 +59,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
@@ -187,6 +189,11 @@ fun KiraStatusPill(
         KiraPillTone.NEUTRAL -> Kira.colors.surfaceVariant
         else -> fg.copy(alpha = if (Kira.colors.isDark) 0.14f else 0.10f)
     }
+    // Preserve the semantic dot and tint when small text needs stronger contrast.
+    val foreground = fg.luminance()
+    val backdrop = bg.compositeOver(Kira.colors.surfaceVariant).luminance()
+    val contrast = (maxOf(foreground, backdrop) + 0.05f) / (minOf(foreground, backdrop) + 0.05f)
+    val labelColor = if (contrast >= 4.5f) fg else Kira.colors.onSurface
     Row(
         modifier = modifier
             .background(bg, RoundedCornerShape(12.dp))
@@ -203,7 +210,7 @@ fun KiraStatusPill(
                 fontWeight = FontWeight.Medium,
                 textDirection = textDirection,
             ),
-            color = fg,
+            color = labelColor,
             maxLines = maxLines,
             overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
         )
@@ -1269,6 +1276,11 @@ private fun parseScheduledDelivery(raw: String): ScheduledDeliveryMeta? {
     )
 }
 
+private sealed interface AssistantBlock {
+    data class Prose(val block: MarkdownBlock) : AssistantBlock
+    data class Structured(val part: RichPart) : AssistantBlock
+}
+
 private fun parseAgentHandoff(raw: String): AgentHandoffMeta? {
     val (fields, body) = parseStructuredMarker(raw, "[[kira-handoff|") ?: return null
     return AgentHandoffMeta(
@@ -1383,7 +1395,10 @@ fun KiraMessageBubble(
         }
         val effectiveMarkdown = if (isStreaming) throttledMarkdownText else markdownText
         val parts = remember(effectiveMarkdown, isStreaming) {
-            parseRichChatUi(effectiveMarkdown, isStreaming)
+            parseRichChatUi(effectiveMarkdown, isStreaming).flatMap { part ->
+                if (part is RichPart.Markdown) parseMarkdownBlocks(part.text).map { AssistantBlock.Prose(it) }
+                else listOf(AssistantBlock.Structured(part))
+            }
         }
         val inlineCodeBg = colors.onSurface.copy(alpha = if (colors.isDark) 0.11f else 0.07f)
         val inlineCodeFg = colors.onSurface.copy(alpha = 0.92f)
@@ -1622,15 +1637,15 @@ fun KiraMessageBubble(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    parts.forEachIndexed { partIndex, part ->
-                        if (part !is RichPart.Markdown) {
-                            androidx.compose.runtime.key(messageId, partIndex, part) {
-                                RichChatCard(part, debugReportsEnabled, onRichUiAction, onExportBugReportSlice)
+                    parts.forEachIndexed { idx, part ->
+                        if (part !is AssistantBlock.Prose) {
+                            val card = (part as AssistantBlock.Structured).part
+                            androidx.compose.runtime.key(messageId, idx, card) {
+                                RichChatCard(card, debugReportsEnabled, onRichUiAction, onExportBugReportSlice)
                             }
                             return@forEachIndexed
                         }
-                        val blocks = remember(part.text) { parseMarkdownBlocks(part.text) }
-                        blocks.forEachIndexed { idx, block ->
+                        val block = part.block
                         when (block) {
                             is MarkdownBlock.Heading -> {
                                 val isRtl = isFirstStrongRtl(block.text)
@@ -1986,7 +2001,6 @@ fun KiraMessageBubble(
                         }
                     }
 
-                    }
                     if (citations.isNotEmpty()) {
                         FlowRow(
                             modifier = Modifier

@@ -1177,4 +1177,6 @@
     <string name="rich_resume">جارٍ الاستئناف…</string>
     <string name="rich_delete">جارٍ الحذف…</string>
     <string name="rich_error">تعذّر تطبيق التغيير. حاول مجددًا.</string>
+    <string name="rich_daemon">الخدمة</string>
+    <string name="rich_build">البناء</string>
 </resources>

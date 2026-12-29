@@ -2,6 +2,8 @@
 
 package dev.kira.ui.chat
 
+import dev.kira.ui.designsystem.components.richChatPreview
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -265,7 +267,7 @@ fun ThreadDirectorySheet(
                     items(focusedThreads, key = { it.id }) { thread ->
                         val selected = activeChatId == thread.id
                         val status = effectiveThreadStatus(thread)
-                        val snippet = thread.summaryReceipt?.takeIf { it.isNotBlank() } ?: thread.preview
+                        val snippet = richChatPreview(thread.summaryReceipt?.takeIf { it.isNotBlank() } ?: thread.preview)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

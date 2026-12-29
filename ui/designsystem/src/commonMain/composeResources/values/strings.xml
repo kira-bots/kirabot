@@ -1177,4 +1177,6 @@
     <string name="rich_resume">Resuming…</string>
     <string name="rich_delete">Deleting…</string>
     <string name="rich_error">Could not apply the change. Try again.</string>
+    <string name="rich_daemon">Daemon</string>
+    <string name="rich_build">Build</string>
 </resources>

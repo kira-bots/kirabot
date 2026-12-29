@@ -202,6 +202,7 @@ fun KiraListRow(
     modifier: Modifier = Modifier,
     titleMaxLines: Int = Int.MAX_VALUE,
     subtitleMaxLines: Int = Int.MAX_VALUE,
+    runningContext: String? = null,
 ) {
     val clickMod = if (onClick != null) {
         Modifier.kiraClickable(
@@ -251,6 +252,7 @@ fun KiraListRow(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            if (runningContext != null) KiraRunningPill(runningContext)
             if (!trailingText.isNullOrBlank()) {
                 Text(trailingText, style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
             }

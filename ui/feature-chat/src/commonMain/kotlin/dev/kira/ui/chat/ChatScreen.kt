@@ -253,6 +253,7 @@ data class ChatListItemUi(
     val updatedAt: Long = 0L,
     val updatedLabel: String? = null,
     val modelLabel: String? = null,
+    val activeRunLabel: String? = null,
 )
 
 @Immutable
@@ -526,6 +527,9 @@ fun ChatScreen(
     onOpenAutomations: (() -> Unit)? = null,
     onStopChatAutomation: ((daemonId: String, routineId: String) -> Unit)? = null,
     onSaveMessageAsScript: ((ChatMessageUi) -> Unit)? = null,
+    onRichUiAction: ((actionType: String, payload: String, label: String) -> Unit)? = null,
+    onExportBugReportSlice: ((String) -> Unit)? = null,
+    debugReportsEnabled: Boolean = false,
     onOpenScheduleHistory: ((daemonId: String, scheduleId: String, title: String, daemonLabel: String) -> Unit)? = null,
     /** Loads encrypted attachment bytes on demand for visual image thumbnails and fullscreen preview. */
     loadAttachmentBytes: (suspend (sha256: String) -> ByteArray?)? = null,
@@ -909,7 +913,7 @@ fun ChatScreen(
             if (state.messages.isEmpty()) {
                 val maxVisibleRecents = if (viewportMaxWidth < 600.dp || viewportMaxHeight < 760.dp) 3 else 5
                 val visibleRecents = if (showRecentChats && !state.isIncognito) {
-                    state.chats.filter { it.hasMessages || it.pinned }.take(maxVisibleRecents)
+                    state.chats.filter { it.hasMessages || it.pinned || effectiveThreadStatus(it) == "running" }.take(maxVisibleRecents)
                 } else {
                     emptyList()
                 }
@@ -1013,6 +1017,7 @@ fun ChatScreen(
                                     KiraListRow(
                                         title = displayTitle,
                                         subtitle = displaySub,
+                                        runningContext = if (effectiveThreadStatus(chat) == "running") chat.activeRunLabel.orEmpty() else null,
                                         leadingIcon = KiraIconKind.CHAT,
                                         showChevron = true,
                                         onClick = { onSelectChat(chat.id) },
@@ -1135,6 +1140,9 @@ fun ChatScreen(
                                         toolCalls = msg.toolCalls,
                                         onCitationClick = { activeCitation = it },
                                         onPreviewArtifact = { lang, content -> activeArtifact = lang to content },
+                                        onRichUiAction = onRichUiAction,
+                                        onExportBugReportSlice = onExportBugReportSlice,
+                                        debugReportsEnabled = debugReportsEnabled,
                                         onOpenScheduleHistory = onOpenScheduleHistory,
                                     )
                                     if (msg.excludedFromContext) {

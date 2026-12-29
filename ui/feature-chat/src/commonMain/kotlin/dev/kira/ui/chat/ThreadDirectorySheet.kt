@@ -89,7 +89,7 @@ fun threadStatusTone(status: String): KiraPillTone = when (status) {
 
 fun effectiveThreadStatus(chat: ChatListItemUi): String = when {
     chat.hasPendingApproval || chat.threadStatus == "waiting_approval" -> "waiting_approval"
-    chat.streaming || chat.threadStatus == "running" -> "running"
+    chat.streaming || chat.activeRunLabel != null || chat.threadStatus == "running" -> "running"
     chat.threadStatus == "failed" -> "failed"
     chat.threadStatus == "completed" -> "completed"
     else -> "idle"

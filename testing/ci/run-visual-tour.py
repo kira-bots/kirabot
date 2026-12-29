@@ -936,6 +936,9 @@ def run_tour(tour: TourDriver) -> None:
         if tour.click_any([{"accessibility_id": "gallery.tab.schedules", "visible": True}, {"label": "Schedules", "visible": True}], timeout_ms=4000, step="gallery_schedules_tab"):
             tour.settle(350)
             tour.capture("58-component-gallery-schedules-dark.png", "Component Gallery — Schedules, Priority & Execution History (Dark)")
+        if tour.click_any([{"accessibility_id": "gallery.tab.rich-ui", "visible": True}, {"label": "Rich UI & Debug", "visible": True}], timeout_ms=4000, step="gallery_rich_en"):
+            tour.settle(350)
+            tour.capture("59-component-gallery-rich-ui-dark.png", "Component Gallery — Rich UI & Debug (en, Dark)")
         tour.click_any([{"accessibility_id": "gallery.close", "visible": True}, {"label": "Close gallery", "visible": True}], timeout_ms=5000, step="close_gallery_en")
         tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=6000)
 
@@ -1045,6 +1048,9 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
         if tour.click_any([{"accessibility_id": "gallery.tab.schedules", "visible": True}, {"label": "المهام المجدولة", "visible": True}], timeout_ms=4000, step="rtl->gallery_schedules"):
             tour.settle(350)
             tour.capture("ar-15-component-gallery-schedules-rtl-dark.png", "Component Gallery — Schedules & Priority (Arabic RTL, Dark)")
+        if tour.click_any([{"accessibility_id": "gallery.tab.rich-ui", "visible": True}, {"label": "العرض التفاعلي والتشخيص", "visible": True}], timeout_ms=4000, step="gallery_rich_ar"):
+            tour.settle(350)
+            tour.capture("ar-16-component-gallery-rich-ui-rtl-dark.png", "Component Gallery — Rich UI & Debug (ar, Dark)")
         tour.click_any([{"accessibility_id": "gallery.close", "visible": True}, {"label": "Close gallery", "visible": True}], timeout_ms=5000, step="close_gallery_ar")
         tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=6000)
 

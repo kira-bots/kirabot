@@ -73,6 +73,7 @@ import dev.kira.ui.designsystem.components.KiraPlainIconButton
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraProgress
 import dev.kira.ui.designsystem.components.KiraSheet
+import dev.kira.ui.designsystem.components.KiraRunningPill
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
@@ -225,7 +226,7 @@ fun ChatsDirectoryScreen(
         nonHome
             .filter { chat ->
                 val isEmptyDraft = chat.title.isBlank() && !chat.hasMessages && !chat.pinned &&
-                    chat.id != activeChatId && chat.parentChatId == null && chat.threadStatus == "idle" &&
+                    chat.id != activeChatId && chat.parentChatId == null && effectiveThreadStatus(chat) == "idle" &&
                     chat.id !in referencedParents
                 !isEmptyDraft
             }
@@ -489,7 +490,9 @@ fun ChatsDirectoryScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
-                                if (homeChat.streaming || homeChat.hasPendingApproval) {
+                                if (effectiveThreadStatus(homeChat) == "running") {
+                                    Box(Modifier.widthIn(max = 140.dp)) { KiraRunningPill(homeChat.activeRunLabel) }
+                                } else if (homeChat.hasPendingApproval) {
                                     val status = effectiveThreadStatus(homeChat)
                                     KiraStatusPill(
                                         text = threadStatusLabel(status),
@@ -791,7 +794,9 @@ fun ChatsDirectoryScreen(
                                                     )
                                                 }
                                             }
-                                            if (status == "running" || status == "waiting_approval" || status == "failed") {
+                                            if (status == "running") {
+                                                KiraRunningPill(thread.activeRunLabel)
+                                            } else if (status == "waiting_approval" || status == "failed") {
                                                 KiraStatusPill(
                                                     text = threadStatusLabel(status),
                                                     tone = threadStatusTone(status),

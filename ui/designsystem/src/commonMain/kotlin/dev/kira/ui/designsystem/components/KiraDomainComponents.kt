@@ -1302,6 +1302,9 @@ fun KiraMessageBubble(
     attachmentsContent: (@Composable () -> Unit)? = null,
     onCitationClick: ((String) -> Unit)? = null,
     onPreviewArtifact: ((language: String, content: String) -> Unit)? = null,
+    onRichUiAction: ((actionType: String, payload: String, label: String) -> Unit)? = null,
+    onExportBugReportSlice: ((String) -> Unit)? = null,
+    debugReportsEnabled: Boolean = false,
     onOpenScheduleHistory: ((daemonId: String, scheduleId: String, title: String, daemonLabel: String) -> Unit)? = null,
 ) {
     val colors = Kira.colors
@@ -1379,7 +1382,9 @@ fun KiraMessageBubble(
             }
         }
         val effectiveMarkdown = if (isStreaming) throttledMarkdownText else markdownText
-        val blocks = remember(effectiveMarkdown) { parseMarkdownBlocks(effectiveMarkdown) }
+        val parts = remember(effectiveMarkdown, isStreaming) {
+            parseRichChatUi(effectiveMarkdown, isStreaming)
+        }
         val inlineCodeBg = colors.onSurface.copy(alpha = if (colors.isDark) 0.11f else 0.07f)
         val inlineCodeFg = colors.onSurface.copy(alpha = 0.92f)
         val linkColor = colors.primary
@@ -1617,7 +1622,15 @@ fun KiraMessageBubble(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    blocks.forEachIndexed { idx, block ->
+                    parts.forEachIndexed { partIndex, part ->
+                        if (part !is RichPart.Markdown) {
+                            androidx.compose.runtime.key(messageId, partIndex, part) {
+                                RichChatCard(part, debugReportsEnabled, onRichUiAction, onExportBugReportSlice)
+                            }
+                            return@forEachIndexed
+                        }
+                        val blocks = remember(part.text) { parseMarkdownBlocks(part.text) }
+                        blocks.forEachIndexed { idx, block ->
                         when (block) {
                             is MarkdownBlock.Heading -> {
                                 val isRtl = isFirstStrongRtl(block.text)
@@ -1973,6 +1986,7 @@ fun KiraMessageBubble(
                         }
                     }
 
+                    }
                     if (citations.isNotEmpty()) {
                         FlowRow(
                             modifier = Modifier

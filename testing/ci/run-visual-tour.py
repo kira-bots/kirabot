@@ -303,6 +303,16 @@ class TourDriver:
             self.settle(350)
         return ok
 
+    def reveal_gallery_report(self) -> bool:
+        # Android may omit offscreen Compose nodes from the accessibility snapshot.
+        if self.scroll_into_view({"accessibility_id": "rich.report.export"}):
+            return True
+        self.scroll_any([{"accessibility_id": "gallery.root"}], distance=0.85, repeats=9)
+        return any(self.wait_for(selector, timeout_ms=900) for selector in (
+            {"accessibility_id": "rich.report.export", "visible": True},
+            {"label_contains": "Markdown", "visible": True},
+        ))
+
     def open_gallery(self, arabic: bool = False) -> bool:
         self.dismiss_keyboard()
         more_selectors = (
@@ -936,6 +946,15 @@ def run_tour(tour: TourDriver) -> None:
         if tour.click_any([{"accessibility_id": "gallery.tab.schedules", "visible": True}, {"label": "Schedules", "visible": True}], timeout_ms=4000, step="gallery_schedules_tab"):
             tour.settle(350)
             tour.capture("58-component-gallery-schedules-dark.png", "Component Gallery — Schedules, Priority & Execution History (Dark)")
+        if tour.click_any([{"accessibility_id": "gallery.tab.rich-ui", "visible": True}, {"label": "Rich UI & Debug", "visible": True}], timeout_ms=4000, step="gallery_rich_en"):
+            tour.settle(350)
+            tour.capture("59-component-gallery-rich-ui-dark.png", "Component Gallery — Rich UI & Debug (en, Dark)")
+            if tour.reveal_gallery_report():
+                tour.settle(350)
+                tour.capture("60-component-gallery-debug-dark.png", "Component Gallery — Bug report (en, Dark)")
+                if tour.click_any([{"accessibility_id": "gallery.dark", "visible": True}], step="gallery_debug_light"):
+                    tour.settle(350)
+                    tour.capture("61-component-gallery-debug-light.png", "Component Gallery — Bug report (Light)")
         tour.click_any([{"accessibility_id": "gallery.close", "visible": True}, {"label": "Close gallery", "visible": True}], timeout_ms=5000, step="close_gallery_en")
         tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=6000)
 
@@ -1045,7 +1064,13 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
         if tour.click_any([{"accessibility_id": "gallery.tab.schedules", "visible": True}, {"label": "المهام المجدولة", "visible": True}], timeout_ms=4000, step="rtl->gallery_schedules"):
             tour.settle(350)
             tour.capture("ar-15-component-gallery-schedules-rtl-dark.png", "Component Gallery — Schedules & Priority (Arabic RTL, Dark)")
-        tour.click_any([{"accessibility_id": "gallery.close", "visible": True}, {"label": "Close gallery", "visible": True}], timeout_ms=5000, step="close_gallery_ar")
+        if tour.click_any([{"accessibility_id": "gallery.tab.rich-ui", "visible": True}, {"label": "العرض التفاعلي والتشخيص", "visible": True}], timeout_ms=4000, step="gallery_rich_ar"):
+            tour.settle(350)
+            tour.capture("ar-16-component-gallery-rich-ui-rtl-dark.png", "Component Gallery — Rich UI & Debug (ar, Dark)")
+            if tour.reveal_gallery_report():
+                tour.settle(350)
+                tour.capture("ar-17-component-gallery-debug-rtl-dark.png", "Component Gallery — Bug report (ar, Dark)")
+        tour.click_any([{"accessibility_id": "gallery.close", "visible": True}, {"label": "إغلاق المعرض", "visible": True}], timeout_ms=5000, step="close_gallery_ar")
         tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=6000)
 
 

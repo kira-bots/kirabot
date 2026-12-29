@@ -5,6 +5,8 @@
 
 package dev.kira.ui.chat
 
+import dev.kira.ui.designsystem.components.richChatPreview
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -73,6 +75,7 @@ import dev.kira.ui.designsystem.components.KiraPlainIconButton
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraProgress
 import dev.kira.ui.designsystem.components.KiraSheet
+import dev.kira.ui.designsystem.components.KiraRunningPill
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
@@ -131,7 +134,7 @@ private data class ChatTreeNode(
 private val TREE_PREVIEW_STRIP_REGEX = Regex("""(\*\*|__|~~|[*`#>_]+|\[\[kira-[^\]]+]]|\[(?:m|mem|doc):[^\]]+])""")
 
 private fun cleanThreadSnippet(raw: String): String =
-    raw.replace(TREE_PREVIEW_STRIP_REGEX, "").replace(Regex("""\s+"""), " ").trim()
+    richChatPreview(raw).replace(TREE_PREVIEW_STRIP_REGEX, "").replace(Regex("""\s+"""), " ").trim()
 
 /**
  * Dedicated full-screen native Chats & Hierarchical Threads directory for the `Chats` bottom tab:
@@ -225,7 +228,7 @@ fun ChatsDirectoryScreen(
         nonHome
             .filter { chat ->
                 val isEmptyDraft = chat.title.isBlank() && !chat.hasMessages && !chat.pinned &&
-                    chat.id != activeChatId && chat.parentChatId == null && chat.threadStatus == "idle" &&
+                    chat.id != activeChatId && chat.parentChatId == null && effectiveThreadStatus(chat) == "idle" &&
                     chat.id !in referencedParents
                 !isEmptyDraft
             }
@@ -489,7 +492,9 @@ fun ChatsDirectoryScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
-                                if (homeChat.streaming || homeChat.hasPendingApproval) {
+                                if (effectiveThreadStatus(homeChat) == "running") {
+                                    Box(Modifier.widthIn(max = 140.dp)) { KiraRunningPill(homeChat.activeRunLabel) }
+                                } else if (homeChat.hasPendingApproval) {
                                     val status = effectiveThreadStatus(homeChat)
                                     KiraStatusPill(
                                         text = threadStatusLabel(status),
@@ -791,7 +796,7 @@ fun ChatsDirectoryScreen(
                                                     )
                                                 }
                                             }
-                                            if (status == "running" || status == "waiting_approval" || status == "failed") {
+                                            if (status == "waiting_approval" || status == "failed") {
                                                 KiraStatusPill(
                                                     text = threadStatusLabel(status),
                                                     tone = threadStatusTone(status),
@@ -805,6 +810,7 @@ fun ChatsDirectoryScreen(
                                                 )
                                             }
                                         }
+                                        if (status == "running") KiraRunningPill(thread.activeRunLabel)
                                         if (snippet.isNotBlank()) {
                                             Text(
                                                 text = snippet,

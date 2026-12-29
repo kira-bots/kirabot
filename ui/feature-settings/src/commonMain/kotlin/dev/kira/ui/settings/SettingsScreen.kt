@@ -850,7 +850,7 @@ internal fun SettingsSectionLabel(title: String) {
     Text(
         text = title,
         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-        color = Kira.colors.onSurfaceVariant.copy(alpha = 0.82f),
+        color = Kira.colors.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 6.dp),
     )
 }
@@ -870,8 +870,8 @@ internal fun SettingsGroupRow(
         modifier = modifier
             .fillMaxWidth()
             .kiraClickable(shape = RoundedCornerShape(10.dp), role = Role.Button, onClick = onClick)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 4.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

@@ -980,7 +980,7 @@ private fun RawThreadSheet(
             }
             when {
                 failed -> item { Text(stringResource(Res.string.thread_raw_unavailable), color = Kira.colors.danger) }
-                loaded == null -> item { Text(stringResource(Res.string.thread_loading), color = Kira.colors.onSurfaceVariant) }
+                loaded == null -> item { KiraStatusPill(stringResource(Res.string.thread_loading), KiraPillTone.ACCENT, showDot = true) }
                 loaded.isEmpty() -> item { Text(stringResource(Res.string.thread_no_raw), color = Kira.colors.onSurfaceVariant) }
                 else -> {
                     if (selection.position != null && index < 0) item {

@@ -66,6 +66,15 @@ import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraTimePicker
 import dev.kira.ui.designsystem.components.KiraTopBar
 import dev.kira.ui.designsystem.components.WorkLogToolItem
+import dev.kira.ui.designsystem.components.KiraRunningPill
+import dev.kira.ui.designsystem.components.RichChatCard
+import dev.kira.ui.designsystem.components.parseRichChatUi
+import dev.kira.ui.designsystem.resources.rich_gallery
+import dev.kira.ui.designsystem.resources.rich_close_gallery
+import dev.kira.ui.designsystem.resources.rich_dark
+import dev.kira.ui.designsystem.resources.rich_layout_state
+import dev.kira.ui.designsystem.resources.rich_theme_dark
+import dev.kira.ui.designsystem.resources.rich_theme_light
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.gallery_tab_all
 import dev.kira.ui.designsystem.resources.gallery_tab_browser
@@ -87,6 +96,7 @@ enum class GalleryCategory(val id: String, val labelRes: StringResource) {
     PRIMITIVES("primitives", Res.string.gallery_tab_primitives),
     CHAT("chat", Res.string.gallery_tab_chat),
     SCHEDULES("schedules", Res.string.gallery_tab_schedules),
+    RICH_UI("rich-ui", Res.string.rich_gallery),
     BROWSER("browser", Res.string.gallery_tab_browser),
     MEMORY("memory", Res.string.gallery_tab_memory),
     WORKSPACES("workspaces", Res.string.gallery_tab_workspaces),
@@ -371,6 +381,9 @@ val galleryEntries: List<GalleryEntry> = listOf(
     },
 
     // --- 4. Browser & HITL ---
+    GalleryEntry("rich-ui", "Rich UI & Debug", GalleryCategory.RICH_UI) {
+        RichGallery()
+    },
     GalleryEntry("browser-bar", "Live browser bar (Phone / Daemon) & Passkey notice", GalleryCategory.BROWSER) {
         KiraCard(containerColor = Kira.colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -495,10 +508,10 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                         verticalArrangement = Arrangement.spacedBy(KiraSpacing.s),
                         itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
-                        KiraButton("Close gallery", onClick = onClose, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("gallery.close"))
+                        KiraButton(stringResource(Res.string.rich_close_gallery), onClick = onClose, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("gallery.close"))
                         BasicText(if (rtl) "عربي" else "RTL", style = Kira.typography.label.copy(color = Kira.colors.onSurface))
                         KiraSwitch(rtl, { rtlOverride = it }, modifier = Modifier.testTag("gallery.rtl"))
-                        BasicText("Dark", style = Kira.typography.label.copy(color = Kira.colors.onSurface))
+                        BasicText(stringResource(Res.string.rich_dark), style = Kira.typography.label.copy(color = Kira.colors.onSurface))
                         KiraSwitch(dark ?: systemDark, { dark = it }, modifier = Modifier.testTag("gallery.dark"))
                     }
                     FlowRow(
@@ -515,9 +528,9 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                             )
                         }
                     }
-                    GalleryState("layout", if (rtl) "Layout: rtl" else "Layout: ltr")
+                    GalleryState("layout", stringResource(Res.string.rich_layout_state, if (rtl) "rtl" else "ltr"))
                     // AXe trees on iOS carry no switch state, so the theme is stated in text a flow can assert (ui 46884532646).
-                    GalleryState("theme", if (dark ?: systemDark) "Theme: dark" else "Theme: light")
+                    GalleryState("theme", stringResource(if (dark ?: systemDark) Res.string.rich_theme_dark else Res.string.rich_theme_light))
                 }
                 Column(
                     Modifier
@@ -531,12 +544,48 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                 ) {
                     visibleEntries.forEach { entry ->
                         Column(Modifier.fillMaxWidth().testTag("gallery.${entry.id}"), verticalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
-                            BasicText(entry.title, style = Kira.typography.title.copy(color = Kira.colors.onSurface))
+                            BasicText(if (entry.category == GalleryCategory.RICH_UI) stringResource(entry.category.labelRes) else entry.title, style = Kira.typography.title.copy(color = Kira.colors.onSurface))
                             entry.content()
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RichGallery() {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    fun t(en: String, ar: String) = if (rtl) ar else en
+    val sample = remember(rtl) {
+        val fields = """[{"label":"${t("Android", "أندرويد")}","value":"98%","delta":"+4%","trend":"positive"},{"label":"iOS","value":"94%","delta":"−1%","trend":"negative"}]"""
+        val steps = """[{"label":"${t("Build", "البناء")}","status":"completed","detail":"8483f105"},{"label":"${t("Test", "الاختبار")}","status":"active"}]"""
+        val title = t("Release checks", "فحوص الإصدار")
+        val summary = t("Two checks remain", "تبقّى فحصان")
+        val label = t("Copy", "نسخ")
+        val examples = listOf(
+            """{"type":"metrics","title":"$title","items":$fields}""",
+            """{"type":"bars","items":[{"label":"CPU","value":32},{"label":"RAM","value":68}]}""",
+            """{"type":"sparkline","title":"${t("Throughput", "معدل المعالجة")}","values":[2,7,4,6,5,9,14,11,18]}""",
+            """{"type":"summary","body":"$summary"}""",
+            """{"type":"key_value","items":[{"label":"SHA","value":"8483f105"}]}""",
+            """{"type":"comparison","items":$fields}""",
+            """{"type":"checklist","items":$steps}""",
+            """{"type":"timeline","items":$steps}""",
+            """{"type":"tabs","items":[{"label":"${t("Summary", "ملخص")}","body":"$summary"},{"label":"${t("Details", "التفاصيل")}","body":"Android · iOS"}]}""",
+            """{"type":"callout","tone":"warning","body":"$summary"}""",
+            """{"type":"diff","code":"- retries = 1\n+ retries = 3"}""",
+            """{"type":"actions","items":[{"actionType":"copy","payload":"$summary","label":"$label"}]}""",
+        )
+        val report = """{"title":"${t("Bug report", "تقرير خطأ")}","severity":"${t("High", "مرتفعة")}","buildSha":"8483f105","daemonVersion":"1.8","buildId":"42","rootCause":"${t("The worker timed out.", "انتهت مهلة العامل.")}","evidence":"RPC timeout","logSlice":"12:42 worker timeout"}"""
+        parseRichChatUi(examples.joinToString("") { "[[kira-ui]]$it[[/kira-ui]]" } +
+            "[[kira-bug-report]]$report[[/kira-bug-report]]", false)
+    }
+    KiraRunningPill(t("Workspace", "مساحة العمل"))
+    sample.forEachIndexed { index, part ->
+        Column(Modifier.fillMaxWidth().testTag(if (index == sample.lastIndex) "gallery.rich.report" else "gallery.rich.$index")) {
+            RichChatCard(part, true, null, null)
         }
     }
 }

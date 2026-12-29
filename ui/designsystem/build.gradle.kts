@@ -12,6 +12,7 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(projects.core.model)
+            implementation(libs.kotlinx.serialization.json)
             api(libs.kira.markdown)
             api(libs.kira.ui.kit)
             api(libs.lifecycle.viewmodel)

@@ -699,6 +699,7 @@ fun KiraApp(
                                         onOpenAutomations = { controller?.openAutomationsHub() },
                                         onStopChatAutomation = { did, rid -> controller?.toggleDaemonRoutineEnabled(did, rid, false) },
                                         onSaveMessageAsScript = { msg -> controller?.openSaveScriptFromMessage(msg) },
+                                        debugReportsEnabled = ui.settings.deepDebugMode,
                                         onOpenScheduleHistory = { did, sid, title, label ->
                                             controller?.openScheduleHistory(did, sid, title, label)
                                         },

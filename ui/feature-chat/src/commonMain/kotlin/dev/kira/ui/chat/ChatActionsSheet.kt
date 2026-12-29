@@ -647,7 +647,7 @@ private fun SectionTitle(text: String) {
 @Composable
 private fun ChatLine(chat: ChatListItemUi, index: Int, buttons: @Composable () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).testTag("chat.line.$index"),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("chat.line.$index"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(

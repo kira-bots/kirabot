@@ -326,7 +326,8 @@ fun KiraApp(
         if (route != KiraRoute.Settings && route !is KiraRoute.SettingsSectionRoute) openModelSetupFromGuide = false
     }
 
-    LaunchedEffect(controller, seedPopulated, seedVisualTour) {
+    LaunchedEffect(controller, showGallery, seedPopulated, seedVisualTour) {
+        controller?.isDebugBuild = showGallery
         controller?.start(seedPopulated = seedPopulated, seedVisualTour = seedVisualTour)
     }
     val hasReminders = ui.inbox.reminders.isNotEmpty()

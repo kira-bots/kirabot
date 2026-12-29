@@ -159,10 +159,35 @@ internal class BackupCoordinator(
             return
         }
         controller.scope.launch(Dispatchers.Default) {
+            val daemonLines = buildList {
+                if (rt.daemonClient.supported) {
+                    val daemons = runCatching {
+                        withContext(controller.storeDispatcher) {
+                            rt.store.daemons.list().filter { it.enabled != 0L }
+                        }
+                    }.getOrDefault(emptyList())
+                    for (daemon in daemons) {
+                        val res = runCatching {
+                            rt.daemonClient.callRpc(
+                                daemon.id,
+                                "diagnostics.export",
+                                kotlinx.serialization.json.buildJsonObject {
+                                    put("limit", kotlinx.serialization.json.JsonPrimitive(200))
+                                },
+                            )
+                        }.getOrNull()
+                        if (res is Outcome.Success) {
+                            val recs = res.value["records"] as? kotlinx.serialization.json.JsonArray
+                            recs?.forEach { el -> add(el.toString()) }
+                        }
+                    }
+                }
+            }
             val fullBuffer = StringBuilder(65_536)
             when (
                 val res = rt.diagnosticsService.exportFullDebugLogs(
                     maxPreviewChars = DiagnosticsService.DEFAULT_PREVIEW_CHARS,
+                    daemonForensicLines = daemonLines,
                 ) { chunk ->
                     fullBuffer.append(chunk)
                 }

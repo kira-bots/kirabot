@@ -640,6 +640,7 @@ class KiraRuntime(
             store: KiraStore,
             masterKey: StoreKey,
             scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            isDebugBuild: Boolean = false,
         ): KiraRuntime {
             val platform = koin.get<PlatformServices>()
             val clock = koin.get<KiraClock>()
@@ -1525,6 +1526,15 @@ class KiraRuntime(
             )
             registerScriptTools(toolRegistry, scriptService)
             effectDispatcher.registerExecutor(KIND_SCRIPT_RUN, scriptRunEffectExecutor(scriptService))
+            toolRegistry.register(dev.kira.domain.orchestrator.KiraPresentUiTool())
+            dev.kira.domain.orchestrator.registerDebugDiagnosticsTools(
+                registry = toolRegistry,
+                store = store,
+                daemonBridge = daemonClient,
+                browserPort = compositeBrowser,
+                clock = clock,
+                isDebugBuild = isDebugBuild,
+            )
             val domainHintService = DomainHintService(store = store, clock = clock)
             registerAgentEfficiencyTools(
                 registry = toolRegistry,
@@ -1543,6 +1553,7 @@ class KiraRuntime(
                 hasMcpServers = { store.mcp.listServers().any { it.enabled != 0L && it.quarantined == 0L } },
                 hasT3Machines = { t3Machines.listMachines().any { it.quarantined == 0L } },
                 hasDaemons = { store.daemons.list().any { it.enabled != 0L } },
+                debugDiagnosticsEnabled = { isDebugBuild },
                 knownEntities = { space ->
                     store.memories.listVisible(space.value, memoryService.isIsolated(space), MemoryStatus.ACTIVE.wire)
                         .mapTo(mutableSetOf()) { it.subject }

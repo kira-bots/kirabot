@@ -782,7 +782,15 @@ class Orchestrator(
                     }
                     val duration = clock.nowMillis() - t0
                     store.runs.finishToolCall(row.id, spaceId.value, ToolCallStatus.SUCCEEDED.wire, null, duration)
-                    val toolCap = if (call.name in BROWSER_TOOL_NAMES) maxOf(limits.maxToolResultChars, 18_000) else limits.maxToolResultChars
+                    val largeOutputTools = BROWSER_TOOL_NAMES + setOf(
+                        "kira_script_inspect",
+                        "kira_script_list",
+                        "kira_thread_inspect",
+                        "daemon_logs_read",
+                        "kira_debug_query_logs",
+                        "kira_debug_inspect_runtime",
+                    )
+                    val toolCap = if (call.name in largeOutputTools) maxOf(limits.maxToolResultChars, 18_000) else limits.maxToolResultChars
                     val capped = capOutput(outcome.data.toString(), toolCap)
                     val wrapped = if (isTainted) {
                         untrustedWrapper.wrap(call.name, capped)
@@ -791,6 +799,10 @@ class Orchestrator(
                     }
                     if (tool.effectClass == EffectClass.PURE || tool.effectClass == EffectClass.READ) {
                         stateLock.withLock { callCache[cacheKey] = wrapped }
+                    } else {
+                        // Invalidate intra-turn READ cache after any write tool (Opus Item 20) so
+                        // list -> save/patch -> list always observes fresh state.
+                        stateLock.withLock { callCache.clear() }
                     }
                     ToolExecResult(call.callId, call.name, wrapped, isError = false)
                 }

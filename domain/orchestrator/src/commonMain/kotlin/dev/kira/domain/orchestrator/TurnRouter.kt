@@ -43,6 +43,8 @@ class TurnRouter(
     private val activeBrowserSession: () -> Boolean = { false },
     /** Whether at least one enabled `kira-daemon` workspace server is paired. */
     private val hasDaemons: () -> Boolean = { false },
+    /** Debug-only self-diagnostics toolset gate; MUST always be false in Release builds. */
+    private val debugDiagnosticsEnabled: () -> Boolean = { false },
     /**
      * Hydrates persisted Tier-2 scopes (`BROWSER`, `DAEMON`, `MCP`, `T3`) from the chat's stored tool
      * history so stickiness survives app restarts and process death instead of relying only on memory.
@@ -171,7 +173,20 @@ class TurnRouter(
                 stickyTier2Scopes.getOrPut(chatId) { mutableSetOf() }.addAll(newlySticky)
             }
         }
-        return resolved
+        val withDebug = if (debugDiagnosticsEnabled() && isDiagnosticsQuery(userText)) {
+            resolved + ToolScope.DEBUG_DIAGNOSTICS
+        } else {
+            resolved
+        }
+        return withDebug
+    }
+
+    private fun isDiagnosticsQuery(text: String): Boolean {
+        val lower = text.lowercase()
+        return listOf(
+            "debug", "bug report", "diagnos", "log", "logs", "trace", "crash", "error", "inspect runtime",
+            "why did", "what failed", "audit", "تشخيص", "لوق", "سجل", "خطأ", "عطل", "تقرير", "مشكلة",
+        ).any { it in lower }
     }
 
     /** Runs T0 and, when needed, dedicated Decision Model or T1 for [userText], and remembers the plan for the chat's turn. */

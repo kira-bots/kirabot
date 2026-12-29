@@ -35,6 +35,12 @@ val BROWSER_TOOL_NAMES: Set<String> = setOf(
     "browser_interact",
     "browser_commit",
     "browser_close",
+    "browser_wait_for",
+    "browser_batch",
+    "browser_dom_query",
+    "browser_screenshot",
+    "browser_network_log",
+    "browser_cookie_status",
     "browser_sync_session",
     "browser_list_secrets",
     "browser_fill_secret",
@@ -1073,6 +1079,185 @@ class BrowserSyncSessionTool internal constructor(
     }
 }
 
+class BrowserWaitForTool(
+    private val browserPort: BrowserSessionPort,
+) : KiraTool {
+    override val name = "browser_wait_for"
+    override val description = "Wait deterministically until a CSS selector, text substring, URL fragment, or modal/dialog appears (or disappears when gone=true), then return a fresh snapshot."
+    override val effectClass = EffectClass.EXTERNAL_READ
+    override val scope = ToolScope.BROWSER
+    override val inputSchema = browserObjectSchema(
+        mapOf(
+            "selector" to browserStringProp("Optional CSS selector to wait for"),
+            "text" to browserStringProp("Optional visible text substring to wait for"),
+            "url_includes" to browserStringProp("Optional URL substring to wait for"),
+            "dialog" to buildJsonObject { put("type", "boolean"); put("description", "Wait for an open modal/dialog (true) or no dialog (false)") },
+            "gone" to buildJsonObject { put("type", "boolean"); put("description", "Invert selector/text/url_includes check to wait until gone (default false)") },
+            "timeout_ms" to buildJsonObject { put("type", "integer"); put("description", "Timeout in ms (200..30000, default 5000)") },
+        ),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        return when (val res = browserPort.waitFor(args)) {
+            is Outcome.Failure -> ToolOutcome.Error("browser_wait_failed", res.error.detail ?: res.error.messageKey, retryable = true)
+            is Outcome.Success -> ToolOutcome.Result(
+                data = res.value,
+                displayText = "browser_wait_for completed (matched=${res.value["matched"]}).",
+                tainted = true,
+                taintSource = TaintSource.LIVE_BROWSER,
+            )
+        }
+    }
+}
+
+class BrowserBatchTool(
+    private val browserPort: BrowserSessionPort,
+) : KiraTool {
+    override val name = "browser_batch"
+    override val description = "Execute an ordered batch of 1..20 browser steps (click, type, select, wait_for, press_enter) in a single turn with automatic ref verification and stop_on_no_change."
+    override val effectClass = EffectClass.EXTERNAL_READ
+    override val scope = ToolScope.BROWSER
+    override val inputSchema = browserObjectSchema(
+        mapOf(
+            "snapshot_id" to browserStringProp("Starting snapshot_id for ref resolution"),
+            "steps" to buildJsonObject {
+                put("type", "array")
+                put("description", "Ordered array of action step objects ({action, ref?, text?, value?, selector?, timeout_ms?})")
+                put("items", buildJsonObject { put("type", "object") })
+            },
+            "stop_on_no_change" to buildJsonObject { put("type", "boolean"); put("description", "Stop batch early if a mutating step produces no DOM/URL/dialog change (default true)") },
+        ),
+        required = listOf("steps"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        return when (val res = browserPort.batch(args)) {
+            is Outcome.Failure -> ToolOutcome.Error("browser_batch_failed", res.error.detail ?: res.error.messageKey, retryable = true)
+            is Outcome.Success -> ToolOutcome.Result(
+                data = res.value,
+                displayText = "browser_batch completed ${res.value["completed_steps"]} step(s).",
+                tainted = true,
+                taintSource = TaintSource.LIVE_BROWSER,
+            )
+        }
+    }
+}
+
+class BrowserDomQueryTool(
+    private val browserPort: BrowserSessionPort,
+) : KiraTool {
+    override val name = "browser_dom_query"
+    override val description = "Run a read-only CSS selector query returning redacted element metadata (tag, role, visible, bounding rect, aria/text excerpt; never password or sensitive input values)."
+    override val effectClass = EffectClass.EXTERNAL_READ
+    override val scope = ToolScope.BROWSER
+    override val inputSchema = browserObjectSchema(
+        mapOf(
+            "selector" to browserStringProp("CSS selector to query"),
+            "limit" to buildJsonObject { put("type", "integer"); put("description", "Max matching elements to return (1..50, default 20)") },
+        ),
+        required = listOf("selector"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        return when (val res = browserPort.domQuery(args)) {
+            is Outcome.Failure -> ToolOutcome.Error("browser_dom_query_failed", res.error.detail ?: res.error.messageKey, retryable = true)
+            is Outcome.Success -> ToolOutcome.Result(
+                data = res.value,
+                displayText = "browser_dom_query matched ${res.value["count"]} element(s).",
+                tainted = true,
+                taintSource = TaintSource.LIVE_BROWSER,
+            )
+        }
+    }
+}
+
+class BrowserScreenshotTool(
+    private val browserPort: BrowserSessionPort,
+) : KiraTool {
+    override val name = "browser_screenshot"
+    override val description = "Capture a debug screenshot of the current browser viewport (optional highlight_ref red-box). Returns dimensions & metadata (omitting raw base64 bloat from text history)."
+    override val effectClass = EffectClass.EXTERNAL_READ
+    override val scope = ToolScope.BROWSER
+    override val inputSchema = browserObjectSchema(
+        mapOf(
+            "highlight_ref" to browserStringProp("Optional @ref to outline in red on the screenshot"),
+        ),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val highlight = args["highlight_ref"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        return when (val res = browserPort.screenshot(highlightRef = highlight)) {
+            is Outcome.Failure -> ToolOutcome.Error("browser_screenshot_failed", res.error.detail ?: res.error.messageKey, retryable = true)
+            is Outcome.Success -> ToolOutcome.Result(
+                data = buildJsonObject {
+                    put("status", "ok")
+                    put("mime_type", res.value.mimeType)
+                    put("width", res.value.width)
+                    put("height", res.value.height)
+                    put("bytes", res.value.bytes.size)
+                    put("highlight_ref", highlight ?: "")
+                },
+                displayText = "Captured ${res.value.width}x${res.value.height} ${res.value.mimeType} screenshot (${res.value.bytes.size} bytes).",
+                tainted = true,
+                taintSource = TaintSource.LIVE_BROWSER,
+            )
+        }
+    }
+}
+
+class BrowserNetworkLogTool(
+    private val browserPort: BrowserSessionPort,
+) : KiraTool {
+    override val name = "browser_network_log"
+    override val description = "Inspect recent XHR/Fetch/Document network requests from the daemon browser session (strictly redacted: method, path-only URL, HTTP status, ok/error; zero headers, queries, or cookies)."
+    override val effectClass = EffectClass.EXTERNAL_READ
+    override val scope = ToolScope.BROWSER
+    override val inputSchema = browserObjectSchema(
+        mapOf(
+            "only_errors" to buildJsonObject { put("type", "boolean"); put("description", "Return only failed or >=400 responses (default false)") },
+            "url_contains" to browserStringProp("Optional URL substring filter"),
+            "limit" to buildJsonObject { put("type", "integer"); put("description", "Max entries to return (1..100, default 30)") },
+        ),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        return when (val res = browserPort.networkLog(args)) {
+            is Outcome.Failure -> ToolOutcome.Error("browser_network_log_failed", res.error.detail ?: res.error.messageKey, retryable = true)
+            is Outcome.Success -> ToolOutcome.Result(
+                data = res.value,
+                displayText = "Read ${res.value["count"]} redacted browser network log entry(ies).",
+                tainted = true,
+                taintSource = TaintSource.LIVE_BROWSER,
+            )
+        }
+    }
+}
+
+class BrowserCookieStatusTool(
+    private val browserPort: BrowserSessionPort,
+) : KiraTool {
+    override val name = "browser_cookie_status"
+    override val description = "Check authentication cookie presence and earliest expiry for a domain in the daemon browser (strictly metadata only — zero cookie values ever returned)."
+    override val effectClass = EffectClass.EXTERNAL_READ
+    override val scope = ToolScope.BROWSER
+    override val inputSchema = browserObjectSchema(
+        mapOf(
+            "domain" to browserStringProp("Optional domain filter, e.g. 'x.com'"),
+        ),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        return when (val res = browserPort.cookieStatus(args)) {
+            is Outcome.Failure -> ToolOutcome.Error("browser_cookie_status_failed", res.error.detail ?: res.error.messageKey, retryable = true)
+            is Outcome.Success -> ToolOutcome.Result(
+                data = res.value,
+                displayText = "Cookie status checked (count=${res.value["count"]}, has_auth_cookies=${res.value["has_auth_cookies"]}, values omitted).",
+                tainted = false,
+            )
+        }
+    }
+}
+
 /** Registers the full Tier 1/2 live browser tool suite into [registry]. */
 fun registerLiveBrowserTools(
     registry: ToolRegistrar,
@@ -1087,6 +1272,12 @@ fun registerLiveBrowserTools(
         add(BrowserInteractTool(browserPort, cache, fullAutonomyEnabled))
         add(BrowserCommitTool(browserPort, cache, fullAutonomyEnabled))
         add(BrowserCloseTool(browserPort, cache))
+        add(BrowserWaitForTool(browserPort))
+        add(BrowserBatchTool(browserPort))
+        add(BrowserDomQueryTool(browserPort))
+        add(BrowserScreenshotTool(browserPort))
+        add(BrowserNetworkLogTool(browserPort))
+        add(BrowserCookieStatusTool(browserPort))
         if (browserPort is CompositeBrowserSessionPort) {
             add(BrowserSyncSessionTool(browserPort))
         }
@@ -1154,6 +1345,16 @@ fun browserCommitEffectExecutor(
     )
     if (action == null) {
         return@EffectExecutor DispatchResult.Failed(err ?: "invalid browser.commit action")
+    }
+    // Opus Item 5: verify live session URL/domain did not drift while approval was pending.
+    val expectedUrl = args["expected_url"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    val currentUrl = browserPort.session.value?.url?.trim().orEmpty()
+    if (expectedUrl != null && currentUrl.isNotEmpty() && currentUrl != expectedUrl) {
+        val expHost = BrowserOrigin.parseHttps(BrowserUrlGuard.normalizeUrl(expectedUrl))?.host
+        val curHost = BrowserOrigin.parseHttps(BrowserUrlGuard.normalizeUrl(currentUrl))?.host
+        if (expHost != null && curHost != null && expHost != curHost) {
+            return@EffectExecutor DispatchResult.Failed("page_changed: expected $expHost but browser is now on $curHost")
+        }
     }
     when (val res = browserPort.actApproved(action)) {
         is Outcome.Success -> DispatchResult.Succeeded(

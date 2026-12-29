@@ -102,6 +102,21 @@ class DaemonBrowserAdapter(
     override suspend fun clearPersistentSessionData(): Outcome<Unit> =
         kitAdapter.clearPersistentSessionData().toOutcome()
 
+    override suspend fun waitFor(params: JsonObject): Outcome<JsonObject> =
+        kitAdapter.waitFor(params).toOutcome()
+
+    override suspend fun batch(params: JsonObject): Outcome<JsonObject> =
+        kitAdapter.batch(params).toOutcome()
+
+    override suspend fun domQuery(params: JsonObject): Outcome<JsonObject> =
+        kitAdapter.domQuery(params).toOutcome()
+
+    override suspend fun networkLog(params: JsonObject): Outcome<JsonObject> =
+        kitAdapter.networkLog(params).toOutcome()
+
+    override suspend fun cookieStatus(params: JsonObject): Outcome<JsonObject> =
+        kitAdapter.cookieStatus(params).toOutcome()
+
     override suspend fun startTakeover(quality: Int, maxWidth: Int, mobile: Boolean): Outcome<RemoteTakeoverFrame> =
         kitAdapter.startTakeover(quality, maxWidth, mobile).toOutcome()
 
@@ -143,7 +158,7 @@ class DaemonBrowserAdapter(
  */
 class CompositeBrowserSessionPort(
     phoneBrowser: BrowserSessionPort,
-    daemonBrowser: BrowserSessionPort,
+    private val daemonBrowser: BrowserSessionPort,
     scope: CoroutineScope? = null,
 ) : BrowserSessionPort {
     private val kitComposite = dev.kira.browser.remote.CompositeBrowserSessionPort(
@@ -206,6 +221,21 @@ class CompositeBrowserSessionPort(
         spaceIdOverride: String? = null,
     ): Outcome<BrowserSessionSyncResult> =
         kitComposite.syncPhoneSessionToDaemon(domainOverride, spaceIdOverride).toOutcome()
+
+    override suspend fun waitFor(params: JsonObject): Outcome<JsonObject> =
+        daemonBrowser.waitFor(params)
+
+    override suspend fun batch(params: JsonObject): Outcome<JsonObject> =
+        daemonBrowser.batch(params)
+
+    override suspend fun domQuery(params: JsonObject): Outcome<JsonObject> =
+        daemonBrowser.domQuery(params)
+
+    override suspend fun networkLog(params: JsonObject): Outcome<JsonObject> =
+        daemonBrowser.networkLog(params)
+
+    override suspend fun cookieStatus(params: JsonObject): Outcome<JsonObject> =
+        daemonBrowser.cookieStatus(params)
 
     override suspend fun clearPersistentSessionData(): Outcome<Unit> =
         kitComposite.clearPersistentSessionData().toOutcome()

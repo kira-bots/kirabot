@@ -576,6 +576,12 @@ class KiraAppController(
         }
     }
 
+    /** Enables Debug-only self-diagnostics tools (`kira_debug_*`); MUST be false in Release builds. */
+    var isDebugBuild: Boolean = false
+
+    private var lastForegroundSyncAtMs: Long = 0L
+    private val bridgedTurnTaints = mutableMapOf<String, Boolean>()
+
     /** The app came back: locks again when it stayed in the background past the timeout, and reconciles work. */
     fun onAppForegrounded() {
         appInBackground = false
@@ -586,6 +592,11 @@ class KiraAppController(
         cachedAppLockSupport = null
         cachedCalendarAtMs = 0L
         val rt = runtime ?: return
+        val nowMs = rt.clock.nowMillis()
+        val shouldRunFullSync = (nowMs - lastForegroundSyncAtMs) >= 10_000L
+        if (shouldRunFullSync) {
+            lastForegroundSyncAtMs = nowMs
+        }
         scope.launch {
             if (pendingForegroundRefresh) {
                 pendingForegroundRefresh = false
@@ -593,13 +604,15 @@ class KiraAppController(
             }
             runCatching { rt.broker.resetAllowlistedConnections() }
             runCatching { rt.daemonClient.reconnectTunnels() }
-            runCatching { daemonPairingCoordinator.syncDaemonPushRegistrationsFromSaved(rt) }
-            runCatching { reconcileDetachedDaemonTurns(rt) }
-            runCatching { syncDaemonChatsDelta(rt) }
-            runCatching { pollDaemonEventsOnce(rt, includeChatDelta = false) }
-            runCatching { refreshAutomationsSnapshot(rt) }
-            runCatching { rt.notificationReconciler.reconcile() }
-            runCatching { rt.reminderService.sweepMissed() }
+            if (shouldRunFullSync) {
+                runCatching { daemonPairingCoordinator.syncDaemonPushRegistrationsFromSaved(rt) }
+                runCatching { reconcileDetachedDaemonTurns(rt) }
+                runCatching { syncDaemonChatsDelta(rt) }
+                runCatching { pollDaemonEventsOnce(rt, includeChatDelta = false) }
+                runCatching { refreshAutomationsSnapshot(rt) }
+                runCatching { rt.notificationReconciler.reconcile() }
+                runCatching { rt.reminderService.sweepMissed() }
+            }
             val sel = conversationSelection.value
             if (sel.spaceId != null && sel.chatId != null) {
                 runCatching {
@@ -665,7 +678,7 @@ class KiraAppController(
         seedPopulated: Boolean,
         seedVisualTour: Boolean = false,
     ): KiraRuntime {
-        val rt = KiraRuntime.create(koin, opened.data.store, opened.key, scope)
+        val rt = KiraRuntime.create(koin, opened.data.store, opened.key, scope, isDebugBuild = isDebugBuild)
         runtime = rt
         rt.startup()
         rt.startOutbox(scope)
@@ -1111,8 +1124,8 @@ class KiraAppController(
                         if (ev.seq > maxSeq) maxSeq = ev.seq
                         val isRoutine = ev.kind == "routine.completed" || ev.kind == "routine.failed"
                         val isTurn = ev.kind == "turn.completed" || ev.kind == "turn.failed"
-                        val isApproval = ev.kind == "approval.requested"
-                        val isEffect = ev.kind == "effect.completed" || ev.kind == "effect.failed"
+                        val isApproval = ev.kind == "approval.requested" || ev.kind == "effect.pending_approval"
+                        val isEffect = ev.kind == "effect.completed" || ev.kind == "effect.succeeded" || ev.kind == "effect.failed"
                         if (!isRoutine && !isTurn && !isApproval && !isEffect) continue
 
                         val payload = runCatching {
@@ -3377,27 +3390,41 @@ class KiraAppController(
             val chatRow = rt.store.chats.get(cid.value)
             val spaceRow = rt.store.spaces.get(sid.value)
             val activeMemories = rt.memoryService.listActive(sid).take(12)
+            val browserFullAutonomy = rt.store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true"
             val sys = buildString {
                 append("You are Kira, the user's private personal AI assistant executing on paired workspace daemon ")
                 append(placement.daemonLabel)
                 append(". Reply directly in the user's language (Arabic or English), keep answers concise and accurate, ")
                 append("and use available tools when needed.")
+                append("\nRuntime policy: browser_autonomy=")
+                append(if (browserFullAutonomy) "full" else "ask")
+                append(". When writing condition-waiting or polling daemon scripts, emit `KIRA_NOOP: <reason>` when the condition is NOT met, default `notify_on=\"action_or_error\"`, and set `one_shot_on_action=true` when the user wants a single alert once the condition triggers.")
+                append("\nUse `kira_present_ui` only when the answer is 3+ comparable items, a numeric trend, or a multi-step status; call it at most once and add one concise sentence of takeaway.")
                 if (spaceRow != null) {
                     append("\nActive space: ").append(spaceRow.name)
+                    spaceRow.instructions?.takeIf { it.isNotBlank() }?.let { instr ->
+                        append("\nSpace instructions:\n").append(instr.trim())
+                    }
                 }
                 if (activeMemories.isNotEmpty()) {
                     append("\nKnown user memories:\n")
                     activeMemories.forEach { m -> append("- ").append(m.displayText).append('\n') }
                 }
             }
-            val recent = existingMsgs
-                .filter { it.role == "user" || it.role == "assistant" }
+            val modelMsgs = existingMsgs.map { row -> row.toModel(rt.store.messages.parts(row.id)) }
+            val activeBranchMsgs = dev.kira.domain.conversations.ActiveBranchResolver.visible(
+                messages = modelMsgs,
+                selected = activeParentId,
+            )
+            val recent = activeBranchMsgs
+                .filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
                 .takeLast(24)
-                .mapNotNull { row ->
-                    val content = row.toModel(rt.store.messages.parts(row.id)).text.trim()
-                    if (content.isEmpty()) null else row.role to content
+                .mapNotNull { m ->
+                    val content = m.text.trim()
+                    if (content.isEmpty()) null else m.role.wire to content
                 } + ("user" to text)
-            val effort = rt.store.settings.get("ai.thinking_effort")?.trim()?.takeIf { it.isNotEmpty() }
+            val effort = rt.store.settings.get("chat.thinking_effort")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: rt.store.settings.get("ai.thinking_effort")?.trim()?.takeIf { it.isNotEmpty() }
             DaemonTurnPrep(
                 userMsg = insertedUser,
                 assistantMsg = startedAssistant,
@@ -3478,6 +3505,16 @@ class KiraAppController(
             put("notifyPolicy", placement.notifyPolicy.wire)
             put("notifyThresholdSecs", placement.notifyThresholdSeconds)
             put("phoneConnected", true)
+            val browserAutonomyMode = withContext(storeDispatcher) {
+                if (rt.store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true") "full" else "ask"
+            }
+            put("browserAutonomy", browserAutonomyMode)
+            put(
+                "approvalPolicy",
+                buildJsonObject {
+                    put("browser", browserAutonomyMode)
+                },
+            )
         }
 
         val startOutcome = rt.daemonClient.startDaemonTurn(placement.daemonId, startPayload)
@@ -4065,22 +4102,52 @@ class KiraAppController(
     ): Pair<String, Boolean> {
         val tool = rt.toolRegistry.get(toolName)
             ?: return buildJsonObject { put("error", "Unknown phone tool: $toolName") }.toString() to true
+        val turnTainted = draftLock.withLock { bridgedTurnTaints[turnId] == true }
+        val guardrailReason = dev.kira.domain.orchestrator.ToolGuardrail.checkArgs(
+            toolName = toolName,
+            scope = tool.scope,
+            args = args,
+            tainted = turnTainted,
+            allowedWebUrls = emptySet(),
+        )
+        if (guardrailReason != null) {
+            return buildJsonObject {
+                put("status", "error")
+                put("error", "guardrail_blocked")
+                put("message", guardrailReason)
+            }.toString() to true
+        }
         val ctx = ToolContext(
             spaceId = sid,
             chatId = cid,
             runId = RunId(turnId),
-            isTainted = false,
+            isTainted = turnTainted,
             userMessageId = userMsgId,
             userMessageText = userText,
             assistantMessageId = assistantMsgId,
         )
         return try {
             when (val out = tool.invoke(ctx, args)) {
-                is ToolOutcome.Result -> out.data.toString() to false
-                is ToolOutcome.ProposedEffect -> buildJsonObject {
-                    put("status", "requires_approval")
-                    put("summary", out.displaySummary)
-                }.toString() to false
+                is ToolOutcome.Result -> {
+                    if (out.tainted || (tool.untrustedByDefault && tool.effectClass == dev.kira.domain.orchestrator.EffectClass.EXTERNAL_READ)) {
+                        draftLock.withLock { bridgedTurnTaints[turnId] = true }
+                    }
+                    out.data.toString() to false
+                }
+                is ToolOutcome.ProposedEffect -> {
+                    // Opus Item 3: actually persist & surface a real HITL approval card via EffectBroker!
+                    val proposed = runCatching { rt.effectBroker.propose(out.request) }.getOrNull()
+                    val effectId = when (proposed) {
+                        is Outcome.Success -> proposed.value.effect.id.value
+                        else -> null
+                    }
+                    buildJsonObject {
+                        put("status", "requires_approval")
+                        if (effectId != null) put("effect_id", effectId)
+                        put("summary", out.displaySummary)
+                        put("note", "Persisted approval card created in chat; waiting for user confirmation.")
+                    }.toString() to false
+                }
                 is ToolOutcome.Error -> buildJsonObject {
                     put("error", out.message)
                     put("code", out.code)
@@ -5662,15 +5729,14 @@ class KiraAppController(
     private val continuedRunIds = mutableSetOf<String>()
 
     /**
-     * When the user approves a read/web effect (`web.search` or `web.url_read`), deliver the fetched outputs
-     * back to the chat's model once all pending approvals for that run have settled, so tapping Allow produces
-     * an immediate answer instead of silently discarding the results.
+     * When the user approves or denies ANY pending effect (web, browser, exec, scripts, MCP, T3, schedules,
+     * webhooks), deliver the settled outcome back to the chat's model once all pending approvals for that run
+     * have settled so tapping Allow/Deny auto-resumes the suspended turn cleanly (Opus Item 3).
      */
     private suspend fun continueChatAfterApprovedEffects(
         rt: KiraRuntime,
         settledEffect: dev.kira.core.model.Effect,
     ) {
-        if (settledEffect.kind !in RESUMABLE_WEB_EFFECT_KINDS) return
         val runId = settledEffect.runId?.value ?: return
         val run = withContext(storeDispatcher) { rt.store.runs.get(runId) } ?: return
         val spaceId = SpaceId(run.space_id)
@@ -5683,8 +5749,9 @@ class KiraAppController(
             val settled = (
                 rt.store.effects.inState(dev.kira.core.model.EffectState.SUCCEEDED.wire) +
                     rt.store.effects.inState(dev.kira.core.model.EffectState.RECONCILED_SUCCEEDED.wire) +
-                    rt.store.effects.inState(dev.kira.core.model.EffectState.FAILED.wire)
-                ).filter { it.run_id == runId && it.kind in RESUMABLE_WEB_EFFECT_KINDS }
+                    rt.store.effects.inState(dev.kira.core.model.EffectState.FAILED.wire) +
+                    rt.store.effects.inState(dev.kira.core.model.EffectState.DENIED.wire)
+                ).filter { it.run_id == runId }
             pending to settled
         }
         if (stillPending || settledForRun.isEmpty()) return

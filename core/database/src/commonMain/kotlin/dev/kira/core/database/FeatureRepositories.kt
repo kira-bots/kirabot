@@ -346,7 +346,12 @@ class NotificationRepository internal constructor(private val store: KiraStore) 
         dedupeKey: String,
         priority: String = "normal",
     ): Boolean = store.write {
-        db.notificationsQueries.insertInboxItem(newId(), spaceId, kind, title, body, deepLink, dedupeKey, priority, now)
+        val normalizedPriority = when (priority.trim().lowercase()) {
+            "low" -> "low"
+            "high" -> "high"
+            else -> "normal"
+        }
+        db.notificationsQueries.insertInboxItem(newId(), spaceId, kind, title, body, deepLink, dedupeKey, normalizedPriority, now)
         db.metaQueries.rowsChanged().executeAsOne() == 1L
     }
 

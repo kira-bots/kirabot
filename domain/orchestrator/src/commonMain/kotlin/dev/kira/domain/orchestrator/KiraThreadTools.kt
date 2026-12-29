@@ -420,16 +420,23 @@ class KiraThreadInspectTool(
             return ToolOutcome.Error("space_mismatch", "Thread '$chatId' belongs to a different Space.")
         }
         val includeRecent = args["include_recent_messages"]?.jsonPrimitive?.booleanOrNull ?: true
-        val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 10).coerceIn(1, 20)
+        val offset = (args["offset"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
+        val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 15).coerceIn(1, 50)
+        val maxChars = (args["max_chars"]?.jsonPrimitive?.intOrNull ?: 1_200).coerceIn(100, 12_000)
 
-        val recent = if (includeRecent) {
+        val allEligible = if (includeRecent) {
             val partsByMsg = store.messages.partsForChat(chatId).groupBy { it.message_id }
             store.messages.list(chatId).map { it.toModel(partsByMsg[it.id].orEmpty()) }
                 .filter { it.text.isNotBlank() && store.settings.get("$EXCLUDED_CONTEXT_SETTING_PREFIX${it.id.value}") != "true" }
-                .takeLast(limit)
         } else {
             emptyList()
         }
+        val recent = if (offset > 0) {
+            allEligible.drop(offset).take(limit)
+        } else {
+            allEligible.takeLast(limit)
+        }
+        val hasMore = if (offset > 0) offset + recent.size < allEligible.size else allEligible.size > recent.size
 
         return ToolOutcome.Result(
             data = buildJsonObject {
@@ -439,12 +446,17 @@ class KiraThreadInspectTool(
                 put("updated_at", chat.updated_at)
                 chat.summary_receipt?.takeIf { it.isNotBlank() }?.let { put("summary_receipt", it) }
                 put("message_count", recent.size)
+                put("total_messages", allEligible.size)
+                put("offset", offset)
+                put("has_more", hasMore)
+                if (hasMore && offset > 0) put("next_offset", offset + recent.size)
                 put("recent_messages", buildJsonArray {
                     recent.forEach { m ->
                         add(buildJsonObject {
                             put("id", m.id.value)
                             put("role", m.role.wire)
-                            put("text", m.text.take(600))
+                            put("text", m.text.take(maxChars))
+                            put("truncated", m.text.length > maxChars)
                             put("created_at", m.createdAt)
                         })
                     }

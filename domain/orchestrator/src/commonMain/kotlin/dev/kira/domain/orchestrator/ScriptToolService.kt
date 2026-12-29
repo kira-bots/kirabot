@@ -236,6 +236,98 @@ class ScriptToolService(
         return Outcome.Success(saved)
     }
 
+    suspend fun patchScript(
+        id: String,
+        oldText: String,
+        newText: String,
+        replaceAll: Boolean = false,
+        daemonId: String? = null,
+    ): Outcome<JsonObject> {
+        val cleanId = id.trim()
+        if (cleanId.isEmpty() || oldText.isEmpty()) {
+            return Outcome.Failure(dev.kira.core.model.KiraError.Validation("id and non-empty old_text are required"))
+        }
+        val all = listScripts().toMutableList()
+        val idx = all.indexOfFirst { it.id == cleanId }
+        val local = if (idx >= 0) all[idx] else null
+        val bridge = daemonBridge
+        val targetDaemon = if ((local == null || local.target == "daemon") && bridge != null && bridge.supported) {
+            resolvePairedDaemon(daemonId)
+        } else {
+            null
+        }
+        if (targetDaemon != null && (local == null || local.target == "daemon")) {
+            val rpcRes = bridge!!.callRpc(
+                targetDaemon.id,
+                "scripts.patch",
+                buildJsonObject {
+                    put("script_id", cleanId)
+                    put("old_text", oldText)
+                    put("new_text", newText)
+                    put("replace_all", replaceAll)
+                },
+            )
+            if (rpcRes is Outcome.Success) {
+                if (local != null && local.daemonSource != null) {
+                    val patchedLocal = if (replaceAll) local.daemonSource.replace(oldText, newText) else local.daemonSource.replaceFirst(oldText, newText)
+                    all[idx] = local.copy(daemonSource = patchedLocal, updatedAt = clock.nowMillis())
+                    persistScripts(all)
+                }
+                return rpcRes
+            }
+            if (local == null) return rpcRes
+        }
+        val existing = local ?: return Outcome.Failure(dev.kira.core.model.KiraError.NotFound("No saved script '$cleanId'"))
+        val src = existing.daemonSource ?: existing.stepsJson
+        val count = Regex(Regex.escape(oldText)).findAll(src).count()
+        if (count == 0) {
+            return Outcome.Failure(dev.kira.core.model.KiraError.Validation("old_text not found in script '$cleanId'"))
+        }
+        if (count > 1 && !replaceAll) {
+            return Outcome.Failure(dev.kira.core.model.KiraError.Validation("old_text matched $count places; pass more context or replace_all=true"))
+        }
+        val updatedSrc = if (replaceAll) src.replace(oldText, newText) else src.replaceFirst(oldText, newText)
+        val updated = if (existing.daemonSource != null) {
+            existing.copy(daemonSource = updatedSrc, updatedAt = clock.nowMillis())
+        } else {
+            existing.copy(stepsJson = updatedSrc, updatedAt = clock.nowMillis())
+        }
+        all[idx] = updated
+        persistScripts(all)
+        return Outcome.Success(
+            buildJsonObject {
+                put("scriptId", updated.id)
+                put("patched", true)
+                put("replacements", if (replaceAll) count else 1)
+                put("totalChars", updatedSrc.length)
+            },
+        )
+    }
+
+    suspend fun inspectDaemonScriptRemote(
+        id: String,
+        part: String,
+        offset: Int,
+        limit: Int?,
+        maxChars: Int,
+        daemonId: String? = null,
+    ): Outcome<JsonObject>? {
+        val bridge = daemonBridge ?: return null
+        if (!bridge.supported) return null
+        val targetDaemon = resolvePairedDaemon(daemonId) ?: return null
+        return bridge.callRpc(
+            targetDaemon.id,
+            "scripts.inspect",
+            buildJsonObject {
+                put("script_id", id)
+                put("part", part)
+                put("offset", offset)
+                if (limit != null) put("limit", limit)
+                put("max_chars", maxChars)
+            },
+        )
+    }
+
     suspend fun deleteScript(id: String, daemonId: String? = null): Boolean {
         val all = listScripts().toMutableList()
         val targetScript = all.firstOrNull { it.id == id } ?: return false
@@ -254,7 +346,9 @@ class ScriptToolService(
     }
 
     fun requiresUserApproval(script: SavedScriptTool, ctx: ToolContext): Boolean {
-        if (fullAutonomyEnabled()) return false
+        // Opus Item 7: tainted runs targeting host daemon shell MUST always ask even if browser full autonomy is on.
+        if (ctx.isTainted && script.target == "daemon") return true
+        if (fullAutonomyEnabled() && !ctx.isTainted) return false
         val mutates = pipelineContainsMutatingTool(script.stepsJson)
         if (script.autoRunTrusted && !ctx.isTainted) {
             if ((script.target == "local" || script.target == "mcp") && !mutates) return false
@@ -348,19 +442,31 @@ class ScriptToolService(
                 failedStepKind = "daemon",
                 error = "No enabled paired kira-daemon server found",
             )
-        // Ensure script exists on daemon (idempotent sync before run if daemon was freshly paired).
+        // Opus Item 21: only upload local source to daemon if daemon does NOT already have this script
+        // (avoids clobbering newer daemon-side patches/edits on every run).
         if (!script.daemonSource.isNullOrBlank()) {
-            bridge.callRpc(
+            val remoteCheck = bridge.callRpc(
                 targetDaemon.id,
-                "scripts.save",
+                "scripts.inspect",
                 buildJsonObject {
                     put("script_id", script.id)
-                    put("name", script.name)
-                    put("description", script.description)
-                    put("runtime", script.daemonRuntime)
-                    put("source", script.daemonSource)
+                    put("part", "meta")
                 },
             )
+            val daemonAlreadyHasScript = remoteCheck is Outcome.Success
+            if (!daemonAlreadyHasScript) {
+                bridge.callRpc(
+                    targetDaemon.id,
+                    "scripts.save",
+                    buildJsonObject {
+                        put("script_id", script.id)
+                        put("name", script.name)
+                        put("description", script.description)
+                        put("runtime", script.daemonRuntime)
+                        put("source", script.daemonSource)
+                    },
+                )
+            }
         }
         return when (
             val res = bridge.callRpc(
@@ -897,16 +1003,32 @@ class KiraScriptRunTool(private val service: ScriptToolService) : KiraTool {
 
 class KiraScriptListTool(private val service: ScriptToolService) : KiraTool {
     override val name = "kira_script_list"
-    override val description = "List all saved reusable Kira scripts with their target, description, run count, and last status."
+    override val description = "List saved reusable Kira scripts with pagination (offset, limit, query), target, description, run count, and last status."
     override val effectClass = EffectClass.READ
     override val scope = ToolScope.BASE
     override val untrustedByDefault = false
-    override val inputSchema = scriptObjSchema(emptyMap())
+    override val inputSchema = scriptObjSchema(
+        mapOf(
+            "query" to scriptStrProp("Optional search filter on id/name/description"),
+            "offset" to buildJsonObject { put("type", "integer"); put("description", "Pagination offset (default 0)") },
+            "limit" to buildJsonObject { put("type", "integer"); put("description", "Max scripts to return (1..100, default 30)") },
+        ),
+    )
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
-        val list = service.listScripts()
+        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val offset = (args["offset"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
+        val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 30).coerceIn(1, 100)
+        val filtered = service.listScripts().filter { s ->
+            query == null ||
+                s.id.lowercase().contains(query) ||
+                s.name.lowercase().contains(query) ||
+                s.description.lowercase().contains(query)
+        }
+        val page = filtered.drop(offset).take(limit)
+        val hasMore = offset + page.size < filtered.size
         val arr = buildJsonArray {
-            list.forEach { s ->
+            page.forEach { s ->
                 add(buildJsonObject {
                     put("id", s.id)
                     put("name", s.name)
@@ -919,44 +1041,138 @@ class KiraScriptListTool(private val service: ScriptToolService) : KiraTool {
             }
         }
         return ToolOutcome.Result(
-            data = buildJsonObject { put("scripts", arr); put("count", list.size) },
-            displayText = "${list.size} saved script(s).",
+            data = buildJsonObject {
+                put("scripts", arr)
+                put("count", page.size)
+                put("total", filtered.size)
+                put("offset", offset)
+                put("has_more", hasMore)
+                if (hasMore) put("next_offset", offset + page.size)
+            },
+            displayText = "${page.size} of ${filtered.size} saved script(s).",
         )
     }
 }
 
 class KiraScriptInspectTool(private val service: ScriptToolService) : KiraTool {
     override val name = "kira_script_inspect"
-    override val description = "Inspect the full definition, steps/source, input schema, and last error of a saved script."
+    override val description = "Inspect a saved script with pagination/slicing (part='meta'|'source'|'all', offset, limit, max_chars) so large scripts are never silently truncated."
     override val effectClass = EffectClass.READ
     override val scope = ToolScope.BASE
     override val untrustedByDefault = false
     override val inputSchema = scriptObjSchema(
-        mapOf("id" to scriptStrProp("Saved script ID")),
+        mapOf(
+            "id" to scriptStrProp("Saved script ID"),
+            "part" to scriptStrProp("Optional slice mode: 'all' (default), 'meta', or 'source'"),
+            "offset" to buildJsonObject { put("type", "integer"); put("description", "Start char or line offset (default 0)") },
+            "limit" to buildJsonObject { put("type", "integer"); put("description", "Optional max lines to return") },
+            "max_chars" to buildJsonObject { put("type", "integer"); put("description", "Max source chars per slice (default 8000, max 32000)") },
+            "daemon_id" to scriptStrProp("Optional paired daemon ID"),
+        ),
         required = listOf("id"),
     )
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val part = args["part"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase() ?: "all"
+        val offset = (args["offset"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
+        val limit = args["limit"]?.jsonPrimitive?.intOrNull?.coerceIn(1, 2000)
+        val maxChars = (args["max_chars"]?.jsonPrimitive?.intOrNull ?: 8_000).coerceIn(200, 32_000)
+        val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
         val s = service.getScript(id)
-            ?: return ToolOutcome.Error("script_not_found", "No saved script '$id'")
+        if (s == null || s.target == "daemon") {
+            val remote = service.inspectDaemonScriptRemote(id, part, offset, limit, maxChars, daemonId)
+            if (remote is Outcome.Success) {
+                return ToolOutcome.Result(
+                    data = remote.value,
+                    displayText = "Inspected daemon script '$id' (part=$part, offset=$offset).",
+                )
+            }
+            if (s == null) {
+                return ToolOutcome.Error("script_not_found", "No saved script '$id'")
+            }
+        }
+        val fullSource = s.daemonSource ?: s.stepsJson
+        val totalChars = fullSource.length
+        val lines = fullSource.lines()
+        val (slice, hasMore, nextOffset) = if (part == "meta") {
+            Triple(null, false, null)
+        } else if (limit != null) {
+            val start = offset.coerceAtMost(lines.size)
+            val end = (start + limit).coerceAtMost(lines.size)
+            val joined = lines.subList(start, end).joinToString("\n").take(maxChars)
+            val more = end < lines.size
+            Triple(joined, more, if (more) end else null)
+        } else {
+            val start = offset.coerceAtMost(totalChars)
+            val end = (start + maxChars).coerceAtMost(totalChars)
+            val more = end < totalChars
+            Triple(fullSource.substring(start, end), more, if (more) end else null)
+        }
         return ToolOutcome.Result(
             data = buildJsonObject {
                 put("id", s.id)
                 put("name", s.name)
                 put("description", s.description)
                 put("target", s.target)
-                put("input_schema_json", s.inputSchemaJson)
-                put("steps_json", s.stepsJson)
-                s.daemonSource?.let { put("source", it) }
                 put("runtime", s.daemonRuntime)
-                put("auto_run_trusted", s.autoRunTrusted)
-                put("run_count", s.runCount)
-                s.lastStatus?.let { put("last_status", it) }
-                s.lastError?.let { put("last_error", it) }
+                put("total_chars", totalChars)
+                put("total_lines", lines.size)
+                put("offset", offset)
+                put("has_more", hasMore)
+                if (nextOffset != null) put("next_offset", nextOffset)
+                if (part != "source") {
+                    put("input_schema_json", s.inputSchemaJson)
+                    put("auto_run_trusted", s.autoRunTrusted)
+                    put("run_count", s.runCount)
+                    s.lastStatus?.let { put("last_status", it) }
+                    s.lastError?.let { put("last_error", it) }
+                }
+                if (slice != null) {
+                    if (s.daemonSource != null) put("source", slice) else put("steps_json", slice)
+                }
             },
-            displayText = "Inspected script '${s.id}'.",
+            displayText = "Inspected script '${s.id}' ($totalChars chars, has_more=$hasMore).",
         )
+    }
+}
+
+class KiraScriptPatchTool(private val service: ScriptToolService) : KiraTool {
+    override val name = "kira_script_patch"
+    override val description = "Apply a targeted search-and-replace patch to a saved script without rewriting the entire file (prevents truncation corruption on large scripts)."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BASE
+    override val untrustedByDefault = false
+    override val inputSchema = scriptObjSchema(
+        mapOf(
+            "id" to scriptStrProp("Saved script ID to patch"),
+            "old_text" to scriptStrProp("Exact existing text snippet to replace"),
+            "new_text" to scriptStrProp("Replacement text"),
+            "replace_all" to buildJsonObject { put("type", "boolean"); put("description", "Replace all occurrences instead of requiring a unique match (default false)") },
+            "daemon_id" to scriptStrProp("Optional paired daemon ID"),
+        ),
+        required = listOf("id", "old_text", "new_text"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val id = args["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (ctx.isTainted) {
+            return ToolOutcome.Error(
+                "tainted_script_patch_blocked",
+                "Refused to patch script '$id' during a tainted run that read untrusted external data.",
+            )
+        }
+        val oldText = args["old_text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val newText = args["new_text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val replaceAll = args["replace_all"]?.jsonPrimitive?.booleanOrNull ?: false
+        val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
+        return when (val res = service.patchScript(id, oldText, newText, replaceAll, daemonId)) {
+            is Outcome.Failure -> ToolOutcome.Error("script_patch_failed", res.error.detail ?: res.error.messageKey)
+            is Outcome.Success -> ToolOutcome.Result(
+                data = res.value,
+                displayText = "Patched saved script '$id'.",
+            )
+        }
     }
 }
 
@@ -1090,5 +1306,6 @@ fun registerScriptTools(registry: ToolRegistrar, service: ScriptToolService) {
     registry.register(KiraScriptListTool(service))
     registry.register(KiraScriptInspectTool(service))
     registry.register(KiraScriptUpdateTool(service))
+    registry.register(KiraScriptPatchTool(service))
     registry.register(KiraScriptDeleteTool(service))
 }

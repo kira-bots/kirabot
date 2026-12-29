@@ -772,6 +772,7 @@ class DiagnosticsService(
      */
     suspend fun exportFullDebugLogs(
         maxPreviewChars: Int = DEFAULT_PREVIEW_CHARS,
+        daemonForensicLines: List<String> = emptyList(),
         writeChunk: suspend (String) -> Unit,
     ): Outcome<DiagnosticsSummary> {
         val previewCap = maxPreviewChars.coerceAtLeast(0)
@@ -785,6 +786,7 @@ class DiagnosticsService(
 
         var totalBytes = 0L
         var totalLines = 0L
+        var droppedRedactionLines = 0L
         val preview = StringBuilder(minOf(previewCap, 8_192))
         var previewTruncated = false
 
@@ -809,21 +811,7 @@ class DiagnosticsService(
             }
         }
 
-        val header = buildString {
-            appendLine("=== KIRA DIAGNOSTICS MANIFEST ===")
-            appendLine(manifestJson)
-            appendLine()
-            appendLine("=== RECENT EGRESS CSV ===")
-            append(egressCsv)
-            if (!egressCsv.endsWith('\n')) appendLine()
-            appendLine()
-            appendLine("=== REDACTED DEBUG LOGS (JSONL) ===")
-        }
-        emitChunk(header)
-
         val lineBatch = StringBuilder(EXPORT_CHUNK_CHARS)
-        var redactionFailure: Outcome.Failure? = null
-        var carry = ""
 
         suspend fun flushBatch() {
             if (lineBatch.isEmpty()) return
@@ -832,13 +820,13 @@ class DiagnosticsService(
             emitChunk(chunk)
         }
 
-        suspend fun processLine(rawLine: String): Boolean {
-            val clean = rawLine.trimEnd('\r')
-            if (clean.isEmpty()) return true
+        suspend fun emitJsonlLine(rawLine: String) {
+            val clean = rawLine.trimEnd('\r').trim()
+            if (clean.isEmpty()) return
             val redacted = LogRedactor.redact(clean)
             if (LogRedactor.containsSensitivePattern(redacted)) {
-                redactionFailure = Outcome.Failure(KiraError.Policy("diagnostics export failed redaction verification"))
-                return false
+                droppedRedactionLines++
+                return
             }
             lineBatch.append(redacted)
             lineBatch.append('\n')
@@ -846,11 +834,123 @@ class DiagnosticsService(
             if (lineBatch.length >= EXPORT_CHUNK_CHARS) {
                 flushBatch()
             }
-            return true
         }
 
+        // Line 1: Unified JSONL forensic manifest
+        val nowMs = clock.nowMillis()
+        emitJsonlLine(
+            buildJsonObject {
+                put("v", 1)
+                put("ts", nowMs)
+                put("src", "phone")
+                put("kind", "manifest")
+                put("attrs", runCatching { Json.parseToJsonElement(manifestJson) }.getOrElse { JsonPrimitive(manifestJson) })
+            }.toString(),
+        )
+
+        // Section 2A: Local SQLCipher HITL approval lifecycle + recent runs/tool calls
+        val hitlStates = listOf("awaiting_approval", "approved", "dispatching", "succeeded", "reconciled_succeeded", "failed", "denied", "outcome_unknown")
+        val seenEffects = mutableSetOf<String>()
+        for (st in hitlStates) {
+            val rows = runCatching { store.effects.inState(st) }.getOrDefault(emptyList())
+            for (eff in rows.takeLast(40)) {
+                if (!seenEffects.add(eff.id)) continue
+                emitJsonlLine(
+                    buildJsonObject {
+                        put("v", 1)
+                        put("ts", eff.updated_at)
+                        put("src", "phone")
+                        put("kind", "hitl.effect")
+                        put("effect_id", eff.id)
+                        eff.run_id?.let { put("trace_id", it) }
+                        put("status", eff.state)
+                        eff.last_error?.takeIf { it.isNotBlank() }?.let { err ->
+                            put("err", buildJsonObject { put("msg", LogRedactor.redact(err).take(400)) })
+                        }
+                        put("attrs", buildJsonObject {
+                            put("effect_kind", eff.kind)
+                            put("tool", eff.tool)
+                            put("target", LogRedactor.redact(eff.target))
+                            put("created_at", eff.created_at)
+                        })
+                    }.toString(),
+                )
+            }
+        }
+
+        // Local recent chats -> runs -> tool calls (capped to keep export fast and bounded)
+        val recentChats = runCatching {
+            store.spaces.list().flatMap { sp -> store.chats.listInSpace(sp.id) }.sortedByDescending { it.updated_at }.take(12)
+        }.getOrDefault(emptyList())
+        for (chat in recentChats) {
+            val runs = runCatching { store.runs.forChat(chat.id) }.getOrDefault(emptyList()).takeLast(10)
+            for (run in runs) {
+                emitJsonlLine(
+                    buildJsonObject {
+                        put("v", 1)
+                        put("ts", run.created_at)
+                        put("src", "phone")
+                        put("kind", "turn.lifecycle")
+                        put("trace_id", run.id)
+                        put("chat_id", run.chat_id)
+                        put("dur_ms", (run.updated_at - run.created_at).coerceAtLeast(0L))
+                        put("status", run.state)
+                        put("attrs", buildJsonObject {
+                            put("steps", run.steps)
+                            put("tokens_in", run.tokens_in)
+                            put("tokens_cached", run.tokens_cached)
+                            put("tokens_out", run.tokens_out)
+                            put("cost_micros", run.cost_micros)
+                            put("route_ids", run.route_ids)
+                        })
+                    }.toString(),
+                )
+            }
+            val toolCalls = runCatching { store.runs.toolCallsForChat(chat.id) }.getOrDefault(emptyList()).takeLast(60)
+            for (tc in toolCalls) {
+                emitJsonlLine(
+                    buildJsonObject {
+                        put("v", 1)
+                        put("ts", tc.created_at)
+                        put("src", "phone")
+                        put("kind", "tool.call")
+                        put("trace_id", tc.run_id)
+                        put("chat_id", chat.id)
+                        put("dur_ms", tc.duration_ms ?: 0L)
+                        put("status", tc.status)
+                        tc.effect_id?.let { put("effect_id", it) }
+                        put("attrs", buildJsonObject {
+                            put("tool", tc.tool)
+                            put("tainted", tc.tainted != 0L)
+                            put("args_preview", LogRedactor.redact(tc.args_json).take(200))
+                        })
+                    }.toString(),
+                )
+            }
+        }
+
+        // Section 2B: Recent egress rows as JSONL
+        val egressLines = egressCsv.lineSequence().drop(1).filter { it.isNotBlank() }.toList()
+        for (row in egressLines.takeLast(120)) {
+            emitJsonlLine(
+                buildJsonObject {
+                    put("v", 1)
+                    put("ts", nowMs)
+                    put("src", "phone")
+                    put("kind", "egress")
+                    put("attrs", buildJsonObject { put("row", row) })
+                }.toString(),
+            )
+        }
+
+        // Section 2C: Paired kira-daemon forensic records (turns, tools, routine ticks w/ matched rule & push decision, HITL)
+        for (daemonLine in daemonForensicLines) {
+            emitJsonlLine(daemonLine)
+        }
+
+        // Section 2D: Full rotated mobile debug log ring (.1 then .0)
+        var carry = ""
         streamDiskLogs { chunk ->
-            if (redactionFailure != null) return@streamDiskLogs
             val combined = if (carry.isEmpty()) chunk else carry + chunk
             var start = 0
             while (start < combined.length) {
@@ -858,28 +958,32 @@ class DiagnosticsService(
                 if (nl < 0) break
                 val line = combined.substring(start, nl)
                 start = nl + 1
-                if (!processLine(line)) {
-                    carry = ""
-                    return@streamDiskLogs
-                }
+                emitJsonlLine(line)
             }
             carry = if (start < combined.length) combined.substring(start) else ""
         }
-        if (redactionFailure == null && carry.isNotEmpty()) {
-            processLine(carry)
+        if (carry.isNotEmpty()) {
+            emitJsonlLine(carry)
         }
-        redactionFailure?.let { return it }
 
-        // Fall back to in-memory ring buffer if disk ring is unconfigured or empty.
-        if (totalLines == 0L) {
-            val memText = logs.exportText()
-            if (memText.isNotEmpty()) {
-                for (rawLine in memText.lineSequence()) {
-                    if (!processLine(rawLine)) {
-                        return redactionFailure!!
-                    }
-                }
+        // Fall back to in-memory ring buffer if disk ring was empty.
+        val memText = logs.exportText()
+        if (memText.isNotEmpty() && totalLines <= 1L + daemonForensicLines.size) {
+            for (rawLine in memText.lineSequence()) {
+                emitJsonlLine(rawLine)
             }
+        }
+
+        if (droppedRedactionLines > 0L) {
+            emitJsonlLine(
+                buildJsonObject {
+                    put("v", 1)
+                    put("ts", clock.nowMillis())
+                    put("src", "phone")
+                    put("kind", "redaction.audit")
+                    put("attrs", buildJsonObject { put("dropped_lines", droppedRedactionLines) })
+                }.toString(),
+            )
         }
         flushBatch()
 

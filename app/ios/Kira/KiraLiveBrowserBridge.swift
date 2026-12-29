@@ -66,6 +66,22 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
     private var lastUrlString: String?
     private var idleHibernateWork: DispatchWorkItem?
     private var observersRegistered: Bool = false
+    private var safariUnwrapRedirectCount: Int = 0
+
+    private static let mobileSafariUserAgent =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Mobile/15E148 Safari/604.1"
+
+    private static func normalizeUrlString(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("x-safari-https://") {
+            return "https://" + trimmed.dropFirst("x-safari-https://".count)
+        }
+        if lower.hasPrefix("x-safari-http://") {
+            return "http://" + trimmed.dropFirst("x-safari-http://".count)
+        }
+        return trimmed
+    }
 
     private var isInteractiveControlActive: Bool {
         presentedNav != nil && userHasControl
@@ -204,6 +220,8 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let wv = KiraManagedWKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        wv.customUserAgent = Self.mobileSafariUserAgent
+        wv.configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         wv.navigationDelegate = self
         wv.allowsBackForwardNavigationGestures = true
         wv.allowKeyboardInput = isInteractiveControlActive
@@ -330,10 +348,12 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         snapshotScript: String?,
         completion: @escaping @Sendable (String?, String?) -> Void
     ) {
-        guard let url = URL(string: rawUrl), Self.isUrlAllowed(url) else {
+        let normalized = Self.normalizeUrlString(rawUrl)
+        guard let url = URL(string: normalized), Self.isUrlAllowed(url) else {
             completion(nil, "Blocked URL (HTTPS public hosts only): \(rawUrl)")
             return
         }
+        safariUnwrapRedirectCount = 0
         let wv = ensureWebView(incognito: incognito)
         failPendingNavigation(error: "superseded by new navigation")
         schedulePendingNavigation(snapshotScript: snapshotScript, completion: completion)
@@ -398,7 +418,7 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         pending.timeoutWork.cancel()
         let completion = pending.completion
         if let script = pending.snapshotScript {
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(450)) { [weak self] in
                 MainActor.assumeIsolated {
                     self?.evalScript(script, completion: completion)
                 }
@@ -682,15 +702,15 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
     private func touchActivity() {
         lastActivityAt = Date()
         idleHibernateWork?.cancel()
-        // Hibernate parked background SPAs (e.g. x.com) after 30s of inactivity so hidden WebContent
-        // processes do not spin timers, WebGL, or video decoders while the user is reading chat.
+        // Keep parked page alive for 120s so pending HITL approvals (Opus Item 5) can execute
+        // against the exact loaded page before hibernating idle background WebContent processes.
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                self?.hibernateParkedWebView(idleSeconds: 30.0, force: false)
+                self?.hibernateParkedWebView(idleSeconds: 120.0, force: false)
             }
         }
         idleHibernateWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(30), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(120), execute: work)
     }
 
     /// Releases the hidden parked WKWebView (pausing JS timers, WebGL, and media decoders) while
@@ -795,6 +815,15 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         }
         if url.absoluteString == "about:blank" {
             return .allow
+        }
+        let absLower = url.absoluteString.lowercased()
+        if absLower.hasPrefix("x-safari-https://") || absLower.hasPrefix("x-safari-http://") {
+            let normalized = Self.normalizeUrlString(url.absoluteString)
+            if safariUnwrapRedirectCount < 3, let rewritten = URL(string: normalized), Self.isUrlAllowed(rewritten) {
+                safariUnwrapRedirectCount += 1
+                webView.load(URLRequest(url: rewritten))
+                return .cancel
+            }
         }
         if Self.isUrlAllowed(url) {
             return .allow

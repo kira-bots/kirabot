@@ -234,7 +234,13 @@ class DaemonScheduleCreateTool(
                 put("type", "object")
                 put("description", "Optional JSON arguments passed to script_id when the schedule fires")
             },
-            "notify_on" to daemonStrProp("Notification & chat-posting policy: 'action_or_error' (default for recurring script monitors — stays silent on no-op/idle checks), 'every_run' (always notify), or 'errors_only'"),
+            "notify_on" to daemonStrProp("Notification & chat-posting policy: 'action_or_error' (default for recurring/condition-waiting script monitors — stays silent on KIRA_NOOP: / idle checks), 'every_run' (always notify), or 'errors_only'"),
+            "noop_marker" to daemonStrProp("Optional custom plain-text no-op marker (in addition to built-in KIRA_NOOP / KIRA_NOOP:)"),
+            "one_shot_on_action" to buildJsonObject {
+                put("type", "boolean")
+                put("description", "When true, automatically disables the monitor once the watched condition triggers and notifies once (ideal for 'alert me when X happens' watchers)")
+            },
+            "idempotency_key" to daemonStrProp("Optional idempotency key so retries do not create duplicate schedules"),
             "priority" to daemonStrProp("Notification priority: 'high' (multi-second ringtone + time-sensitive), 'medium' (default short ping), or 'low' (silent banner + card update)"),
             "max_stored_runs" to buildJsonObject {
                 put("type", "integer")
@@ -315,6 +321,9 @@ class DaemonScheduleCreateTool(
             else -> "medium"
         }
         val effectiveMaxStoredRuns = (args["max_stored_runs"]?.jsonPrimitive?.intOrNull ?: 50).coerceIn(1, 1000)
+        val noopMarker = args["noop_marker"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val oneShotOnAction = args["one_shot_on_action"]?.jsonPrimitive?.booleanOrNull ?: false
+        val idempotencyKey = args["idempotency_key"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
 
         val rpcParams = buildJsonObject {
             put("routine_id", routineId)
@@ -327,6 +336,9 @@ class DaemonScheduleCreateTool(
             put("notify_policy", effectiveNotifyPolicy)
             put("priority", effectivePriority)
             put("max_stored_runs", effectiveMaxStoredRuns)
+            if (noopMarker != null) put("noop_marker", noopMarker)
+            if (oneShotOnAction) put("one_shot_on_action", true)
+            if (idempotencyKey != null) put("idempotency_key", idempotencyKey)
             put("steps", steps)
             put("enabled", true)
         }
@@ -919,6 +931,84 @@ fun daemonScheduleDeleteEffectExecutor(bridge: DaemonBridgePort): EffectExecutor
     }
 }
 
+class DaemonRoutineUpdateTool(
+    private val store: KiraStore,
+    private val bridge: DaemonBridgePort,
+) : KiraTool {
+    override val name = "daemon_routine_update"
+    override val description = "Patch an existing 24/7 daemon schedule/routine in place (priority, cron_expr, timezone, notify_policy, enabled, script_args, max_stored_runs/retention_limit, noop_marker, one_shot_on_action) without deleting and recreating it."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.DAEMON
+    override val untrustedByDefault = false
+    override val inputSchema = daemonObjSchema(
+        mapOf(
+            "routine_id" to daemonStrProp("Existing daemon routine_id to patch"),
+            "name" to daemonStrProp("Optional updated display name"),
+            "cron_expr" to daemonStrProp("Optional updated 5-field cron or once:<epoch_ms>"),
+            "timezone" to daemonStrProp("Optional updated IANA timezone"),
+            "priority" to daemonStrProp("Optional notification priority: high | medium | low"),
+            "notify_policy" to daemonStrProp("Optional notify policy: action_or_error | every_run | errors_only"),
+            "enabled" to buildJsonObject { put("type", "boolean"); put("description", "Enable or pause the routine") },
+            "script_args" to buildJsonObject { put("type", "object"); put("description", "Optional updated JSON arguments for the script step") },
+            "max_stored_runs" to buildJsonObject { put("type", "integer"); put("description", "Optional retention limit (1..1000)") },
+            "noop_marker" to daemonStrProp("Optional custom plain-text no-op marker"),
+            "one_shot_on_action" to buildJsonObject { put("type", "boolean"); put("description", "Auto-disable after first non-noop action") },
+            "daemon_id" to daemonStrProp("Optional paired daemon node ID or label"),
+        ),
+        required = listOf("routine_id"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        if (!bridge.supported) return ToolOutcome.Error("daemon_unsupported", "Daemon bridge is not available.")
+        val target = resolveTargetDaemon(store, args["daemon_id"]?.jsonPrimitive?.contentOrNull) ?: return noDaemonError()
+        val routineId = args["routine_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (routineId.isEmpty()) return ToolOutcome.Error("invalid_args", "routine_id is required")
+        return when (val res = bridge.callRpc(target.id, "routines.update", args)) {
+            is Outcome.Failure -> daemonRpcError("daemon_routine_update_failed", res.error)
+            is Outcome.Success -> ToolOutcome.Result(
+                data = res.value,
+                displayText = "Updated daemon routine '$routineId' on ${target.label}.",
+                tainted = false,
+            )
+        }
+    }
+}
+
+class DaemonLogsReadTool(
+    private val store: KiraStore,
+    private val bridge: DaemonBridgePort,
+) : KiraTool {
+    override val name = "daemon_logs_read"
+    override val description = "Read strictly redacted daemon runtime logs across daemon events, routine occurrences, turn_runner traces, or browser events."
+    override val effectClass = EffectClass.READ
+    override val scope = ToolScope.DAEMON
+    override val untrustedByDefault = false
+    override val inputSchema = daemonObjSchema(
+        mapOf(
+            "source" to daemonStrProp("Log source: 'daemon' | 'routine' | 'turn_runner' | 'browser' (default 'daemon')"),
+            "routine_id" to daemonStrProp("Optional routine_id filter (when source='routine')"),
+            "chat_id" to daemonStrProp("Optional chat_id filter"),
+            "limit" to buildJsonObject { put("type", "integer"); put("description", "Max entries (1..200, default 50)") },
+            "offset" to buildJsonObject { put("type", "integer"); put("description", "Pagination offset (default 0)") },
+            "max_chars" to buildJsonObject { put("type", "integer"); put("description", "Max output characters (default 12000)") },
+            "daemon_id" to daemonStrProp("Optional paired daemon node ID or label"),
+        ),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        if (!bridge.supported) return ToolOutcome.Error("daemon_unsupported", "Daemon bridge is not available.")
+        val target = resolveTargetDaemon(store, args["daemon_id"]?.jsonPrimitive?.contentOrNull) ?: return noDaemonError()
+        return when (val res = bridge.callRpc(target.id, "logs.read", args)) {
+            is Outcome.Failure -> daemonRpcError("daemon_logs_read_failed", res.error)
+            is Outcome.Success -> ToolOutcome.Result(
+                data = res.value,
+                displayText = "Read ${res.value["count"]} redacted daemon log entry(ies) from ${target.label}.",
+                tainted = false,
+            )
+        }
+    }
+}
+
 fun registerDaemonWorkspaceTools(
     registry: ToolRegistrar,
     store: KiraStore,
@@ -928,9 +1018,11 @@ fun registerDaemonWorkspaceTools(
 ) {
     registry.register(DaemonHostStatusTool(store, bridge))
     registry.register(DaemonScheduleCreateTool(store, bridge, clock, onLocalWakeScheduled))
+    registry.register(DaemonRoutineUpdateTool(store, bridge))
     registry.register(DaemonScheduleListTool(store, bridge))
     registry.register(DaemonScheduleDeleteTool(store, bridge))
     registry.register(DaemonRoutineRunTool(store, bridge))
+    registry.register(DaemonLogsReadTool(store, bridge))
     registry.register(DaemonFsListTool(store, bridge))
     registry.register(DaemonFsReadTool(store, bridge))
     registry.register(DaemonWorkspaceExecTool(store, bridge))

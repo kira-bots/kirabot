@@ -29,6 +29,8 @@ enum class ToolScope {
     MCP,
     DAEMON,
     VOICE,
+    /** Debug-only self-diagnostics & bug-report tools. Strictly omitted in Release builds. */
+    DEBUG_DIAGNOSTICS,
 }
 
 data class ToolContext(

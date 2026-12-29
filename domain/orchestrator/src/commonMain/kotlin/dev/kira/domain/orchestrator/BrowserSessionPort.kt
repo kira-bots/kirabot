@@ -7,6 +7,7 @@ import dev.kira.core.model.Outcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.JsonObject
 
 typealias BrowserTarget = dev.kira.browser.core.BrowserTarget
 typealias BrowserAgentStatus = dev.kira.browser.core.BrowserAgentStatus
@@ -97,6 +98,21 @@ interface BrowserSessionPort {
     suspend fun exportSessionForSync(domainOverride: String? = null): Outcome<ExportedBrowserSession> =
         Outcome.Failure(KiraError.Policy("Browser session export is not supported on this platform"))
 
+    suspend fun waitFor(params: JsonObject): Outcome<JsonObject> =
+        Outcome.Failure(KiraError.Policy("browser_wait_for is only supported on daemon browser sessions"))
+
+    suspend fun batch(params: JsonObject): Outcome<JsonObject> =
+        Outcome.Failure(KiraError.Policy("browser_batch is only supported on daemon browser sessions"))
+
+    suspend fun domQuery(params: JsonObject): Outcome<JsonObject> =
+        Outcome.Failure(KiraError.Policy("browser_dom_query is only supported on daemon browser sessions"))
+
+    suspend fun networkLog(params: JsonObject): Outcome<JsonObject> =
+        Outcome.Failure(KiraError.Policy("browser_network_log is only supported on daemon browser sessions"))
+
+    suspend fun cookieStatus(params: JsonObject): Outcome<JsonObject> =
+        Outcome.Failure(KiraError.Policy("browser_cookie_status is only supported on daemon browser sessions"))
+
     suspend fun clearPersistentSessionData(): Outcome<Unit>
 
     object Unsupported : BrowserSessionPort {
@@ -167,6 +183,11 @@ private class KitToKiraBrowserSessionPort(
     override fun setOwnerChatId(chatId: String?) = delegate.setOwnerChatId(chatId)
     override suspend fun exportSessionForSync(domainOverride: String?): Outcome<ExportedBrowserSession> =
         delegate.exportSessionForSync(domainOverride).toOutcome()
+    override suspend fun waitFor(params: JsonObject): Outcome<JsonObject> = delegate.waitFor(params).toOutcome()
+    override suspend fun batch(params: JsonObject): Outcome<JsonObject> = delegate.batch(params).toOutcome()
+    override suspend fun domQuery(params: JsonObject): Outcome<JsonObject> = delegate.domQuery(params).toOutcome()
+    override suspend fun networkLog(params: JsonObject): Outcome<JsonObject> = delegate.networkLog(params).toOutcome()
+    override suspend fun cookieStatus(params: JsonObject): Outcome<JsonObject> = delegate.cookieStatus(params).toOutcome()
     override suspend fun clearPersistentSessionData(): Outcome<Unit> =
         delegate.clearPersistentSessionData().toOutcome()
 }
@@ -199,6 +220,11 @@ private class KiraToKitBrowserSessionPort(
     override fun setOwnerChatId(chatId: String?) = delegate.setOwnerChatId(chatId)
     override suspend fun exportSessionForSync(domainOverride: String?): BrowserResult<ExportedBrowserSession> =
         delegate.exportSessionForSync(domainOverride).toBrowserResult()
+    override suspend fun waitFor(params: JsonObject): BrowserResult<JsonObject> = delegate.waitFor(params).toBrowserResult()
+    override suspend fun batch(params: JsonObject): BrowserResult<JsonObject> = delegate.batch(params).toBrowserResult()
+    override suspend fun domQuery(params: JsonObject): BrowserResult<JsonObject> = delegate.domQuery(params).toBrowserResult()
+    override suspend fun networkLog(params: JsonObject): BrowserResult<JsonObject> = delegate.networkLog(params).toBrowserResult()
+    override suspend fun cookieStatus(params: JsonObject): BrowserResult<JsonObject> = delegate.cookieStatus(params).toBrowserResult()
     override suspend fun clearPersistentSessionData(): BrowserResult<Unit> =
         delegate.clearPersistentSessionData().toBrowserResult()
 }

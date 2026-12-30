@@ -6274,6 +6274,44 @@ class KiraAppController(
         approveEffectWithEscalation(effectId, createStandingRule = false, escalation = "workspace_full")
     }
 
+    private fun applyOptimisticApprovalState(
+        effectId: String,
+        submittingLabel: String?,
+        errorMessage: String?,
+    ) {
+        val isSub = submittingLabel != null
+        _ui.update { ui ->
+            ui.copy(
+                chat = ui.chat.copy(
+                    pendingApprovals = ui.chat.pendingApprovals.map { a ->
+                        if (a.effectId == effectId) {
+                            a.copy(
+                                isSubmitting = isSub,
+                                submittingLabel = submittingLabel,
+                                errorMessage = errorMessage,
+                            )
+                        } else {
+                            a
+                        }
+                    },
+                ),
+                memory = ui.memory.copy(
+                    pendingApprovals = ui.memory.pendingApprovals.map { a ->
+                        if (a.effectId == effectId) {
+                            a.copy(
+                                isSubmitting = isSub,
+                                submittingLabel = submittingLabel,
+                                errorMessage = errorMessage,
+                            )
+                        } else {
+                            a
+                        }
+                    },
+                ),
+            )
+        }
+    }
+
     private fun approveEffectWithEscalation(
         effectId: String,
         createStandingRule: Boolean,
@@ -6290,6 +6328,7 @@ class KiraAppController(
         // Section 1.4: Instant (<16ms) optimistic loading feedback before off-main signing & RPC.
         submittingApprovals.update { it + (effectId to label) }
         approvalErrors.update { it - effectId }
+        applyOptimisticApprovalState(effectId, submittingLabel = label, errorMessage = null)
         scope.launch(Dispatchers.Default) {
             try {
                 if (escalation == "workspace_full") {
@@ -6329,6 +6368,7 @@ class KiraAppController(
             } finally {
                 submittingApprovals.update { it - effectId }
                 draftLock.withLock { inFlightEffectDecisions.remove(effectId) }
+                applyOptimisticApprovalState(effectId, submittingLabel = null, errorMessage = approvalErrors.value[effectId])
             }
         }
     }
@@ -6427,6 +6467,7 @@ class KiraAppController(
         if (!claimed) return
         submittingApprovals.update { it + (effectId to "Denying…") }
         approvalErrors.update { it - effectId }
+        applyOptimisticApprovalState(effectId, submittingLabel = "Denying…", errorMessage = null)
         scope.launch(Dispatchers.Default) {
             try {
                 val daemonEntry = daemonPendingApprovals.value[effectId] ?: run {
@@ -6445,6 +6486,8 @@ class KiraAppController(
                 val denied = rt.effectDispatcher.denyAndSettle(EffectId(effectId))
                 if (denied is Outcome.Success) {
                     syncThreadApprovalStatus(rt, denied.value)
+                } else if (denied is Outcome.Failure) {
+                    approvalErrors.update { it + (effectId to (denied.error.detail ?: denied.error.messageKey)) }
                 }
                 refreshAll()
                 if (denied is Outcome.Success) {
@@ -6453,6 +6496,7 @@ class KiraAppController(
             } finally {
                 submittingApprovals.update { it - effectId }
                 draftLock.withLock { inFlightEffectDecisions.remove(effectId) }
+                applyOptimisticApprovalState(effectId, submittingLabel = null, errorMessage = approvalErrors.value[effectId])
             }
         }
     }
@@ -8664,7 +8708,10 @@ class KiraAppController(
         val routineUis = rt.assistants.listRoutines().map { r ->
             RoutineUi(r.id, r.name, r.steps.size, r.lastStatus, r.lastOutput)
         }
+        val submittingSnap = submittingApprovals.value
+        val errorsSnap = approvalErrors.value
         val localPendingApprovals = rt.effectBroker.approvalSheet.pending(sid).first().map { pa ->
+            val subLabel = submittingSnap[pa.effect.id.value]
             PendingApprovalUi(
                 effectId = pa.effect.id.value,
                 kind = pa.effect.kind,
@@ -8672,11 +8719,15 @@ class KiraAppController(
                 ceoJson = pa.effect.ceoJson,
                 tainted = pa.reason.name.contains("TAINT", ignoreCase = true),
                 expired = rt.clock.nowMillis() >= pa.expiresAt,
+                isSubmitting = subLabel != null,
+                submittingLabel = subLabel,
+                errorMessage = errorsSnap[pa.effect.id.value],
             )
         }
         val daemonApprovalsSnapshot = daemonPendingApprovals.value.values
             .filter { it.spaceId == null || it.spaceId == sid.value }
         val daemonPendingApprovalsUi = daemonApprovalsSnapshot.map { da ->
+            val subLabel = submittingSnap[da.effectId]
             PendingApprovalUi(
                 effectId = da.effectId,
                 kind = da.kind,
@@ -8684,6 +8735,12 @@ class KiraAppController(
                 ceoJson = da.ceoJson,
                 tainted = da.tainted,
                 expired = false,
+                isSubmitting = subLabel != null,
+                submittingLabel = subLabel,
+                errorMessage = errorsSnap[da.effectId],
+                workspaceLabel = da.daemonLabel.takeIf { it.isNotBlank() },
+                supportsSessionAllow = true,
+                supportsWorkspaceFullAutonomy = true,
             )
         }
         val pendingApprovals = (localPendingApprovals + daemonPendingApprovalsUi).distinctBy { it.effectId }
@@ -8787,7 +8844,20 @@ class KiraAppController(
             }
         }
         val chatApprovals = pendingApprovals.map { pa ->
-            ChatApprovalUi(pa.effectId, pa.kind, pa.target, pa.ceoJson, pa.tainted, pa.expired)
+            ChatApprovalUi(
+                effectId = pa.effectId,
+                kind = pa.kind,
+                target = pa.target,
+                ceoJson = pa.ceoJson,
+                tainted = pa.tainted,
+                expired = pa.expired,
+                isSubmitting = pa.isSubmitting,
+                submittingLabel = pa.submittingLabel,
+                errorMessage = pa.errorMessage,
+                workspaceLabel = pa.workspaceLabel,
+                supportsSessionAllow = pa.supportsSessionAllow,
+                supportsWorkspaceFullAutonomy = pa.supportsWorkspaceFullAutonomy,
+            )
         }
         val chatMemConfirms = pendingMems.map { pm ->
             ChatMemoryConfirmUi(pm.id, pm.displayText, pm.type)

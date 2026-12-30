@@ -673,6 +673,8 @@ fun KiraApp(
                                         onCancelQueuedFollowUp = { controller?.cancelQueuedFollowUp() },
                                         onApproveEffect = { controller?.approveEffect(it, createStandingRule = false) },
                                         onApproveEffectAlways = { controller?.approveEffect(it, createStandingRule = true) },
+                                        onApproveEffectSession = { controller?.approveEffectSession(it) },
+                                        onEnableWorkspaceFullAutonomy = { controller?.enableWorkspaceFullAutonomy(it) },
                                         onDenyEffect = { controller?.denyEffect(it) },
                                         onConfirmMemory = { controller?.confirmMemory(it) },
                                         onForgetMemory = { controller?.forgetMemory(it) },
@@ -788,6 +790,8 @@ fun KiraApp(
                                                 onForgetMemory = { controller?.forgetMemory(it) },
                                                 onApproveEffect = { controller?.approveEffect(it, createStandingRule = false) },
                                                 onApproveEffectAlways = { controller?.approveEffect(it, createStandingRule = true) },
+                                                onApproveEffectSession = { controller?.approveEffectSession(it) },
+                                                onEnableWorkspaceFullAutonomy = { controller?.enableWorkspaceFullAutonomy(it) },
                                                 onDenyEffect = { controller?.denyEffect(it) },
                                                 readDetail = { id ->
                                                     if (memoryIsVisible(id)) {

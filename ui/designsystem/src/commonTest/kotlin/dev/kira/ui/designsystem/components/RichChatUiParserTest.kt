@@ -3,6 +3,16 @@ package dev.kira.ui.designsystem.components
 import kotlin.test.*
 
 class RichChatUiParserTest {
+    @Test fun cacheReusesBlocksButChecksCollisionsAndStreamingState() {
+        val cache = AssistantMessageCache()
+        val first = cache.blocks("a", "Aa", false)
+        assertSame(first, cache.blocks("a", "Aa", false))
+        assertEquals("Aa".hashCode(), "BB".hashCode())
+        assertNotEquals(first, cache.blocks("a", "BB", false))
+        val partial = cache.blocks("b", "[[kira-ui]]", true)
+        assertNotEquals(partial, cache.blocks("b", "[[kira-ui]]", false))
+    }
+
     @Test fun hidesEveryIncompletePrefix() {
         for (name in listOf("kira-ui", "kira-bug-report")) {
             for ((start, end) in listOf("```$name\n" to "\n```", "[[$name]]" to "[[/$name]]")) {

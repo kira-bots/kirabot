@@ -90,6 +90,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kira.ui.designsystem.components.KiraActionBanner
+import dev.kira.ui.designsystem.components.AssistantMessageCache
 import dev.kira.ui.designsystem.components.KiraApprovalCard
 import dev.kira.ui.designsystem.components.KiraArtifactSheet
 import dev.kira.ui.designsystem.components.KiraButton
@@ -286,6 +287,12 @@ data class ChatApprovalUi(
     val ceoJson: String,
     val tainted: Boolean,
     val expired: Boolean,
+    val isSubmitting: Boolean = false,
+    val submittingLabel: String? = null,
+    val errorMessage: String? = null,
+    val workspaceLabel: String? = null,
+    val supportsSessionAllow: Boolean = false,
+    val supportsWorkspaceFullAutonomy: Boolean = false,
 )
 
 @Immutable
@@ -539,6 +546,8 @@ fun ChatScreen(
     /** Loads encrypted attachment bytes on demand for visual image thumbnails and fullscreen preview. */
     loadAttachmentBytes: (suspend (sha256: String) -> ByteArray?)? = null,
     modifier: Modifier = Modifier,
+    onApproveEffectSession: (String) -> Unit = {},
+    onEnableWorkspaceFullAutonomy: (String) -> Unit = {},
 ) {
     var showChatActions by remember { mutableStateOf(false) }
     var showSpaces by remember { mutableStateOf(false) }
@@ -859,8 +868,7 @@ fun ChatScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.success),
+                                        .background(colors.success, CircleShape),
                                 )
                                 Text(
                                     text = stringResource(
@@ -925,7 +933,8 @@ fun ChatScreen(
                     }
                 }
             }
-            val effectiveTopClearance = if (scrollControls) topInset + 8.dp else maxOf(topControlsHeight, topInset) + 6.dp
+            val effectiveTopClearance = if (scrollControls) topInset + 8.dp else maxOf(topControlsHeight, topInset) +
+                if (state.activeAutomations.isEmpty()) 6.dp else 16.dp
             if (state.messages.isEmpty()) {
                 val maxVisibleRecents = if (viewportMaxWidth < 600.dp || viewportMaxHeight < 760.dp) 3 else 5
                 val visibleRecents = if (showRecentChats && !state.isIncognito) {
@@ -1054,6 +1063,7 @@ fun ChatScreen(
                 }
             } else {
                 val listState = rememberLazyListState()
+                val messageCache = remember(state.activeChatId, state.isIncognito) { AssistantMessageCache() }
                 // A search hit opens its chat at the matching message once both its messages and the floating top/bottom
                 // overlay heights have been measured (so contentPadding growth on reverseLayout doesn't push it offscreen).
                 var focused by remember(focusMessageId) { mutableStateOf(false) }
@@ -1096,7 +1106,9 @@ fun ChatScreen(
                         contentPadding = PaddingValues(top = effectiveTopClearance, bottom = bottomDockHeight + 14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (scrollControls) item(key = "chat-context-controls") { controls() }
+                        if (scrollControls) item(key = "chat-context-controls") {
+                            Column(Modifier.padding(bottom = if (state.activeAutomations.isEmpty()) 0.dp else 8.dp)) { controls() }
+                        }
                         itemsIndexed(reversedMessages, key = { _, m -> m.id }) { revIdx, msg ->
                             // Keep the worklog visible after the lazy item is measured at its new height.
                             // Reverse layout measures from the bottom of the unobscured message area.
@@ -1128,13 +1140,15 @@ fun ChatScreen(
                                     expanded = expandedActions == msg.id,
                                     onExpandedChange = { open -> expandedActions = if (open) msg.id else null },
                                     enabled = !state.streaming,
-                                    onAction = { if (msg.isUser) editing = msg else onRegenerate(msg.id) },
+                                    onAction = remember(msg, onRegenerate) {
+                                        { if (msg.isUser) editing = msg else onRegenerate(msg.id) }
+                                    },
                                     onSelectVersion = onSelectVersion,
                                     readingAloud = state.voice.readingMessageId == msg.id,
                                     onReadAloud = if (voiceActions === VoiceMessageActions.None) {
                                         null
                                     } else {
-                                        { voiceActions.toggleReadAloud(msg.id, msg.text) }
+                                        remember(msg.id, msg.text, voiceActions) { { voiceActions.toggleReadAloud(msg.id, msg.text) } }
                                     },
                                     onDelete = if (onExcludeMessageFromContext != null || onDeleteMessageFromChat != null) {
                                         { deleting = msg }
@@ -1167,6 +1181,7 @@ fun ChatScreen(
                                         modifier = Modifier.testTag("chat.msg.${msg.id}"),
                                         streaming = msg.stateLabel == "streaming" || msg.stateLabel?.startsWith("running_on_workspace") == true,
                                         messageId = msg.id,
+                                        messageCache = messageCache,
                                         reasoningSummary = msg.reasoningSummary,
                                         onReasoningExpand = { anchorAfterResize = true },
                                         onReasoningCollapse = {
@@ -1432,6 +1447,12 @@ fun ChatScreen(
                             expired = pending.expired,
                             onApprove = { onApproveEffect(pending.effectId) },
                             onDeny = { onDenyEffect(pending.effectId) },
+                            isSubmitting = pending.isSubmitting,
+                            submittingLabel = pending.submittingLabel,
+                            errorMessage = pending.errorMessage,
+                            workspaceLabel = pending.workspaceLabel,
+                            onApproveSession = if (pending.supportsSessionAllow) ({ onApproveEffectSession(pending.effectId) }) else null,
+                            onEnableFullAutonomy = if (pending.supportsWorkspaceFullAutonomy) ({ onEnableWorkspaceFullAutonomy(pending.effectId) }) else null,
                             onApproveAlways = if (pending.tainted) null else ({ onApproveEffectAlways(pending.effectId) }),
                             modifier = Modifier.padding(top = 6.dp).testTag("chat.inline.approval"),
                         )

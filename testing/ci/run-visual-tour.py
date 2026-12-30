@@ -436,6 +436,35 @@ COMPOSER_SELECTORS = [
 ]
 
 
+def capture_picker(tour: TourDriver, filename: str) -> None:
+    if tour.click_any([{"accessibility_id": "chat.model", "visible": True}], timeout_ms=4000, step="open_model_picker"):
+        tour.wait_for({"accessibility_id": "picker.sheet"}, timeout_ms=5000)
+        tour.capture(filename, "In-Chat Model Picker Sheet")
+        tour.dismiss_sheet(
+            "picker.sheet",
+            [
+                {"accessibility_id": "picker.close", "visible": True},
+                {"label": "Close", "visible": True},
+                {"label": "Dismiss", "visible": True},
+            ],
+        )
+
+
+def capture_approval(tour: TourDriver, locale: str) -> None:
+    if not tour.click({"accessibility_id": "gallery.tab.approval", "visible": True}):
+        tour.warn(f"Approval gallery unavailable ({locale})")
+        return
+    tour.wait_for({"accessibility_id": "approval.gallery.approve"}, timeout_ms=3000)
+    tour.capture(f"{locale}-approval-dark.png", "Approval actions and thinking effort (Dark)")
+    switch = {"accessibility_id": "gallery.dark", "visible": True}
+    if tour.click(switch):
+        tour.capture(f"{locale}-approval-light.png", "Approval actions and thinking effort (Light)")
+        if tour.click({"accessibility_id": "approval.gallery.approve", "visible": True}):
+            tour.capture(f"{locale}-approving-light.png", "Approval in progress (Light)")
+        tour.click(switch)
+        tour.capture(f"{locale}-approving-dark.png", "Approval in progress (Dark)")
+
+
 def run_tour(tour: TourDriver) -> None:
     # Wait until Kira finishes seeding the full visual tour workspace (including HITL card).
     tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=25000)
@@ -576,18 +605,7 @@ def run_tour(tour: TourDriver) -> None:
         else:
             tour.warn("Expanded reasoning was not visible in the first turn")
 
-    # 06. In-Chat Model Picker Sheet
-    if tour.click_any([{"accessibility_id": "chat.model", "visible": True}], timeout_ms=4000, step="open_model_picker"):
-        tour.wait_for({"accessibility_id": "picker.sheet"}, timeout_ms=5000)
-        tour.capture("06-chat-model-picker-sheet.png", "In-Chat Model Picker Sheet")
-        tour.dismiss_sheet(
-            "picker.sheet",
-            [
-                {"accessibility_id": "picker.close", "visible": True},
-                {"label": "Close", "visible": True},
-                {"label": "Dismiss", "visible": True},
-            ],
-        )
+    capture_picker(tour, "06-chat-model-picker-sheet.png")
 
     # 07. Chat Actions / Organize / Export Sheet
     if tour.click_any([{"accessibility_id": "chat.actions", "visible": True}], timeout_ms=4000, step="open_chat_actions"):
@@ -889,6 +907,7 @@ def run_tour(tour: TourDriver) -> None:
         tour.capture("47-settings-root-light.png", "Grouped Settings Root (Light Theme)")
         if tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input"):
             tour.capture("48-chat-active-light.png", "Active Chat (Light Theme) + Native Tab Bar")
+            capture_picker(tour, "en-light-picker.png")
         if tour.tap_tab("nav.threads", "Chats", "المحادثات", "chats.directory.root"):
             tour.capture("49-chats-directory-light.png", "Chats Directory Tab (Light Theme)")
         if tour.tap_tab("nav.memory", "Memory", "الذاكرة", "memory.root"):
@@ -956,6 +975,7 @@ def run_tour(tour: TourDriver) -> None:
     # 57 & 58. Expanded Component Gallery (All categories + Schedules & Automations showcase)
     if tour.open_gallery(arabic=False):
         tour.capture("57-component-gallery-all-dark.png", "Component Gallery — All Categories & Primitives (Dark)")
+        capture_approval(tour, "en")
         if tour.click_any([{"accessibility_id": "gallery.tab.chat", "visible": True}, {"label": "Chat", "visible": True}], step="gallery_chat"):
             if tour.click({"accessibility_id": "chat.msg.gal-ai-1.worklog", "visible": True}):
                 if tour.wait_for({"accessibility_id": "chat.msg.gal-ai-1.reasoning"}, timeout_ms=2500):
@@ -1029,6 +1049,7 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
     # 6. Populated Active Chat + Native Mirrored Tab Bar (Arabic RTL, Dark)
     if tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input"):
         tour.capture("ar-06-chat-active-rtl-dark.png", "Populated Active Chat + Native Tab Bar (Arabic RTL, Dark)")
+        capture_picker(tour, "ar-dark-picker.png")
 
     # 7. Memory Brain (Arabic RTL)
     if tour.tap_tab("nav.memory", "Memory", "الذاكرة", "memory.root"):
@@ -1055,6 +1076,7 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
     if tour.toggle_theme_via_settings(arabic=True):
         if tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input"):
             tour.capture("ar-11-chat-active-rtl-light.png", "Populated Active Chat (Arabic RTL, Light Theme)")
+            capture_picker(tour, "ar-light-picker.png")
         tour.toggle_theme_via_settings(arabic=True)
         tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input")
 
@@ -1079,6 +1101,7 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
     # 14 & 15. Expanded Component Gallery (Arabic RTL — All + Schedules)
     if tour.open_gallery(arabic=True):
         tour.capture("ar-14-component-gallery-rtl-dark.png", "Component Gallery — All Categories (Arabic RTL, Dark)")
+        capture_approval(tour, "ar")
         if tour.click_any([{"accessibility_id": "gallery.tab.chat", "visible": True}, {"label": "المحادثة", "visible": True}], step="gallery_chat"):
             if tour.click({"accessibility_id": "chat.msg.gal-ai-1.worklog", "visible": True}):
                 if tour.wait_for({"accessibility_id": "chat.msg.gal-ai-1.reasoning"}, timeout_ms=2500):

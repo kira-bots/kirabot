@@ -67,6 +67,7 @@ import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.kiraActionSemantics
 import dev.kira.ui.designsystem.components.kiraClickable
+import dev.kira.ui.designsystem.components.selectionColors
 import dev.kira.ui.designsystem.resources.chat_picker_account_error
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.chat_close_picker
@@ -380,9 +381,9 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
 fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
     // Feed new text back to the IME immediately. The filtered results arrive through the controller.
     var searchText by remember { mutableStateOf(picker.query) }
-    val colors = Kira.colors
+    val palette = selectionColors()
     KiraSheet(onDismiss = actions::dismiss, modifier = Modifier.testTag("picker.sheet"), preferHalfHeight = false) { close ->
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth().imePadding()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth().background(palette.paper).imePadding()) {
             // With the keyboard up in landscape, only Search stays pinned. Every other row can scroll.
             val collapseTitle = maxHeight < 270.dp
             Column(
@@ -465,8 +466,8 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(colors.warning.copy(alpha = 0.12f))
-                                        .border(1.dp, colors.warning.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                                        .background(Kira.colors.warning.copy(alpha = 0.12f))
+                                        .border(1.dp, Kira.colors.warning.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -478,7 +479,7 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                                             reasonText(problem.reason),
                                         ),
                                         style = Kira.typography.caption,
-                                        color = colors.warning,
+                                        color = Kira.colors.warning,
                                         modifier = Modifier.testTag("picker.problem"),
                                     )
                                 }
@@ -487,7 +488,7 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                                 Text(
                                     text = stringResource(Res.string.picker_cant_use, notice.modelName.orEmpty(), reasonText(notice.reason)),
                                     style = Kira.typography.caption,
-                                    color = colors.onSurfaceVariant,
+                                    color = palette.muted,
                                     modifier = Modifier.padding(horizontal = 4.dp).testTag("picker.notice"),
                                 )
                             }
@@ -520,14 +521,14 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(colors.surfaceVariant.copy(alpha = 0.6f))
+                                    .background(palette.card)
                                     .padding(horizontal = 14.dp, vertical = 18.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = stringResource(Res.string.picker_empty),
                                     style = Kira.typography.body,
-                                    color = colors.onSurfaceVariant,
+                                    color = palette.muted,
                                     modifier = Modifier.testTag("picker.empty"),
                                 )
                             }
@@ -540,7 +541,7 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                                 Text(
                                     text = stringResource(Res.string.picker_empty),
                                     style = Kira.typography.caption,
-                                    color = colors.onSurfaceVariant,
+                                    color = palette.muted,
                                     modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
                                 )
                             }
@@ -554,7 +555,7 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                             Text(
                                 text = stringResource(Res.string.picker_connect_more_providers),
                                 style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.onSurfaceVariant,
+                                color = palette.muted,
                                 modifier = Modifier.padding(top = 12.dp, start = 4.dp, bottom = 2.dp),
                             )
                         }
@@ -569,7 +570,7 @@ fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
                             Text(
                                 text = stringResource(if (picker.pricesStale) Res.string.picker_prices_stale else Res.string.picker_prices_from, date),
                                 style = Kira.typography.caption,
-                                color = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                                color = palette.muted,
                                 modifier = Modifier.padding(top = 4.dp, bottom = 8.dp, start = 4.dp).testTag("picker.price-note"),
                             )
                         }
@@ -594,17 +595,16 @@ internal fun selectedModelIndex(sections: List<ModelSectionUi>): Int? {
 
 @Composable
 private fun AutoSelectionCard(picker: ModelPickerUi, onClick: () -> Unit) {
-    val colors = Kira.colors
+    val palette = selectionColors()
     val shape = RoundedCornerShape(16.dp)
     val summary = autoSummary(picker)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(if (picker.auto) colors.accent.copy(alpha = 0.12f) else colors.surfaceVariant.copy(alpha = 0.72f))
+            .background(if (picker.auto) palette.track else palette.card, shape)
             .border(
                 width = if (picker.auto) 1.5.dp else 1.dp,
-                color = if (picker.auto) colors.accent else colors.borderSubtle,
+                color = if (picker.auto) palette.ink else palette.line,
                 shape = shape,
             )
             .kiraClickable(
@@ -621,13 +621,12 @@ private fun AutoSelectionCard(picker: ModelPickerUi, onClick: () -> Unit) {
         Box(
             modifier = Modifier
                 .size(34.dp)
-                .clip(CircleShape)
-                .background(if (picker.auto) colors.accent else colors.surface),
+                .background(if (picker.auto) palette.ink else palette.paper, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             KiraVectorIcon(
                 kind = KiraIconKind.SPARKLES,
-                tint = if (picker.auto) colors.onNavPill else colors.accent,
+                tint = if (picker.auto) palette.paper else palette.ink,
                 size = 16.dp,
             )
         }
@@ -635,26 +634,26 @@ private fun AutoSelectionCard(picker: ModelPickerUi, onClick: () -> Unit) {
             Text(
                 text = stringResource(Res.string.picker_auto),
                 style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.onSurface,
+                color = palette.ink,
             )
             Text(
                 text = summary,
                 style = Kira.typography.caption,
-                color = colors.onSurfaceVariant,
+                color = palette.muted,
                 modifier = Modifier.testTag("picker.auto.summary"),
             )
             Text(
                 text = stringResource(if (picker.auto) Res.string.picker_auto_hint else Res.string.picker_manual_hint),
                 style = Kira.typography.caption,
-                color = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                color = palette.muted,
             )
         }
         if (picker.auto) {
             Box(
-                modifier = Modifier.size(22.dp).background(colors.accent, CircleShape),
+                modifier = Modifier.size(22.dp).background(palette.ink, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                KiraVectorIcon(kind = KiraIconKind.CHECK, tint = colors.onNavPill, size = 13.dp)
+                KiraVectorIcon(kind = KiraIconKind.CHECK, tint = palette.paper, size = 13.dp)
             }
         }
     }
@@ -666,7 +665,7 @@ private fun ThinkingEffortCard(
     supportedEfforts: List<String>,
     onSelect: (String) -> Unit,
 ) {
-    val colors = Kira.colors
+    val palette = selectionColors()
     val shape = RoundedCornerShape(14.dp)
     val values = supportedEfforts.map { it.lowercase() }.distinct()
     if (values.isEmpty()) return
@@ -675,9 +674,8 @@ private fun ThinkingEffortCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(colors.surfaceVariant.copy(alpha = 0.55f))
-            .border(1.dp, colors.borderSubtle, shape)
+            .background(palette.card, shape)
+            .border(1.dp, palette.line, shape)
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .testTag("picker.thinking"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -685,7 +683,7 @@ private fun ThinkingEffortCard(
         Text(
             text = stringResource(Res.string.settings_thinking_effort),
             style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.onSurfaceVariant,
+            color = palette.muted,
         )
         if (values.size == 1) {
             KiraStatusPill(
@@ -743,7 +741,7 @@ private fun PickerHeading(picker: ModelPickerUi, onRefresh: () -> Unit, onClose:
         Text(
             text = stringResource(Res.string.picker_title),
             style = Kira.typography.title,
-            color = Kira.colors.onSurface,
+            color = selectionColors().ink,
             modifier = Modifier.weight(1f).semantics { heading() },
         )
         KiraCircleIconButton(
@@ -766,15 +764,14 @@ private fun PickerHeading(picker: ModelPickerUi, onRefresh: () -> Unit, onClose:
 
 @Composable
 internal fun SectionHeader(section: ModelSectionUi, onConfigure: () -> Unit) {
-    val colors = Kira.colors
+    val palette = selectionColors()
     if (!section.configured) {
         val shape = RoundedCornerShape(14.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surfaceVariant.copy(alpha = 0.55f))
-                .border(1.dp, colors.borderSubtle, shape)
+                .background(palette.card, shape)
+                .border(1.dp, palette.line, shape)
                 .padding(horizontal = 14.dp, vertical = 10.dp)
                 .testTag("picker.section.${section.id}"),
             verticalAlignment = Alignment.CenterVertically,
@@ -784,13 +781,13 @@ internal fun SectionHeader(section: ModelSectionUi, onConfigure: () -> Unit) {
                 Text(
                     text = section.providerName ?: stringResource(Res.string.picker_compatible_section),
                     style = Kira.typography.body.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.onSurface,
+                    color = palette.ink,
                     modifier = Modifier.semantics { heading() },
                 )
                 Text(
                     text = stringResource(Res.string.picker_not_set_up),
                     style = Kira.typography.caption,
-                    color = colors.onSurfaceVariant,
+                    color = palette.muted,
                 )
             }
             KiraButton(
@@ -814,14 +811,14 @@ internal fun SectionHeader(section: ModelSectionUi, onConfigure: () -> Unit) {
             Text(
                 text = section.providerName ?: stringResource(Res.string.picker_compatible_section),
                 style = Kira.typography.label.copy(fontWeight = FontWeight.Bold),
-                color = colors.onSurface,
+                color = palette.ink,
                 modifier = Modifier.semantics { heading() },
             )
             section.accountsLabel?.let {
                 Text(
                     text = it,
                     style = Kira.typography.caption,
-                    color = colors.onSurfaceVariant,
+                    color = palette.muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -834,7 +831,7 @@ internal fun SectionHeader(section: ModelSectionUi, onConfigure: () -> Unit) {
                     Text(
                         text = stringResource(Res.string.chat_picker_account_error, failure.accountLabel, stringResource(discoveryLabel(failure.error))),
                         style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
-                        color = colors.warning,
+                        color = Kira.colors.warning,
                         modifier = Modifier.testTag("picker.section.${section.id}.error.$index"),
                     )
                 }
@@ -844,7 +841,7 @@ internal fun SectionHeader(section: ModelSectionUi, onConfigure: () -> Unit) {
                 Text(
                     text = stringResource(discoveryLabel(it)),
                     style = Kira.typography.caption,
-                    color = colors.warning,
+                    color = Kira.colors.warning,
                     modifier = Modifier.testTag("picker.section.${section.id}.error"),
                 )
             }
@@ -866,7 +863,7 @@ internal fun ModelRow(
     onChooseKey: ((String) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    val colors = Kira.colors
+    val palette = selectionColors()
     val shape = RoundedCornerShape(14.dp)
     val role = model.role?.let { stringResource(if (it == ModelRoleUi.MAIN) Res.string.picker_role_main else Res.string.picker_role_fast) }
     val status = model.status?.let(::statusLabel)
@@ -885,7 +882,6 @@ internal fun ModelRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
             .kiraClickable(
                 shape = shape,
                 role = Role.RadioButton,
@@ -895,12 +891,12 @@ internal fun ModelRow(
                 onClick = onClick,
             )
             .background(
-                if (model.selected) colors.accent.copy(alpha = 0.13f)
-                else colors.surfaceVariant,
+                if (model.selected) palette.track
+                else palette.card,
             )
             .then(
                 if (model.selected) {
-                    Modifier.border(width = 1.dp, color = colors.accent.copy(alpha = 0.72f), shape = shape)
+                    Modifier.border(width = 1.5.dp, color = palette.ink, shape = shape)
                 } else {
                     Modifier
                 },
@@ -926,13 +922,10 @@ internal fun ModelRow(
                         textDirection = TextDirection.Content,
                         lineHeight = TextUnit.Unspecified,
                     ),
-                    color = if (model.selectable) colors.onSurface else colors.onSurfaceVariant,
+                    color = if (model.selectable) palette.ink else palette.muted,
                 )
                 if (role != null) {
-                    KiraStatusPill(
-                        text = role,
-                        tone = if (model.role == ModelRoleUi.MAIN) KiraPillTone.ACCENT else KiraPillTone.SUCCESS,
-                    )
+                    Badge(role)
                 }
                 if (status != null && statusText != null) {
                     KiraStatusPill(text = statusText, tone = status.second)
@@ -947,7 +940,7 @@ internal fun ModelRow(
                         textDirection = TextDirection.Content,
                         lineHeight = TextUnit.Unspecified,
                     ),
-                    color = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                    color = palette.muted,
                 )
             }
             if (badges.isNotEmpty() || compactPrice != null) {
@@ -956,7 +949,7 @@ internal fun ModelRow(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     badges.take(5).forEach { Badge(it) }
-                    compactPrice?.let { PriceBadge(it) }
+                    compactPrice?.let { Badge(it) }
                 }
             }
             if (model.alternateKeys.size > 1) {
@@ -969,14 +962,13 @@ internal fun ModelRow(
                         Text(
                             text = keyLabel,
                             style = Kira.typography.caption.copy(fontWeight = if (isActiveKey) FontWeight.SemiBold else FontWeight.Medium),
-                            color = if (isActiveKey) colors.onNavPill else colors.onSurfaceVariant,
+                            color = if (isActiveKey) palette.paper else palette.muted,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isActiveKey) colors.accent else colors.surface.copy(alpha = 0.72f))
+                                .background(if (isActiveKey) palette.ink else palette.paper, RoundedCornerShape(8.dp))
                                 .kiraClickable(shape = RoundedCornerShape(8.dp), role = Role.Button) {
                                     onChooseKey?.invoke(targetKey) ?: onClick()
                                 }
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                         )
                     }
                 }
@@ -984,10 +976,10 @@ internal fun ModelRow(
         }
         if (model.selected) {
             Box(
-                modifier = Modifier.size(22.dp).background(colors.accent, CircleShape),
+                modifier = Modifier.size(22.dp).background(palette.ink, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                KiraVectorIcon(kind = KiraIconKind.CHECK, tint = colors.onNavPill, size = 13.dp)
+                KiraVectorIcon(kind = KiraIconKind.CHECK, tint = palette.paper, size = 13.dp)
             }
         }
     }
@@ -995,24 +987,13 @@ internal fun ModelRow(
 
 @Composable
 private fun Badge(label: String) {
-    Text(
-        text = label,
-        style = Kira.typography.caption,
-        color = Kira.colors.onSurfaceVariant,
-        modifier = Modifier
-            .background(Kira.colors.surface.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-    )
-}
-
-@Composable
-private fun PriceBadge(label: String) {
+    val palette = selectionColors()
     Text(
         text = label,
         style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-        color = Kira.colors.accent,
+        color = palette.ink,
         modifier = Modifier
-            .background(Kira.colors.accent.copy(alpha = 0.10f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .background(palette.paper, RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 3.dp),
     )
 }

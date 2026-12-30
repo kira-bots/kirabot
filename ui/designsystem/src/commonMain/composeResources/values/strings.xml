@@ -12,6 +12,12 @@
     <string name="all_caught_up">All caught up</string>
     <string name="app_lock">App lock</string>
     <string name="app_name">Kira</string>
+    <string name="approval_approving">Approving…</string>
+    <string name="approval_resuming">Resuming…</string>
+    <string name="approval_denying">Denying…</string>
+    <string name="approval_session">Always allow for this session</string>
+    <string name="approval_autonomy">Enable Full Autonomy on %1$s</string>
+    <string name="approval_workspace">this workspace</string>
     <string name="approval_always_allow">Always allow</string>
     <string name="approval_approve_once">Approve once</string>
     <string name="approval_deny">Deny</string>

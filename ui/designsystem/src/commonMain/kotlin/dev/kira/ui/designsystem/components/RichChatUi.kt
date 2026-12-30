@@ -158,13 +158,15 @@ internal fun RichChatCard(
             return@KiraCard
         }
         val data = part.data
-        val items = data.rows().ifEmpty {
-            data.rows(when (part.type) {
-                "timeline" -> "steps"
-                "comparison" -> "columns"
-                "summary", "key_value" -> "fields"
-                else -> part.type
-            })
+        val items = remember(part) {
+            data.rows().ifEmpty {
+                data.rows(when (part.type) {
+                    "timeline" -> "steps"
+                    "comparison" -> "columns"
+                    "summary", "key_value" -> "fields"
+                    else -> part.type
+                })
+            }
         }
         RichText(data.field("title"), true)
         when (part.type) {

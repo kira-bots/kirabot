@@ -62,6 +62,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +110,12 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.approval_approving
+import dev.kira.ui.designsystem.resources.approval_resuming
+import dev.kira.ui.designsystem.resources.approval_denying
+import dev.kira.ui.designsystem.resources.approval_session
+import dev.kira.ui.designsystem.resources.approval_autonomy
+import dev.kira.ui.designsystem.resources.approval_workspace
 import dev.kira.ui.designsystem.resources.approval_always_allow
 import dev.kira.ui.designsystem.resources.approval_approve_once
 import dev.kira.ui.designsystem.resources.approval_deny
@@ -157,7 +166,7 @@ object KiraLayers {
 }
 
 /**
- * Inset surface with a hairline and a low shadow on paper.
+ * Inset surface with a hairline.
  */
 @Composable
 fun KiraCard(
@@ -177,7 +186,7 @@ fun KiraCard(
         modifier = modifier.fillMaxWidth().then(clickMod),
         shape = shape,
         color = containerColor,
-        shadowElevation = if (Kira.colors.isDark) 0.dp else 1.dp,
+        shadowElevation = 0.dp,
         border = if (borderColor == Color.Transparent) null else BorderStroke(0.5.dp, borderColor),
     ) {
         Column(
@@ -224,7 +233,7 @@ fun KiraStatusPill(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (showDot) {
-            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(fg))
+            Box(modifier = Modifier.size(6.dp).background(fg, CircleShape))
         }
         Text(
             text = text,
@@ -297,6 +306,22 @@ fun KiraChip(
     }
 }
 
+@Immutable
+class SelectionColors internal constructor(dark: Boolean) {
+    val paper = if (dark) Color(0xFF101011) else Color.White
+    val card = if (dark) Color(0xFF1C1C1E) else Color(0xFFF7F7F8)
+    val track = if (dark) Color(0xFF303033) else Color(0xFFE8E8EB)
+    val line = if (dark) Color(0xFF49494D) else Color(0xFFD1D1D5)
+    val ink = if (dark) Color(0xFFFAFAFA) else Color(0xFF18181B)
+    val muted = if (dark) Color(0xFFD4D4D8) else Color(0xFF45454B)
+}
+
+@Composable
+fun selectionColors(): SelectionColors {
+    val dark = Kira.colors.isDark
+    return remember(dark) { SelectionColors(dark) }
+}
+
 /** Flat, low-profile segmented switcher backed by NativeCmpKit [kiraClickable]. */
 @Composable
 fun KiraSegmentedControl(
@@ -310,29 +335,24 @@ fun KiraSegmentedControl(
     val outerShape = RoundedCornerShape(KiraRadius.m)
     val innerShape = RoundedCornerShape(8.dp)
     val measurer = rememberTextMeasurer()
-    val caption = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold)
+    val caption = Kira.typography.caption.copy(fontWeight = FontWeight.Bold)
     val density = LocalDensity.current
-    val naturalWidths = options.map { label ->
-        with(density) { maxOf(48.dp, measurer.measure(label, style = caption, softWrap = false).size.width.toDp() + 17.dp) }
+    val naturalWidths = remember(options, density, measurer, caption) {
+        options.map { label ->
+            with(density) { maxOf(48.dp, measurer.measure(label, style = caption, softWrap = false).size.width.toDp() + 17.dp) }
+        }
     }
-    val trackColor = Kira.colors.onSurface.copy(alpha = 0.055f)
-    val trackBorderColor = KiraLayers.line
+    val palette = selectionColors()
     BoxWithConstraints(
         modifier
-            .clip(outerShape)
-            .background(trackColor)
-            .border(1.dp, trackBorderColor, outerShape)
+            .background(palette.track, outerShape)
+            .border(1.dp, palette.line, outerShape)
             .padding(3.dp),
     ) {
         val option: @Composable (Int, Modifier) -> Unit = { idx, slot ->
             val label = options[idx]
             val selected = idx == selectedIndex
             val tagMod = if (optionTagPrefix != null) Modifier.testTag("$optionTagPrefix.$idx") else Modifier
-            val pillBg by animateColorAsState(
-                targetValue = if (selected) KiraLayers.raised else Color.Transparent,
-                animationSpec = tween(KiraMotion.SHORT_MS),
-                label = "seg-bg",
-            )
             Box(
                 modifier = Modifier
                     .then(slot)
@@ -344,14 +364,18 @@ fun KiraSegmentedControl(
                         onClick = { onSelect(idx) },
                     )
                     .heightIn(min = 48.dp)
-                    .background(pillBg)
+                    .then(
+                        if (selected) Modifier.background(palette.ink, innerShape)
+                            .border(1.dp, palette.muted, innerShape)
+                        else Modifier,
+                    )
                     .padding(vertical = 7.dp, horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
-                    style = Kira.typography.caption.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-                    color = if (selected) Kira.colors.onSurface else Kira.colors.onSurfaceVariant,
+                    style = Kira.typography.caption.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
+                    color = if (selected) palette.paper else palette.muted,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
                 )
@@ -536,8 +560,7 @@ fun KiraTextField(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(KiraLayers.card)
+            .background(KiraLayers.card, shape)
             .border(0.5.dp, KiraLayers.line, shape)
             .padding(horizontal = 14.dp),
         verticalAlignment = if (isMultiLineEditor) Alignment.Top else Alignment.CenterVertically,
@@ -1131,8 +1154,7 @@ fun KiraWorkLogAccordion(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(KiraLayers.card)
+            .background(KiraLayers.card, shape)
             .border(0.5.dp, colors.borderSubtle, shape),
     ) {
         Row(
@@ -1224,8 +1246,7 @@ fun KiraWorkLogAccordion(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(rowShape)
-                            .background(if (rowExpanded) colors.primary.copy(alpha = 0.06f) else Color.Transparent)
+                            .then(if (rowExpanded) Modifier.background(colors.primary.copy(alpha = 0.06f), rowShape) else Modifier)
                             .then(
                                 if (hasDetails) {
                                     Modifier.kiraClickable(shape = rowShape, role = Role.Button) {
@@ -1370,7 +1391,35 @@ private fun parseScheduledDelivery(raw: String): ScheduledDeliveryMeta? {
     )
 }
 
-private sealed interface AssistantBlock {
+/** One cache per open conversation. Immutable snapshots allow concurrent readers on every target. */
+@Stable
+class AssistantMessageCache {
+    private data class Entry(val id: String, val hash: Int, val text: String, val streaming: Boolean, val blocks: List<AssistantBlock>)
+    private val entries = MutableStateFlow<List<Entry>>(emptyList())
+
+    internal fun blocks(id: String, text: String, streaming: Boolean): List<AssistantBlock> {
+        val hash = text.hashCode()
+        entries.value.firstOrNull {
+            it.id == id && it.streaming == streaming && it.hash == hash && it.text.length == text.length && it.text == text
+        }?.let { return it.blocks }
+        val blocks = parseAssistantBlocks(text, streaming)
+        // Replace prior streaming revisions and avoid retaining oversized transcripts.
+        if (text.length <= 65_536) {
+            val entry = Entry(id, hash, text, streaming, blocks)
+            entries.update { previous -> listOf(entry) + previous.filterNot { it.id == id }.take(31) }
+        }
+        return blocks
+    }
+}
+
+private fun parseAssistantBlocks(text: String, streaming: Boolean) =
+    parseRichChatUi(text, streaming).flatMap { part ->
+        if (part is RichPart.Markdown) parseMarkdownBlocks(part.text).map { AssistantBlock.Prose(it) }
+        else listOf(AssistantBlock.Structured(part))
+    }
+
+@Immutable
+internal sealed interface AssistantBlock {
     data class Prose(val block: MarkdownBlock) : AssistantBlock
     data class Structured(val part: RichPart) : AssistantBlock
 }
@@ -1414,6 +1463,7 @@ fun KiraMessageBubble(
     onReasoningExpand: () -> Unit = {},
     onReasoningCollapse: () -> Unit = {},
     onOpenScheduleHistory: ((daemonId: String, scheduleId: String, title: String, daemonLabel: String) -> Unit)? = null,
+    messageCache: AssistantMessageCache? = null,
 ) {
     val colors = Kira.colors
     val handoff = remember(text) { parseAgentHandoff(text) }
@@ -1445,8 +1495,7 @@ fun KiraMessageBubble(
                 Box(
                     modifier = Modifier
                         .widthIn(max = 560.dp)
-                        .clip(RoundedCornerShape(21.dp, 21.dp, 7.dp, 21.dp))
-                        .background(colors.navPill)
+                        .background(colors.navPill, RoundedCornerShape(21.dp, 21.dp, 7.dp, 21.dp))
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     SelectionContainer {
@@ -1490,11 +1539,9 @@ fun KiraMessageBubble(
             }
         }
         val effectiveMarkdown = if (isStreaming) throttledMarkdownText else markdownText
-        val parts = remember(effectiveMarkdown, isStreaming) {
-            parseRichChatUi(effectiveMarkdown, isStreaming).flatMap { part ->
-                if (part is RichPart.Markdown) parseMarkdownBlocks(part.text).map { AssistantBlock.Prose(it) }
-                else listOf(AssistantBlock.Structured(part))
-            }
+        val parts = remember(messageCache, messageId, effectiveMarkdown, isStreaming) {
+            messageCache?.blocks(messageId, effectiveMarkdown, isStreaming)
+                ?: parseAssistantBlocks(effectiveMarkdown, isStreaming)
         }
         val inlineCodeBg = colors.onSurface.copy(alpha = if (colors.isDark) 0.11f else 0.07f)
         val inlineCodeFg = colors.onSurface.copy(alpha = 0.92f)
@@ -1514,8 +1561,7 @@ fun KiraMessageBubble(
                 Box(
                     modifier = Modifier
                         .size(26.dp)
-                        .clip(CircleShape)
-                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.12f))
+                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.12f), CircleShape)
                         .border(1.dp, colors.primary.copy(alpha = 0.28f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1829,8 +1875,7 @@ fun KiraMessageBubble(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(colors.surfaceVariant.copy(alpha = 0.55f))
+                                            .background(colors.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
                                             .padding(horizontal = 10.dp, vertical = 8.dp),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
@@ -1838,8 +1883,7 @@ fun KiraMessageBubble(
                                             modifier = Modifier
                                                 .width(3.dp)
                                                 .heightIn(min = 18.dp)
-                                                .clip(RoundedCornerShape(2.dp))
-                                                .background(colors.primary.copy(alpha = 0.7f)),
+                                                .background(colors.primary.copy(alpha = 0.7f), RoundedCornerShape(2.dp)),
                                         )
                                         Text(
                                             text = formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl),
@@ -2254,7 +2298,24 @@ fun KiraApprovalCard(
     onDeny: () -> Unit,
     onApproveAlways: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    isSubmitting: Boolean = false,
+    submittingLabel: String? = null,
+    errorMessage: String? = null,
+    workspaceLabel: String? = null,
+    onApproveSession: (() -> Unit)? = null,
+    onEnableFullAutonomy: (() -> Unit)? = null,
 ) {
+    val approving = stringResource(Res.string.approval_approving)
+    val denying = stringResource(Res.string.approval_denying)
+    val resuming = stringResource(Res.string.approval_resuming)
+    // Read the mutable lock inside the click handler too, before recomposition disables siblings.
+    var localLabel by remember(effectId, errorMessage, isSubmitting) { mutableStateOf<String?>(null) }
+    val busy = isSubmitting || localLabel != null
+    fun submit(label: String, action: () -> Unit) {
+        if (isSubmitting || localLabel != null) return
+        localLabel = label
+        action()
+    }
     var showRaw by remember(effectId) { mutableStateOf(false) }
     val previewPairs = remember(ceoJson) { extractCeoPreviewPairs(ceoJson) }
     KiraCard(
@@ -2301,6 +2362,18 @@ fun KiraApprovalCard(
                     .padding(10.dp),
             )
         }
+        if (busy) {
+            Row(
+                Modifier.testTag("approval.$effectId.progress"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KiraProgress(Modifier.size(16.dp), color = Kira.colors.onSurface)
+                Text(submittingLabel ?: localLabel ?: approving, style = Kira.typography.label, color = Kira.colors.onSurface)
+            }
+        } else if (errorMessage != null) {
+            KiraErrorBanner(message = errorMessage)
+        }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -2308,24 +2381,44 @@ fun KiraApprovalCard(
         ) {
             KiraButton(
                 text = stringResource(Res.string.approval_approve_once),
-                onClick = onApprove,
-                enabled = !expired,
+                onClick = { submit(approving, onApprove) },
+                enabled = !expired && !busy,
                 modifier = Modifier.testTag("approval.$effectId.approve"),
             )
             if (!tainted && onApproveAlways != null) {
                 KiraButton(
                     text = stringResource(Res.string.approval_always_allow),
-                    onClick = onApproveAlways,
-                    enabled = !expired,
+                    onClick = { submit(resuming, onApproveAlways) },
+                    enabled = !expired && !busy,
                     style = KiraButtonStyle.Secondary,
                 )
             }
             KiraButton(
                 text = stringResource(Res.string.approval_deny),
-                onClick = onDeny,
+                onClick = { submit(denying, onDeny) },
+                enabled = !busy,
                 style = KiraButtonStyle.Destructive,
                 modifier = Modifier.testTag("approval.$effectId.deny"),
             )
+            if (!tainted && onApproveSession != null) {
+                KiraButton(
+                    text = stringResource(Res.string.approval_session),
+                    onClick = { submit(resuming, onApproveSession) },
+                    enabled = !expired && !busy,
+                    style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.testTag("approval.$effectId.session"),
+                )
+            }
+            if (!tainted && onEnableFullAutonomy != null) {
+                val workspace = workspaceLabel?.takeIf { it.isNotBlank() } ?: stringResource(Res.string.approval_workspace)
+                KiraButton(
+                    text = stringResource(Res.string.approval_autonomy, workspace),
+                    onClick = { submit(resuming, onEnableFullAutonomy) },
+                    enabled = !expired && !busy,
+                    style = KiraButtonStyle.Secondary,
+                    modifier = Modifier.testTag("approval.$effectId.autonomy"),
+                )
+            }
         }
         Text(
             text = if (showRaw) stringResource(Res.string.approval_hide_details) else stringResource(Res.string.approval_view_details),

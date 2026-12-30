@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
@@ -44,6 +45,36 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class ChatPresentationTest {
+    @Test fun activeRoutineClearsTheOldestReplyInBothDirections() {
+        for (language in listOf(KiraLanguage.EN, KiraLanguage.AR)) {
+            for (dark in listOf(true, false)) {
+                runDesktopComposeUiTest(width = 360, height = 720) {
+                    val replies = List(12) { ChatMessageUi("reply$it", false, "Report $it", timestampLabel = "12:48 PM") }
+                    setContent {
+                        ProvideKiraLocale(language) {
+                            KiraTheme(dark = dark) {
+                                ChatScreen(
+                                    state = ChatScreenState(
+                                        activeChatId = "chat",
+                                        messages = replies,
+                                        activeAutomations = listOf(ActiveChatAutomationUi("d", "Studio", "r", "Report", "2h")),
+                                    ),
+                                    onSelectSpace = {}, onSelectChat = {}, onNewChat = {},
+                                    onSend = {}, onStop = {}, onRetry = {}, onStopChatAutomation = { _, _ -> },
+                                )
+                            }
+                        }
+                    }
+                    onNodeWithTag("chat.messages").performScrollToIndex(replies.lastIndex)
+                    val pill = onNodeWithTag("chat.active-automation-pill", useUnmergedTree = true).assertIsDisplayed()
+                    val first = onNodeWithTag("chat.msg.reply0", useUnmergedTree = true).assertIsDisplayed()
+                    val gap = first.getUnclippedBoundsInRoot().top - pill.getBoundsInRoot().bottom
+                    assertTrue(gap >= 16.dp, "Routine gap $gap for $language dark=$dark")
+                }
+            }
+        }
+    }
+
     /**
      * An older message has no permanent toolbar. A long press shows its actions in a row under the message (never a
      * menu beside it), using the action buttons themselves, and acting or long-pressing again hides the row.

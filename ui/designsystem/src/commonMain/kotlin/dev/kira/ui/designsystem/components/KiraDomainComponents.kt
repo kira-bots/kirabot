@@ -63,8 +63,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.update
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +108,8 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.chat_automation_active_pill_fmt
+import dev.kira.ui.designsystem.resources.chat_automation_stop_short
 import dev.kira.ui.designsystem.resources.approval_approving
 import dev.kira.ui.designsystem.resources.approval_resuming
 import dev.kira.ui.designsystem.resources.approval_denying
@@ -155,14 +155,23 @@ import dev.kira.ui.kit.theme.KiraMotion
 import dev.kira.ui.kit.theme.KiraRadius
 import dev.kira.ui.kit.theme.KiraSpacing
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import org.jetbrains.compose.resources.stringResource
+
+private val LocalSelectionColors = androidx.compose.runtime.staticCompositionLocalOf<SelectionColors?> { null }
+
+@Composable
+fun KiraSelectionSurface(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalSelectionColors provides selectionColors(), content = content)
+}
 
 /** App-owned surface roles above the native kit's semantic foreground colors. */
 object KiraLayers {
-    val canvas: Color @Composable get() = if (Kira.colors.isDark) Color(0xFF090D15) else Color(0xFFF3F5FA)
-    val card: Color @Composable get() = if (Kira.colors.isDark) Color(0xFF131A27) else Color.White
-    val raised: Color @Composable get() = if (Kira.colors.isDark) Color(0xFF1C2637) else Color.White
-    val line: Color @Composable get() = Kira.colors.onSurface.copy(alpha = if (Kira.colors.isDark) 0.105f else 0.115f)
+    val canvas: Color @Composable get() = LocalSelectionColors.current?.paper ?: if (Kira.colors.isDark) Color(0xFF090D15) else Color(0xFFF3F5FA)
+    val card: Color @Composable get() = LocalSelectionColors.current?.card ?: if (Kira.colors.isDark) Color(0xFF131A27) else Color.White
+    val raised: Color @Composable get() = LocalSelectionColors.current?.track ?: if (Kira.colors.isDark) Color(0xFF1C2637) else Color.White
+    val line: Color @Composable get() = LocalSelectionColors.current?.line ?: Kira.colors.onSurface.copy(alpha = if (Kira.colors.isDark) 0.105f else 0.115f)
 }
 
 /**
@@ -259,9 +268,10 @@ fun KiraChip(
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(12.dp)
+    val palette = LocalSelectionColors.current
     val bg by animateColorAsState(
         targetValue = if (selected) {
-            Kira.colors.navPill
+            palette?.ink ?: Kira.colors.navPill
         } else {
             KiraLayers.card
         },
@@ -269,7 +279,7 @@ fun KiraChip(
         label = "chip-bg",
     )
     val fg by animateColorAsState(
-        targetValue = if (selected) Kira.colors.onNavPill else Kira.colors.onSurfaceVariant,
+        targetValue = if (selected) palette?.paper ?: Kira.colors.onNavPill else palette?.muted ?: Kira.colors.onSurfaceVariant,
         animationSpec = tween(KiraMotion.SHORT_MS),
         label = "chip-fg",
     )
@@ -2281,6 +2291,76 @@ private fun extractCeoPreviewPairs(ceoJson: String): List<Pair<String, String>> 
         .distinctBy { it.first }
         .take(4)
         .toList()
+
+val RoutineMessageGap = 16.dp
+
+@Composable
+fun KiraActiveRoutinePill(
+    autoTitle: String,
+    intervalLabel: String,
+    onOpenAutomations: (() -> Unit)? = null,
+    onStopChatAutomation: (() -> Unit)? = null,
+) {
+    val colors = Kira.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 1.dp)
+            .testTag("chat.active-automation-pill"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .let { m ->
+                    if (onOpenAutomations != null) {
+                        m.kiraClickable(shape = RoundedCornerShape(999.dp), role = Role.Button, onClick = onOpenAutomations)
+                    } else {
+                        m
+                    }
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .background(colors.success, CircleShape),
+            )
+            Text(
+                text = stringResource(
+                    Res.string.chat_automation_active_pill_fmt,
+                    autoTitle,
+                    intervalLabel,
+                ),
+                style = Kira.typography.caption.copy(
+                    fontWeight = FontWeight.Medium,
+                    textDirection = TextDirection.Content,
+                ),
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (onStopChatAutomation != null) {
+            Text(
+                text = stringResource(Res.string.chat_automation_stop_short),
+                style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.danger,
+                modifier = Modifier
+                    .background(colors.danger.copy(alpha = 0.075f), RoundedCornerShape(999.dp))
+                    .kiraClickable(
+                        shape = RoundedCornerShape(999.dp),
+                        role = Role.Button,
+                        onClick = onStopChatAutomation,
+                    )
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .testTag("chat.active-automation-pill.stop"),
+            )
+        }
+    }
+}
 
 /**
  * EffectBroker approval card with semantic border, structured arg preview, plain-language warning,

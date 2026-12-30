@@ -67,6 +67,7 @@ import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
 import dev.kira.ui.designsystem.components.kiraActionSemantics
 import dev.kira.ui.designsystem.components.kiraClickable
+import dev.kira.ui.designsystem.components.KiraSelectionSurface
 import dev.kira.ui.designsystem.components.selectionColors
 import dev.kira.ui.designsystem.resources.chat_picker_account_error
 import dev.kira.ui.designsystem.resources.Res
@@ -379,11 +380,16 @@ fun ModelChip(picker: ModelPickerUi, onClick: () -> Unit, modifier: Modifier = M
 /** The in-chat model picker: Auto or one model, grouped by provider, searchable and filterable. */
 @Composable
 fun ModelPickerSheet(picker: ModelPickerUi, actions: ModelPickerActions) {
+    KiraSelectionSurface { PickerContent(picker, actions) }
+}
+
+@Composable
+private fun PickerContent(picker: ModelPickerUi, actions: ModelPickerActions) {
     // Feed new text back to the IME immediately. The filtered results arrive through the controller.
     var searchText by remember { mutableStateOf(picker.query) }
     val palette = selectionColors()
     KiraSheet(onDismiss = actions::dismiss, modifier = Modifier.testTag("picker.sheet"), preferHalfHeight = false) { close ->
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth().background(palette.paper).imePadding()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth().imePadding()) {
             // With the keyboard up in landscape, only Search stays pinned. Every other row can scroll.
             val collapseTitle = maxHeight < 270.dp
             Column(

@@ -977,6 +977,10 @@ def run_tour(tour: TourDriver) -> None:
         tour.capture("57-component-gallery-all-dark.png", "Component Gallery — All Categories & Primitives (Dark)")
         capture_approval(tour, "en")
         if tour.click_any([{"accessibility_id": "gallery.tab.chat", "visible": True}, {"label": "Chat", "visible": True}], step="gallery_chat"):
+            tour.capture("en-routine-dark.png", "Active routine and first reply (Dark)")
+            if tour.click({"accessibility_id": "gallery.dark", "visible": True}):
+                tour.capture("en-routine-light.png", "Active routine and first reply (Light)")
+                tour.click({"accessibility_id": "gallery.dark", "visible": True})
             if tour.click({"accessibility_id": "chat.msg.gal-ai-1.worklog", "visible": True}):
                 if tour.wait_for({"accessibility_id": "chat.msg.gal-ai-1.reasoning"}, timeout_ms=2500):
                     tour.capture("57a-worklog-outcomes.png", "Tool success, partial failure and failure")
@@ -1103,6 +1107,10 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
         tour.capture("ar-14-component-gallery-rtl-dark.png", "Component Gallery — All Categories (Arabic RTL, Dark)")
         capture_approval(tour, "ar")
         if tour.click_any([{"accessibility_id": "gallery.tab.chat", "visible": True}, {"label": "المحادثة", "visible": True}], step="gallery_chat"):
+            tour.capture("ar-routine-dark.png", "Active routine and first reply (Dark)")
+            if tour.click({"accessibility_id": "gallery.dark", "visible": True}):
+                tour.capture("ar-routine-light.png", "Active routine and first reply (Light)")
+                tour.click({"accessibility_id": "gallery.dark", "visible": True})
             if tour.click({"accessibility_id": "chat.msg.gal-ai-1.worklog", "visible": True}):
                 if tour.wait_for({"accessibility_id": "chat.msg.gal-ai-1.reasoning"}, timeout_ms=2500):
                     tour.capture("ar-14a-worklog-outcomes.png", "Tool success, partial failure and failure")

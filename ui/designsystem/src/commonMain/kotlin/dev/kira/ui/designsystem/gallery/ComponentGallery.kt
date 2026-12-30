@@ -58,6 +58,8 @@ import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraMessageBubble
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraProgress
+import dev.kira.ui.designsystem.components.KiraActiveRoutinePill
+import dev.kira.ui.designsystem.components.RoutineMessageGap
 import dev.kira.ui.designsystem.components.KiraApprovalCard
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraSheet
@@ -272,6 +274,22 @@ val galleryEntries: List<GalleryEntry> = listOf(
 
     // --- 2. Chat & Streaming ---
     GalleryEntry("chat-bubbles", "Chat bubbles, Markdown, BiDi & Work Log", GalleryCategory.CHAT) {
+        Column {
+            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            KiraActiveRoutinePill(
+                autoTitle = if (rtl) "تقرير النشر" else "Deployment report",
+                intervalLabel = if (rtl) "كل ساعتين" else "Every 2 hours",
+                onStopChatAutomation = {},
+            )
+            Spacer(Modifier.height(RoutineMessageGap))
+            KiraMessageBubble(
+                roleLabel = "Kira",
+                text = if (rtl) "اكتمل النشر." else "Deployment complete.",
+                isUser = false,
+                timestampLabel = "12:48 PM",
+                messageId = "gal-routine",
+            )
+        }
         KiraMessageBubble(
             roleLabel = "You",
             text = "Summarize today's deploy and check BTC spot price.",

@@ -4,6 +4,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import dev.kira.ui.kit.theme.KiraTheme
@@ -12,6 +13,31 @@ import kotlin.test.assertEquals
 
 @OptIn(ExperimentalTestApi::class)
 class RichChatUiTest {
+    @Test fun approvalLocksUntilRollbackAndAllowsRetry() = runComposeUiTest {
+        val error = mutableStateOf<String?>(null)
+        val calls = mutableListOf<String>()
+        setContent {
+            KiraTheme(dark = true) {
+                KiraApprovalCard(
+                    "request", "Git", "git push", "{}", false, false,
+                    onApprove = { calls.add("approve") }, onDeny = { calls.add("deny") },
+                    onApproveSession = { calls.add("session") },
+                    onEnableFullAutonomy = { calls.add("workspace") },
+                    workspaceLabel = "Studio", errorMessage = error.value,
+                )
+            }
+        }
+        onNodeWithTag("approval.request.session").performClick()
+        onNodeWithTag("approval.request.progress").assertExists()
+        onNodeWithTag("approval.request.approve").assertIsNotEnabled()
+        onNodeWithTag("approval.request.deny").assertIsNotEnabled()
+        runOnIdle { error.value = "Try again" }
+        onNodeWithTag("approval.request.progress").assertDoesNotExist()
+        onNodeWithText("Try again", useUnmergedTree = true).assertExists()
+        onNodeWithTag("approval.request.autonomy").performClick()
+        assertEquals(listOf("session", "workspace"), calls)
+    }
+
     @Test fun diagnosticsRequireDebugAndOnlyExportOnTap() = runComposeUiTest {
         val debug = mutableStateOf(false)
         var exported: String? = null

@@ -60,6 +60,7 @@ import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraProgress
 import dev.kira.ui.designsystem.components.KiraActiveRoutinePill
 import dev.kira.ui.designsystem.components.RoutineMessageGap
+import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.designsystem.components.KiraApprovalCard
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraSheet
@@ -544,7 +545,11 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                         KiraButton(stringResource(Res.string.rich_close_gallery), onClick = onClose, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("gallery.close"))
                         BasicText(if (rtl) "عربي" else "RTL", style = Kira.typography.label.copy(color = Kira.colors.onSurface))
                         KiraSwitch(rtl, { rtlOverride = it }, modifier = Modifier.testTag("gallery.rtl"))
-                        BasicText(stringResource(Res.string.rich_dark), style = Kira.typography.label.copy(color = Kira.colors.onSurface))
+                        BasicText(
+                            stringResource(Res.string.rich_dark),
+                            modifier = Modifier.testTag("gallery.dark.label").kiraClickable { dark = !(dark ?: systemDark) },
+                            style = Kira.typography.label.copy(color = Kira.colors.onSurface),
+                        )
                         KiraSwitch(dark ?: systemDark, { dark = it }, modifier = Modifier.testTag("gallery.dark"))
                     }
                     FlowRow(

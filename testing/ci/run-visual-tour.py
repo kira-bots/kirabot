@@ -450,18 +450,43 @@ def capture_picker(tour: TourDriver, filename: str) -> None:
         )
 
 
+def gallery_theme(tour: TourDriver, locale: str, dark: bool) -> bool:
+    # UIKit switches expose toggle, but may not expose the standard click action.
+    theme = ("المظهر: داكن" if dark else "المظهر: فاتح") if locale == "ar" else ("Theme: dark" if dark else "Theme: light")
+    def confirmed() -> bool:
+        return tour.wait_for({"resource_id": "gallery.theme.state", "text_contains": theme}, timeout_ms=1500) or tour.wait_for(
+            {"label_contains": theme, "visible": True}, timeout_ms=1500,
+        )
+
+    if tour.target == "ios":
+        tour.cmd("element.toggle", {"selector": {"resource_id": "gallery.dark"}, "target_state": dark})
+    else:
+        tour.click({"accessibility_id": "gallery.dark", "visible": True})
+    if confirmed():
+        return True
+    if tour.click({"accessibility_id": "gallery.dark.label", "visible": True}) and confirmed():
+        return True
+    tour.warn(f"Gallery theme could not be confirmed ({theme})")
+    return False
+
+
 def capture_approval(tour: TourDriver, locale: str) -> None:
     if not tour.click({"accessibility_id": "gallery.tab.approval", "visible": True}):
         tour.warn(f"Approval gallery unavailable ({locale})")
         return
-    tour.wait_for({"accessibility_id": "approval.gallery.approve"}, timeout_ms=3000)
+    approve = {"accessibility_id": "approval.gallery.approve", "visible": True}
+    tour.wait_for(approve, timeout_ms=3000)
     tour.capture(f"{locale}-approval-dark.png", "Approval actions and thinking effort (Dark)")
-    switch = {"accessibility_id": "gallery.dark", "visible": True}
-    if tour.click(switch):
+    light = gallery_theme(tour, locale, dark=False)
+    if light:
         tour.capture(f"{locale}-approval-light.png", "Approval actions and thinking effort (Light)")
-        if tour.click({"accessibility_id": "approval.gallery.approve", "visible": True}):
-            tour.capture(f"{locale}-approving-light.png", "Approval in progress (Light)")
-        tour.click(switch)
+    label = "موافقة لمرة واحدة" if locale == "ar" else "Approve once"
+    tapped = tour.click_any([approve, {"label": label, "visible": True}], step="approve_gallery_request")
+    if tapped and light:
+        tour.capture(f"{locale}-approving-light.png", "Approval in progress (Light)")
+    if light:
+        gallery_theme(tour, locale, dark=True)
+    if tapped:
         tour.capture(f"{locale}-approving-dark.png", "Approval in progress (Dark)")
 
 
@@ -978,9 +1003,9 @@ def run_tour(tour: TourDriver) -> None:
         capture_approval(tour, "en")
         if tour.click_any([{"accessibility_id": "gallery.tab.chat", "visible": True}, {"label": "Chat", "visible": True}], step="gallery_chat"):
             tour.capture("en-routine-dark.png", "Active routine and first reply (Dark)")
-            if tour.click({"accessibility_id": "gallery.dark", "visible": True}):
+            if gallery_theme(tour, "en", dark=False):
                 tour.capture("en-routine-light.png", "Active routine and first reply (Light)")
-                tour.click({"accessibility_id": "gallery.dark", "visible": True})
+                gallery_theme(tour, "en", dark=True)
             if tour.click({"accessibility_id": "chat.msg.gal-ai-1.worklog", "visible": True}):
                 if tour.wait_for({"accessibility_id": "chat.msg.gal-ai-1.reasoning"}, timeout_ms=2500):
                     tour.capture("57a-worklog-outcomes.png", "Tool success, partial failure and failure")
@@ -994,7 +1019,7 @@ def run_tour(tour: TourDriver) -> None:
             if tour.reveal_gallery_report():
                 tour.settle(350)
                 tour.capture("60-component-gallery-debug-dark.png", "Component Gallery — Bug report (en, Dark)")
-                if tour.click_any([{"accessibility_id": "gallery.dark", "visible": True}], step="gallery_debug_light"):
+                if gallery_theme(tour, "en", dark=False):
                     tour.settle(350)
                     tour.capture("61-component-gallery-debug-light.png", "Component Gallery — Bug report (Light)")
         tour.click_any([{"accessibility_id": "gallery.close", "visible": True}, {"label": "Close gallery", "visible": True}], timeout_ms=5000, step="close_gallery_en")
@@ -1108,9 +1133,9 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
         capture_approval(tour, "ar")
         if tour.click_any([{"accessibility_id": "gallery.tab.chat", "visible": True}, {"label": "المحادثة", "visible": True}], step="gallery_chat"):
             tour.capture("ar-routine-dark.png", "Active routine and first reply (Dark)")
-            if tour.click({"accessibility_id": "gallery.dark", "visible": True}):
+            if gallery_theme(tour, "ar", dark=False):
                 tour.capture("ar-routine-light.png", "Active routine and first reply (Light)")
-                tour.click({"accessibility_id": "gallery.dark", "visible": True})
+                gallery_theme(tour, "ar", dark=True)
             if tour.click({"accessibility_id": "chat.msg.gal-ai-1.worklog", "visible": True}):
                 if tour.wait_for({"accessibility_id": "chat.msg.gal-ai-1.reasoning"}, timeout_ms=2500):
                     tour.capture("ar-14a-worklog-outcomes.png", "Tool success, partial failure and failure")

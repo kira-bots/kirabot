@@ -399,6 +399,8 @@ class KiraAppController(
         val tainted: Boolean,
     )
     internal val daemonPendingApprovals = MutableStateFlow<Map<String, DaemonPendingApprovalEntry>>(emptyMap())
+    internal val submittingApprovals = MutableStateFlow<Map<String, String>>(emptyMap())
+    internal val approvalErrors = MutableStateFlow<Map<String, String>>(emptyMap())
     private val provisionedDaemonAuthFingerprints = mutableMapOf<String, String>()
     private var cachedDaemonAutomations: List<DaemonAutomationUi> = emptyList()
     private var cachedDaemonScripts: List<ReusableScriptItemUi> = emptyList()
@@ -555,14 +557,27 @@ class KiraAppController(
     }
 
     /**
-     * Suppresses foreground notification banners & chimes when the user is actively viewing the exact
-     * target chat in the foreground. Reminders and HITL approval alerts are never suppressed.
+     * Suppresses foreground notification banners & chimes when the user is actively viewing the app:
+     * - HITL permission/approval requests are ALWAYS suppressed in foreground (Section 1.1: never fire
+     *   redundant OS banners/sounds while the user is looking at Kira!).
+     * - Active-chat turn completions and routines are suppressed when viewing that exact chat.
+     * - Due Reminders are NEVER suppressed so time-sensitive alerts always ring.
      */
     fun shouldSuppressForegroundBanner(eventId: String?, chatId: String?, kind: String?): Boolean {
         if (appInBackground) return false
         val cleanKind = kind?.trim()?.lowercase().orEmpty()
-        if (cleanKind == "reminder" || cleanKind == "approval" || cleanKind == "kira_hitl_approval" || "reminder" in cleanKind || "approval" in cleanKind) {
+        if (cleanKind == "reminder" || "reminder" in cleanKind) {
             return false
+        }
+        if (cleanKind == "approval" ||
+            cleanKind == "kira_hitl_approval" ||
+            "approval" in cleanKind ||
+            "hitl" in cleanKind ||
+            "permission" in cleanKind ||
+            cleanKind == "effect_completed" ||
+            cleanKind == "effect_failed"
+        ) {
+            return true
         }
         val activeChatId = conversationSelection.value.chatId?.value ?: return false
         if (!chatId.isNullOrBlank() && chatId == activeChatId) return true
@@ -620,6 +635,7 @@ class KiraAppController(
                 runCatching { daemonPairingCoordinator.syncDaemonPushRegistrationsFromSaved(rt) }
                 runCatching { reconcileDetachedDaemonTurns(rt) }
                 runCatching { syncDaemonChatsDelta(rt) }
+                runCatching { syncDaemonCalendarMutations(rt) }
                 runCatching { pollDaemonEventsOnce(rt, includeChatDelta = false) }
                 runCatching { refreshAutomationsSnapshot(rt) }
                 runCatching { rt.notificationReconciler.reconcile() }
@@ -890,7 +906,7 @@ class KiraAppController(
                 }
             }
         }
-        scope.launch {
+        scope.launch(Dispatchers.Default) {
             kotlinx.coroutines.flow.combine(
                 daemonTurnLiveReplies,
                 daemonTurnLiveTools,
@@ -3351,7 +3367,11 @@ class KiraAppController(
                 (b.toInt() and 0xff).toString(16).padStart(2, '0')
             }
             val cacheKey = "$daemonId::$providerKey"
+            val persistedKey = "daemon.auth_fp.$daemonId.$providerKey"
             val cached = draftLock.withLock { provisionedDaemonAuthFingerprints[cacheKey] }
+                ?: withContext(storeDispatcher) { rt.store.settings.get(persistedKey) }?.also { fp ->
+                    draftLock.withLock { provisionedDaemonAuthFingerprints[cacheKey] = fp }
+                }
             if (cached == fingerprint) {
                 return Outcome.Success(providerKey)
             }
@@ -3363,6 +3383,9 @@ class KiraAppController(
                 is Outcome.Failure -> res
                 is Outcome.Success -> {
                     draftLock.withLock { provisionedDaemonAuthFingerprints[cacheKey] = fingerprint }
+                    withContext(storeDispatcher) {
+                        rt.store.settings.put(persistedKey, fingerprint)
+                    }
                     Outcome.Success(providerKey)
                 }
             }
@@ -3454,8 +3477,16 @@ class KiraAppController(
             }
             val chatRow = rt.store.chats.get(cid.value)
             val spaceRow = rt.store.spaces.get(sid.value)
-            val activeMemories = rt.memoryService.listActive(sid).take(12)
-            val browserFullAutonomy = rt.store.settings.get(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING) == "true"
+            // P0-1: Keep daemon static systemInstruction 100% deterministic across turns; place volatile
+            // memories AFTER `\n\n## Retrieved Memories` so `turn_runner.rs` splits them onto the final user
+            // message without busting the provider KV cache!
+            val activeMemories = rt.memoryService.listActive(sid)
+                .filter { it.pinned || it.source == dev.kira.core.model.MemorySource.EXPLICIT }
+                .sortedWith(compareByDescending<dev.kira.core.model.MemoryItem> { it.pinned }.thenBy { it.id.value })
+                .take(12)
+            val fullAutonomyMaster = rt.store.settings.get(dev.kira.domain.orchestrator.FULL_AUTONOMY_MASTER_SETTING) == "true"
+            val browserFullAutonomy = fullAutonomyMaster ||
+                rt.store.settings.get(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING) == "true"
             val sys = buildString {
                 append("You are Kira, the user's private personal AI assistant executing on paired workspace daemon ")
                 append(placement.daemonLabel)
@@ -3472,7 +3503,7 @@ class KiraAppController(
                     }
                 }
                 if (activeMemories.isNotEmpty()) {
-                    append("\nKnown user memories:\n")
+                    append("\n\n## Retrieved Memories\n")
                     activeMemories.forEach { m -> append("- ").append(m.displayText).append('\n') }
                 }
             }
@@ -3480,10 +3511,24 @@ class KiraAppController(
             val activeBranchMsgs = dev.kira.domain.conversations.ActiveBranchResolver.visible(
                 messages = modelMsgs,
                 selected = activeParentId,
-            )
+            ).filter { it.role == dev.kira.core.model.MessageRole.USER || it.role == dev.kira.core.model.MessageRole.ASSISTANT }
+            // P0-1: Quantized anchor rollover (instead of sliding `.takeLast(24)` every turn) so turns N..N+15
+            // share an exact byte-for-byte history prefix for 85%–95% Step-1 prompt-cache hits!
+            val anchorKey = "daemon.ctx_anchor.${cid.value}"
+            val savedAnchorId = rt.store.settings.get(anchorKey)
+            var anchorIdx = if (savedAnchorId != null) {
+                activeBranchMsgs.indexOfFirst { it.id.value == savedAnchorId }.takeIf { it >= 0 } ?: 0
+            } else {
+                0
+            }
+            if (activeBranchMsgs.size - anchorIdx > 36) {
+                anchorIdx = (activeBranchMsgs.size - 20).coerceAtLeast(0)
+                activeBranchMsgs.getOrNull(anchorIdx)?.id?.value?.let { newAnchor ->
+                    rt.store.settings.put(anchorKey, newAnchor)
+                }
+            }
             val recent = activeBranchMsgs
-                .filter { it.role == dev.kira.core.model.MessageRole.USER || it.role == dev.kira.core.model.MessageRole.ASSISTANT }
-                .takeLast(24)
+                .drop(anchorIdx)
                 .mapNotNull { m ->
                     val content = m.text.trim()
                     if (content.isEmpty()) null else m.role.wire to content
@@ -3501,13 +3546,13 @@ class KiraAppController(
         }
 
         val scopes = runCatching { rt.turnRouter.scopesFor(sid, cid, text) }
-            .getOrDefault(setOf(dev.kira.domain.orchestrator.ToolScope.BASE))
-        val toolDefs = rt.toolRegistry.definitionsFor(scopes)
+            .getOrDefault(setOf(dev.kira.domain.orchestrator.ToolScope.BASE)) + dev.kira.domain.orchestrator.ToolScope.DAEMON
+        val toolDefs = rt.toolRegistry.definitionsFor(scopes).sortedBy { it.name }
 
-        // Best-effort delta push of user message before launching VPS turn (skipped in Ephemeral Offload mode).
+        // P0-4 & P0-5: Push user message delta asynchronously off the serial critical path (logging failures instead of silently swallowing).
         if (!placement.ephemeral) {
-            runCatching {
-                rt.daemonClient.pushChatSyncDelta(
+            scope.launch(Dispatchers.Default) {
+                val pushRes = rt.daemonClient.pushChatSyncDelta(
                     placement.daemonId,
                     listOf(
                         SyncedChatMessageDto(
@@ -3525,7 +3570,45 @@ class KiraAppController(
                         ),
                     ),
                 )
+                if (pushRes is Outcome.Failure) {
+                    KiraLog.w(LogCategory.NET, "DaemonSync", "sync.chat_push failed: ${pushRes.error.detail ?: pushRes.error.messageKey}")
+                }
             }
+        }
+
+        // Sync default LLM profile to daemon asynchronously so 24/7 headless routines always have active provider coordinates.
+        scope.launch(Dispatchers.Default) {
+            runCatching {
+                rt.daemonClient.setDefaultLlmProfile(
+                    placement.daemonId,
+                    buildJsonObject {
+                        put("dialect", account.dialect.wire)
+                        put("baseUrl", account.baseUrl)
+                        put("modelId", route.modelId)
+                        put("providerKey", providerKey)
+                        put("providerLabel", account.label)
+                        if (thinkingEffort != null) put("defaultEffort", thinkingEffort)
+                    },
+                )
+            }
+        }
+
+        val autonomySettings = withContext(storeDispatcher) {
+            val master = rt.store.settings.get(dev.kira.domain.orchestrator.FULL_AUTONOMY_MASTER_SETTING) == "true"
+            val browser = if (master || rt.store.settings.get(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING) == "true") "full" else "ask"
+            val exec = if (master) "full" else rt.store.settings.get(dev.kira.domain.orchestrator.EXEC_POLICY_SETTING) ?: "ask"
+            val scriptRun = if (master) "full" else rt.store.settings.get(dev.kira.domain.orchestrator.SCRIPT_RUN_POLICY_SETTING) ?: "ask"
+            val scriptPatch = if (master) "full" else rt.store.settings.get(dev.kira.domain.orchestrator.SCRIPT_PATCH_POLICY_SETTING) ?: "ask"
+            val webhook = if (master) "full" else rt.store.settings.get(dev.kira.domain.orchestrator.WEBHOOK_POLICY_SETTING) ?: "ask"
+            val routineAgent = if (master) "full" else rt.store.settings.get(dev.kira.domain.orchestrator.ROUTINE_AGENT_POLICY_SETTING) ?: "full"
+            mapOf(
+                "browser" to browser,
+                "exec" to exec,
+                "scriptRun" to scriptRun,
+                "scriptPatch" to scriptPatch,
+                "webhook" to webhook,
+                "routineAgent" to routineAgent,
+            )
         }
 
         val startPayload = buildJsonObject {
@@ -3534,6 +3617,7 @@ class KiraAppController(
             put("chatId", cid.value)
             put("triggerMsgId", userMsg.id)
             put("assistantMsgId", assistantMsg.id)
+            put("clientCreatedAtMs", rt.clock.nowMillis())
             if (chatTitle != null) put("chatTitle", chatTitle)
             put("dialect", account.dialect.wire)
             put("baseUrl", account.baseUrl)
@@ -3570,15 +3654,11 @@ class KiraAppController(
             put("notifyPolicy", placement.notifyPolicy.wire)
             put("notifyThresholdSecs", placement.notifyThresholdSeconds)
             put("phoneConnected", true)
-            val browserAutonomyMode = withContext(storeDispatcher) {
-                if (rt.store.settings.get(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING) == "true") "full" else "ask"
-            }
-            put("browserAutonomy", browserAutonomyMode)
+            put("browserAutonomy", autonomySettings["browser"] ?: "ask")
             put(
                 "approvalPolicy",
                 buildJsonObject {
-                    put("browser", browserAutonomyMode)
-                    put("exec", "ask")
+                    autonomySettings.forEach { (k, v) -> put(k, v) }
                 },
             )
         }
@@ -3667,7 +3747,7 @@ class KiraAppController(
         var targetReplyText = ""
         var revealedChars = 0
         var revealFinished = false
-        val revealJob = scope.launch {
+        val revealJob = scope.launch(Dispatchers.Default) {
             while (true) {
                 val (target, current, done) = revealLock.withLock { Triple(targetReplyText, revealedChars, revealFinished) }
                 if (current < target.length) {
@@ -3676,10 +3756,10 @@ class KiraAppController(
                         done || remaining > 600 -> target.length
                         else -> {
                             val step = when {
-                                remaining > 160 -> 24
-                                remaining > 64 -> 14
-                                remaining > 24 -> 7
-                                else -> 3
+                                remaining > 160 -> 44
+                                remaining > 64 -> 26
+                                remaining > 24 -> 14
+                                else -> 6
                             }
                             var end = (current + step).coerceAtMost(target.length)
                             // Avoid splitting inside a UTF-16 surrogate pair (emoji/Arabic presentation forms).
@@ -3689,7 +3769,7 @@ class KiraAppController(
                     }
                     revealLock.withLock { revealedChars = nextLen }
                     daemonTurnLiveReplies.update { it + (assistantMsg.id to target.substring(0, nextLen)) }
-                    delay(32L)
+                    delay(64L)
                 } else if (done) {
                     break
                 } else {
@@ -3698,16 +3778,19 @@ class KiraAppController(
             }
         }
 
+        var accumulatedDeltaReply = StringBuilder()
+        var accumulatedDeltaThinking = StringBuilder()
         var detachedOnNetwork = false
         try {
             while (true) {
-                // Adaptive long-poll (`waitMs = 8000`): wakes in <1ms on daemon when first token/tool/completion
-                // arrives and coalesces subsequent text deltas at 420ms to stay safely within relay rate limits.
+                // P0-5: Adaptive long-poll (`waitMs = 8000`, `deltasOnly = true`) cuts poll payloads from O(N^2) to O(1)
+                // and keeps peak relay traffic well below Cloudflare's rate limits.
                 val pollRes = rt.daemonClient.pollDaemonTurn(
                     daemonId = placement.daemonId,
                     turnId = turnId,
                     afterDeltaSeq = afterDeltaSeq,
                     waitMs = 8_000L,
+                    deltasOnly = true,
                 )
                 when (pollRes) {
                     is Outcome.Failure -> {
@@ -3754,6 +3837,14 @@ class KiraAppController(
                                 sawAnyToolOrText = true
                             }
                             when (delta.kind) {
+                                "text" -> {
+                                    val chunk = delta.text.orEmpty()
+                                    if (chunk.isNotEmpty()) accumulatedDeltaReply.append(chunk)
+                                }
+                                "thinking" -> {
+                                    val chunk = delta.text.orEmpty()
+                                    if (chunk.isNotEmpty()) accumulatedDeltaThinking.append(chunk)
+                                }
                                 "tool_start" -> {
                                     val callId = delta.callId?.takeIf { it.isNotBlank() } ?: "call_${delta.seq}"
                                     val toolName = delta.toolName?.takeIf { it.isNotBlank() } ?: "tool"
@@ -3838,6 +3929,24 @@ class KiraAppController(
                                             ownerChatId = cid.value,
                                         )
                                     }
+                                    // Section 1.6: Immediately clear/update the in-chat Active Routine header pill
+                                    // the instant any routine mutation tool succeeds (zero stale-pill delay!).
+                                    if (delta.ok != false && toolName in setOf(
+                                            "daemon_routine_update",
+                                            "daemon_routine_control",
+                                            "daemon_schedule_delete",
+                                            "daemon_schedule_create",
+                                        )
+                                    ) {
+                                        applyOptimisticRoutineToolMutation(
+                                            daemonId = placement.daemonId,
+                                            toolName = toolName,
+                                            summaryJson = delta.summary,
+                                        )
+                                        scope.launch(Dispatchers.Default) {
+                                            runCatching { refreshAutomationsHub() }
+                                        }
+                                    }
                                 }
                                 "phone_tool_request" -> {
                                     val callId = delta.callId?.takeIf { it.isNotBlank() } ?: continue
@@ -3898,13 +4007,21 @@ class KiraAppController(
                             val snapshotList = liveToolItems.toList()
                             daemonTurnLiveTools.update { it + (assistantMsg.id to snapshotList) }
                         }
+                        val effectiveThinking = dto.thinkingText.ifEmpty { accumulatedDeltaThinking.toString() }
                         if (dto.thinkingText.isNotEmpty()) {
-                            lastThinkingText = dto.thinkingText
-                            daemonTurnLiveThinking.update { it + (assistantMsg.id to dto.thinkingText) }
+                            accumulatedDeltaThinking = StringBuilder(dto.thinkingText)
                         }
+                        if (effectiveThinking.isNotEmpty()) {
+                            lastThinkingText = effectiveThinking
+                            daemonTurnLiveThinking.update { it + (assistantMsg.id to effectiveThinking) }
+                        }
+                        val effectiveReply = dto.replyText.ifEmpty { accumulatedDeltaReply.toString() }
                         if (dto.replyText.isNotEmpty()) {
+                            accumulatedDeltaReply = StringBuilder(dto.replyText)
+                        }
+                        if (effectiveReply.isNotEmpty()) {
                             revealLock.withLock {
-                                targetReplyText = dto.replyText
+                                targetReplyText = effectiveReply
                                 if (revealedChars > targetReplyText.length) {
                                     revealedChars = targetReplyText.length
                                 }
@@ -6052,21 +6169,85 @@ class KiraAppController(
         }
     }
 
+    private fun applyOptimisticRoutineToolMutation(
+        daemonId: String,
+        toolName: String,
+        summaryJson: String?,
+    ) {
+        val obj = summaryJson?.let { raw ->
+            runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        }
+        val routineId = (obj?.get("routineId")
+            ?: obj?.get("routine_id")
+            ?: (obj?.get("routine") as? JsonObject)?.get("routine_id")
+            ?: (obj?.get("routine") as? JsonObject)?.get("routineId"))
+            ?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val deleted = obj?.get("deleted")?.jsonPrimitive?.booleanOrNull == true ||
+            toolName == "daemon_schedule_delete"
+        val enabledVal = obj?.get("enabled")?.jsonPrimitive?.booleanOrNull
+            ?: (obj?.get("routine") as? JsonObject)?.get("enabled")?.jsonPrimitive?.booleanOrNull
+        if (routineId.isBlank()) return
+        val nextAutos = draftLock.withLock {
+            val updated = when {
+                deleted -> cachedDaemonAutomations.filterNot { it.daemonId == daemonId && it.routineId == routineId }
+                enabledVal != null -> cachedDaemonAutomations.map { item ->
+                    if (item.daemonId == daemonId && item.routineId == routineId) {
+                        item.copy(enabled = enabledVal)
+                    } else {
+                        item
+                    }
+                }
+                else -> cachedDaemonAutomations
+            }
+            cachedDaemonAutomations = updated
+            updated
+        }
+        // Immediately update active chat automation pill (<16ms) without waiting for next daemon poll!
+        _ui.update { ui ->
+            val cid = ui.chat.activeChatId
+            val activeForChat = if (cid != null) {
+                nextAutos.filter { it.enabled && it.originChatId == cid }.map { auto ->
+                    ActiveChatAutomationUi(
+                        daemonId = auto.daemonId,
+                        daemonLabel = auto.daemonLabel,
+                        routineId = auto.routineId,
+                        name = auto.name,
+                        scheduleSummary = auto.scheduleSummary,
+                        priority = auto.priority,
+                        lastStatus = auto.lastStatus,
+                        lastRunAt = auto.lastRunAt,
+                        runCount = auto.runCount,
+                        noopCount = auto.noopCount,
+                        actionCount = auto.actionCount,
+                        lastNoopSummary = auto.lastNoopSummary,
+                    )
+                }
+            } else {
+                ui.chat.activeAutomations
+            }
+            ui.copy(chat = ui.chat.copy(activeAutomations = activeForChat))
+        }
+    }
+
     internal suspend fun decideDaemonEffectNow(
         rt: KiraRuntime,
         entry: DaemonPendingApprovalEntry,
         approved: Boolean,
-    ): Boolean {
+        escalation: String? = null,
+    ): Pair<Boolean, String?> {
         return when (
             val res = rt.daemonClient.submitApprovalDecision(
                 daemonId = entry.daemonId,
                 effectId = entry.effectId,
                 approved = approved,
+                escalation = escalation,
+                asyncDispatch = true,
             )
         ) {
             is Outcome.Success -> {
                 daemonPendingApprovals.update { it - entry.effectId }
-                true
+                approvalErrors.update { it - entry.effectId }
+                true to null
             }
             is Outcome.Failure -> {
                 val detail = res.error.detail ?: res.error.messageKey
@@ -6076,18 +6257,57 @@ class KiraAppController(
                     detail.contains("expired", ignoreCase = true)
                 ) {
                     daemonPendingApprovals.update { it - entry.effectId }
+                    approvalErrors.update { it - entry.effectId }
+                    true to null
+                } else {
+                    approvalErrors.update { it + (entry.effectId to detail) }
+                    false to detail
                 }
-                false
             }
         }
     }
 
     fun approveEffect(effectId: String, createStandingRule: Boolean = false) {
+        approveEffectWithEscalation(effectId, createStandingRule = createStandingRule, escalation = null)
+    }
+
+    fun approveEffectSession(effectId: String) {
+        approveEffectWithEscalation(effectId, createStandingRule = false, escalation = "session")
+    }
+
+    fun enableWorkspaceFullAutonomy(effectId: String) {
+        approveEffectWithEscalation(effectId, createStandingRule = false, escalation = "workspace_full")
+    }
+
+    private fun approveEffectWithEscalation(
+        effectId: String,
+        createStandingRule: Boolean,
+        escalation: String?,
+    ) {
         val rt = runtime ?: return
         val claimed = draftLock.withLock { inFlightEffectDecisions.add(effectId) }
         if (!claimed) return
-        scope.launch {
+        val label = when (escalation) {
+            "session" -> "Allowing session…"
+            "workspace_full" -> "Enabling Full Autonomy…"
+            else -> "Approving…"
+        }
+        // Section 1.4: Instant (<16ms) optimistic loading feedback before off-main signing & RPC.
+        submittingApprovals.update { it + (effectId to label) }
+        approvalErrors.update { it - effectId }
+        scope.launch(Dispatchers.Default) {
             try {
+                if (escalation == "workspace_full") {
+                    withContext(storeDispatcher) {
+                        rt.store.settings.put(dev.kira.domain.orchestrator.FULL_AUTONOMY_MASTER_SETTING, "true")
+                        rt.store.settings.put(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING, "true")
+                        rt.store.settings.put(dev.kira.domain.orchestrator.EXEC_POLICY_SETTING, "full")
+                        rt.store.settings.put(dev.kira.domain.orchestrator.SCRIPT_RUN_POLICY_SETTING, "full")
+                        rt.store.settings.put(dev.kira.domain.orchestrator.SCRIPT_PATCH_POLICY_SETTING, "full")
+                        rt.store.settings.put(dev.kira.domain.orchestrator.WEBHOOK_POLICY_SETTING, "full")
+                        rt.store.settings.put(dev.kira.domain.orchestrator.ROUTINE_AGENT_POLICY_SETTING, "full")
+                    }
+                }
                 val daemonEntry = daemonPendingApprovals.value[effectId] ?: run {
                     if (effectId.startsWith("eff_")) {
                         runCatching { syncDaemonPendingApprovals(rt) }
@@ -6097,19 +6317,22 @@ class KiraAppController(
                     }
                 }
                 if (daemonEntry != null) {
-                    decideDaemonEffectNow(rt, daemonEntry, approved = true)
+                    decideDaemonEffectNow(rt, daemonEntry, approved = true, escalation = escalation)
                     refreshAll()
                     return@launch
                 }
                 val dispatched = rt.effectDispatcher.approveAndDispatch(EffectId(effectId), always = createStandingRule)
                 if (dispatched is Outcome.Success) {
                     syncThreadApprovalStatus(rt, dispatched.value)
+                } else if (dispatched is Outcome.Failure) {
+                    approvalErrors.update { it + (effectId to (dispatched.error.detail ?: dispatched.error.messageKey)) }
                 }
                 refreshAll()
                 if (dispatched is Outcome.Success) {
                     continueChatAfterApprovedEffects(rt, dispatched.value)
                 }
             } finally {
+                submittingApprovals.update { it - effectId }
                 draftLock.withLock { inFlightEffectDecisions.remove(effectId) }
             }
         }
@@ -6207,7 +6430,9 @@ class KiraAppController(
         val rt = runtime ?: return
         val claimed = draftLock.withLock { inFlightEffectDecisions.add(effectId) }
         if (!claimed) return
-        scope.launch {
+        submittingApprovals.update { it + (effectId to "Denying…") }
+        approvalErrors.update { it - effectId }
+        scope.launch(Dispatchers.Default) {
             try {
                 val daemonEntry = daemonPendingApprovals.value[effectId] ?: run {
                     if (effectId.startsWith("eff_")) {
@@ -6231,6 +6456,7 @@ class KiraAppController(
                     continueChatAfterApprovedEffects(rt, denied.value)
                 }
             } finally {
+                submittingApprovals.update { it - effectId }
                 draftLock.withLock { inFlightEffectDecisions.remove(effectId) }
             }
         }
@@ -6736,11 +6962,201 @@ class KiraAppController(
 
     fun setBrowserFullAutonomy(enabled: Boolean) {
         val rt = runtime ?: return
-        scope.launch {
+        scope.launch(Dispatchers.Default) {
             withContext(storeDispatcher) {
                 rt.store.settings.put(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING, enabled.toString())
             }
             _ui.update { it.copy(settings = it.settings.copy(browserFullAutonomy = enabled)) }
+            syncAutonomyPatchToDaemons(rt, buildJsonObject { put("browserCommitPolicy", if (enabled) "full" else "ask") })
+        }
+    }
+
+    /** Master 1-tap Full Autonomous Mode toggle (Section 1.2 & Part B #6). */
+    fun setFullAutonomyMaster(enabled: Boolean) {
+        val rt = runtime ?: return
+        scope.launch(Dispatchers.Default) {
+            val mode = if (enabled) "full" else "ask"
+            withContext(storeDispatcher) {
+                rt.store.settings.put(dev.kira.domain.orchestrator.FULL_AUTONOMY_MASTER_SETTING, enabled.toString())
+                rt.store.settings.put(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING, enabled.toString())
+                rt.store.settings.put(dev.kira.domain.orchestrator.EXEC_POLICY_SETTING, mode)
+                rt.store.settings.put(dev.kira.domain.orchestrator.SCRIPT_RUN_POLICY_SETTING, mode)
+                rt.store.settings.put(dev.kira.domain.orchestrator.SCRIPT_PATCH_POLICY_SETTING, mode)
+                rt.store.settings.put(dev.kira.domain.orchestrator.WEBHOOK_POLICY_SETTING, mode)
+                if (enabled) {
+                    rt.store.settings.put(dev.kira.domain.orchestrator.ROUTINE_AGENT_POLICY_SETTING, "full")
+                }
+            }
+            _ui.update {
+                it.copy(
+                    settings = it.settings.copy(
+                        fullAutonomyMaster = enabled,
+                        browserFullAutonomy = enabled,
+                        execPolicy = mode,
+                        scriptRunPolicy = mode,
+                        scriptPatchPolicy = mode,
+                        webhookPolicy = mode,
+                        routineAgentPolicy = if (enabled) "full" else it.settings.routineAgentPolicy,
+                    ),
+                )
+            }
+            syncAutonomyPatchToDaemons(
+                rt,
+                buildJsonObject {
+                    put("fullAutonomy", enabled)
+                    put("execPolicy", mode)
+                    put("scriptRunPolicy", mode)
+                    put("scriptPatchPolicy", mode)
+                    put("browserCommitPolicy", mode)
+                    put("webhookPolicy", mode)
+                },
+            )
+        }
+    }
+
+    /** Granular policy selector (`full` | `ask` | `readonly`) synced immediately to paired daemons. */
+    fun setGranularAutonomyPolicy(policyKey: String, mode: String) {
+        val rt = runtime ?: return
+        val clean = when (mode.trim().lowercase()) {
+            "full", "auto" -> "full"
+            "readonly", "read_only" -> "readonly"
+            else -> "ask"
+        }
+        scope.launch(Dispatchers.Default) {
+            val patch = buildJsonObject {
+                if (clean != "full") put("fullAutonomy", false)
+                when (policyKey) {
+                    "exec" -> put("execPolicy", clean)
+                    "scriptRun" -> put("scriptRunPolicy", clean)
+                    "scriptPatch" -> put("scriptPatchPolicy", clean)
+                    "browser" -> put("browserCommitPolicy", clean)
+                    "webhook" -> put("webhookPolicy", clean)
+                    "routineAgent" -> put("routineAgentPolicy", clean)
+                }
+            }
+            withContext(storeDispatcher) {
+                if (clean != "full") {
+                    rt.store.settings.put(dev.kira.domain.orchestrator.FULL_AUTONOMY_MASTER_SETTING, "false")
+                }
+                when (policyKey) {
+                    "exec" -> rt.store.settings.put(dev.kira.domain.orchestrator.EXEC_POLICY_SETTING, clean)
+                    "scriptRun" -> rt.store.settings.put(dev.kira.domain.orchestrator.SCRIPT_RUN_POLICY_SETTING, clean)
+                    "scriptPatch" -> rt.store.settings.put(dev.kira.domain.orchestrator.SCRIPT_PATCH_POLICY_SETTING, clean)
+                    "browser" -> rt.store.settings.put(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING, (clean == "full").toString())
+                    "webhook" -> rt.store.settings.put(dev.kira.domain.orchestrator.WEBHOOK_POLICY_SETTING, clean)
+                    "routineAgent" -> rt.store.settings.put(dev.kira.domain.orchestrator.ROUTINE_AGENT_POLICY_SETTING, clean)
+                }
+            }
+            _ui.update { ui ->
+                val s = ui.settings
+                ui.copy(
+                    settings = s.copy(
+                        fullAutonomyMaster = if (clean != "full") false else s.fullAutonomyMaster,
+                        execPolicy = if (policyKey == "exec") clean else s.execPolicy,
+                        scriptRunPolicy = if (policyKey == "scriptRun") clean else s.scriptRunPolicy,
+                        scriptPatchPolicy = if (policyKey == "scriptPatch") clean else s.scriptPatchPolicy,
+                        browserFullAutonomy = if (policyKey == "browser") clean == "full" else s.browserFullAutonomy,
+                        webhookPolicy = if (policyKey == "webhook") clean else s.webhookPolicy,
+                        routineAgentPolicy = if (policyKey == "routineAgent") clean else s.routineAgentPolicy,
+                    ),
+                )
+            }
+            syncAutonomyPatchToDaemons(rt, patch)
+        }
+    }
+
+    /** Per-workspace Full Autonomous Mode toggle synced directly to [daemonId] (Section 1.2). */
+    fun setDaemonFullAutonomy(daemonId: String, enabled: Boolean) {
+        val rt = runtime ?: return
+        scope.launch(Dispatchers.Default) {
+            withContext(storeDispatcher) {
+                rt.store.settings.put("daemon.full_autonomy.$daemonId", enabled.toString())
+            }
+            _ui.update { ui ->
+                ui.copy(
+                    machines = ui.machines.copy(
+                        daemons = ui.machines.daemons.map { d ->
+                            if (d.id == daemonId) d.copy(fullAutonomy = enabled) else d
+                        },
+                    ),
+                )
+            }
+            val mode = if (enabled) "full" else "ask"
+            val patch = buildJsonObject {
+                put("fullAutonomy", enabled)
+                put("execPolicy", mode)
+                put("scriptRunPolicy", mode)
+                put("scriptPatchPolicy", mode)
+                put("browserCommitPolicy", mode)
+                put("webhookPolicy", mode)
+                put("routineAgentPolicy", mode)
+            }
+            runCatching { rt.daemonClient.updateAutonomyConfig(daemonId, patch) }
+        }
+    }
+
+    private suspend fun syncAutonomyPatchToDaemons(rt: KiraRuntime, patch: JsonObject) {
+        val daemons = withContext(storeDispatcher) { rt.store.daemons.list() }
+        for (d in daemons) {
+            runCatching { rt.daemonClient.updateAutonomyConfig(d.id, patch) }
+        }
+    }
+
+    /** Applies any headless daemon calendar mutations (`calendar_mutations`) to device OS Calendar on reconnect/wake. */
+    suspend fun syncDaemonCalendarMutations(rt: KiraRuntime) {
+        val calendar = runCatching { koin.get<dev.kira.domain.notifications.CalendarPort>() }.getOrNull() ?: return
+        if (!calendar.isSupported) return
+        val daemons = withContext(storeDispatcher) { rt.store.daemons.list() }
+        for (d in daemons) {
+            val cursorKey = "daemon.cal_mut_cursor.${d.id}"
+            val afterCursor = withContext(storeDispatcher) { rt.store.settings.get(cursorKey)?.toLongOrNull() ?: 0L }
+            val res = rt.daemonClient.pullSyncedDomainItems(d.id, afterCursor = afterCursor, domain = "calendar_mutations")
+            if (res !is Outcome.Success) continue
+            val items = res.value["items"] as? JsonArray ?: continue
+            var maxCursor = afterCursor
+            for (el in items) {
+                val row = el as? JsonObject ?: continue
+                val rowCursor = row["syncCursor"]?.jsonPrimitive?.longOrNull ?: 0L
+                val payloadRaw = row["payloadJson"]?.jsonPrimitive?.contentOrNull ?: continue
+                val mut = runCatching { Json.parseToJsonElement(payloadRaw).jsonObject }.getOrNull() ?: continue
+                val op = mut["op"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                val evId = mut["eventId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val evObj = mut["event"] as? JsonObject
+                when (op) {
+                    "create" -> if (evObj != null) {
+                        val title = evObj["title"]?.jsonPrimitive?.contentOrNull ?: "Kira Event"
+                        val startMs = evObj["startMs"]?.jsonPrimitive?.longOrNull ?: continue
+                        val endMs = evObj["endMs"]?.jsonPrimitive?.longOrNull ?: (startMs + 3_600_000L)
+                        calendar.createEvent(
+                            title = title,
+                            startEpochMillis = startMs,
+                            endEpochMillis = endMs,
+                            allDay = evObj["allDay"]?.jsonPrimitive?.booleanOrNull ?: false,
+                            location = evObj["location"]?.jsonPrimitive?.contentOrNull,
+                            notes = evObj["notes"]?.jsonPrimitive?.contentOrNull,
+                            calendarName = evObj["calendarName"]?.jsonPrimitive?.contentOrNull,
+                        )
+                    }
+                    "update" -> if (evId.isNotBlank() && evObj != null) {
+                        calendar.updateEvent(
+                            eventId = evId,
+                            title = evObj["title"]?.jsonPrimitive?.contentOrNull,
+                            startEpochMillis = evObj["startMs"]?.jsonPrimitive?.longOrNull,
+                            endEpochMillis = evObj["endMs"]?.jsonPrimitive?.longOrNull,
+                            allDay = evObj["allDay"]?.jsonPrimitive?.booleanOrNull,
+                            location = evObj["location"]?.jsonPrimitive?.contentOrNull,
+                            notes = evObj["notes"]?.jsonPrimitive?.contentOrNull,
+                        )
+                    }
+                    "delete" -> if (evId.isNotBlank()) {
+                        calendar.deleteEvent(evId)
+                    }
+                }
+                if (rowCursor > maxCursor) maxCursor = rowCursor
+            }
+            if (maxCursor > afterCursor) {
+                withContext(storeDispatcher) { rt.store.settings.put(cursorKey, maxCursor.toString()) }
+            }
         }
     }
 
@@ -8518,6 +8934,12 @@ class KiraAppController(
         val redactLockScreen = quietPolicy.redactOnLockScreen
         val reminderSoundStyle = quietPolicy.reminderSoundStyle.wire
         val browserFullAutonomy = rt.store.settings.get(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING) == "true"
+        val fullAutonomyMaster = rt.store.settings.get(dev.kira.domain.orchestrator.FULL_AUTONOMY_MASTER_SETTING) == "true"
+        val execPolicySetting = rt.store.settings.get(dev.kira.domain.orchestrator.EXEC_POLICY_SETTING) ?: "ask"
+        val scriptRunPolicySetting = rt.store.settings.get(dev.kira.domain.orchestrator.SCRIPT_RUN_POLICY_SETTING) ?: "ask"
+        val scriptPatchPolicySetting = rt.store.settings.get(dev.kira.domain.orchestrator.SCRIPT_PATCH_POLICY_SETTING) ?: "ask"
+        val webhookPolicySetting = rt.store.settings.get(dev.kira.domain.orchestrator.WEBHOOK_POLICY_SETTING) ?: "ask"
+        val routineAgentPolicySetting = rt.store.settings.get(dev.kira.domain.orchestrator.ROUTINE_AGENT_POLICY_SETTING) ?: "full"
         val liveVoiceModelOptions = buildLiveVoiceModelOptions(enabledAccounts, allRoutes)
         val activeLiveRoute = rt.routeSelector.resolveAll()
             .filter { it.route.role == ModelRole.VOICE_LIVE && (it.account.dialect == Dialect.GEMINI || it.account.dialect == Dialect.OPENAI_RESPONSES) }
@@ -8540,10 +8962,12 @@ class KiraAppController(
         val latestVer = daemonPairingCoordinator.latestReleaseVersion
         val (updatingSnapshot, reconnectingSnapshot, updateMsgSnapshot) = daemonPairingCoordinator.statusSnapshots()
         val daemonRows = rt.store.daemons.list()
+        val globalFullAutonomy = rt.store.settings.get(dev.kira.domain.orchestrator.FULL_AUTONOMY_MASTER_SETTING) == "true"
         val daemonUis = daemonRows.map { d ->
             val avail = latestVer?.takeIf {
                 dev.kira.integrations.daemon.KiraDaemonClient.isNewerVersion(it, d.version)
             }
+            val perDaemonAutonomy = rt.store.settings.get("daemon.full_autonomy.${d.id}")?.let { it == "true" } ?: globalFullAutonomy
             DaemonServerUi(
                 id = d.id,
                 label = d.label,
@@ -8559,6 +8983,7 @@ class KiraAppController(
                 lastError = rt.daemonClient.lastErrorFor(d.id),
                 relayUrl = rt.daemonClient.relayUrlFor(d.id).orEmpty(),
                 updateStatus = updateMsgSnapshot[d.id],
+                fullAutonomy = perDaemonAutonomy,
             )
         }
         val executionSettings = loadExecutionSyncSettings(rt, hasPairedDaemons = daemonRows.any { it.enabled != 0L })
@@ -8864,6 +9289,12 @@ class KiraAppController(
                     backgroundTurnNotifyPolicy = executionSettings.notifyPolicy.wire,
                     backgroundTurnNotifyThresholdSecs = executionSettings.notifyThresholdSeconds,
                     executionSyncStatus = lastExecutionSyncStatus,
+                    fullAutonomyMaster = fullAutonomyMaster,
+                    execPolicy = execPolicySetting,
+                    scriptRunPolicy = scriptRunPolicySetting,
+                    scriptPatchPolicy = scriptPatchPolicySetting,
+                    webhookPolicy = webhookPolicySetting,
+                    routineAgentPolicy = routineAgentPolicySetting,
                 ),
             )
         }

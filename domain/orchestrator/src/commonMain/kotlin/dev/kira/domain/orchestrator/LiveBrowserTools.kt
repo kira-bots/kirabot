@@ -28,6 +28,12 @@ import kotlinx.serialization.json.put
 const val KIND_BROWSER_OPEN = "browser.open"
 const val KIND_BROWSER_COMMIT = "browser.commit"
 const val BROWSER_FULL_AUTONOMY_SETTING = "browser.full_autonomy"
+const val FULL_AUTONOMY_MASTER_SETTING = "autonomy.full_master"
+const val EXEC_POLICY_SETTING = "autonomy.exec_policy"
+const val SCRIPT_RUN_POLICY_SETTING = "autonomy.script_run_policy"
+const val SCRIPT_PATCH_POLICY_SETTING = "autonomy.script_patch_policy"
+const val WEBHOOK_POLICY_SETTING = "autonomy.webhook_policy"
+const val ROUTINE_AGENT_POLICY_SETTING = "autonomy.routine_agent_policy"
 
 val BROWSER_TOOL_NAMES: Set<String> = setOf(
     "browser_open",

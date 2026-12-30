@@ -45,10 +45,33 @@ data class CalendarEventDto(
     val allDay: Boolean = false,
 )
 
-/** Platform read-only calendar SPI implemented by `platform/calendar` (T-R1-TOOL-03). */
+/** Platform calendar SPI implemented by `platform/calendar` (read + write for EventKit & CalendarContract). */
 interface CalendarPort {
     val isSupported: Boolean
     suspend fun readEvents(fromEpochMillis: Long, toEpochMillis: Long): Outcome<List<CalendarEventDto>>
+
+    suspend fun createEvent(
+        title: String,
+        startEpochMillis: Long,
+        endEpochMillis: Long,
+        allDay: Boolean = false,
+        location: String? = null,
+        notes: String? = null,
+        calendarName: String? = null,
+    ): Outcome<CalendarEventDto> = Outcome.Failure(KiraError.Policy("Calendar creation is not supported on this platform"))
+
+    suspend fun updateEvent(
+        eventId: String,
+        title: String? = null,
+        startEpochMillis: Long? = null,
+        endEpochMillis: Long? = null,
+        allDay: Boolean? = null,
+        location: String? = null,
+        notes: String? = null,
+    ): Outcome<CalendarEventDto> = Outcome.Failure(KiraError.Policy("Calendar updates are not supported on this platform"))
+
+    suspend fun deleteEvent(eventId: String): Outcome<Boolean> =
+        Outcome.Failure(KiraError.Policy("Calendar deletion is not supported on this platform"))
 }
 
 enum class ReminderSoundStyle(val wire: String) {
@@ -645,6 +668,137 @@ class CalendarReadTool(
     }
 }
 
+/** Device calendar creation tool (`calendar_create`, Part B #4). */
+class CalendarCreateTool(
+    private val calendar: CalendarPort,
+) : KiraTool {
+    override val name = "calendar_create"
+    override val description = "Create a new event on the user's device calendar (iOS EventKit / Android CalendarContract)."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.CALENDAR
+    override val inputSchema = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("title", buildJsonObject { put("type", "string"); put("description", "Event title") })
+            put("start_ms", buildJsonObject { put("type", "integer"); put("description", "Start time in Unix epoch milliseconds") })
+            put("end_ms", buildJsonObject { put("type", "integer"); put("description", "End time in Unix epoch milliseconds (defaults to start_ms + 1 hour)") })
+            put("all_day", buildJsonObject { put("type", "boolean"); put("description", "Whether the event is all-day") })
+            put("location", buildJsonObject { put("type", "string"); put("description", "Optional event location") })
+            put("notes", buildJsonObject { put("type", "string"); put("description", "Optional event description/notes") })
+            put("calendar_name", buildJsonObject { put("type", "string"); put("description", "Optional target calendar display name") })
+        })
+        put("required", buildJsonArray { add(JsonPrimitive("title")); add(JsonPrimitive("start_ms")) })
+    }
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        if (!calendar.isSupported) return ToolOutcome.Error("calendar_unavailable", "Device calendar is not available on this platform")
+        val title = args["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val startMs = args["start_ms"]?.jsonPrimitive?.longOrNull ?: args["startMs"]?.jsonPrimitive?.longOrNull
+        if (title.isEmpty() || startMs == null) return ToolOutcome.Error("invalid_args", "title and start_ms are required")
+        val endMs = args["end_ms"]?.jsonPrimitive?.longOrNull ?: args["endMs"]?.jsonPrimitive?.longOrNull ?: (startMs + 3_600_000L)
+        val allDay = args["all_day"]?.jsonPrimitive?.booleanOrNull ?: args["allDay"]?.jsonPrimitive?.booleanOrNull ?: false
+        val location = args["location"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val notes = (args["notes"] ?: args["description"])?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val calName = (args["calendar_name"] ?: args["calendarName"])?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        return when (val res = calendar.createEvent(title, startMs, endMs, allDay, location, notes, calName)) {
+            is Outcome.Failure -> ToolOutcome.Error("calendar_write_failed", res.error.detail ?: "Failed to create calendar event")
+            is Outcome.Success -> ToolOutcome.Result(
+                data = buildJsonObject {
+                    put("ok", true)
+                    put("id", res.value.id)
+                    put("title", res.value.title)
+                    put("start_ms", res.value.startEpochMillis)
+                    put("end_ms", res.value.endEpochMillis)
+                    put("calendar", res.value.calendarName)
+                },
+                displayText = "Created calendar event \"${res.value.title}\" (${res.value.id}).",
+            )
+        }
+    }
+}
+
+/** Device calendar update tool (`calendar_update`, Part B #4). */
+class CalendarUpdateTool(
+    private val calendar: CalendarPort,
+) : KiraTool {
+    override val name = "calendar_update"
+    override val description = "Update an existing event on the user's device calendar by event_id."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.CALENDAR
+    override val inputSchema = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("event_id", buildJsonObject { put("type", "string"); put("description", "Calendar event ID returned by calendar_read or calendar_create") })
+            put("title", buildJsonObject { put("type", "string"); put("description", "Updated event title") })
+            put("start_ms", buildJsonObject { put("type", "integer"); put("description", "Updated start epoch millis") })
+            put("end_ms", buildJsonObject { put("type", "integer"); put("description", "Updated end epoch millis") })
+            put("all_day", buildJsonObject { put("type", "boolean"); put("description", "Updated all-day flag") })
+            put("location", buildJsonObject { put("type", "string"); put("description", "Updated location") })
+            put("notes", buildJsonObject { put("type", "string"); put("description", "Updated notes/description") })
+        })
+        put("required", buildJsonArray { add(JsonPrimitive("event_id")) })
+    }
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        if (!calendar.isSupported) return ToolOutcome.Error("calendar_unavailable", "Device calendar is not available on this platform")
+        val eventId = (args["event_id"] ?: args["eventId"] ?: args["id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (eventId.isEmpty()) return ToolOutcome.Error("invalid_args", "event_id is required")
+        return when (
+            val res = calendar.updateEvent(
+                eventId = eventId,
+                title = args["title"]?.jsonPrimitive?.contentOrNull,
+                startEpochMillis = args["start_ms"]?.jsonPrimitive?.longOrNull ?: args["startMs"]?.jsonPrimitive?.longOrNull,
+                endEpochMillis = args["end_ms"]?.jsonPrimitive?.longOrNull ?: args["endMs"]?.jsonPrimitive?.longOrNull,
+                allDay = args["all_day"]?.jsonPrimitive?.booleanOrNull ?: args["allDay"]?.jsonPrimitive?.booleanOrNull,
+                location = args["location"]?.jsonPrimitive?.contentOrNull,
+                notes = (args["notes"] ?: args["description"])?.jsonPrimitive?.contentOrNull,
+            )
+        ) {
+            is Outcome.Failure -> ToolOutcome.Error("calendar_update_failed", res.error.detail ?: "Failed to update calendar event")
+            is Outcome.Success -> ToolOutcome.Result(
+                data = buildJsonObject {
+                    put("ok", true)
+                    put("id", res.value.id)
+                    put("title", res.value.title)
+                    put("start_ms", res.value.startEpochMillis)
+                    put("end_ms", res.value.endEpochMillis)
+                },
+                displayText = "Updated calendar event \"${res.value.title}\" (${res.value.id}).",
+            )
+        }
+    }
+}
+
+/** Device calendar deletion tool (`calendar_delete`, Part B #4). */
+class CalendarDeleteTool(
+    private val calendar: CalendarPort,
+) : KiraTool {
+    override val name = "calendar_delete"
+    override val description = "Delete an event from the user's device calendar by event_id."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.CALENDAR
+    override val inputSchema = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("event_id", buildJsonObject { put("type", "string"); put("description", "Calendar event ID to delete") })
+        })
+        put("required", buildJsonArray { add(JsonPrimitive("event_id")) })
+    }
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        if (!calendar.isSupported) return ToolOutcome.Error("calendar_unavailable", "Device calendar is not available on this platform")
+        val eventId = (args["event_id"] ?: args["eventId"] ?: args["id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (eventId.isEmpty()) return ToolOutcome.Error("invalid_args", "event_id is required")
+        return when (val res = calendar.deleteEvent(eventId)) {
+            is Outcome.Failure -> ToolOutcome.Error("calendar_delete_failed", res.error.detail ?: "Failed to delete calendar event")
+            is Outcome.Success -> ToolOutcome.Result(
+                data = buildJsonObject { put("ok", true); put("deleted", res.value); put("event_id", eventId) },
+                displayText = if (res.value) "Deleted calendar event $eventId." else "Calendar event $eventId was not found.",
+            )
+        }
+    }
+}
+
 /** Local reminder creation tool wired to [ReminderService] (T-R1-TOOL-01 & T-R1-NOTIF-02, Issue #17). */
 class ReminderCreateTool(private val reminders: ReminderService) : KiraTool {
     override val name = "reminder_create"
@@ -863,4 +1017,7 @@ fun registerNotificationTools(
     registry.register(ReminderUpdateTool(reminders))
     registry.register(ReminderDeleteTool(reminders))
     registry.register(CalendarReadTool(calendar, clock))
+    registry.register(CalendarCreateTool(calendar))
+    registry.register(CalendarUpdateTool(calendar))
+    registry.register(CalendarDeleteTool(calendar))
 }

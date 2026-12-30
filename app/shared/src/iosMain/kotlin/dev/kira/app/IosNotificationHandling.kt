@@ -214,6 +214,21 @@ private class KiraNotificationDelegate : NSObject(), UNUserNotificationCenterDel
                 ?.takeIf { it.isNotEmpty() }
         val kind = (info["kira_kind"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
             ?: willPresentNotification.request.content.categoryIdentifier.trim()
+        val kindLower = kind.lowercase()
+        val titleLower = willPresentNotification.request.content.title.lowercase()
+        val isHitlApproval = "approval" in kindLower ||
+            "hitl" in kindLower ||
+            "permission" in kindLower ||
+            kindLower == "effect_completed" ||
+            kindLower == "effect_failed" ||
+            "approval needed" in titleLower
+        val appIsActive = platform.UIKit.UIApplication.sharedApplication.applicationState ==
+            platform.UIKit.UIApplicationState.UIApplicationStateActive
+        if (appIsActive && isHitlApproval) {
+            // Section 1.1: NEVER fire OS banner/sound notifications for HITL permission requests while Kira is active in foreground!
+            withCompletionHandler(0uL)
+            return
+        }
         val suppress = processKiraControllerOrNull()?.shouldSuppressForegroundBanner(
             eventId = eventId,
             chatId = chatId,

@@ -25,6 +25,10 @@ import kotlinx.serialization.json.put
 const val SURFACED_THREAD_SETTING_PREFIX = "ui.surfaced_thread."
 const val EXCLUDED_CONTEXT_SETTING_PREFIX = "ctx.excluded_msg."
 const val THREAD_PARENT_CONTEXT_PREFIX = "thread.parent_context."
+const val THREAD_EFFORT_SETTING_PREFIX = "thread.effort."
+const val THREAD_SYSTEM_PROMPT_SETTING_PREFIX = "thread.system_prompt."
+const val THREAD_TEMPERATURE_SETTING_PREFIX = "thread.temperature."
+const val THREAD_ROUTE_SETTING_PREFIX = "thread.route."
 const val MAX_AGENT_RELAY_DEPTH = 3
 const val MAX_THREAD_NESTING_DEPTH = 5
 
@@ -37,6 +41,8 @@ data class KiraThreadRelayRequest(
     val message: String,
     val synchronous: Boolean,
     val timeoutMillis: Long = 45_000L,
+    val effortOverride: String? = null,
+    val modelQueryOverride: String? = null,
 )
 
 /** Outcome returned by the agent-to-agent relay seam without importing `ConversationEngine` inside `:domain:orchestrator`. */
@@ -166,6 +172,15 @@ class KiraThreadSpawnTool(
             "title" to threadStringProp("Concise title for the new Kira thread"),
             "initial_prompt" to threadStringProp("Optional first prompt or topic to kick off inside the new thread"),
             "model_query" to threadStringProp("Optional model name requested by the user (e.g. 'deepseek', 'ديب سيك', 'gemini-2.5-pro', 'claude')"),
+            "provider" to threadStringProp("Optional provider hint (e.g. 'gemini', 'openai', 'anthropic', 'opencode')"),
+            "effort" to threadStringProp("Optional thinking effort for this thread: minimal | low | medium | high"),
+            "system_prompt" to threadStringProp("Optional custom system prompt/instructions dedicated to this thread"),
+            "temperature" to buildJsonObject {
+                put("type", "number")
+                put("description", "Optional sampling temperature (0.0..2.0)")
+            },
+            "space_id" to threadStringProp("Optional target Space ID (defaults to current Space)"),
+            "parent_chat_id" to threadStringProp("Optional parent chat ID override"),
             "fork_context_from_current" to buildJsonObject {
                 put("type", "boolean")
                 put("description", "Carry a concise summary of recent context from the current chat into the new thread (default true)")
@@ -181,8 +196,15 @@ class KiraThreadSpawnTool(
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         val title = args["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (title.isEmpty()) return ToolOutcome.Error("invalid_args", "title is required")
-        val initialPrompt = args["initial_prompt"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-        val modelQuery = args["model_query"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val initialPrompt = (args["initial_prompt"] ?: args["prompt"])?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val modelQuery = (args["model_query"] ?: args["model"])?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val providerHint = args["provider"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val effort = (args["effort"] ?: args["thinking_effort"])?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+            ?.takeIf { it in setOf("none", "minimal", "low", "medium", "high", "xhigh", "max") }
+        val systemPrompt = (args["system_prompt"] ?: args["systemPrompt"])?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val temperature = args["temperature"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.coerceIn(0.0, 2.0)
+        val targetSpaceId = args["space_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: ctx.spaceId.value
+        val parentOverride = (args["parent_chat_id"] ?: args["parentChatId"])?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val forkContext = args["fork_context_from_current"]?.jsonPrimitive?.booleanOrNull ?: true
         val openImmediately = args["open_immediately"]?.jsonPrimitive?.booleanOrNull ?: false
 
@@ -208,12 +230,17 @@ class KiraThreadSpawnTool(
             }
         }
 
-        val matchedRoute = modelQuery?.let { resolveRequestedModelRoute(store, it) }
+        val combinedQuery = listOfNotNull(providerHint, modelQuery).joinToString(" ").trim().takeIf { it.isNotEmpty() }
+        val matchedRoute = combinedQuery?.let { resolveRequestedModelRoute(store, it) }
         // Preserve true multi-level parent hierarchy (Chat 1 -> Chat 2 -> Chat 3) with cycle safety & nesting depth cap.
-        val parentChatId = resolveBoundedParentChatId(store, ctx.chatId.value)
+        val parentChatId = resolveBoundedParentChatId(store, parentOverride ?: ctx.chatId.value)
         val contextExcerpt = if (forkContext) buildForkContextSummary(store, ctx.chatId) else null
         val summaryReceipt = buildString {
             if (matchedRoute != null) append("Model: ${matchedRoute.second}")
+            if (effort != null) {
+                if (isNotEmpty()) append(" · ")
+                append("Effort: $effort")
+            }
             if (!contextExcerpt.isNullOrBlank()) {
                 if (isNotEmpty()) append(" · ")
                 append("Branched from previous chat")
@@ -221,7 +248,7 @@ class KiraThreadSpawnTool(
         }.takeIf { it.isNotBlank() }
 
         val created = store.chats.create(
-            spaceId = ctx.spaceId.value,
+            spaceId = targetSpaceId,
             title = title.take(120),
             titleSource = "auto",
             isHome = false,
@@ -230,6 +257,11 @@ class KiraThreadSpawnTool(
             threadStatus = ThreadStatus.IDLE.wire,
             summaryReceipt = summaryReceipt,
         )
+
+        effort?.let { store.settings.put("$THREAD_EFFORT_SETTING_PREFIX${created.id}", it) }
+        systemPrompt?.let { store.settings.put("$THREAD_SYSTEM_PROMPT_SETTING_PREFIX${created.id}", it) }
+        temperature?.let { store.settings.put("$THREAD_TEMPERATURE_SETTING_PREFIX${created.id}", it.toString()) }
+        matchedRoute?.let { store.settings.put("$THREAD_ROUTE_SETTING_PREFIX${created.id}", it.first.value) }
 
         if (forkContext && !contextExcerpt.isNullOrBlank()) {
             // Store parent context carryover invisibly for LLM system-prompt injection (never as a visible chat bubble).
@@ -255,8 +287,15 @@ class KiraThreadSpawnTool(
         return ToolOutcome.Result(
             data = buildJsonObject {
                 put("chat_id", created.id)
+                put("space_id", targetSpaceId)
                 put("title", title)
                 put("parent_chat_id", parentChatId)
+                put("is_main", false)
+                put("kind", "thread")
+                effort?.let { put("effort", it) }
+                providerHint?.let { put("provider", it) }
+                systemPrompt?.let { put("system_prompt", it) }
+                temperature?.let { put("temperature", it) }
                 put("forked_context", forkContext && !contextExcerpt.isNullOrBlank())
                 put("open_immediately", openImmediately)
                 if (matchedRoute != null) {
@@ -336,7 +375,9 @@ class KiraThreadListOrSearchTool(
         val statusFilter = args["status"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 10).coerceIn(1, 25)
 
-        val allThreads = store.chats.listThreadsInSpace(ctx.spaceId.value, limit = 100L)
+        val includeMain = args["include_main"]?.jsonPrimitive?.booleanOrNull ?: true
+        val homeChat = if (includeMain) store.chats.list(ctx.spaceId.value, state = "active", limit = 50L).firstOrNull { it.is_home != 0L } else null
+        val allThreads = (listOfNotNull(homeChat) + store.chats.listThreadsInSpace(ctx.spaceId.value, limit = 100L)).distinctBy { it.id }
         val snippetByChatId = mutableMapOf<String, String>()
         if (query.isNotEmpty()) {
             val ftsHits = store.search.search(SearchQuery(spaceId = ctx.spaceId.value, text = query, limit = 30))
@@ -365,9 +406,12 @@ class KiraThreadListOrSearchTool(
                     filtered.forEach { ch ->
                         add(buildJsonObject {
                             put("chat_id", ch.id)
-                            put("title", ch.title.orEmpty().ifBlank { "Untitled thread" })
+                            put("title", ch.title.orEmpty().ifBlank { if (ch.is_home != 0L) "Main Kira" else "Untitled thread" })
+                            put("is_main", ch.is_home != 0L)
+                            put("kind", if (ch.is_home != 0L) "main" else "thread")
                             put("status", ch.thread_status)
                             put("updated_at", ch.updated_at)
+                            store.settings.get("$THREAD_EFFORT_SETTING_PREFIX${ch.id}")?.let { put("effort", it) }
                             ch.summary_receipt?.takeIf { it.isNotBlank() }?.let { put("summary_receipt", it) }
                             snippetByChatId[ch.id]?.let { put("matching_snippet", it) }
                         })
@@ -527,22 +571,31 @@ class KiraThreadAskTool(
     override val scope = ToolScope.BASE
     override val inputSchema = threadObjectSchema(
         mapOf(
-            "chat_id" to threadStringProp("Target local Kira chat_id (from kira_thread_spawn or kira_thread_list_or_search)"),
+            "chat_id" to threadStringProp("Target local Kira chat_id (or pass target='main')"),
+            "target" to threadStringProp("Alternative to chat_id: pass 'main' to target the Main Kira thread or an explicit chat_id"),
             "message" to threadStringProp("Clear, self-contained question or delegation instruction for the target chat"),
+            "effort" to threadStringProp("Optional per-message thinking effort override: minimal | low | medium | high"),
+            "model_query" to threadStringProp("Optional per-message model override query"),
             "timeout_seconds" to buildJsonObject {
                 put("type", "integer")
                 put("description", "Max seconds to wait for a reply (5..90, default 45)")
             },
         ),
-        required = listOf("chat_id", "message"),
+        required = listOf("message"),
     )
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         val relay = agentRelay ?: return ToolOutcome.Error("relay_unavailable", "Agent-to-agent thread messaging is not enabled.")
-        val targetId = args["chat_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val rawTarget = (args["target"] ?: args["chat_id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val message = args["message"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        if (targetId.isEmpty() || message.isEmpty()) {
-            return ToolOutcome.Error("invalid_args", "chat_id and message are required")
+        if (rawTarget.isEmpty() || message.isEmpty()) {
+            return ToolOutcome.Error("invalid_args", "target (or chat_id) and message are required")
+        }
+        val targetId = if (rawTarget.equals("main", ignoreCase = true)) {
+            store.chats.list(ctx.spaceId.value, state = "active", limit = 50L).firstOrNull { it.is_home != 0L }?.id
+                ?: return ToolOutcome.Error("thread_not_found", "Main Kira chat not found in this Space.")
+        } else {
+            rawTarget
         }
         if (targetId == ctx.chatId.value) {
             return ToolOutcome.Error("self_relay_blocked", "A chat cannot call kira_thread_ask on itself.")
@@ -554,6 +607,8 @@ class KiraThreadAskTool(
         }
         val sourceTitle = store.chats.get(ctx.chatId.value)?.title?.takeIf { it.isNotBlank() } ?: "Kira"
         val timeoutMs = ((args["timeout_seconds"]?.jsonPrimitive?.intOrNull ?: 45).coerceIn(5, 90)) * 1_000L
+        val effortOverride = args["effort"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val modelOverride = (args["model_query"] ?: args["model"])?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val res = relay(
             KiraThreadRelayRequest(
                 spaceId = ctx.spaceId,
@@ -563,6 +618,8 @@ class KiraThreadAskTool(
                 message = message,
                 synchronous = true,
                 timeoutMillis = timeoutMs,
+                effortOverride = effortOverride,
+                modelQueryOverride = modelOverride,
             ),
         )
         if (!res.delivered) {
@@ -599,18 +656,27 @@ class KiraThreadSendTool(
     override val scope = ToolScope.BASE
     override val inputSchema = threadObjectSchema(
         mapOf(
-            "chat_id" to threadStringProp("Target local Kira chat_id"),
+            "chat_id" to threadStringProp("Target local Kira chat_id (or pass target='main')"),
+            "target" to threadStringProp("Alternative to chat_id: pass 'main' to target the Main Kira thread or an explicit chat_id"),
             "message" to threadStringProp("Message or follow-up instruction to deliver into the target chat"),
+            "effort" to threadStringProp("Optional per-message thinking effort override: minimal | low | medium | high"),
+            "model_query" to threadStringProp("Optional per-message model override query"),
         ),
-        required = listOf("chat_id", "message"),
+        required = listOf("message"),
     )
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         val relay = agentRelay ?: return ToolOutcome.Error("relay_unavailable", "Agent-to-agent thread messaging is not enabled.")
-        val targetId = args["chat_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val rawTarget = (args["target"] ?: args["chat_id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val message = args["message"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        if (targetId.isEmpty() || message.isEmpty()) {
-            return ToolOutcome.Error("invalid_args", "chat_id and message are required")
+        if (rawTarget.isEmpty() || message.isEmpty()) {
+            return ToolOutcome.Error("invalid_args", "target (or chat_id) and message are required")
+        }
+        val targetId = if (rawTarget.equals("main", ignoreCase = true)) {
+            store.chats.list(ctx.spaceId.value, state = "active", limit = 50L).firstOrNull { it.is_home != 0L }?.id
+                ?: return ToolOutcome.Error("thread_not_found", "Main Kira chat not found in this Space.")
+        } else {
+            rawTarget
         }
         if (targetId == ctx.chatId.value) {
             return ToolOutcome.Error("self_relay_blocked", "A chat cannot call kira_thread_send on itself.")
@@ -621,6 +687,8 @@ class KiraThreadSendTool(
             return ToolOutcome.Error("thread_unavailable", "Target chat '$targetId' is not active in this Space.")
         }
         val sourceTitle = store.chats.get(ctx.chatId.value)?.title?.takeIf { it.isNotBlank() } ?: "Kira"
+        val effortOverride = args["effort"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val modelOverride = (args["model_query"] ?: args["model"])?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val res = relay(
             KiraThreadRelayRequest(
                 spaceId = ctx.spaceId,
@@ -629,6 +697,8 @@ class KiraThreadSendTool(
                 targetChatId = ChatId(targetId),
                 message = message,
                 synchronous = false,
+                effortOverride = effortOverride,
+                modelQueryOverride = modelOverride,
             ),
         )
         if (!res.delivered) {
@@ -649,6 +719,135 @@ class KiraThreadSendTool(
     }
 }
 
+/** Returns the Space's Main Kira chat thread metadata (`kira_thread_get_main`, Part B #3). */
+class KiraThreadGetMainTool(
+    private val store: KiraStore,
+) : KiraTool {
+    override val name = "kira_thread_get_main"
+    override val description = "Return the Main Kira chat thread ID and metadata for the current Space."
+    override val effectClass = EffectClass.READ
+    override val scope = ToolScope.BASE
+    override val inputSchema = threadObjectSchema(
+        mapOf("space_id" to threadStringProp("Optional Space ID override (defaults to current Space)")),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val sid = args["space_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: ctx.spaceId.value
+        val home = store.chats.list(sid, state = "active", limit = 50L).firstOrNull { it.is_home != 0L }
+            ?: return ToolOutcome.Error("thread_not_found", "No Main Kira chat exists in Space '$sid'")
+        return ToolOutcome.Result(
+            data = buildJsonObject {
+                put("chat_id", home.id)
+                put("space_id", home.space_id)
+                put("title", home.title.orEmpty().ifBlank { "Main Kira" })
+                put("is_main", true)
+                put("kind", "main")
+                put("status", home.thread_status)
+                put("updated_at", home.updated_at)
+            },
+            displayText = "Main Kira thread: \"${home.title.orEmpty().ifBlank { "Main Kira" }}\" (id=${home.id}).",
+        )
+    }
+}
+
+/** Updates an existing Kira thread's title, model, effort, system prompt, or archive/pin state (`kira_thread_update`, Part B #3). */
+class KiraThreadUpdateTool(
+    private val store: KiraStore,
+) : KiraTool {
+    override val name = "kira_thread_update"
+    override val description = "Update an existing local Kira thread: rename, change model/effort/system_prompt, archive, or pin."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BASE
+    override val inputSchema = threadObjectSchema(
+        mapOf(
+            "chat_id" to threadStringProp("Target local Kira chat_id (or 'main')"),
+            "title" to threadStringProp("New title for the thread"),
+            "model_query" to threadStringProp("Optional model name query to bind to this thread"),
+            "effort" to threadStringProp("Optional thinking effort: minimal | low | medium | high"),
+            "system_prompt" to threadStringProp("Optional thread system prompt (pass empty string to clear)"),
+            "archived" to buildJsonObject { put("type", "boolean"); put("description", "Archive or unarchive this thread") },
+            "pinned" to buildJsonObject { put("type", "boolean"); put("description", "Pin or unpin this thread") },
+        ),
+        required = listOf("chat_id"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val rawId = (args["chat_id"] ?: args["target"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (rawId.isEmpty()) return ToolOutcome.Error("invalid_args", "chat_id is required")
+        val chat = if (rawId.equals("main", ignoreCase = true)) {
+            store.chats.list(ctx.spaceId.value, state = "active", limit = 50L).firstOrNull { it.is_home != 0L }
+        } else {
+            store.chats.get(rawId)
+        } ?: return ToolOutcome.Error("thread_not_found", "No Kira thread found with chat_id '$rawId'")
+        if (chat.space_id != ctx.spaceId.value) {
+            return ToolOutcome.Error("space_mismatch", "Thread '${chat.id}' belongs to a different Space.")
+        }
+        val newTitle = args["title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        if (newTitle != null) {
+            store.chats.rename(chat.id, newTitle.take(120), source = "user")
+        }
+        val modelQuery = (args["model_query"] ?: args["model"])?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val matchedRoute = modelQuery?.let { resolveRequestedModelRoute(store, it) }
+        matchedRoute?.let { store.settings.put("$THREAD_ROUTE_SETTING_PREFIX${chat.id}", it.first.value) }
+        val effort = (args["effort"] ?: args["thinking_effort"])?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+            ?.takeIf { it in setOf("none", "minimal", "low", "medium", "high", "xhigh", "max") }
+        effort?.let { store.settings.put("$THREAD_EFFORT_SETTING_PREFIX${chat.id}", it) }
+        if ("system_prompt" in args || "systemPrompt" in args) {
+            val sp = (args["system_prompt"] ?: args["systemPrompt"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (sp.isEmpty()) store.settings.delete("$THREAD_SYSTEM_PROMPT_SETTING_PREFIX${chat.id}")
+            else store.settings.put("$THREAD_SYSTEM_PROMPT_SETTING_PREFIX${chat.id}", sp)
+        }
+        args["archived"]?.jsonPrimitive?.booleanOrNull?.let { arch ->
+            if (arch) store.chats.archive(chat.id) else store.chats.restore(chat.id)
+        }
+        args["pinned"]?.jsonPrimitive?.booleanOrNull?.let { pin ->
+            store.chats.setPinned(chat.id, pin)
+        }
+        return ToolOutcome.Result(
+            data = buildJsonObject {
+                put("updated", true)
+                put("chat_id", chat.id)
+                put("title", newTitle ?: chat.title.orEmpty())
+                effort?.let { put("effort", it) }
+                matchedRoute?.let { put("assigned_route_id", it.first.value); put("assigned_model_label", it.second) }
+            },
+            displayText = "Updated Kira thread \"${newTitle ?: chat.title.orEmpty().ifBlank { chat.id }}\" (${chat.id}).",
+        )
+    }
+}
+
+/** Deletes (moves to trash) a non-main Kira thread (`kira_thread_delete`, Part B #3). */
+class KiraThreadDeleteTool(
+    private val store: KiraStore,
+) : KiraTool {
+    override val name = "kira_thread_delete"
+    override val description = "Delete a non-main local Kira chat thread by chat_id."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.BASE
+    override val inputSchema = threadObjectSchema(
+        mapOf("chat_id" to threadStringProp("Target local Kira chat_id to delete")),
+        required = listOf("chat_id"),
+    )
+
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val chatId = (args["chat_id"] ?: args["id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (chatId.isEmpty()) return ToolOutcome.Error("invalid_args", "chat_id is required")
+        val chat = store.chats.get(chatId)
+            ?: return ToolOutcome.Error("thread_not_found", "No Kira thread found with chat_id '$chatId'")
+        if (chat.space_id != ctx.spaceId.value) {
+            return ToolOutcome.Error("space_mismatch", "Thread '$chatId' belongs to a different Space.")
+        }
+        if (chat.is_home != 0L) {
+            return ToolOutcome.Error("cannot_delete_main", "The Main Kira thread cannot be deleted.")
+        }
+        store.chats.trash(chat.id)
+        return ToolOutcome.Result(
+            data = buildJsonObject { put("deleted", true); put("chat_id", chat.id) },
+            displayText = "Deleted Kira thread \"${chat.title.orEmpty().ifBlank { chat.id }}\" (${chat.id}).",
+        )
+    }
+}
+
 /** Registers Kira's native local thread management tools (`kira_thread_*`) into [registry]. */
 fun registerKiraThreadTools(
     registry: ToolRegistrar,
@@ -664,5 +863,8 @@ fun registerKiraThreadTools(
         KiraThreadSurfaceCardTool(store),
         KiraThreadAskTool(store, agentRelay),
         KiraThreadSendTool(store, agentRelay),
+        KiraThreadGetMainTool(store),
+        KiraThreadUpdateTool(store),
+        KiraThreadDeleteTool(store),
     ).forEach(registry::register)
 }

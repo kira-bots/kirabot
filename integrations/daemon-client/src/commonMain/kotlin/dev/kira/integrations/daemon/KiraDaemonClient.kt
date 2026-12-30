@@ -94,7 +94,7 @@ class KiraDaemonClient(
         data object LeaderCancelled : HealthFlightOutcome
     }
 
-    private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+    private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
     private val keyMutex = Mutex()
     private val tunnelMutex = Mutex()
     private val stateLock = SimpleLock()
@@ -1161,6 +1161,7 @@ class KiraDaemonClient(
         turnId: String,
         afterDeltaSeq: Long,
         waitMs: Long = 0L,
+        deltasOnly: Boolean = false,
     ): Outcome<DaemonTurnPollDto> = when (
         val res = callRpc(
             daemonId = daemonId,
@@ -1169,6 +1170,7 @@ class KiraDaemonClient(
                 put("turnId", turnId)
                 put("afterDeltaSeq", afterDeltaSeq)
                 if (waitMs > 0L) put("waitMs", waitMs.coerceAtMost(15_000L))
+                if (deltasOnly) put("deltasOnly", true)
             },
         )
     ) {
@@ -1337,11 +1339,13 @@ class KiraDaemonClient(
         }
     }
 
-    /** Submits an Ed25519-signed HITL approval decision for a paused `daemon_effects` row. */
+    /** Submits an Ed25519-signed HITL approval decision for a paused `daemon_effects` row (off-main signing, fast async TX5 dispatch). */
     suspend fun submitApprovalDecision(
         daemonId: String,
         effectId: String,
         approved: Boolean,
+        escalation: String? = null,
+        asyncDispatch: Boolean = true,
     ): Outcome<JsonObject> {
         if (!EFFECT_ID_REGEX.matches(effectId) || effectId.contains("..")) {
             return Outcome.Failure(KiraError.InvalidRequest("invalid effectId"))
@@ -1351,12 +1355,14 @@ class KiraDaemonClient(
         val identity = ensureDeviceIdentity()
         val decision = if (approved) "approve" else "deny"
         val tsSecs = clock.nowMillis() / 1000L
-        val sigMsg = "kira-approval-v1\n${daemon.id}\n$effectId\n$decision\n$tsSecs".encodeToByteArray()
-        val secretBytes = identity.secretKeyHex.hexToBytes()
-        val decisionSigHex = try {
-            Ed25519.sign(sigMsg, secretBytes).toHex()
-        } finally {
-            secretBytes.fill(0)
+        val decisionSigHex = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val sigMsg = "kira-approval-v1\n${daemon.id}\n$effectId\n$decision\n$tsSecs".encodeToByteArray()
+            val secretBytes = identity.secretKeyHex.hexToBytes()
+            try {
+                Ed25519.sign(sigMsg, secretBytes).toHex()
+            } finally {
+                secretBytes.fill(0)
+            }
         }
 
         val path = "/v1/approvals/$effectId/decision"
@@ -1364,6 +1370,8 @@ class KiraDaemonClient(
             put("decision", decision)
             put("timestampSecs", tsSecs)
             put("decisionSignatureHex", decisionSigHex)
+            if (!escalation.isNullOrBlank()) put("escalation", escalation)
+            if (asyncDispatch) put("asyncDispatch", true)
         }.toString()
         val bodyBytes = bodyText.encodeToByteArray()
         val resp = when (
@@ -1392,6 +1400,92 @@ class KiraDaemonClient(
             Outcome.Failure(t.toKiraError())
         }
     }
+
+    /** Fetches persisted granular & master Full-Autonomy policy configuration from [daemonId]. */
+    suspend fun getAutonomyConfig(daemonId: String): Outcome<JsonObject> =
+        callRpc(daemonId = daemonId, method = "autonomy.get", params = buildJsonObject {})
+
+    /** Updates persisted granular & master Full-Autonomy policy configuration on [daemonId]. */
+    suspend fun updateAutonomyConfig(daemonId: String, patch: JsonObject): Outcome<JsonObject> =
+        callRpc(daemonId = daemonId, method = "autonomy.update", params = patch)
+
+    /** Grants session-scoped auto-approval for an active turn/chat on [daemonId]. */
+    suspend fun setTurnSessionPolicy(
+        daemonId: String,
+        turnId: String? = null,
+        chatId: String? = null,
+        effectKind: String? = null,
+        fullSession: Boolean = true,
+    ): Outcome<JsonObject> = callRpc(
+        daemonId = daemonId,
+        method = "turn.set_session_policy",
+        params = buildJsonObject {
+            if (!turnId.isNullOrBlank()) put("turnId", turnId)
+            if (!chatId.isNullOrBlank()) put("chatId", chatId)
+            if (!effectKind.isNullOrBlank()) put("effectKind", effectKind)
+            put("fullSession", fullSession)
+        },
+    )
+
+    /** Syncs the user's default LLM provider profile to [daemonId] so 24/7 headless routines can wake Kira offline. */
+    suspend fun setDefaultLlmProfile(daemonId: String, profile: JsonObject): Outcome<JsonObject> =
+        callRpc(daemonId = daemonId, method = "turn.set_default_llm_profile", params = profile)
+
+    /** Pulls cursor-based synced domain items (notes, checklists, reminders, life_hub, memory, calendar, calendar_mutations). */
+    suspend fun pullSyncedDomainItems(
+        daemonId: String,
+        afterCursor: Long,
+        domain: String? = null,
+        spaceId: String? = null,
+        limit: Int = 200,
+    ): Outcome<JsonObject> = callRpc(
+        daemonId = daemonId,
+        method = "sync.domains_pull",
+        params = buildJsonObject {
+            put("afterCursor", afterCursor)
+            if (!domain.isNullOrBlank()) put("domain", domain)
+            if (!spaceId.isNullOrBlank()) put("spaceId", spaceId)
+            put("limit", limit.coerceIn(1, 500))
+        },
+    )
+
+    /** Pushes local domain items to [daemonId] for 24/7 offline headless access. */
+    suspend fun pushSyncedDomainItems(daemonId: String, items: JsonArray): Outcome<JsonObject> =
+        callRpc(daemonId = daemonId, method = "sync.domains_push", params = buildJsonObject { put("items", items) })
+
+    /** Pulls cursor-based synced thread metadata created/updated headlessly on [daemonId]. */
+    suspend fun pullSyncedThreads(
+        daemonId: String,
+        afterCursor: Long,
+        spaceId: String? = null,
+        limit: Int = 200,
+    ): Outcome<JsonObject> = callRpc(
+        daemonId = daemonId,
+        method = "sync.threads_pull",
+        params = buildJsonObject {
+            put("afterCursor", afterCursor)
+            if (!spaceId.isNullOrBlank()) put("spaceId", spaceId)
+            put("limit", limit.coerceIn(1, 500))
+        },
+    )
+
+    /** Pushes local thread metadata to [daemonId] so headless turns see all threads and `isMain`. */
+    suspend fun pushSyncedThreads(daemonId: String, threads: JsonArray): Outcome<JsonObject> =
+        callRpc(daemonId = daemonId, method = "sync.threads_push", params = buildJsonObject { put("threads", threads) })
+
+    /** Fetches coalesced host status, routines, approvals, and autonomy config in 1 relay RPC (`host.snapshot`). */
+    suspend fun fetchHostSnapshot(daemonId: String): Outcome<JsonObject> =
+        callRpc(daemonId = daemonId, method = "host.snapshot", params = buildJsonObject {})
+
+    /** Lists, upserts, or deletes authenticated real-time inbound webhook triggers on [daemonId]. */
+    suspend fun listTriggers(daemonId: String): Outcome<JsonObject> =
+        callRpc(daemonId = daemonId, method = "triggers.list", params = buildJsonObject {})
+
+    suspend fun upsertTrigger(daemonId: String, params: JsonObject): Outcome<JsonObject> =
+        callRpc(daemonId = daemonId, method = "triggers.upsert", params = params)
+
+    suspend fun deleteTrigger(daemonId: String, triggerId: String): Outcome<JsonObject> =
+        callRpc(daemonId = daemonId, method = "triggers.delete", params = buildJsonObject { put("triggerId", triggerId) })
 
     /**
      * Direct-first + automatic Kira Link (`kira-link-v1`) zero-knowledge E2EE relay transport, with

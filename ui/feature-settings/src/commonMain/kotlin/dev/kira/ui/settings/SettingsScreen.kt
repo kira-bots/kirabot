@@ -300,6 +300,13 @@ data class SettingsScreenState(
     val backgroundTurnNotifyPolicy: String = "every_turn",
     val backgroundTurnNotifyThresholdSecs: Int = 15,
     val executionSyncStatus: String? = null,
+    /** Master 1-tap Full Autonomous Mode preset + granular autonomy policies (`full` | `ask` | `readonly`). */
+    val fullAutonomyMaster: Boolean = false,
+    val execPolicy: String = "ask",
+    val scriptRunPolicy: String = "ask",
+    val scriptPatchPolicy: String = "ask",
+    val webhookPolicy: String = "ask",
+    val routineAgentPolicy: String = "full",
 )
 
 /**
@@ -367,6 +374,8 @@ fun SettingsScreen(
     onSelectBackgroundTurnNotifyThresholdSecs: (Int) -> Unit = {},
     onSyncDaemonChatsNow: () -> Unit = {},
     onRevokeDaemonExecutionKeys: () -> Unit = {},
+    onToggleFullAutonomyMaster: (Boolean) -> Unit = {},
+    onSelectGranularAutonomyPolicy: (policyKey: String, mode: String) -> Unit = { _, _ -> },
     section: SettingsSection = SettingsSection.ROOT,
     onSelectSection: (SettingsSection) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -564,6 +573,8 @@ fun SettingsScreen(
                     onSelectBackgroundTurnNotifyThresholdSecs = onSelectBackgroundTurnNotifyThresholdSecs,
                     onSyncDaemonChatsNow = onSyncDaemonChatsNow,
                     onRequestRevokeExecutionKeys = { confirmRevokeExecutionKeys = true },
+                    onToggleFullAutonomyMaster = onToggleFullAutonomyMaster,
+                    onSelectGranularAutonomyPolicy = onSelectGranularAutonomyPolicy,
                 )
 
                 SettingsSection.SERVERS -> serversSettingsSection(

@@ -874,6 +874,9 @@ fun KiraApp(
                                                         onUpdateDaemonConnection = { id, user, pass, relay ->
                                                             controller?.updateDaemonConnection(id, user, pass, relay)
                                                         },
+                                                        onToggleDaemonFullAutonomy = { id, enabled ->
+                                                            controller?.setDaemonFullAutonomy(id, enabled)
+                                                        },
                                                         readThreadItems = { machineId, threadId -> controller?.readThreadItems(machineId, threadId).orEmpty() },
                                                         onSummarizeThread = { mid, tid -> controller?.summarizeThread(mid, tid) },
                                                         onRemoveMachine = { controller?.removeMachine(it) },
@@ -983,6 +986,8 @@ fun KiraApp(
                                             },
                                             onClearBrowserSessionData = { controller?.clearBrowserSessionData() },
                                             onToggleBrowserFullAutonomy = { controller?.setBrowserFullAutonomy(it) },
+                                            onToggleFullAutonomyMaster = { controller?.setFullAutonomyMaster(it) },
+                                            onSelectGranularAutonomyPolicy = { k, m -> controller?.setGranularAutonomyPolicy(k, m) },
                                             onSaveBrowserSecret = { key, value, domain ->
                                                 controller?.saveBrowserSecret(key, value, domain)
                                             },

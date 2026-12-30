@@ -455,7 +455,13 @@ class TopicHashCache(private val maxTurnsValid: Int = 3) {
  *   oscillation across multi-turn tool workflows.
  */
 object ToolSubsetter {
-    val TIER_2_SCOPES: Set<ToolScope> = setOf(ToolScope.T3, ToolScope.MCP, ToolScope.DAEMON, ToolScope.BROWSER)
+    val TIER_2_SCOPES: Set<ToolScope> = setOf(
+        ToolScope.T3,
+        ToolScope.MCP,
+        ToolScope.DAEMON,
+        ToolScope.BROWSER,
+        ToolScope.DEBUG_DIAGNOSTICS,
+    )
 
     fun scopesFor(
         plan: RetrievalPlan,

@@ -162,21 +162,25 @@ class ScriptsAutomationsAndDetachRecoveryTest {
                 controller.shouldSuppressForegroundBanner("daemon:oblien:44", "chat_other", "daemon_turn_completed"),
                 "Background chat completion must still notify",
             )
-            // Reminders and HITL approvals are NEVER suppressed
+            // Reminders are NEVER suppressed; HITL approvals ARE suppressed when Kira is active in foreground (Section 1.1)
             assertFalse(
                 controller.shouldSuppressForegroundBanner("rem:1", activeChatId, "reminder"),
                 "Reminders must never be suppressed",
             )
-            assertFalse(
+            assertTrue(
                 controller.shouldSuppressForegroundBanner("daemon:oblien:45", activeChatId, "kira_hitl_approval"),
-                "HITL approval alerts must never be suppressed",
+                "HITL approval banners must be suppressed while Kira is active in the foreground",
             )
 
-            // When app moves to background, nothing is suppressed (and background refreshes defer until foreground)
+            // When app moves to background, nothing is suppressed (including HITL approvals!)
             controller.onAppBackgrounded()
             assertFalse(
                 controller.shouldSuppressForegroundBanner("daemon:oblien:46", activeChatId, "daemon_turn_completed"),
                 "Backgrounded app must allow system banner presentation",
+            )
+            assertFalse(
+                controller.shouldSuppressForegroundBanner("daemon:oblien:48", activeChatId, "kira_hitl_approval"),
+                "Backgrounded app must deliver HITL approval OS notifications",
             )
             controller.onAppForegrounded()
             assertTrue(

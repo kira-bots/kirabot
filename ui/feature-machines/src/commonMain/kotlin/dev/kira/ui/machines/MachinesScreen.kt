@@ -177,6 +177,8 @@ data class DaemonServerUi(
     val relayUrl: String = "",
     /** Status token (`"up_to_date"`, `"updated:<ver>"`, `"manual_upgrade"`, or error detail). */
     val updateStatus: String? = null,
+    /** Whether Full Autonomous Mode is active for this workspace daemon (Section 1.2). */
+    val fullAutonomy: Boolean = false,
 )
 
 @Immutable
@@ -234,6 +236,7 @@ fun MachinesScreen(
     onCheckDaemonUpdate: ((String) -> Unit)? = null,
     onUpdateDaemon: ((String) -> Unit)? = null,
     onUpdateDaemonConnection: ((daemonId: String, sshUsername: String?, sshPassword: String?, relayUrl: String?) -> Unit)? = null,
+    onToggleDaemonFullAutonomy: ((daemonId: String, enabled: Boolean) -> Unit)? = null,
     onOpenAutomations: (() -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
@@ -457,6 +460,14 @@ fun MachinesScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (onToggleDaemonFullAutonomy != null) {
+                                KiraChip(
+                                    label = if (d.fullAutonomy) "Full Autonomy: On" else "Full Autonomy: Off",
+                                    selected = d.fullAutonomy,
+                                    onClick = { onToggleDaemonFullAutonomy(d.id, !d.fullAutonomy) },
+                                    modifier = Modifier.testTag("machines.daemon.autonomy.${d.id}"),
+                                )
+                            }
                             if (isOnline && !d.availableUpdateVersion.isNullOrBlank() && onUpdateDaemon != null) {
                                 KiraButton(
                                     text = stringResource(Res.string.daemon_update_to_fmt, d.availableUpdateVersion),

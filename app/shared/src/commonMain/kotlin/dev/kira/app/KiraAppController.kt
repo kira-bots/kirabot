@@ -3481,8 +3481,8 @@ class KiraAppController(
             // memories AFTER `\n\n## Retrieved Memories` so `turn_runner.rs` splits them onto the final user
             // message without busting the provider KV cache!
             val activeMemories = rt.memoryService.listActive(sid)
-                .filter { it.pinned || it.source == dev.kira.core.model.MemorySource.EXPLICIT }
-                .sortedWith(compareByDescending<dev.kira.core.model.MemoryItem> { it.pinned }.thenBy { it.id.value })
+                .filter { it.pinned || it.origin == dev.kira.domain.memory.MemoryOrigin.EXPLICIT }
+                .sortedWith(compareByDescending<dev.kira.domain.memory.MemoryItem> { it.pinned }.thenBy { it.id })
                 .take(12)
             val fullAutonomyMaster = rt.store.settings.get(dev.kira.domain.orchestrator.FULL_AUTONOMY_MASTER_SETTING) == "true"
             val browserFullAutonomy = fullAutonomyMaster ||
@@ -6212,14 +6212,9 @@ class KiraAppController(
                         daemonLabel = auto.daemonLabel,
                         routineId = auto.routineId,
                         name = auto.name,
-                        scheduleSummary = auto.scheduleSummary,
-                        priority = auto.priority,
-                        lastStatus = auto.lastStatus,
-                        lastRunAt = auto.lastRunAt,
-                        runCount = auto.runCount,
+                        intervalLabel = auto.intervalLabel,
                         noopCount = auto.noopCount,
                         actionCount = auto.actionCount,
-                        lastNoopSummary = auto.lastNoopSummary,
                     )
                 }
             } else {

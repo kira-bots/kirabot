@@ -7217,7 +7217,7 @@ class KiraAppController(
                         // P0-2: Only update native OS calendar events created/mapped by Kira (never mutate unmapped native IDs!).
                         val targetId = withContext(storeDispatcher) { rt.store.settings.get(mapKey) }
                         if (targetId == null) {
-                            KiraLog.w(LogCategory.TOOLS, "CalendarSync", "Ignoring update for unmapped daemon calendar eventId=$evId")
+                            KiraLog.w(LogCategory.TOOL, "CalendarSync", "Ignoring update for unmapped daemon calendar eventId=$evId")
                             true
                         } else {
                             calendar.updateEvent(
@@ -7237,7 +7237,7 @@ class KiraAppController(
                         // P0-2 & P1-14: Require mapped native ID AND require `Outcome.Success(true)` before advancing cursor!
                         val targetId = withContext(storeDispatcher) { rt.store.settings.get(mapKey) }
                         if (targetId == null) {
-                            KiraLog.w(LogCategory.TOOLS, "CalendarSync", "Ignoring delete for unmapped daemon calendar eventId=$evId")
+                            KiraLog.w(LogCategory.TOOL, "CalendarSync", "Ignoring delete for unmapped daemon calendar eventId=$evId")
                             true
                         } else {
                             val delRes = calendar.deleteEvent(targetId)

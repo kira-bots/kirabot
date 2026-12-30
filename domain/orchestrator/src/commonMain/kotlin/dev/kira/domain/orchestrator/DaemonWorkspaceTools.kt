@@ -710,7 +710,12 @@ class DaemonWorkspaceExecTool(
     override val scope = ToolScope.DAEMON
     override val inputSchema = daemonObjSchema(
         mapOf(
-            "command" to daemonStrProp("Shell command to execute on the paired daemon host"),
+            "command" to daemonStrProp("Single shell command to execute on the paired daemon host"),
+            "commands" to buildJsonObject {
+                put("type", "array")
+                put("description", "Optional list of shell commands to execute sequentially in one call (max 16)")
+                put("items", buildJsonObject { put("type", "string") })
+            },
             "cwd" to daemonStrProp("Optional working directory inside the workspace (default '.')"),
             "timeout_secs" to buildJsonObject {
                 put("type", "integer")
@@ -718,15 +723,29 @@ class DaemonWorkspaceExecTool(
             },
             "daemon_id" to daemonStrProp("Optional paired daemon node ID or label"),
         ),
-        required = listOf("command"),
     )
 
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         if (!bridge.supported) return ToolOutcome.Error("daemon_unsupported", "Daemon bridge is not available.")
         val target = resolveTargetDaemon(store, args["daemon_id"]?.jsonPrimitive?.contentOrNull) ?: return noDaemonError()
         missingCapabilityError(target, "workspace.exec", "remote shell execution (workspace.exec)")?.let { return it }
-        val command = args["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        if (command.isEmpty()) return ToolOutcome.Error("invalid_args", "command is required")
+        val singleCmd = args["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val multiCmds = (args["commands"] as? JsonArray)?.mapNotNull { el ->
+            val prim = el as? JsonPrimitive ?: return ToolOutcome.Error("invalid_args", "commands entries must be strings")
+            if (!prim.isString) return ToolOutcome.Error("invalid_args", "commands entries must be strings")
+            prim.content.trim().takeIf { it.isNotEmpty() }
+        }.orEmpty()
+        if (multiCmds.size > 16) {
+            return ToolOutcome.Error("invalid_args", "commands supports at most 16 commands per call")
+        }
+        val command = when {
+            singleCmd.isNotEmpty() -> singleCmd
+            multiCmds.isNotEmpty() -> multiCmds.joinToString(" && ")
+            else -> return ToolOutcome.Error("invalid_args", "command or commands is required")
+        }
+        if (command.length > 4_096) {
+            return ToolOutcome.Error("invalid_args", "combined command exceeds 4,096 characters")
+        }
         val cwd = args["cwd"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifEmpty { "." }
         val timeoutSecs = (args["timeout_secs"]?.jsonPrimitive?.intOrNull ?: 30).coerceIn(1, 120)
 

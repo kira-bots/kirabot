@@ -135,6 +135,8 @@ import dev.kira.domain.orchestrator.daemonScheduleDeleteEffectExecutor
 import dev.kira.domain.orchestrator.registerDaemonWorkspaceTools
 import dev.kira.domain.orchestrator.registerLifeHubTools
 import dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING
+import dev.kira.domain.orchestrator.FULL_AUTONOMY_MASTER_SETTING
+import dev.kira.domain.orchestrator.SCRIPT_RUN_POLICY_SETTING
 import dev.kira.domain.orchestrator.GeneratedImageToolResult
 import dev.kira.domain.orchestrator.ImageGenerateTool
 import dev.kira.domain.orchestrator.KiraThreadRelayResult
@@ -1510,7 +1512,10 @@ class KiraRuntime(
                 registry = toolRegistry,
                 browserPort = compositeBrowser,
                 cache = browserSnapshotCache,
-                fullAutonomyEnabled = { store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true" },
+                fullAutonomyEnabled = {
+                    store.settings.get(FULL_AUTONOMY_MASTER_SETTING) == "true" ||
+                        store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true"
+                },
                 secretsStore = browserSecrets,
             )
             registerSkillTools(toolRegistry, skillService)
@@ -1527,7 +1532,10 @@ class KiraRuntime(
                 daemonBridge = daemonClient,
                 toolLookup = { toolName -> toolRegistry.get(toolName) },
                 allToolsLookup = { toolRegistry.allTools() },
-                fullAutonomyEnabled = { store.settings.get(BROWSER_FULL_AUTONOMY_SETTING) == "true" },
+                fullAutonomyEnabled = {
+                    store.settings.get(FULL_AUTONOMY_MASTER_SETTING) == "true" ||
+                        store.settings.get(SCRIPT_RUN_POLICY_SETTING) == "full"
+                },
                 clock = clock,
             )
             registerScriptTools(toolRegistry, scriptService)
@@ -1591,6 +1599,7 @@ class KiraRuntime(
                                     toolName.startsWith("daemon_") -> add(ToolScope.DAEMON)
                                     toolName.startsWith("mcp_") || toolName.contains("__") -> add(ToolScope.MCP)
                                     toolName.startsWith("t3_") -> add(ToolScope.T3)
+                                    isDebugBuild && toolName.startsWith("kira_debug_") -> add(ToolScope.DEBUG_DIAGNOSTICS)
                                 }
                             }
                     }

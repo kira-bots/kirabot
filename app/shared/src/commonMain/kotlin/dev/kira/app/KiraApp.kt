@@ -718,19 +718,25 @@ fun KiraApp(
                                                         rootClipboard.setText(androidx.compose.ui.text.AnnotatedString(payload))
                                                     }
                                                 }
-                                                "open_sheet", "navigate" -> when (payload.trim().lowercase()) {
+                                                "open_sheet", "navigate", "open_route" -> when (payload.trim().lowercase()) {
                                                     "automations", "scripts" -> controller?.openAutomationsHub()
                                                     "settings" -> navigate(KiraRoute.Settings)
                                                     "memory" -> navigate(KiraRoute.Memory)
                                                     "workspaces", "machines" -> navigate(KiraRoute.Machines())
+                                                    "chats" -> navigate(KiraRoute.Chats)
                                                     else -> Unit
                                                 }
-                                                else -> {
+                                                "routine_action" -> {
+                                                    // Open Automations control center instead of sending an unintended chat prompt (P1-28).
+                                                    controller?.openAutomationsHub()
+                                                }
+                                                "send_prompt", "prompt", "reply" -> {
                                                     val promptText = payload.trim().ifEmpty { label.trim() }
                                                     if (promptText.isNotEmpty()) {
                                                         attachScope.launch { controller?.sendMessage(promptText) }
                                                     }
                                                 }
+                                                else -> Unit
                                             }
                                         },
                                         onExportBugReportSlice = { slice ->

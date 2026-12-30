@@ -3576,31 +3576,17 @@ class KiraAppController(
             }
         }
 
-        // Sync default LLM profile to daemon asynchronously so 24/7 headless routines always have active provider coordinates.
-        scope.launch(Dispatchers.Default) {
-            runCatching {
-                rt.daemonClient.setDefaultLlmProfile(
-                    placement.daemonId,
-                    buildJsonObject {
-                        put("dialect", account.dialect.wire)
-                        put("baseUrl", account.baseUrl)
-                        put("modelId", route.modelId)
-                        put("providerKey", providerKey)
-                        put("providerLabel", account.label)
-                        if (thinkingEffort != null) put("defaultEffort", thinkingEffort)
-                    },
-                )
-            }
-        }
-
+        val createdFreshRows = resumeAssistantMessageId == null
         val autonomySettings = withContext(storeDispatcher) {
-            val master = rt.store.settings.get(dev.kira.domain.orchestrator.FULL_AUTONOMY_MASTER_SETTING) == "true"
+            val globalMaster = rt.store.settings.get(dev.kira.domain.orchestrator.FULL_AUTONOMY_MASTER_SETTING) == "true"
+            val perDaemonMaster = rt.store.settings.get("daemon.full_autonomy.${placement.daemonId}")?.let { it == "true" }
+            val master = perDaemonMaster ?: globalMaster
             val browser = if (master || rt.store.settings.get(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING) == "true") "full" else "ask"
             val exec = if (master) "full" else rt.store.settings.get(dev.kira.domain.orchestrator.EXEC_POLICY_SETTING) ?: "ask"
             val scriptRun = if (master) "full" else rt.store.settings.get(dev.kira.domain.orchestrator.SCRIPT_RUN_POLICY_SETTING) ?: "ask"
             val scriptPatch = if (master) "full" else rt.store.settings.get(dev.kira.domain.orchestrator.SCRIPT_PATCH_POLICY_SETTING) ?: "ask"
             val webhook = if (master) "full" else rt.store.settings.get(dev.kira.domain.orchestrator.WEBHOOK_POLICY_SETTING) ?: "ask"
-            val routineAgent = if (master) "full" else rt.store.settings.get(dev.kira.domain.orchestrator.ROUTINE_AGENT_POLICY_SETTING) ?: "full"
+            val routineAgent = if (master) "full" else rt.store.settings.get(dev.kira.domain.orchestrator.ROUTINE_AGENT_POLICY_SETTING) ?: "ask"
             mapOf(
                 "browser" to browser,
                 "exec" to exec,
@@ -3670,11 +3656,20 @@ class KiraAppController(
                 "DaemonTurn",
                 "turn.start failed on ${placement.daemonId}: ${startOutcome.error.detail ?: startOutcome.error.messageKey}",
             )
-            withContext(storeDispatcher) {
-                rt.store.messages.deleteMessage(assistantMsg.id)
-                rt.store.messages.deleteMessage(userMsg.id)
+            // P1-22: ONLY delete brand-new rows; NEVER delete existing conversation history on continuation failure!
+            if (createdFreshRows) {
+                withContext(storeDispatcher) {
+                    rt.store.messages.deleteMessage(assistantMsg.id)
+                    rt.store.messages.deleteMessage(userMsg.id)
+                }
+            } else {
+                withContext(storeDispatcher) {
+                    runCatching { rt.store.messages.transition(assistantMsg.id, "streaming", "complete") }
+                }
             }
-            if (placement.fallbackToPhoneOnError) {
+            val isActiveConflict = startOutcome.error.detail?.contains("already_running", ignoreCase = true) == true ||
+                startOutcome.error.detail?.contains("already active", ignoreCase = true) == true
+            if (placement.fallbackToPhoneOnError && !isActiveConflict && createdFreshRows) {
                 return false
             }
             clearOptimistic()
@@ -3691,6 +3686,24 @@ class KiraAppController(
             }
             refreshAll()
             return true
+        }
+        // P2-7: Sync default LLM profile ONLY for non-ephemeral turns AFTER turn.start succeeds.
+        if (!placement.ephemeral) {
+            scope.launch(Dispatchers.Default) {
+                runCatching {
+                    rt.daemonClient.setDefaultLlmProfile(
+                        placement.daemonId,
+                        buildJsonObject {
+                            put("dialect", account.dialect.wire)
+                            put("baseUrl", account.baseUrl)
+                            put("modelId", route.modelId)
+                            put("providerKey", providerKey)
+                            put("providerLabel", account.label)
+                            if (thinkingEffort != null) put("defaultEffort", thinkingEffort)
+                        },
+                    )
+                }
+            }
         }
 
         clearOptimistic()
@@ -4034,11 +4047,12 @@ class KiraAppController(
                             withContext(storeDispatcher) {
                                 val current = rt.store.messages.get(assistantMsg.id)
                                 if (current?.state == "streaming") {
-                                    if (dto.replyText.isNotEmpty()) {
-                                        rt.store.messages.checkpoint(assistantMsg.id, 0, PartKind.TEXT.wire, dto.replyText)
+                                    // P1-24: Checkpoint reconstructed delta-accumulated text/thinking when `deltasOnly` omits cumulative fields!
+                                    if (effectiveReply.isNotEmpty()) {
+                                        rt.store.messages.checkpoint(assistantMsg.id, 0, PartKind.TEXT.wire, effectiveReply)
                                     }
-                                    if (dto.thinkingText.isNotEmpty()) {
-                                        rt.store.messages.checkpoint(assistantMsg.id, 1, PartKind.REASONING_SUMMARY.wire, dto.thinkingText)
+                                    if (effectiveThinking.isNotEmpty()) {
+                                        rt.store.messages.checkpoint(assistantMsg.id, 1, PartKind.REASONING_SUMMARY.wire, effectiveThinking)
                                     }
                                 }
                             }
@@ -5723,6 +5737,14 @@ class KiraAppController(
                 draftLock.withLock {
                     provisionedDaemonAuthFingerprints.keys.removeAll { it.startsWith("${d.id}::") }
                 }
+                // P2-6: Clear persisted auth fingerprints for all provider accounts on this daemon so revoked keys re-provision cleanly.
+                withContext(storeDispatcher) {
+                    val accounts = rt.store.providers.listAccounts()
+                    for (acc in accounts) {
+                        val pKey = "acc_${acc.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)}"
+                        rt.store.settings.delete("daemon.auth_fp.${d.id}.$pKey")
+                    }
+                }
             }
             lastExecutionSyncStatus = if (totalRevoked > 0) {
                 "Revoked $totalRevoked daemon key(s)"
@@ -6331,17 +6353,6 @@ class KiraAppController(
         applyOptimisticApprovalState(effectId, submittingLabel = label, errorMessage = null)
         scope.launch(Dispatchers.Default) {
             try {
-                if (escalation == "workspace_full") {
-                    withContext(storeDispatcher) {
-                        rt.store.settings.put(dev.kira.domain.orchestrator.FULL_AUTONOMY_MASTER_SETTING, "true")
-                        rt.store.settings.put(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING, "true")
-                        rt.store.settings.put(dev.kira.domain.orchestrator.EXEC_POLICY_SETTING, "full")
-                        rt.store.settings.put(dev.kira.domain.orchestrator.SCRIPT_RUN_POLICY_SETTING, "full")
-                        rt.store.settings.put(dev.kira.domain.orchestrator.SCRIPT_PATCH_POLICY_SETTING, "full")
-                        rt.store.settings.put(dev.kira.domain.orchestrator.WEBHOOK_POLICY_SETTING, "full")
-                        rt.store.settings.put(dev.kira.domain.orchestrator.ROUTINE_AGENT_POLICY_SETTING, "full")
-                    }
-                }
                 val daemonEntry = daemonPendingApprovals.value[effectId] ?: run {
                     if (effectId.startsWith("eff_")) {
                         runCatching { syncDaemonPendingApprovals(rt) }
@@ -6351,7 +6362,14 @@ class KiraAppController(
                     }
                 }
                 if (daemonEntry != null) {
-                    decideDaemonEffectNow(rt, daemonEntry, approved = true, escalation = escalation)
+                    // P0-3: Only persist scoped per-workspace Full Autonomy AFTER the daemon acknowledges success!
+                    // Never silently overwrite global settings across other workspaces!
+                    val (ok, _) = decideDaemonEffectNow(rt, daemonEntry, approved = true, escalation = escalation)
+                    if (ok && escalation == "workspace_full") {
+                        withContext(storeDispatcher) {
+                            rt.store.settings.put("daemon.full_autonomy.${daemonEntry.daemonId}", "true")
+                        }
+                    }
                     refreshAll()
                     return@launch
                 }
@@ -7010,32 +7028,17 @@ class KiraAppController(
         }
     }
 
-    /** Master 1-tap Full Autonomous Mode toggle (Section 1.2 & Part B #6). */
+    /** Master 1-tap Full Autonomous Mode toggle (Section 1.2 & Part B #6, P1-2: preserves saved granular policies). */
     fun setFullAutonomyMaster(enabled: Boolean) {
         val rt = runtime ?: return
         scope.launch(Dispatchers.Default) {
-            val mode = if (enabled) "full" else "ask"
             withContext(storeDispatcher) {
                 rt.store.settings.put(dev.kira.domain.orchestrator.FULL_AUTONOMY_MASTER_SETTING, enabled.toString())
-                rt.store.settings.put(dev.kira.domain.orchestrator.BROWSER_FULL_AUTONOMY_SETTING, enabled.toString())
-                rt.store.settings.put(dev.kira.domain.orchestrator.EXEC_POLICY_SETTING, mode)
-                rt.store.settings.put(dev.kira.domain.orchestrator.SCRIPT_RUN_POLICY_SETTING, mode)
-                rt.store.settings.put(dev.kira.domain.orchestrator.SCRIPT_PATCH_POLICY_SETTING, mode)
-                rt.store.settings.put(dev.kira.domain.orchestrator.WEBHOOK_POLICY_SETTING, mode)
-                if (enabled) {
-                    rt.store.settings.put(dev.kira.domain.orchestrator.ROUTINE_AGENT_POLICY_SETTING, "full")
-                }
             }
             _ui.update {
                 it.copy(
                     settings = it.settings.copy(
                         fullAutonomyMaster = enabled,
-                        browserFullAutonomy = enabled,
-                        execPolicy = mode,
-                        scriptRunPolicy = mode,
-                        scriptPatchPolicy = mode,
-                        webhookPolicy = mode,
-                        routineAgentPolicy = if (enabled) "full" else it.settings.routineAgentPolicy,
                     ),
                 )
             }
@@ -7043,11 +7046,6 @@ class KiraAppController(
                 rt,
                 buildJsonObject {
                     put("fullAutonomy", enabled)
-                    put("execPolicy", mode)
-                    put("scriptRunPolicy", mode)
-                    put("scriptPatchPolicy", mode)
-                    put("browserCommitPolicy", mode)
-                    put("webhookPolicy", mode)
                 },
             )
         }
@@ -7104,33 +7102,44 @@ class KiraAppController(
         }
     }
 
-    /** Per-workspace Full Autonomous Mode toggle synced directly to [daemonId] (Section 1.2). */
+    /** Per-workspace Full Autonomous Mode toggle synced directly to [daemonId] (Section 1.2, P1-2). */
     fun setDaemonFullAutonomy(daemonId: String, enabled: Boolean) {
         val rt = runtime ?: return
+        val prevEnabled = _ui.value.machines.daemons.firstOrNull { it.id == daemonId }?.fullAutonomy ?: !enabled
+        _ui.update { ui ->
+            ui.copy(
+                machines = ui.machines.copy(
+                    daemons = ui.machines.daemons.map { d ->
+                        if (d.id == daemonId) d.copy(fullAutonomy = enabled) else d
+                    },
+                ),
+            )
+        }
         scope.launch(Dispatchers.Default) {
-            withContext(storeDispatcher) {
-                rt.store.settings.put("daemon.full_autonomy.$daemonId", enabled.toString())
-            }
-            _ui.update { ui ->
-                ui.copy(
-                    machines = ui.machines.copy(
-                        daemons = ui.machines.daemons.map { d ->
-                            if (d.id == daemonId) d.copy(fullAutonomy = enabled) else d
-                        },
-                    ),
-                )
-            }
-            val mode = if (enabled) "full" else "ask"
+            // P1-2: Only toggle `fullAutonomy` master override without clobbering saved granular preferences,
+            // and inspect RPC Outcome so failures roll back cleanly!
             val patch = buildJsonObject {
                 put("fullAutonomy", enabled)
-                put("execPolicy", mode)
-                put("scriptRunPolicy", mode)
-                put("scriptPatchPolicy", mode)
-                put("browserCommitPolicy", mode)
-                put("webhookPolicy", mode)
-                put("routineAgentPolicy", mode)
             }
-            runCatching { rt.daemonClient.updateAutonomyConfig(daemonId, patch) }
+            when (val res = rt.daemonClient.updateAutonomyConfig(daemonId, patch)) {
+                is Outcome.Success -> {
+                    withContext(storeDispatcher) {
+                        rt.store.settings.put("daemon.full_autonomy.$daemonId", enabled.toString())
+                    }
+                }
+                is Outcome.Failure -> {
+                    KiraLog.w(LogCategory.NET, "DaemonAutonomy", "updateAutonomyConfig($daemonId) failed: ${res.error.detail ?: res.error.messageKey}")
+                    _ui.update { ui ->
+                        ui.copy(
+                            machines = ui.machines.copy(
+                                daemons = ui.machines.daemons.map { d ->
+                                    if (d.id == daemonId) d.copy(fullAutonomy = prevEnabled) else d
+                                },
+                            ),
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -7141,7 +7150,11 @@ class KiraAppController(
         }
     }
 
-    /** Applies any headless daemon calendar mutations (`calendar_mutations`) to device OS Calendar on reconnect/wake. */
+    /**
+     * Applies any headless daemon calendar mutations (`calendar_mutations`) to device OS Calendar on reconnect/wake.
+     * P1-14: Persists durable daemonId:eventId -> OS nativeEventId mapping, ONLY advances cursor on Outcome.Success,
+     * and stops on platform failure so failed mutations are retried cleanly instead of silently lost!
+     */
     suspend fun syncDaemonCalendarMutations(rt: KiraRuntime) {
         val calendar = runCatching { koin.get<dev.kira.domain.notifications.CalendarPort>() }.getOrNull() ?: return
         if (!calendar.isSupported) return
@@ -7160,36 +7173,73 @@ class KiraAppController(
                 val mut = runCatching { Json.parseToJsonElement(payloadRaw).jsonObject }.getOrNull() ?: continue
                 val op = mut["op"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
                 val evId = mut["eventId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val mapKey = "daemon.cal_id_map.${d.id}.$evId"
                 val evObj = mut["event"] as? JsonObject
-                when (op) {
+                val applied: Boolean = when (op) {
                     "create" -> if (evObj != null) {
-                        val title = evObj["title"]?.jsonPrimitive?.contentOrNull ?: "Kira Event"
-                        val startMs = evObj["startMs"]?.jsonPrimitive?.longOrNull ?: continue
-                        val endMs = evObj["endMs"]?.jsonPrimitive?.longOrNull ?: (startMs + 3_600_000L)
-                        calendar.createEvent(
-                            title = title,
-                            startEpochMillis = startMs,
-                            endEpochMillis = endMs,
-                            allDay = evObj["allDay"]?.jsonPrimitive?.booleanOrNull ?: false,
-                            location = evObj["location"]?.jsonPrimitive?.contentOrNull,
-                            notes = evObj["notes"]?.jsonPrimitive?.contentOrNull,
-                            calendarName = evObj["calendarName"]?.jsonPrimitive?.contentOrNull,
-                        )
+                        val existingNative = if (evId.isNotBlank()) withContext(storeDispatcher) { rt.store.settings.get(mapKey) } else null
+                        if (existingNative != null) {
+                            true // Idempotent: already applied on an earlier wake.
+                        } else {
+                            val title = evObj["title"]?.jsonPrimitive?.contentOrNull ?: "Kira Event"
+                            val startMs = evObj["startMs"]?.jsonPrimitive?.longOrNull ?: 0L
+                            if (startMs <= 0L) {
+                                true
+                            } else {
+                                val endMs = evObj["endMs"]?.jsonPrimitive?.longOrNull ?: (startMs + 3_600_000L)
+                                when (
+                                    val cRes = calendar.createEvent(
+                                        title = title,
+                                        startEpochMillis = startMs,
+                                        endEpochMillis = endMs,
+                                        allDay = evObj["allDay"]?.jsonPrimitive?.booleanOrNull ?: false,
+                                        location = evObj["location"]?.jsonPrimitive?.contentOrNull,
+                                        notes = evObj["notes"]?.jsonPrimitive?.contentOrNull,
+                                        calendarName = evObj["calendarName"]?.jsonPrimitive?.contentOrNull,
+                                    )
+                                ) {
+                                    is Outcome.Success -> {
+                                        if (evId.isNotBlank()) {
+                                            withContext(storeDispatcher) { rt.store.settings.put(mapKey, cRes.value.id) }
+                                        }
+                                        true
+                                    }
+                                    is Outcome.Failure -> false
+                                }
+                            }
+                        }
+                    } else {
+                        true
                     }
                     "update" -> if (evId.isNotBlank() && evObj != null) {
+                        val targetId = withContext(storeDispatcher) { rt.store.settings.get(mapKey) } ?: evId
                         calendar.updateEvent(
-                            eventId = evId,
+                            eventId = targetId,
                             title = evObj["title"]?.jsonPrimitive?.contentOrNull,
                             startEpochMillis = evObj["startMs"]?.jsonPrimitive?.longOrNull,
                             endEpochMillis = evObj["endMs"]?.jsonPrimitive?.longOrNull,
                             allDay = evObj["allDay"]?.jsonPrimitive?.booleanOrNull,
                             location = evObj["location"]?.jsonPrimitive?.contentOrNull,
                             notes = evObj["notes"]?.jsonPrimitive?.contentOrNull,
-                        )
+                        ) is Outcome.Success
+                    } else {
+                        true
                     }
                     "delete" -> if (evId.isNotBlank()) {
-                        calendar.deleteEvent(evId)
+                        val targetId = withContext(storeDispatcher) { rt.store.settings.get(mapKey) } ?: evId
+                        val ok = calendar.deleteEvent(targetId) is Outcome.Success
+                        if (ok) {
+                            withContext(storeDispatcher) { rt.store.settings.delete(mapKey) }
+                        }
+                        ok
+                    } else {
+                        true
                     }
+                    else -> true
+                }
+                if (!applied) {
+                    // Do NOT advance cursor past an unapplied calendar mutation; retry cleanly next wake!
+                    break
                 }
                 if (rowCursor > maxCursor) maxCursor = rowCursor
             }
@@ -8843,22 +8893,31 @@ class KiraAppController(
                 )
             }
         }
-        val chatApprovals = pendingApprovals.map { pa ->
-            ChatApprovalUi(
-                effectId = pa.effectId,
-                kind = pa.kind,
-                target = pa.target,
-                ceoJson = pa.ceoJson,
-                tainted = pa.tainted,
-                expired = pa.expired,
-                isSubmitting = pa.isSubmitting,
-                submittingLabel = pa.submittingLabel,
-                errorMessage = pa.errorMessage,
-                workspaceLabel = pa.workspaceLabel,
-                supportsSessionAllow = pa.supportsSessionAllow,
-                supportsWorkspaceFullAutonomy = pa.supportsWorkspaceFullAutonomy,
-            )
-        }
+        // P1-26: Filter inline chat approvals strictly to the active conversation so an approval
+        // from Chat A never surfaces inside Chat B (all space approvals remain visible in Memory/Approvals).
+        val activeChatIdVal = cid?.value
+        val daemonApprovalChatMap = daemonApprovalsSnapshot.associate { it.effectId to it.chatId }
+        val chatApprovals = pendingApprovals
+            .filter { pa ->
+                val targetChat = daemonApprovalChatMap[pa.effectId]
+                targetChat == null || activeChatIdVal == null || targetChat == activeChatIdVal
+            }
+            .map { pa ->
+                ChatApprovalUi(
+                    effectId = pa.effectId,
+                    kind = pa.kind,
+                    target = pa.target,
+                    ceoJson = pa.ceoJson,
+                    tainted = pa.tainted,
+                    expired = pa.expired,
+                    isSubmitting = pa.isSubmitting,
+                    submittingLabel = pa.submittingLabel,
+                    errorMessage = pa.errorMessage,
+                    workspaceLabel = pa.workspaceLabel,
+                    supportsSessionAllow = pa.supportsSessionAllow,
+                    supportsWorkspaceFullAutonomy = pa.supportsWorkspaceFullAutonomy,
+                )
+            }
         val chatMemConfirms = pendingMems.map { pm ->
             ChatMemoryConfirmUi(pm.id, pm.displayText, pm.type)
         }

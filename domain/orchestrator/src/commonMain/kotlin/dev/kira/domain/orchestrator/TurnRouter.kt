@@ -167,16 +167,16 @@ class TurnRouter(
             hasDaemons = hasDaemons(),
             stickyScopes = existingSticky,
         )
-        val newlySticky = resolved.filterTo(mutableSetOf()) { it in ToolSubsetter.TIER_2_SCOPES }
+        val withDebug = if (debugDiagnosticsEnabled() && (isDiagnosticsQuery(userText) || ToolScope.DEBUG_DIAGNOSTICS in existingSticky)) {
+            resolved + ToolScope.DEBUG_DIAGNOSTICS
+        } else {
+            resolved
+        }
+        val newlySticky = withDebug.filterTo(mutableSetOf()) { it in ToolSubsetter.TIER_2_SCOPES }
         if (newlySticky.isNotEmpty()) {
             lock.withLock {
                 stickyTier2Scopes.getOrPut(chatId) { mutableSetOf() }.addAll(newlySticky)
             }
-        }
-        val withDebug = if (debugDiagnosticsEnabled() && isDiagnosticsQuery(userText)) {
-            resolved + ToolScope.DEBUG_DIAGNOSTICS
-        } else {
-            resolved
         }
         return withDebug
     }

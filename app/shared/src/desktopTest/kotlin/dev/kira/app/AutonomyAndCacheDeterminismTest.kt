@@ -72,24 +72,20 @@ class AutonomyAndCacheDeterminismTest {
 
     @Test
     fun debugDiagnosticsScopeStaysStickyAcrossSubsequentTurns() = runTest {
-        val secrets = InMemorySecretStore()
-        val controller = KiraAppController(isolatedKira(testPlatform(tempDir, secrets)).koin, backgroundScope)
-        try {
-            val rt = assertNotNull(controller.start())
-            val sid = SpaceId(rt.store.spaces.list().first().id)
-            val cid = ChatId(rt.store.chats.create(sid.value, "Diagnostics Sticky Test").id)
+        val router = dev.kira.domain.orchestrator.TurnRouter(
+            debugDiagnosticsEnabled = { true },
+        )
+        val sid = SpaceId("space_diag")
+        val cid = ChatId("chat_diag")
 
-            val firstScopes = rt.turnRouter.scopesFor(sid, cid, "Check the debug logs and diagnostics export")
-            assertTrue(ToolScope.DEBUG_DIAGNOSTICS in firstScopes, "Expected DEBUG_DIAGNOSTICS on diagnostic turn")
+        val firstScopes = router.scopesFor(sid, cid, "Check the debug logs and diagnostics export")
+        assertTrue(ToolScope.DEBUG_DIAGNOSTICS in firstScopes, "Expected DEBUG_DIAGNOSTICS on diagnostic turn")
 
-            val followUpScopes = rt.turnRouter.scopesFor(sid, cid, "Thanks, what about the next step?")
-            assertTrue(
-                ToolScope.DEBUG_DIAGNOSTICS in followUpScopes,
-                "DEBUG_DIAGNOSTICS must remain sticky in the chat so tools[] never shrinks and busts prompt cache",
-            )
-        } finally {
-            controller.shutdown()
-        }
+        val followUpScopes = router.scopesFor(sid, cid, "Thanks, what about the next step?")
+        assertTrue(
+            ToolScope.DEBUG_DIAGNOSTICS in followUpScopes,
+            "DEBUG_DIAGNOSTICS must remain sticky in the chat so tools[] never shrinks and busts prompt cache",
+        )
     }
 
     @Test

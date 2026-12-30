@@ -375,7 +375,7 @@ class KiraThreadListOrSearchTool(
         val statusFilter = args["status"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         val limit = (args["limit"]?.jsonPrimitive?.intOrNull ?: 10).coerceIn(1, 25)
 
-        val includeMain = args["include_main"]?.jsonPrimitive?.booleanOrNull ?: true
+        val includeMain = args["include_main"]?.jsonPrimitive?.booleanOrNull ?: query.isEmpty()
         val homeChat = if (includeMain) store.chats.list(ctx.spaceId.value, state = "active", limit = 50L).firstOrNull { it.is_home != 0L } else null
         val allThreads = (listOfNotNull(homeChat) + store.chats.listThreadsInSpace(ctx.spaceId.value, limit = 100L)).distinctBy { it.id }
         val snippetByChatId = mutableMapOf<String, String>()

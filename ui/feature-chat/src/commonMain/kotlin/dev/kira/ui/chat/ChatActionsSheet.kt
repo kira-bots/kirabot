@@ -63,7 +63,6 @@ import dev.kira.ui.designsystem.i18n.localizedChatTitle
 import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.chat_actions
-import androidx.compose.foundation.layout.size
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import dev.kira.ui.designsystem.components.KiraProgress
@@ -622,7 +621,7 @@ private fun SheetActionRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .kiraClickable(shape = RoundedCornerShape(10.dp), role = Role.Button, enabled = enabled, onClick = onClick)
-            .heightIn(min = 48.dp)
+            .heightIn(min = 44.dp)
             .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

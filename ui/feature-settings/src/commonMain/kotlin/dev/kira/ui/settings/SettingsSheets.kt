@@ -32,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
@@ -112,6 +114,8 @@ import dev.kira.ui.designsystem.resources.settings_web_search_url_placeholder
 import dev.kira.ui.kit.theme.Kira
 import org.jetbrains.compose.resources.stringResource
 
+private val SettingsPickerRowShape = RoundedCornerShape(14.dp)
+
 @Composable
 internal fun SettingsModelPickerSheet(
     title: String,
@@ -135,7 +139,7 @@ internal fun SettingsModelPickerSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(title, style = Kira.typography.title, color = colors.onSurface)
+                    Text(title, style = Kira.typography.title, color = colors.onSurface, modifier = Modifier.semantics { heading() })
                     Text(subtitle, style = Kira.typography.caption, color = colors.onSurfaceVariant)
                 }
                 KiraCircleIconButton(
@@ -158,7 +162,7 @@ internal fun SettingsModelPickerSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (nullOptionLabel != null) {
-                        item(key = "auto") {
+                        item(key = "auto", contentType = "model-option") {
                             val selected = selectedKey == null
                             SettingsModelPickerRow(
                                 label = nullOptionLabel,
@@ -169,7 +173,7 @@ internal fun SettingsModelPickerSheet(
                             )
                         }
                     }
-                    items(options, key = { it.key }) { opt ->
+                    items(options, key = { it.key }, contentType = { "model-option" }) { opt ->
                         SettingsModelPickerRow(
                             label = opt.label,
                             detail = opt.detail,
@@ -193,14 +197,13 @@ private fun SettingsModelPickerRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
-    val shape = RoundedCornerShape(14.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
+            .clip(SettingsPickerRowShape)
             .background(if (selected) colors.accent.copy(alpha = 0.12f) else colors.surfaceVariant)
-            .then(if (selected) Modifier.border(1.dp, colors.accent.copy(alpha = 0.72f), shape) else Modifier)
-            .kiraClickable(shape = shape, role = Role.RadioButton, selectedState = selected, onClick = onClick)
+            .then(if (selected) Modifier.border(1.dp, colors.accent.copy(alpha = 0.72f), SettingsPickerRowShape) else Modifier)
+            .kiraClickable(shape = SettingsPickerRowShape, role = Role.RadioButton, selectedState = selected, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

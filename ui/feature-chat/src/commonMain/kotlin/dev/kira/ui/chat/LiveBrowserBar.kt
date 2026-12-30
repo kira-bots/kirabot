@@ -2,6 +2,7 @@ package dev.kira.ui.chat
 
 import dev.kira.ui.designsystem.components.KiraLayers
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import dev.kira.browser.ui.BrowserUiColors
 import dev.kira.browser.ui.BrowserUiStrings
@@ -37,6 +38,25 @@ fun KiraLiveBrowserBar(
     modifier: Modifier = Modifier,
 ) {
     val c = Kira.colors
+    val canvas = KiraLayers.canvas
+    val card = KiraLayers.card
+    val raised = KiraLayers.raised
+    val line = KiraLayers.line
+    val browserColors = remember(c, canvas, card, raised, line) {
+        BrowserUiColors(
+            surface = canvas,
+            surfaceElevated = card,
+            surfaceVariant = raised,
+            borderSubtle = line,
+            primary = c.primary,
+            onPrimary = c.onPrimary,
+            onSurface = c.onSurface,
+            onSurfaceVariant = c.onSurfaceVariant,
+            success = c.success,
+            warning = c.warning,
+            danger = c.danger,
+        )
+    }
     val strings = LocalKiraStrings.current
     val targetDaemonFmtText = session.daemonLabel?.takeIf { it.isNotBlank() }?.let { label ->
         stringResource(Res.string.browser_target_daemon_fmt, label)
@@ -48,19 +68,7 @@ fun KiraLiveBrowserBar(
         onClose = onClose,
         onSyncToWorkspace = onSyncToWorkspace,
         modifier = modifier,
-        colors = BrowserUiColors(
-            surface = KiraLayers.canvas,
-            surfaceElevated = KiraLayers.card,
-            surfaceVariant = KiraLayers.raised,
-            borderSubtle = KiraLayers.line,
-            primary = c.primary,
-            onPrimary = c.onPrimary,
-            onSurface = c.onSurface,
-            onSurfaceVariant = c.onSurfaceVariant,
-            success = c.success,
-            warning = c.warning,
-            danger = c.danger,
-        ),
+        colors = browserColors,
         strings = BrowserUiStrings(
             liveBrowserTitle = strings.liveBrowserTitle,
             statusLoading = stringResource(Res.string.browser_status_loading),

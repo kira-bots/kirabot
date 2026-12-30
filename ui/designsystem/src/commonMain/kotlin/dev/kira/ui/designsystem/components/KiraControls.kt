@@ -9,14 +9,9 @@ import dev.kira.ui.kit.components.dismissPlatformKeyboard
 import dev.kira.ui.kit.components.kiraDismissKeyboardOnEmptyTap
 import dev.kira.ui.kit.components.kiraSheetSurfaceSizing
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -31,7 +26,9 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,9 +41,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,19 +51,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -101,7 +93,12 @@ import io.github.apdelrahman1911.kira.ui.timepicker.AdaptiveTimePicker
 import io.github.apdelrahman1911.kira.ui.timepicker.rememberAdaptiveTimePickerState
 import io.github.apdelrahman1911.kira.ui.toggle.AdaptiveSwitch
 import io.github.apdelrahman1911.kira.ui.uikit.UIKitImage
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+
+private val SecondaryButtonShape = RoundedCornerShape(14.dp)
+private val PillButtonShape = RoundedCornerShape(999.dp)
+private val DialogCardShape = RoundedCornerShape(KiraRadius.l)
 
 /*
  * Kira's wrappers over NativeCmpKit's adaptive controls (ADR-020, UI plan §2–3). Feature code uses only these;
@@ -174,7 +171,7 @@ fun KiraButton(
     val colors = Kira.colors
     if (style == KiraButtonStyle.Secondary) {
         // Keep secondary actions quieter than the primary call to action.
-        val shape = RoundedCornerShape(14.dp)
+        val shape = SecondaryButtonShape
         val interactive = enabled && !busy
         val bg = if (interactive) {
             colors.primary.copy(alpha = 0.075f)
@@ -249,7 +246,7 @@ fun KiraButton(
         onClick = onClick,
         modifier = modifier.heightIn(min = 44.dp),
         enabled = enabled && !busy,
-        shape = RoundedCornerShape(999.dp),
+        shape = PillButtonShape,
         colors = buttonColors,
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     ) {
@@ -289,7 +286,7 @@ fun KiraPrimaryPillButton(
         onClick = onClick,
         modifier = modifier.heightIn(min = 44.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(999.dp),
+        shape = PillButtonShape,
         colors = ButtonDefaults.buttonColors(
             containerColor = colors.ctaSurface,
             contentColor = colors.onCtaSurface,
@@ -443,7 +440,7 @@ fun KiraDialog(
         } else {
             null
         },
-        shape = RoundedCornerShape(KiraRadius.l),
+        shape = DialogCardShape,
         containerColor = KiraLayers.raised,
         titleContentColor = Kira.colors.onSurface,
         textContentColor = Kira.colors.onSurfaceVariant,
@@ -535,6 +532,7 @@ fun KiraSheet(
 }
 
 /** One menu entry. On iOS menus render natively from these values via NativeCmpKit [AdaptiveDropDown]. */
+@Immutable
 data class KiraMenuItem(
     val title: String,
     val destructive: Boolean = false,
@@ -585,7 +583,7 @@ fun BoxScope.KiraMenu(expanded: Boolean, onDismiss: () -> Unit, items: List<Kira
         onDismissRequest = onDismiss,
         iosItems = rememberNativeMenuItems(items, onDismiss),
         modifier = modifier.kiraWindowSemantics(),
-        shape = RoundedCornerShape(KiraRadius.l),
+        shape = DialogCardShape,
         containerColor = KiraLayers.raised,
         border = BorderStroke(1.dp, Kira.colors.borderSubtle),
     ) {
@@ -624,7 +622,7 @@ fun KiraDatePicker(initialDateMillis: Long?, onSelected: (Long?) -> Unit, modifi
     val callback by rememberUpdatedState(onSelected)
     AdaptiveDatePicker(state = state, modifier = modifier, showModeToggle = false)
     LaunchedEffect(state) {
-        snapshotFlow { state.selectedDateMillis }.collect { callback(it) }
+        snapshotFlow { state.selectedDateMillis }.distinctUntilChanged().collect { callback(it) }
     }
 }
 
@@ -635,7 +633,7 @@ fun KiraTimePicker(initialHour: Int, initialMinute: Int, is24Hour: Boolean, onSe
     val callback by rememberUpdatedState(onSelected)
     AdaptiveTimePicker(state = state, modifier = modifier)
     LaunchedEffect(state) {
-        snapshotFlow { state.hour to state.minute }.collect { (h, m) -> callback(h, m) }
+        snapshotFlow { state.hour to state.minute }.distinctUntilChanged().collect { (h, m) -> callback(h, m) }
     }
 }
 

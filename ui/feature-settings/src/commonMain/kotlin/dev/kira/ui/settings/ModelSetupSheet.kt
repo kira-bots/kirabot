@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +75,7 @@ enum class ModelProvider(val label: String, val supportsLiveVoice: Boolean = fal
     COMPATIBLE("OpenAI-compatible"),
 }
 
+@Immutable
 class ModelSetupInput(
     val provider: ModelProvider,
     val endpoint: String,

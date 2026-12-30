@@ -2,7 +2,6 @@
 
 package dev.kira.ui.designsystem.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -49,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraMotion
 import io.github.apdelrahman1911.kira.ui.ExperimentalKiraUiApi
 import io.github.apdelrahman1911.kira.ui.navigation.AdaptiveNavigationBar
 import io.github.apdelrahman1911.kira.ui.navigation.AdaptiveScaffold
@@ -116,6 +117,7 @@ fun KiraMobileScaffold(
     inlineChatActions: Boolean = false,
     reverseScrollCollapse: Boolean = false,
     scrollResetKey: Any? = null,
+    modifier: Modifier = Modifier,
     content: @Composable (Modifier) -> Unit,
 ) {
     val colors = Kira.colors
@@ -176,7 +178,7 @@ fun KiraMobileScaffold(
     val latestBack by rememberUpdatedState(onBack)
     val canSwipeBack = onBack != null
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .pointerInput(canSwipeBack, isRtl, edgeWidthPx, backSwipeThresholdPx) {
                 if (!canSwipeBack) return@pointerInput
@@ -348,9 +350,9 @@ fun KiraMobileScaffold(
             }
             val toolbarVisible = showTopBar && inlineActions == null && topInset > 0.dp && !hiddenOnScroll && !materialCollapsed
             val scrolledUnderStatusBar = (hiddenOnScroll || materialCollapsed) && statusTop > 0.dp
-            val scrimAlpha by animateFloatAsState(
+            val scrimAlphaState = animateFloatAsState(
                 targetValue = if (toolbarVisible || statusTop > 0.dp) 1f else 0f,
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = KiraMotion.MEDIUM_MS, easing = KiraMotion.EasingEmphasized),
                 label = "top-bar-scrim",
             )
             // Keep the top bar backdrop opaque/frosted through `topInset` (fading smoothly over an
@@ -370,6 +372,16 @@ fun KiraMobileScaffold(
             } else {
                 0.85f
             }
+            val canvasColor = KiraLayers.canvas
+            val topScrimBrush = remember(canvasColor, solidStop) {
+                Brush.verticalGradient(
+                    0.0f to canvasColor,
+                    solidStop to canvasColor,
+                    (solidStop + (1f - solidStop) * 0.5f) to canvasColor.copy(alpha = 0.55f),
+                    1.0f to Color.Transparent,
+                )
+            }
+            val showTopScrim by remember { derivedStateOf { scrimAlphaState.value > 0.01f } }
             CompositionLocalProvider(
                 LocalChatHeaderActions provides inlineActions,
                 LocalKiraOverlayInsets provides publishedOverlay,
@@ -382,21 +394,14 @@ fun KiraMobileScaffold(
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                             .padding(bottom = opaqueBottomBarPadding),
                     )
-                    if (scrimAlpha > 0.01f && scrimHeight > 0.dp) {
-                        val topBackdropAlpha = scrimAlpha
+                    if (showTopScrim && scrimHeight > 0.dp) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .fillMaxWidth()
                                 .height(scrimHeight)
-                                .background(
-                                    Brush.verticalGradient(
-                                        0.0f to KiraLayers.canvas.copy(alpha = topBackdropAlpha),
-                                        solidStop to KiraLayers.canvas.copy(alpha = topBackdropAlpha),
-                                        (solidStop + (1f - solidStop) * 0.5f) to KiraLayers.canvas.copy(alpha = 0.55f * scrimAlpha),
-                                        1.0f to Color.Transparent,
-                                    ),
-                                ),
+                                .graphicsLayer { alpha = scrimAlphaState.value }
+                                .background(topScrimBrush),
                         )
                     }
                     if (!nativeBarsAreUIKit && destinations.isEmpty() && navBottom > 0.dp && imeBottom == 0.dp) {
@@ -440,22 +445,24 @@ fun KiraMobileScaffold(
 @Composable
 private fun MobileTabs(destinations: List<KiraNavDestination>, compactLabels: Boolean) {
     val colors = Kira.colors
-    val nativeItems = destinations.map { tab ->
-        val (unselectedSymbol, selectedSymbol) = when (tab.icon) {
-            KiraIconKind.HOME -> "house" to "house.fill"
-            KiraIconKind.CHAT -> "bubble.left.and.bubble.right" to "bubble.left.and.bubble.right.fill"
-            KiraIconKind.THREADS -> "bubble.left.and.bubble.right" to "bubble.left.and.bubble.right.fill"
-            KiraIconKind.MEMORY -> "brain" to "brain.fill"
-            KiraIconKind.MACHINES -> "desktopcomputer" to "desktopcomputer"
-            KiraIconKind.SETTINGS -> "gearshape" to "gearshape.fill"
-            KiraIconKind.INBOX -> if (tab.badgeDot) "tray.full" to "tray.full.fill" else "tray" to "tray.fill"
-            else -> tab.icon.iosSymbol to tab.icon.iosSymbol
+    val nativeItems = remember(destinations) {
+        destinations.map { tab ->
+            val (unselectedSymbol, selectedSymbol) = when (tab.icon) {
+                KiraIconKind.HOME -> "house" to "house.fill"
+                KiraIconKind.CHAT -> "bubble.left.and.bubble.right" to "bubble.left.and.bubble.right.fill"
+                KiraIconKind.THREADS -> "bubble.left.and.bubble.right" to "bubble.left.and.bubble.right.fill"
+                KiraIconKind.MEMORY -> "brain" to "brain.fill"
+                KiraIconKind.MACHINES -> "desktopcomputer" to "desktopcomputer"
+                KiraIconKind.SETTINGS -> "gearshape" to "gearshape.fill"
+                KiraIconKind.INBOX -> if (tab.badgeDot) "tray.full" to "tray.full.fill" else "tray" to "tray.fill"
+                else -> tab.icon.iosSymbol to tab.icon.iosSymbol
+            }
+            UIKitUITabBarItem(
+                title = tab.label,
+                image = UIKitImage.SystemName(unselectedSymbol),
+                selectedImage = UIKitImage.SystemName(selectedSymbol),
+            )
         }
-        UIKitUITabBarItem(
-            title = tab.label,
-            image = UIKitImage.SystemName(unselectedSymbol),
-            selectedImage = UIKitImage.SystemName(selectedSymbol),
-        )
     }
     AdaptiveNavigationBar(
         modifier = Modifier.testTag("nav.floating-bar"),
@@ -471,47 +478,49 @@ private fun MobileTabs(destinations: List<KiraNavDestination>, compactLabels: Bo
         ),
     ) {
         destinations.forEach { tab ->
-            val tint = if (tab.selected) colors.primary else colors.onSurfaceVariant
-            NavigationBarItem(
-                selected = tab.selected,
-                onClick = tab.onClick,
-                modifier = Modifier.testTag(tab.testTag),
-                icon = {
-                    Box(contentAlignment = Alignment.TopEnd) {
-                        KiraVectorIcon(tab.icon, tint, size = 22.dp)
-                        if (tab.badgeDot && !tab.selected) {
-                            Box(
-                                Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.primary)
-                                    .testTag("${tab.testTag}.badge"),
-                            )
+            key(tab.testTag) {
+                val tint = if (tab.selected) colors.primary else colors.onSurfaceVariant
+                NavigationBarItem(
+                    selected = tab.selected,
+                    onClick = tab.onClick,
+                    modifier = Modifier.testTag(tab.testTag),
+                    icon = {
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            KiraVectorIcon(tab.icon, tint, size = 22.dp)
+                            if (tab.badgeDot && !tab.selected) {
+                                Box(
+                                    Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.primary)
+                                        .testTag("${tab.testTag}.badge"),
+                                )
+                            }
                         }
-                    }
-                },
-                label = {
-                    Text(
-                        text = tab.label,
-                        style = if (destinations.size >= 5) {
-                            Kira.typography.caption.copy(fontSize = 10.5.sp, letterSpacing = (-0.2).sp)
-                        } else {
-                            Kira.typography.caption
-                        },
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                alwaysShowLabel = !compactLabels,
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = colors.primary,
-                    selectedTextColor = colors.primary,
-                    indicatorColor = colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.12f),
-                    unselectedIconColor = colors.onSurfaceVariant,
-                    unselectedTextColor = colors.onSurfaceVariant,
-                ),
-            )
+                    },
+                    label = {
+                        Text(
+                            text = tab.label,
+                            style = if (destinations.size >= 5) {
+                                Kira.typography.caption.copy(fontSize = 10.5.sp, letterSpacing = (-0.2).sp)
+                            } else {
+                                Kira.typography.caption
+                            },
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    alwaysShowLabel = !compactLabels,
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = colors.primary,
+                        selectedTextColor = colors.primary,
+                        indicatorColor = colors.primary.copy(alpha = if (colors.isDark) 0.18f else 0.12f),
+                        unselectedIconColor = colors.onSurfaceVariant,
+                        unselectedTextColor = colors.onSurfaceVariant,
+                    ),
+                )
+            }
         }
     }
 }

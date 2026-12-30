@@ -1,5 +1,6 @@
 package dev.kira.ui.designsystem.state
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.kira.core.model.KiraError
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** A one-time message for the screen, such as an error snackbar. [key] selects the localized text. */
+@Immutable
 data class UiMessage(val key: String, val retryable: Boolean)
 
 /**

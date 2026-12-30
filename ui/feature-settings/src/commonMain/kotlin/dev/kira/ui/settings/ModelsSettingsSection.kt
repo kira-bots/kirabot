@@ -83,7 +83,7 @@ internal fun LazyListScope.modelsSettingsSection(
     onToggleShowMessageCost: (Boolean) -> Unit,
     onSetMonthlyBudgetDollars: ((Int?) -> Unit)?,
 ) {
-    item(key = "models-entry") {
+    item(key = "models-entry", contentType = "settings-card") {
         val colors = Kira.colors
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsSectionLabel(stringResource(Res.string.settings_section_provider))
@@ -99,7 +99,7 @@ internal fun LazyListScope.modelsSettingsSection(
             }
         }
     }
-    item(key = "models-roles") {
+    item(key = "models-roles", contentType = "settings-card") {
         val colors = Kira.colors
         val namingModeLabel = stringResource(
             if (state.chatNamingAutoRename) Res.string.settings_chat_naming_summary_auto else Res.string.settings_chat_naming_summary_manual,
@@ -171,7 +171,7 @@ internal fun LazyListScope.modelsSettingsSection(
             }
         }
     }
-    item(key = "models-config") {
+    item(key = "models-config", contentType = "settings-card") {
         val colors = Kira.colors
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsSectionLabel(stringResource(Res.string.settings_section_behavior))
@@ -268,7 +268,7 @@ internal fun LazyListScope.modelsSettingsSection(
             }
         }
     }
-    item(key = "usage") {
+    item(key = "usage", contentType = "settings-usage") {
         val colors = Kira.colors
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(

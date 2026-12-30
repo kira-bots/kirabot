@@ -82,6 +82,7 @@ data class MachinePairingUi(
 )
 
 /** What the user entered to pair a machine. */
+@Immutable
 data class MachinePairingInput(
     val name: String,
     val address: String,

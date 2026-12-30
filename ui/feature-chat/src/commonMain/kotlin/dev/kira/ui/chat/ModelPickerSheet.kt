@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -238,6 +239,7 @@ data class ModelPickerUi(
 )
 
 /** Callbacks for [ModelPickerSheet]; the app controller implements them. */
+@Stable
 interface ModelPickerActions {
     fun open()
     fun dismiss()
@@ -446,12 +448,14 @@ private fun PickerContent(picker: ModelPickerUi, actions: ModelPickerActions) {
                         }
                     }
                 }
+                val configuredSections = remember(picker.sections) { picker.sections.filter { it.configured } }
+                val unconfiguredSections = remember(picker.sections) { picker.sections.filterNot { it.configured } }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp).testTag("picker.list"),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    item(key = "model-options") {
+                    item(key = "model-options", contentType = "model-options") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (collapseTitle) PickerHeading(picker, actions::refresh, close)
                             // Hero Auto card — crisp, scannable primary option at the top of the sheet.
@@ -518,11 +522,9 @@ private fun PickerContent(picker: ModelPickerUi, actions: ModelPickerActions) {
                             }
                         }
                     }
-                    val configuredSections = picker.sections.filter { it.configured }
-                    val unconfiguredSections = picker.sections.filterNot { it.configured }
                     if (configuredSections.isEmpty() && unconfiguredSections.isEmpty()) {
                         // A search or filter matched no provider and no model.
-                        item(key = "no-match") {
+                        item(key = "no-match", contentType = "empty") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -541,9 +543,11 @@ private fun PickerContent(picker: ModelPickerUi, actions: ModelPickerActions) {
                         }
                     }
                     configuredSections.forEach { section ->
-                        item(key = "section:${section.id}") { SectionHeader(section, onConfigure = { actions.configure(section.id) }) }
+                        item(key = "section:${section.id}", contentType = "section-header") {
+                            SectionHeader(section, onConfigure = { actions.configure(section.id) })
+                        }
                         if (section.models.isEmpty()) {
-                            item(key = "empty:${section.id}") {
+                            item(key = "empty:${section.id}", contentType = "section-empty") {
                                 Text(
                                     text = stringResource(Res.string.picker_empty),
                                     style = Kira.typography.caption,
@@ -552,12 +556,16 @@ private fun PickerContent(picker: ModelPickerUi, actions: ModelPickerActions) {
                                 )
                             }
                         }
-                        items(section.models, key = { "model:${it.key}" }) { model ->
+                        items(
+                            items = section.models,
+                            key = { "model:${it.key}" },
+                            contentType = { "model-row" },
+                        ) { model ->
                             ModelRow(model, onChooseKey = actions::choose, onClick = { actions.choose(model.key) })
                         }
                     }
                     if (unconfiguredSections.isNotEmpty()) {
-                        item(key = "unconfigured-providers-heading") {
+                        item(key = "unconfigured-providers-heading", contentType = "unconfigured-heading") {
                             Text(
                                 text = stringResource(Res.string.picker_connect_more_providers),
                                 style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
@@ -566,12 +574,12 @@ private fun PickerContent(picker: ModelPickerUi, actions: ModelPickerActions) {
                             )
                         }
                         unconfiguredSections.forEach { section ->
-                            item(key = "section:${section.id}") {
+                            item(key = "section:${section.id}", contentType = "unconfigured-section") {
                                 SectionHeader(section, onConfigure = { actions.configure(section.id) })
                             }
                         }
                     }
-                    item(key = "price-note") {
+                    item(key = "price-note", contentType = "price-note") {
                         picker.catalogDate?.let { date ->
                             Text(
                                 text = stringResource(if (picker.pricesStale) Res.string.picker_prices_stale else Res.string.picker_prices_from, date),
@@ -670,15 +678,16 @@ private fun ThinkingEffortCard(
     effort: String,
     supportedEfforts: List<String>,
     onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = selectionColors()
     val shape = RoundedCornerShape(14.dp)
-    val values = supportedEfforts.map { it.lowercase() }.distinct()
+    val values = remember(supportedEfforts) { supportedEfforts.map { it.lowercase() }.distinct() }
     if (values.isEmpty()) return
     val labels = values.map { thinkingEffortLabel(it) }
     val selectedIdx = values.indexOf(effort.lowercase()).coerceAtLeast(0)
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(palette.card, shape)
             .border(1.dp, palette.line, shape)

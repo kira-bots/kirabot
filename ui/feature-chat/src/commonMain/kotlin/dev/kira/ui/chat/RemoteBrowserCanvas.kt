@@ -2,6 +2,7 @@ package dev.kira.ui.chat
 
 import dev.kira.ui.designsystem.components.KiraLayers
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
@@ -62,18 +63,16 @@ fun RemoteBrowserCanvas(
     modifier: Modifier = Modifier,
 ) {
     val c = Kira.colors
-    val targetDaemonFmtText = state.daemonLabel?.takeIf { it.isNotBlank() }?.let { label ->
-        stringResource(Res.string.browser_target_daemon_fmt, label)
-    }
-    dev.kira.browser.ui.RemoteBrowserCanvas(
-        state = state,
-        callbacks = callbacks,
-        modifier = modifier,
-        colors = BrowserUiColors(
-            surface = KiraLayers.canvas,
-            surfaceElevated = KiraLayers.card,
-            surfaceVariant = KiraLayers.raised,
-            borderSubtle = KiraLayers.line,
+    val canvas = KiraLayers.canvas
+    val card = KiraLayers.card
+    val raised = KiraLayers.raised
+    val line = KiraLayers.line
+    val browserColors = remember(c, canvas, card, raised, line) {
+        BrowserUiColors(
+            surface = canvas,
+            surfaceElevated = card,
+            surfaceVariant = raised,
+            borderSubtle = line,
             primary = c.primary,
             onPrimary = c.onPrimary,
             onSurface = c.onSurface,
@@ -81,7 +80,16 @@ fun RemoteBrowserCanvas(
             success = c.success,
             warning = c.warning,
             danger = c.danger,
-        ),
+        )
+    }
+    val targetDaemonFmtText = state.daemonLabel?.takeIf { it.isNotBlank() }?.let { label ->
+        stringResource(Res.string.browser_target_daemon_fmt, label)
+    }
+    dev.kira.browser.ui.RemoteBrowserCanvas(
+        state = state,
+        callbacks = callbacks,
+        modifier = modifier,
+        colors = browserColors,
         strings = BrowserUiStrings(
             targetDaemon = stringResource(Res.string.browser_target_daemon),
             targetDaemonFmt = { label -> targetDaemonFmtText ?: label },

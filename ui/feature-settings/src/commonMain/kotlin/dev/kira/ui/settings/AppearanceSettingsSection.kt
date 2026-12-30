@@ -40,7 +40,7 @@ internal fun LazyListScope.appearanceSettingsSection(
     onToggleQuietHours: (Boolean) -> Unit,
     onOpenPushSheet: () -> Unit,
 ) {
-    item(key = "appearance-card") {
+    item(key = "appearance-card", contentType = "settings-card") {
         val colors = Kira.colors
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsSectionLabel(stringResource(Res.string.settings_section_display))
@@ -70,7 +70,7 @@ internal fun LazyListScope.appearanceSettingsSection(
             }
         }
     }
-    item(key = "notifications-card") {
+    item(key = "notifications-card", contentType = "settings-card") {
         val colors = Kira.colors
         val isPushRegistered = state.pushNativeStatus.startsWith("registered:")
         val pushSummary = when {

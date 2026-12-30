@@ -1,12 +1,17 @@
 package dev.kira.ui.memory
 
+import androidx.compose.runtime.Immutable
+
 /** Where a memory came from: the user's words it was taken from, and the chat message that holds them (M-07, #151). */
+@Immutable
 data class MemorySourceUi(val quote: String, val chatId: String?, val messageId: String?, val at: Long)
 
 /** One change in a memory's life: created, updated, superseded, confirmed, retracted or edited. */
+@Immutable
 data class MemoryHistoryUi(val change: String, val reason: String?, val at: Long, val byUser: Boolean)
 
 /** Everything the memory detail screen shows for one memory of the active Space (M-07, #151). */
+@Immutable
 data class MemoryDetailUi(
     val id: String,
     val type: String,

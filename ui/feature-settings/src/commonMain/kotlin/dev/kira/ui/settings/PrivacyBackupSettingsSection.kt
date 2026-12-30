@@ -48,7 +48,7 @@ internal fun LazyListScope.privacyBackupSettingsSection(
     onOpenBackup: () -> Unit,
     onRequestClearBrowserData: (() -> Unit)?,
 ) {
-    item(key = "privacy-card") {
+    item(key = "privacy-card", contentType = "settings-card") {
         val colors = Kira.colors
         val strings = LocalKiraStrings.current
         KiraCard {
@@ -117,7 +117,7 @@ internal fun LazyListScope.privacyBackupSettingsSection(
             }
         }
     }
-    item(key = "egress-header") {
+    item(key = "egress-header", contentType = "section-header") {
         val colors = Kira.colors
         val strings = LocalKiraStrings.current
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -131,7 +131,7 @@ internal fun LazyListScope.privacyBackupSettingsSection(
         }
     }
     if (state.egressLog.isEmpty()) {
-        item(key = "egress-empty") {
+        item(key = "egress-empty", contentType = "empty-card") {
             val colors = Kira.colors
             KiraCard {
                 Text(
@@ -143,7 +143,11 @@ internal fun LazyListScope.privacyBackupSettingsSection(
         }
     } else {
         val recent = state.egressLog.take(25)
-        itemsIndexed(recent) { idx, row ->
+        itemsIndexed(
+            items = recent,
+            key = { idx, row -> "egress:$idx:${row.origin}:${row.purpose}:${row.result}:${row.status}" },
+            contentType = { _, _ -> "egress-row" },
+        ) { idx, row ->
             val colors = Kira.colors
             Column(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),

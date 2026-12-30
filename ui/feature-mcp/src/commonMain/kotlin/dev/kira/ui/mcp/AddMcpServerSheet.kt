@@ -88,6 +88,7 @@ data class McpConnectUi(
 )
 
 /** A local server to start on this computer (X-02, #99). */
+@Immutable
 data class McpLocalInput(
     val command: String,
     val args: List<String>,
@@ -127,6 +128,7 @@ data class McpLocalInput(
 }
 
 /** What the user entered to add a server: a remote address, or a local server when [local] is set. */
+@Immutable
 data class McpConnectInput(val name: String, val address: String, val token: String, val local: McpLocalInput? = null)
 
 private val addressKeyboard = KeyboardOptions(

@@ -7,14 +7,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -22,10 +20,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -142,6 +142,7 @@ data class ChatOrganizeUi(
 )
 
 /** Chat organize and export callbacks; the app controller implements them. */
+@Stable
 interface ChatActions {
     fun rename(title: String)
     fun aiRename() = Unit
@@ -196,15 +197,18 @@ fun ChatActionsSheet(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val saveScope = rememberCoroutineScope()
+    val latestActions = rememberUpdatedState(actions)
+    val latestFileSaver = rememberUpdatedState(fileSaver)
     LaunchedEffect(organize.export) {
         organize.export?.let {
-            actions.consumeExport(it)
-            if (it.toFile && fileSaver != null) {
+            latestActions.value.consumeExport(it)
+            val saver = latestFileSaver.value
+            if (it.toFile && saver != null) {
                 copied = null
                 saved = null
                 val stem = safeFileStem(organize.title, fallback = "kira-chat")
                 saveScope.launch {
-                    val outcome = fileSaver.save(
+                    val outcome = saver.save(
                         suggestedName = if (it.markdown) "$stem.md" else "$stem.json",
                         mimeType = if (it.markdown) "text/markdown" else "application/json",
                         bytes = it.text.encodeToByteArray(),
@@ -618,7 +622,7 @@ private fun SheetActionRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .kiraClickable(shape = RoundedCornerShape(10.dp), role = Role.Button, enabled = enabled, onClick = onClick)
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

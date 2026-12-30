@@ -36,6 +36,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -166,7 +168,7 @@ fun OnboardingScreen(
                 KiraLogoMark(size = if (step == 0) 86.dp else 60.dp, modifier = Modifier.testTag("onboarding.brand"))
                 Text(
                     text = headline,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { heading() },
                     style = Kira.typography.display,
                     color = colors.onSurface,
                     textAlign = TextAlign.Center,
@@ -342,12 +344,12 @@ private fun OnboardingProviderChip(
     val shape = RoundedCornerShape(14.dp)
     val bg by animateColorAsState(
         targetValue = if (selected) colors.navPill else colors.surfaceVariant,
-        animationSpec = tween(KiraMotion.SHORT_MS),
+        animationSpec = tween(KiraMotion.SHORT_MS, easing = KiraMotion.EasingStandard),
         label = "onboarding-chip-bg",
     )
     val fg by animateColorAsState(
         targetValue = if (selected) colors.onNavPill else colors.onSurface,
-        animationSpec = tween(KiraMotion.SHORT_MS),
+        animationSpec = tween(KiraMotion.SHORT_MS, easing = KiraMotion.EasingStandard),
         label = "onboarding-chip-fg",
     )
     Box(

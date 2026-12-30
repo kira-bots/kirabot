@@ -1,9 +1,12 @@
 package dev.kira.app
 
+import androidx.compose.runtime.Immutable
+
 /**
  * The workspace tabs replace each other. Secondary screens and sub-screens opened from Settings
  * push onto [parents] so Back always returns to the screen that opened them.
  */
+@Immutable
 internal data class KiraShellNavigation(
     val current: KiraRoute = KiraRoute.Chat(),
     private val parents: List<KiraRoute> = emptyList(),

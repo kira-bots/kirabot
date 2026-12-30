@@ -43,6 +43,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,7 +65,6 @@ import dev.kira.ui.designsystem.components.KiraPlainIconButton
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
 import dev.kira.ui.designsystem.components.KiraProgress
 import dev.kira.ui.designsystem.components.KiraSheet
-import dev.kira.ui.kit.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraSectionHeader
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraVectorIcon
@@ -267,7 +268,7 @@ fun MachinesScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
+            item(key = "machines-header", contentType = "machines-header") {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -299,7 +300,7 @@ fun MachinesScreen(
             }
 
             if (onOpenAutomations != null) {
-                item(key = "automations-hub-entry") {
+                item(key = "automations-hub-entry", contentType = "automations-entry") {
                     KiraCard(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -343,10 +344,10 @@ fun MachinesScreen(
             }
 
             if (state.daemons.isNotEmpty()) {
-                item {
+                item(key = "daemons-header", contentType = "section-header") {
                     KiraSectionHeader(title = stringResource(Res.string.daemon_servers_heading))
                 }
-                itemsIndexed(state.daemons, key = { _, d -> "daemon:${d.id}" }) { _, d ->
+                itemsIndexed(state.daemons, key = { _, d -> "daemon:${d.id}" }, contentType = { _, _ -> "daemon-card" }) { _, d ->
                     val isOnline = d.status == "online" || d.status == "connected"
                     val statusTone = if (isOnline) KiraPillTone.SUCCESS else KiraPillTone.WARNING
                     val statusLabel = if (isOnline) {
@@ -529,7 +530,7 @@ fun MachinesScreen(
             }
 
             if (state.machines.isEmpty() && state.daemons.isEmpty()) {
-                item {
+                item(key = "machines-empty", contentType = "empty-state") {
                     KiraEmptyState(
                         title = stringResource(Res.string.no_workspaces_paired_yet),
                         subtitle = stringResource(Res.string.connect_a_mac_or_linux_workstation),
@@ -537,7 +538,7 @@ fun MachinesScreen(
                     )
                 }
             } else if (state.machines.isNotEmpty()) {
-                itemsIndexed(state.machines, key = { _, m -> m.id }) { _, m ->
+                itemsIndexed(state.machines, key = { _, m -> "machine:${m.id}" }, contentType = { _, _ -> "machine-card" }) { _, m ->
                     val statusTone = when (m.status) {
                         "connected" -> KiraPillTone.SUCCESS
                         "identity_mismatch", "incompatible" -> KiraPillTone.DANGER
@@ -604,13 +605,13 @@ fun MachinesScreen(
             }
 
             if (state.threads.isNotEmpty()) {
-                item {
+                item(key = "threads-header", contentType = "section-header") {
                     KiraSectionHeader(
                         title = stringResource(Res.string.active_threads),
                         subtitle = stringResource(Res.string.tap_what_changed_for_a_cited),
                     )
                 }
-                itemsIndexed(state.threads, key = { _, t -> "${t.machineId}:${t.threadId}" }) { idx, t ->
+                itemsIndexed(state.threads, key = { _, t -> "${t.machineId}:${t.threadId}" }, contentType = { _, _ -> "thread-card" }) { idx, t ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -672,7 +673,7 @@ fun MachinesScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(8.dp)) }
+            item(key = "machines-bottom-spacer", contentType = "spacer") { Spacer(Modifier.height(8.dp)) }
         }
     }
     if (showConnectChooser && onAddDaemon != null) {
@@ -701,6 +702,7 @@ fun MachinesScreen(
                             text = stringResource(Res.string.workspaces_connect_title),
                             style = Kira.typography.title,
                             color = Kira.colors.onSurface,
+                            modifier = Modifier.semantics { heading() },
                         )
                         Text(
                             text = stringResource(Res.string.workspaces_connect_subtitle),
@@ -832,6 +834,7 @@ private fun UpdateDaemonConnectionSheet(
                         text = stringResource(Res.string.daemon_update_connection_title),
                         style = Kira.typography.title,
                         color = Kira.colors.onSurface,
+                        modifier = Modifier.semantics { heading() },
                     )
                     Text(
                         text = daemon.label.ifBlank { daemon.id },
@@ -973,18 +976,18 @@ private fun RawThreadSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             state = key(loaded != null) { rememberLazyListState(if (index >= 0) index + 1 else 0) },
         ) {
-            item {
+            item(key = "raw-header", contentType = "raw-header") {
                 KiraSectionHeader(stringResource(Res.string.thread_read_raw), subtitle = title)
             }
             when {
-                failed -> item { Text(stringResource(Res.string.thread_raw_unavailable), color = Kira.colors.danger) }
-                loaded == null -> item { KiraStatusPill(stringResource(Res.string.thread_loading), KiraPillTone.ACCENT, showDot = true) }
-                loaded.isEmpty() -> item { Text(stringResource(Res.string.thread_no_raw), color = Kira.colors.onSurfaceVariant) }
+                failed -> item(key = "raw-error", contentType = "raw-status") { Text(stringResource(Res.string.thread_raw_unavailable), color = Kira.colors.danger) }
+                loaded == null -> item(key = "raw-loading", contentType = "raw-status") { KiraStatusPill(stringResource(Res.string.thread_loading), KiraPillTone.ACCENT, showDot = true) }
+                loaded.isEmpty() -> item(key = "raw-empty", contentType = "raw-status") { Text(stringResource(Res.string.thread_no_raw), color = Kira.colors.onSurfaceVariant) }
                 else -> {
-                    if (selection.position != null && index < 0) item {
+                    if (selection.position != null && index < 0) item(key = "raw-citation-missing", contentType = "raw-status") {
                         Text(stringResource(Res.string.thread_citation_missing), color = Kira.colors.onSurfaceVariant)
                     }
-                    items(loaded, key = { it.position }) { item ->
+                    items(loaded, key = { it.position }, contentType = { "raw-item" }) { item ->
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.testTag("machines.raw.${item.position}")) {
                             Text(
                                 stringResource(Res.string.thread_item_heading, item.position.toString(), item.role),

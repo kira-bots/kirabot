@@ -40,6 +40,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -120,10 +122,12 @@ import dev.kira.ui.designsystem.resources.threads_filter_completed
 import dev.kira.ui.designsystem.resources.threads_filter_running
 import dev.kira.ui.designsystem.resources.threads_filter_waiting
 import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraMotion
 import dev.kira.ui.kit.theme.KiraSpacing
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
 
+@Immutable
 private data class ChatTreeNode(
     val chat: ChatListItemUi,
     val visualDepth: Int,
@@ -133,9 +137,16 @@ private data class ChatTreeNode(
 )
 
 private val TREE_PREVIEW_STRIP_REGEX = Regex("""(\*\*|__|~~|[*`#>_]+|\[\[kira-[^\]]+]]|\[(?:m|mem|doc):[^\]]+])""")
+private val TREE_WHITESPACE_REGEX = Regex("""\s+""")
+private val DIRECTORY_FILTER_OPTIONS = listOf(
+    ThreadDirectoryFilter.ALL to Res.string.threads_filter_all,
+    ThreadDirectoryFilter.RUNNING to Res.string.threads_filter_running,
+    ThreadDirectoryFilter.WAITING_APPROVAL to Res.string.threads_filter_waiting,
+    ThreadDirectoryFilter.COMPLETED to Res.string.threads_filter_completed,
+)
 
 private fun cleanThreadSnippet(raw: String): String =
-    richChatPreview(raw).replace(TREE_PREVIEW_STRIP_REGEX, "").replace(Regex("""\s+"""), " ").trim()
+    richChatPreview(raw).replace(TREE_PREVIEW_STRIP_REGEX, "").replace(TREE_WHITESPACE_REGEX, " ").trim()
 
 /**
  * Dedicated full-screen native Chats & Hierarchical Threads directory for the `Chats` bottom tab:
@@ -304,7 +315,7 @@ fun ChatsDirectoryScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item(key = "search-and-action") {
+            item(key = "search-and-action", contentType = "search-header") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -397,18 +408,16 @@ fun ChatsDirectoryScreen(
                 }
             }
 
-            item(key = "filters") {
+            item(key = "filters", contentType = "filters") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = KiraSpacing.l),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val itemsList = listOf(
-                        ThreadDirectoryFilter.ALL to Res.string.threads_filter_all,
-                        ThreadDirectoryFilter.RUNNING to Res.string.threads_filter_running,
-                        ThreadDirectoryFilter.WAITING_APPROVAL to Res.string.threads_filter_waiting,
-                        ThreadDirectoryFilter.COMPLETED to Res.string.threads_filter_completed,
-                    )
-                    items(itemsList, key = { it.first.key }) { (f, labelRes) ->
+                    items(
+                        items = DIRECTORY_FILTER_OPTIONS,
+                        key = { it.first.key },
+                        contentType = { "filter-chip" },
+                    ) { (f, labelRes) ->
                         KiraChip(
                             label = stringResource(labelRes),
                             selected = filter == f,
@@ -420,7 +429,7 @@ fun ChatsDirectoryScreen(
             }
 
             if (homeChat != null && query.isBlank() && filter == ThreadDirectoryFilter.ALL && !multiSelectMode) {
-                item(key = "home-chat") {
+                item(key = "home-chat", contentType = "home-chat") {
                     val homeSelected = activeChatId == homeChat.id
                     Box(modifier = Modifier.padding(horizontal = KiraSpacing.l)) {
                         KiraCard(
@@ -511,7 +520,7 @@ fun ChatsDirectoryScreen(
             }
 
             if (treeNodes.isEmpty()) {
-                item(key = "empty") {
+                item(key = "empty", contentType = "empty") {
                     val emptyCopy = if (homeChat != null && query.isBlank() && filter == ThreadDirectoryFilter.ALL) {
                         stringResource(Res.string.chats_empty_start_hint)
                     } else {
@@ -529,15 +538,21 @@ fun ChatsDirectoryScreen(
                     }
                 }
             } else {
-                items(treeNodes, key = { it.chat.id }) { node ->
+                items(
+                    items = treeNodes,
+                    key = { it.chat.id },
+                    contentType = { "chat-row" },
+                ) { node ->
                     val thread = node.chat
                     val selected = activeChatId == thread.id
                     val isChecked = thread.id in activeSelectedIds
                     val isRenaming = thread.id in aiRenamingChatIds
                     val status = effectiveThreadStatus(thread)
-                    val snippet = cleanThreadSnippet(
-                        thread.summaryReceipt?.takeIf { it.isNotBlank() } ?: thread.preview,
-                    )
+                    val snippet = remember(thread.summaryReceipt, thread.preview) {
+                        cleanThreadSnippet(
+                            thread.summaryReceipt?.takeIf { it.isNotBlank() } ?: thread.preview,
+                        )
+                    }
                     val isCollapsed = thread.id in collapsedIds
                     val indentDp = (node.visualDepth * 16).dp
                     val revealPx = with(density) { 124.dp.toPx() }
@@ -545,11 +560,21 @@ fun ChatsDirectoryScreen(
                     if (swipedChatId != thread.id && dragOffsetPx != 0f) {
                         dragOffsetPx = 0f
                     }
-                    val animatedOffset by animateFloatAsState(
+                    val animatedOffsetState = animateFloatAsState(
                         targetValue = if (multiSelectMode) 0f else dragOffsetPx,
-                        animationSpec = tween(durationMillis = 160),
+                        animationSpec = tween(durationMillis = KiraMotion.SHORT_MS, easing = KiraMotion.EasingStandard),
                         label = "chatSwipe",
                     )
+                    val showSwipeTray by remember(multiSelectMode) {
+                        derivedStateOf {
+                            !multiSelectMode && (animatedOffsetState.value > 2f || animatedOffsetState.value < -2f)
+                        }
+                    }
+                    val showingLeading by remember(isRtl) {
+                        derivedStateOf {
+                            if (isRtl) animatedOffsetState.value < 0f else animatedOffsetState.value > 0f
+                        }
+                    }
 
                     Row(
                         modifier = Modifier
@@ -574,8 +599,7 @@ fun ChatsDirectoryScreen(
                                 .clip(RoundedCornerShape(18.dp)),
                         ) {
                             // Revealed Swipe Action Tray (only mounted when row is actively dragged/swiped open)
-                            if (!multiSelectMode && (animatedOffset > 2f || animatedOffset < -2f)) {
-                                val showingLeading = if (isRtl) animatedOffset < 0f else animatedOffset > 0f
+                            if (showSwipeTray) {
                                 Row(
                                     modifier = Modifier
                                         .matchParentSize()
@@ -643,7 +667,7 @@ fun ChatsDirectoryScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .offset { IntOffset(animatedOffset.roundToInt(), 0) }
+                                    .offset { IntOffset(animatedOffsetState.value.roundToInt(), 0) }
                                     .clip(RoundedCornerShape(18.dp))
                                     .background(
                                         when {
@@ -699,7 +723,7 @@ fun ChatsDirectoryScreen(
                                                 multiSelectMode -> {
                                                     selectedIds = if (isChecked) selectedIds - thread.id else selectedIds + thread.id
                                                 }
-                                                swipedChatId == thread.id && animatedOffset != 0f -> {
+                                                swipedChatId == thread.id && animatedOffsetState.value != 0f -> {
                                                     swipedChatId = null
                                                     dragOffsetPx = 0f
                                                 }
@@ -942,7 +966,7 @@ fun ChatsDirectoryScreen(
                 }
             }
 
-            item(key = "bottom-spacer") { Spacer(Modifier.height(12.dp)) }
+            item(key = "bottom-spacer", contentType = "spacer") { Spacer(Modifier.height(12.dp)) }
         }
 
         // Floating Multi-Select Bulk Action Bar

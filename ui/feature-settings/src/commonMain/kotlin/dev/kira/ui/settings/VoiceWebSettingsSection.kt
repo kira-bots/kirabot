@@ -34,7 +34,7 @@ internal fun LazyListScope.voiceWebSettingsSection(
     onToggleOfflinePack: (String, Boolean) -> Unit,
     onRemoveOfflinePack: (String) -> Unit,
 ) {
-    item(key = "voice-web-card") {
+    item(key = "voice-web-card", contentType = "settings-card") {
         val colors = Kira.colors
         KiraCard {
             SettingsGroupRow(
@@ -115,7 +115,7 @@ internal fun LazyListScope.voiceWebSettingsSection(
         }
     }
     if (state.offlinePacks.isNotEmpty()) {
-        item(key = "offline-packs") {
+        item(key = "offline-packs", contentType = "offline-packs") {
             OfflinePacksSection(
                 packs = state.offlinePacks,
                 onDownload = onDownloadOfflinePack,

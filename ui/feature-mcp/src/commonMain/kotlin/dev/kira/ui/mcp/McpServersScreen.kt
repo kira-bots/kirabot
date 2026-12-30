@@ -52,7 +52,6 @@ import dev.kira.ui.designsystem.components.KiraIconKind
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraPlainIconButton
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
-import dev.kira.ui.kit.components.KiraSectionActionHeader
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.components.KiraSwitch
@@ -144,6 +143,8 @@ data class McpScreenState(
     val lastScriptMessage: String? = null,
 )
 
+private val McpBadgeShape = RoundedCornerShape(12.dp)
+
 /** Clean connected external tools & saved scripts manager with per-tool Allow / Ask / Deny controls (T-R1-UI-09). */
 @Composable
 fun McpServersScreen(
@@ -192,7 +193,7 @@ fun McpServersScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
+            item(key = "mcp-header", contentType = "mcp-header") {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -218,7 +219,7 @@ fun McpServersScreen(
             }
 
             if (state.servers.isEmpty()) {
-                item {
+                item(key = "mcp-empty", contentType = "empty-state") {
                     KiraEmptyState(
                         title = stringResource(Res.string.no_external_tools_connected),
                         subtitle = if (state.stdioSupported) {
@@ -241,7 +242,7 @@ fun McpServersScreen(
                         if (q.isEmpty()) srv.tools
                         else srv.tools.filter { it.name.lowercase().contains(q) || it.description.lowercase().contains(q) }
                     }
-                    item(key = "srv:${srv.id}") {
+                    item(key = "srv:${srv.id}", contentType = "mcp-server") {
                         KiraCard(
                             modifier = Modifier.fillMaxWidth().testTag("mcp.server.${srv.id}"),
                         ) {
@@ -270,14 +271,13 @@ fun McpServersScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                                 itemVerticalAlignment = Alignment.CenterVertically,
                             ) {
-                                val badgeShape = RoundedCornerShape(12.dp)
                                 KiraStatusPill(
                                     text = srv.transport.trim().uppercase(),
                                     tone = KiraPillTone.ACCENT,
                                     modifier = Modifier.border(
                                         width = 1.dp,
                                         color = Kira.colors.primary.copy(alpha = if (Kira.colors.isDark) 0.28f else 0.20f),
-                                        shape = badgeShape,
+                                        shape = McpBadgeShape,
                                     ),
                                 )
                                 if (srv.trusted && !srv.quarantined) {
@@ -483,7 +483,7 @@ fun McpServersScreen(
                         }
                     }
                     if (toolsExpanded && visibleTools.isNotEmpty()) {
-                        items(visibleTools, key = { t -> "tool:${srv.id}:${t.name}" }) { t ->
+                        items(visibleTools, key = { t -> "tool:${srv.id}:${t.name}" }, contentType = { "mcp-tool" }) { t ->
                             KiraCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -538,7 +538,7 @@ fun McpServersScreen(
             }
 
             if (state.savedScripts.isNotEmpty()) {
-                item {
+                item(key = "scripts-header", contentType = "section-header") {
                     KiraDivider()
                     Spacer(Modifier.height(6.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -556,7 +556,7 @@ fun McpServersScreen(
                     }
                 }
                 state.lastScriptMessage?.takeIf { it.isNotBlank() }?.let { msg ->
-                    item {
+                    item(key = "scripts-last-output", contentType = "script-output") {
                         KiraCard {
                             Text(
                                 text = msg,
@@ -567,7 +567,7 @@ fun McpServersScreen(
                         }
                     }
                 }
-                itemsIndexed(state.savedScripts, key = { _, s -> "script_${s.id}" }) { _, script ->
+                itemsIndexed(state.savedScripts, key = { _, s -> "script_${s.id}" }, contentType = { _, _ -> "script-card" }) { _, script ->
                     KiraCard(
                         modifier = Modifier.fillMaxWidth().testTag("scripts.item.${script.id}"),
                     ) {
@@ -668,7 +668,7 @@ fun McpServersScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(8.dp)) }
+            item(key = "mcp-bottom-spacer", contentType = "spacer") { Spacer(Modifier.height(8.dp)) }
         }
     }
     serverToDisconnect?.let { serverId ->

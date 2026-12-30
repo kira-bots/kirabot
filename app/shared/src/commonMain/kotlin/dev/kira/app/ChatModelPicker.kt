@@ -280,7 +280,7 @@ class ChatModelPicker(
     }
 
     private fun isDefaultFamilyAccountLabel(cleaned: String, family: ProviderFamily): Boolean {
-        val base = cleaned.replace(Regex("""\s*#\d+$"""), "").trim()
+        val base = cleaned.replace(ACCOUNT_LABEL_SUFFIX_REGEX, "").trim()
         return base.equals(family.label, ignoreCase = true) ||
             (family == ProviderFamily.GEMINI && base.equals("Gemini", ignoreCase = true)) ||
             (family == ProviderFamily.OPENAI && base.equals("OpenAI", ignoreCase = true)) ||
@@ -291,7 +291,7 @@ class ChatModelPicker(
     private fun cleanDisplayAccountLabel(raw: String, family: ProviderFamily): String {
         if (raw.isBlank()) return ""
         val cleaned = raw
-            .replace(Regex("""\s*\([^)]*\.(?:googleapis\.com|openai\.com|anthropic\.com|opencode\.ai|openrouter\.ai)[^)]*\)""", RegexOption.IGNORE_CASE), "")
+            .replace(PROVIDER_DOMAIN_PAREN_REGEX, "")
             .trim()
         return if (cleaned.equals("Gemini", ignoreCase = true) && family == ProviderFamily.GEMINI) {
             family.label
@@ -389,6 +389,11 @@ internal fun distinctModelGroups(models: List<PickerModel>, selectedRoute: Route
 }
 
 private val keySuffix = Regex("""#\d+$""")
+private val ACCOUNT_LABEL_SUFFIX_REGEX = Regex("""\s*#\d+$""")
+private val PROVIDER_DOMAIN_PAREN_REGEX = Regex(
+    """\s*\([^)]*\.(?:googleapis\.com|openai\.com|anthropic\.com|opencode\.ai|openrouter\.ai)[^)]*\)""",
+    RegexOption.IGNORE_CASE,
+)
 
 internal fun alternateKeyLabels(group: List<PickerModel>): List<Pair<String, String>> {
     if (group.size < 2) return emptyList()

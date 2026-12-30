@@ -14,6 +14,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDirection
@@ -26,11 +28,11 @@ import kotlinx.serialization.json.*
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
-fun KiraRunningPill(context: String? = null) {
+fun KiraRunningPill(context: String? = null, modifier: Modifier = Modifier) {
     val label = context?.takeIf { it.isNotBlank() }?.let {
         stringResource(Res.string.rich_running_context, "\u2068$it\u2069")
     } ?: stringResource(Res.string.rich_running)
-    KiraStatusPill(label, KiraPillTone.ACCENT, showDot = true, maxLines = 1)
+    KiraStatusPill(label, KiraPillTone.ACCENT, showDot = true, maxLines = 1, modifier = modifier)
 }
 
 private fun tone(value: String) = when (value.lowercase()) {
@@ -44,16 +46,19 @@ private fun tone(value: String) = when (value.lowercase()) {
 @Composable
 private fun RichText(value: String, heading: Boolean = false) {
     if (value.isNotBlank()) Text(
-        value, color = Kira.colors.onSurface,
+        value,
+        color = Kira.colors.onSurface,
         style = (if (heading) Kira.typography.title else Kira.typography.body).copy(textDirection = TextDirection.Content, lineHeight = 23.sp),
+        modifier = if (heading) Modifier.semantics { heading() } else Modifier,
     )
 }
 
 @Composable
 private fun CodePreview(code: String) {
     val colors = Kira.colors
+    val lines = remember(code) { code.lines().take(200) }
     Column(Modifier.fillMaxWidth().background(KiraLayers.canvas, RoundedCornerShape(14.dp)).padding(12.dp)) {
-        code.lines().take(200).forEach { line ->
+        lines.forEach { line ->
             val tint = when (line.firstOrNull()) {
                 '+' -> colors.success
                 '-' -> colors.danger
@@ -100,24 +105,26 @@ private fun Fields(items: List<JsonObject>, metrics: Boolean) {
 @Composable
 private fun Steps(items: List<JsonObject>, checklist: Boolean) {
     items.forEachIndexed { index, item ->
-        val status = item.field("status")
-        var checked by remember(item) { mutableStateOf(item.field("checked") == "true" || status == "completed") }
-        var expanded by remember(item) { mutableStateOf(false) }
-        val detail = item.field("detail")
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (checklist) KiraSwitch(checked, { checked = it }, label = item.field("label"))
-            else KiraStatusPill("${index + 1}", tone(status), showDot = true)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                RichText(item.field("label"))
-                if (!checklist) KiraStatusPill(stringResource(when (status) {
-                    "completed" -> Res.string.rich_completed
-                    "active" -> Res.string.rich_active
-                    "failed" -> Res.string.rich_failed
-                    else -> Res.string.rich_pending
-                }), tone(status))
-                if (detail.isNotBlank()) {
-                    KiraChip(stringResource(Res.string.rich_details), expanded, { expanded = !expanded })
-                    if (expanded) RichText(detail)
+        key(index, item) {
+            val status = item.field("status")
+            var checked by remember(item) { mutableStateOf(item.field("checked") == "true" || status == "completed") }
+            var expanded by remember(item) { mutableStateOf(false) }
+            val detail = item.field("detail")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (checklist) KiraSwitch(checked, { checked = it }, label = item.field("label"))
+                else KiraStatusPill("${index + 1}", tone(status), showDot = true)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    RichText(item.field("label"))
+                    if (!checklist) KiraStatusPill(stringResource(when (status) {
+                        "completed" -> Res.string.rich_completed
+                        "active" -> Res.string.rich_active
+                        "failed" -> Res.string.rich_failed
+                        else -> Res.string.rich_pending
+                    }), tone(status))
+                    if (detail.isNotBlank()) {
+                        KiraChip(stringResource(Res.string.rich_details), expanded, { expanded = !expanded })
+                        if (expanded) RichText(detail)
+                    }
                 }
             }
         }
@@ -126,15 +133,18 @@ private fun Steps(items: List<JsonObject>, checklist: Boolean) {
 
 @Composable
 private fun Sparkline(data: JsonObject) {
-    val points = (data["values"] as? JsonArray)?.take(256)?.mapNotNull {
-        (it as? JsonPrimitive)?.floatOrNull?.takeIf { v -> v.isFinite() }
-    }.orEmpty()
+    val points = remember(data) {
+        (data["values"] as? JsonArray)?.take(256)?.mapNotNull {
+            (it as? JsonPrimitive)?.floatOrNull?.takeIf { v -> v.isFinite() }
+        }.orEmpty()
+    }
     if (points.size < 2) return
-    val low = points.min().toDouble()
-    val range = points.max().toDouble() - low
+    val low = remember(points) { points.min().toDouble() }
+    val range = remember(points, low) { points.max().toDouble() - low }
     val ink = Kira.colors.primary
     RichText(points.last().toString(), true)
     Canvas(Modifier.fillMaxWidth().height(86.dp).padding(6.dp)) {
+        if (size.minDimension <= 0f) return@Canvas
         fun point(i: Int): Offset {
             val fraction = i.toFloat() / points.lastIndex
             val y = if (range == 0.0) 0.5f else ((points[i] - low) / range).toFloat()

@@ -26,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -264,7 +263,11 @@ fun ThreadDirectorySheet(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).testTag("threads.directory.list"),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(focusedThreads, key = { it.id }) { thread ->
+                    items(
+                        items = focusedThreads,
+                        key = { it.id },
+                        contentType = { "thread-row" },
+                    ) { thread ->
                         val selected = activeChatId == thread.id
                         val status = effectiveThreadStatus(thread)
                         val snippet = richChatPreview(thread.summaryReceipt?.takeIf { it.isNotBlank() } ?: thread.preview)

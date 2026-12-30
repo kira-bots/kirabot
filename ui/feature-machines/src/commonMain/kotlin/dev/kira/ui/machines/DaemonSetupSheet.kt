@@ -150,6 +150,7 @@ data class DaemonSetupUiState(
     val dockerComposeYaml: String = DEFAULT_DOCKER_COMPOSE_YAML,
 )
 
+@Immutable
 data class DaemonSshInstallInput(
     val host: String,
     val port: Int,
@@ -160,6 +161,7 @@ data class DaemonSshInstallInput(
     val confirmedHostKeySha256: String,
 )
 
+@Immutable
 data class DaemonTailscaleInput(
     val host: String,
     val port: Int,
@@ -181,6 +183,7 @@ private val numericKeyboard = KeyboardOptions(
     imeAction = ImeAction.Next,
 )
 
+@Immutable
 internal data class ParsedPairingPreview(
     val nodeId: String,
     val spkiPrefix: String,
@@ -929,11 +932,15 @@ private fun CommandCopyCard(
     }
 }
 
+@Immutable
 data class ParsedSshTarget(
     val host: String,
     val username: String? = null,
     val port: Int? = null,
 )
+
+private val SSH_PORT_REGEX = Regex("""(?:^|\s)-p\s+(\d{1,5})(?:\s|$)""")
+private val SSH_WHITESPACE_REGEX = Regex("""\s+""")
 
 /**
  * Auto-splits pasted SSH strings such as `user@ssh.oblien.com`, `ssh 'user@ssh.oblien.com'`,
@@ -947,12 +954,11 @@ fun parseSshTargetPaste(raw: String): ParsedSshTarget? {
         work = work.removePrefix("ssh ").removePrefix("SSH ").trim()
     }
     var port: Int? = null
-    val portRegex = Regex("""(?:^|\s)-p\s+(\d{1,5})(?:\s|$)""")
-    portRegex.find(work)?.let { m ->
+    SSH_PORT_REGEX.find(work)?.let { m ->
         port = m.groupValues[1].toIntOrNull()?.takeIf { it in 1..65_535 }
         work = work.removeRange(m.range).trim()
     }
-    val tokens = work.split(Regex("""\s+""")).map { it.trim('\'', '"') }.filter { it.isNotEmpty() }
+    val tokens = work.split(SSH_WHITESPACE_REGEX).map { it.trim('\'', '"') }.filter { it.isNotEmpty() }
     val targetToken = tokens.firstOrNull { '@' in it } ?: tokens.lastOrNull() ?: return null
     val atIdx = targetToken.indexOf('@')
     if (atIdx <= 0 || atIdx >= targetToken.lastIndex) return null

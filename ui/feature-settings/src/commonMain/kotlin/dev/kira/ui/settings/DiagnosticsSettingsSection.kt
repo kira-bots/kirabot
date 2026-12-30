@@ -67,7 +67,7 @@ internal fun LazyListScope.diagnosticsSettingsSection(
     onOpenOnboarding: (() -> Unit)?,
     onOpenGallery: () -> Unit,
 ) {
-    item(key = "diag-debug-mode") {
+    item(key = "diag-debug-mode", contentType = "settings-card") {
         val colors = Kira.colors
         val sinkSummary = if (state.debugSinkEnabled && state.debugSinkUrl.isNotBlank()) {
             stringResource(Res.string.settings_debug_sink_summary_on)
@@ -115,7 +115,7 @@ internal fun LazyListScope.diagnosticsSettingsSection(
             }
         }
     }
-    item(key = "diag-export-card") {
+    item(key = "diag-export-card", contentType = "settings-card") {
         val colors = Kira.colors
         val strings = LocalKiraStrings.current
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -203,7 +203,7 @@ internal fun LazyListScope.diagnosticsSettingsSection(
             }
         }
     }
-    item(key = "diag-version") {
+    item(key = "diag-version", contentType = "version-footer") {
         val colors = Kira.colors
         Text(
             text = stringResource(Res.string.settings_version_subtitle, state.appVersion),

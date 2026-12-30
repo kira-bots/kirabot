@@ -20,7 +20,7 @@ internal fun LazyListScope.serversSettingsSection(
     onOpenDaemonSetup: (() -> Unit)?,
     onOpenMachines: (() -> Unit)?,
 ) {
-    item(key = "servers-card") {
+    item(key = "servers-card", contentType = "settings-card") {
         val colors = Kira.colors
         val strings = LocalKiraStrings.current
         KiraCard {

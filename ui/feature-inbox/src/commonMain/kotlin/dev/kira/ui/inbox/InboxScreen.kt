@@ -156,8 +156,8 @@ fun InboxScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item {
-                val subtitleText = if (state.reminders.isEmpty()) {
+            item(key = "inbox.header", contentType = "header") {
+                val subtitleText = if (scheduled == 0) {
                     stringResource(Res.string.schedule_reminders_and_workspace_updates)
                 } else {
                     pluralStringResource(Res.plurals.reminders_scheduled_count, scheduled, scheduled)
@@ -196,7 +196,7 @@ fun InboxScreen(
                 }
             }
 
-            item {
+            item(key = "inbox.today", contentType = "today-card") {
                 KiraCard(
                     modifier = Modifier.testTag("inbox.today"),
                 ) {
@@ -236,8 +236,12 @@ fun InboxScreen(
             }
 
             if (state.reminders.isNotEmpty()) {
-                item { KiraSectionHeader(stringResource(Res.string.reminders)) }
-                itemsIndexed(state.reminders, key = { _, rem -> rem.id }) { _, rem ->
+                item(key = "inbox.reminders.header", contentType = "section-header") { KiraSectionHeader(stringResource(Res.string.reminders)) }
+                itemsIndexed(
+                    items = state.reminders,
+                    key = { _, rem -> "rem:${rem.id}" },
+                    contentType = { _, _ -> "reminder-card" },
+                ) { _, rem ->
                     val layoutStartAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                     KiraCard(modifier = Modifier.testTag("inbox.reminder.${rem.id}")) {
                         Row(
@@ -285,13 +289,11 @@ fun InboxScreen(
                                     icon = KiraIconKind.CLOCK,
                                     onClick = { onSnoozeReminder(rem.id) },
                                     style = KiraButtonStyle.Secondary,
-                                    modifier = Modifier.heightIn(min = 40.dp),
                                 )
                                 KiraPrimaryPillButton(
                                     text = stringResource(Res.string.done),
                                     icon = KiraIconKind.CHECK,
                                     onClick = { onDoneReminder(rem.id) },
-                                    modifier = Modifier.heightIn(min = 40.dp),
                                 )
                             }
                         }
@@ -299,10 +301,10 @@ fun InboxScreen(
                 }
             }
 
-            item { KiraSectionHeader(stringResource(Res.string.activity)) }
+            item(key = "inbox.activity.header", contentType = "section-header") { KiraSectionHeader(stringResource(Res.string.activity)) }
 
             if (state.inboxItems.isEmpty()) {
-                item {
+                item(key = "inbox.empty", contentType = "empty") {
                     KiraEmptyState(
                         title = stringResource(Res.string.all_caught_up),
                         subtitle = stringResource(Res.string.finished_coding_runs_missed_reminders_and),
@@ -310,7 +312,11 @@ fun InboxScreen(
                     )
                 }
             } else {
-                itemsIndexed(state.inboxItems, key = { _, item -> item.id }) { idx, item ->
+                itemsIndexed(
+                    items = state.inboxItems,
+                    key = { _, item -> "item:${item.id}" },
+                    contentType = { _, _ -> "inbox-item" },
+                ) { idx, item ->
                     val layoutStartAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                     val displayTitle = localizeInboxText(item.title)
                     val displayBody = localizeInboxText(item.body)
@@ -385,10 +391,14 @@ fun InboxScreen(
             }
 
             if (state.recentActivity.isNotEmpty()) {
-                item {
+                item(key = "inbox.recent.header", contentType = "section-header") {
                     KiraSectionHeader(stringResource(Res.string.inbox_recent_actions))
                 }
-                itemsIndexed(state.recentActivity, key = { _, entry -> "act:${entry.id}" }) { idx, entry ->
+                itemsIndexed(
+                    items = state.recentActivity,
+                    key = { _, entry -> "act:${entry.id}" },
+                    contentType = { _, _ -> "activity-log" },
+                ) { idx, entry ->
                     val layoutStartAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                     val displayTitle = localizeInboxText(entry.title)
                     val displayDetail = localizeInboxText(entry.detail)
@@ -441,7 +451,7 @@ fun InboxScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(8.dp)) }
+            item(key = "inbox.footer", contentType = "spacer") { Spacer(Modifier.height(8.dp)) }
         }
     }
     if (editing) NewReminderSheet(onSave = onNewReminder, onDismiss = { editing = false })

@@ -248,6 +248,7 @@ internal enum class AutomationOperation(val enabled: Boolean? = null) {
     STOP(false), PAUSE(false), RESUME(true), RUN, DELETE,
 }
 
+@Immutable
 internal data class AutomationRow(val daemonId: String?, val id: String, val script: Boolean)
 
 private typealias SubmitOperation = (AutomationRow, AutomationOperation, () -> Unit) -> Unit
@@ -1263,10 +1264,12 @@ private fun RecentHistoryTab(
     }
 }
 
+private val CRON_WHITESPACE_REGEX = Regex("\\s+")
+
 internal fun humanizeCronInterval(cronExpr: String): String {
     val clean = cronExpr.trim()
     if (clean.startsWith("once:")) return "One-time"
-    val parts = clean.split(Regex("\\s+"))
+    val parts = clean.split(CRON_WHITESPACE_REGEX)
     if (parts.size != 5) return clean
     val (min, hour, dom, mon, dow) = parts
     return when {
@@ -1404,7 +1407,7 @@ internal fun ScheduleHistorySheet(
                         .testTag("schedule.history.list"),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(state.runs, key = { it.id }) { run ->
+                    items(state.runs, key = { it.id }, contentType = { "schedule-run" }) { run ->
                         val (statusRes, tone) = when (run.status) {
                             "failed" -> Res.string.automations_status_failed to KiraPillTone.DANGER
                             "noop" -> Res.string.automations_status_noop to KiraPillTone.NEUTRAL
@@ -1438,7 +1441,7 @@ internal fun ScheduleHistorySheet(
                             }
                         }
                     }
-                    item(key = "pagination-footer") {
+                    item(key = "pagination-footer", contentType = "pagination-footer") {
                         if (state.hasMore) {
                             KiraButton(
                                 text = stringResource(Res.string.schedule_history_load_more),

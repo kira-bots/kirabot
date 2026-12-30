@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -125,7 +126,7 @@ internal fun LazyListScope.skillsTabItems(
     onDemoteSkill: (SkillItemUi) -> Unit,
     onRequestDelete: (SkillItemUi) -> Unit,
 ) {
-    item(key = "skills.header") {
+    item(key = "skills.header", contentType = "skills-header") {
         Column(
             modifier = Modifier.padding(horizontal = KiraSpacing.l),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -164,7 +165,7 @@ internal fun LazyListScope.skillsTabItems(
     }
 
     if (skills.isEmpty()) {
-        item(key = "skills.empty") {
+        item(key = "skills.empty", contentType = "empty-state") {
             KiraEmptyState(
                 icon = KiraIconKind.SPARKLES,
                 title = stringResource(Res.string.skills_empty_title),
@@ -173,7 +174,7 @@ internal fun LazyListScope.skillsTabItems(
             )
         }
     } else {
-        items(skills, key = { "skill.${it.id}" }) { skill ->
+        items(skills, key = { "skill.${it.id}" }, contentType = { "skill-card" }) { skill ->
             SkillCard(
                 skill = skill,
                 onEdit = { onEditSkill(skill) },
@@ -298,7 +299,7 @@ internal fun SkillEditorSheet(
     var slug by remember(editing?.id) { mutableStateOf(editing?.slug.orEmpty()) }
     var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
     var description by remember(editing?.id) { mutableStateOf(editing?.description.orEmpty()) }
-    var activationIndex by remember(editing?.id) { mutableStateOf(if (editing?.isAlways == true) 1 else 0) }
+    var activationIndex by remember(editing?.id) { mutableIntStateOf(if (editing?.isAlways == true) 1 else 0) }
     var bodyMd by remember(editing?.id) { mutableStateOf(editing?.bodyMd.orEmpty()) }
 
     val canSave = slug.trim().isNotEmpty() && name.trim().isNotEmpty() && bodyMd.trim().isNotEmpty()

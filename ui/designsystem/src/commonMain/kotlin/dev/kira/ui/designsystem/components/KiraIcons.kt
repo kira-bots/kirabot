@@ -89,6 +89,18 @@ fun KiraLogoMark(size: Dp = 26.dp, modifier: Modifier = Modifier) {
     Image(painterResource(Res.drawable.kira_character), contentDescription = null, modifier = modifier.size(size))
 }
 
+private val VoiceIconBars = listOf(0.20f to 0.24f, 0.35f to 0.52f, 0.50f to 0.74f, 0.65f to 0.44f, 0.80f to 0.26f)
+private val SunIconRays = listOf(
+    Offset(0.50f, 0.12f) to Offset(0.50f, 0.20f),
+    Offset(0.50f, 0.80f) to Offset(0.50f, 0.88f),
+    Offset(0.12f, 0.50f) to Offset(0.20f, 0.50f),
+    Offset(0.80f, 0.50f) to Offset(0.88f, 0.50f),
+    Offset(0.22f, 0.22f) to Offset(0.28f, 0.28f),
+    Offset(0.72f, 0.72f) to Offset(0.78f, 0.78f),
+    Offset(0.78f, 0.22f) to Offset(0.72f, 0.28f),
+    Offset(0.28f, 0.72f) to Offset(0.22f, 0.78f),
+)
+
 /** Razor-sharp 1.6dp-stroke geometric icon drawn in Compose Canvas for identical rendering on all 5 platforms. */
 @Composable
 fun KiraVectorIcon(
@@ -100,6 +112,7 @@ fun KiraVectorIcon(
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val outline = remember(kind) { kind.outline?.let { PathParser().parsePathString(it).toPath() } }
     Canvas(modifier = modifier.size(size)) {
+        if (this.size.minDimension <= 0f) return@Canvas
         val w = this.size.width
         val h = this.size.height
         val stroke = Stroke(width = w * 0.095f, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -156,8 +169,7 @@ fun KiraVectorIcon(
             }
 
             KiraIconKind.VOICE -> {
-                val bars = listOf(0.20f to 0.24f, 0.35f to 0.52f, 0.50f to 0.74f, 0.65f to 0.44f, 0.80f to 0.26f)
-                bars.forEach { (x, bh) ->
+                VoiceIconBars.forEach { (x, bh) ->
                     val top = (1f - bh) / 2f
                     drawLine(tint, Offset(w * x, h * top), Offset(w * x, h * (1f - top)), stroke.width, StrokeCap.Round)
                 }
@@ -282,17 +294,7 @@ fun KiraVectorIcon(
 
             KiraIconKind.SUN -> {
                 drawCircle(tint, radius = w * 0.20f, center = Offset(w * 0.50f, h * 0.50f), style = stroke)
-                val rays = listOf(
-                    Offset(0.50f, 0.12f) to Offset(0.50f, 0.20f),
-                    Offset(0.50f, 0.80f) to Offset(0.50f, 0.88f),
-                    Offset(0.12f, 0.50f) to Offset(0.20f, 0.50f),
-                    Offset(0.80f, 0.50f) to Offset(0.88f, 0.50f),
-                    Offset(0.22f, 0.22f) to Offset(0.28f, 0.28f),
-                    Offset(0.72f, 0.72f) to Offset(0.78f, 0.78f),
-                    Offset(0.78f, 0.22f) to Offset(0.72f, 0.28f),
-                    Offset(0.28f, 0.72f) to Offset(0.22f, 0.78f),
-                )
-                rays.forEach { (s, e) ->
+                SunIconRays.forEach { (s, e) ->
                     drawLine(tint, Offset(w * s.x, h * s.y), Offset(w * e.x, h * e.y), stroke.width, StrokeCap.Round)
                 }
             }

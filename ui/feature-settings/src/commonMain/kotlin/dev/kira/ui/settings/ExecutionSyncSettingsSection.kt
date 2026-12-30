@@ -70,7 +70,7 @@ internal fun LazyListScope.executionSyncSettingsSection(
     onToggleFullAutonomyMaster: (Boolean) -> Unit = {},
     onSelectGranularAutonomyPolicy: (policyKey: String, mode: String) -> Unit = { _, _ -> },
 ) {
-    item(key = "execution-autonomy-master-card") {
+    item(key = "execution-autonomy-master-card", contentType = "settings-card") {
         val colors = Kira.colors
         val policyModes = listOf("full" to "Full", "ask" to "Ask", "readonly" to "Read-only")
         KiraCard {
@@ -119,7 +119,7 @@ internal fun LazyListScope.executionSyncSettingsSection(
         }
     }
 
-    item(key = "execution-mode-card") {
+    item(key = "execution-mode-card", contentType = "settings-card") {
         val colors = Kira.colors
         val modeOptions = listOf(
             "auto_daemon" to stringResource(Res.string.settings_execution_mode_auto),
@@ -164,7 +164,7 @@ internal fun LazyListScope.executionSyncSettingsSection(
         }
     }
 
-    item(key = "execution-workspace-card") {
+    item(key = "execution-workspace-card", contentType = "settings-card") {
         val colors = Kira.colors
         KiraCard {
             Column(
@@ -240,7 +240,7 @@ internal fun LazyListScope.executionSyncSettingsSection(
         }
     }
 
-    item(key = "execution-sync-notify-card") {
+    item(key = "execution-sync-notify-card", contentType = "settings-card") {
         val colors = Kira.colors
         KiraCard {
             Column(
@@ -327,7 +327,7 @@ internal fun LazyListScope.executionSyncSettingsSection(
         }
     }
 
-    item(key = "execution-actions-card") {
+    item(key = "execution-actions-card", contentType = "settings-card") {
         val colors = Kira.colors
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SettingsSectionLabel(stringResource(Res.string.settings_execution_security_section))

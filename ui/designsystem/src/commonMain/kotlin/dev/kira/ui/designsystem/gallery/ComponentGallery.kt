@@ -24,7 +24,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -119,6 +121,7 @@ enum class GalleryCategory(val id: String, val labelRes: StringResource) {
  * The entries are public so the desktop composition benchmark and semantics tests iterate the same list the app shows
  * (T-R1-UI-01).
  */
+@Immutable
 class GalleryEntry(
     val id: String,
     val title: String,
@@ -128,14 +131,14 @@ class GalleryEntry(
 
 /** Text that UI workflows read back to confirm an interaction took effect (tag `gallery.<id>.state`). */
 @Composable
-fun GalleryState(id: String, text: String) {
-    BasicText(text, style = Kira.typography.caption.copy(color = Kira.colors.onSurfaceVariant), modifier = Modifier.testTag("gallery.$id.state"))
+fun GalleryState(id: String, text: String, modifier: Modifier = Modifier) {
+    BasicText(text, style = Kira.typography.caption.copy(color = Kira.colors.onSurfaceVariant), modifier = modifier.testTag("gallery.$id.state"))
 }
 
 val galleryEntries: List<GalleryEntry> = listOf(
     // --- 1. Primitives & Controls (preserves original 11 spike IDs & order for UI tests) ---
     GalleryEntry("button", "Buttons", GalleryCategory.PRIMITIVES) {
-        var taps by remember { mutableStateOf(0) }
+        var taps by remember { mutableIntStateOf(0) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(KiraSpacing.s), verticalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
             KiraButton("Primary", onClick = { taps++ }, modifier = Modifier.testTag("gallery.button.primary"))
             KiraButton("Secondary", onClick = { taps++ }, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("gallery.button.secondary"))
@@ -145,7 +148,7 @@ val galleryEntries: List<GalleryEntry> = listOf(
         GalleryState("button", "Taps: $taps")
     },
     GalleryEntry("iconbutton", "Icon button", GalleryCategory.PRIMITIVES) {
-        var taps by remember { mutableStateOf(0) }
+        var taps by remember { mutableIntStateOf(0) }
         KiraIconButton("Add", onClick = { taps++ }, modifier = Modifier.testTag("gallery.iconbutton.add")) {
             BasicText("+", style = Kira.typography.title.copy(color = Kira.colors.primary))
         }
@@ -581,9 +584,11 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                     verticalArrangement = Arrangement.spacedBy(KiraSpacing.m),
                 ) {
                     visibleEntries.forEach { entry ->
-                        Column(Modifier.fillMaxWidth().testTag("gallery.${entry.id}"), verticalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
-                            BasicText(if (entry.category == GalleryCategory.RICH_UI || entry.category == GalleryCategory.APPROVAL) stringResource(entry.category.labelRes) else entry.title, style = Kira.typography.title.copy(color = Kira.colors.onSurface))
-                            entry.content()
+                        key(entry.id) {
+                            Column(Modifier.fillMaxWidth().testTag("gallery.${entry.id}"), verticalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
+                                BasicText(if (entry.category == GalleryCategory.RICH_UI || entry.category == GalleryCategory.APPROVAL) stringResource(entry.category.labelRes) else entry.title, style = Kira.typography.title.copy(color = Kira.colors.onSurface))
+                                entry.content()
+                            }
                         }
                     }
                 }

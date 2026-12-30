@@ -1,27 +1,41 @@
 package dev.kira.app
 
+import androidx.compose.runtime.Immutable
 import dev.kira.ui.settings.SettingsSection
 
 /** Typed navigation destinations for the Kira R1 app shell (T-R1-UI-03, UI plan §4). */
+@Immutable
 sealed interface KiraRoute {
     /** [focusMessageId] is the message a search hit opened; [spaceId] switches space when deep-linking from notifications. */
+    @Immutable
     data class Chat(val chatId: String? = null, val focusMessageId: String? = null, val spaceId: String? = null) : KiraRoute
     /** Dedicated full-screen Chats & Threads directory tab. */
+    @Immutable
     data object Chats : KiraRoute
+    @Immutable
     data class Search(val initialQuery: String = "") : KiraRoute
+    @Immutable
     data object Memory : KiraRoute
+    @Immutable
     data class Machines(val machineId: String? = null, val threadId: String? = null) : KiraRoute
+    @Immutable
     data object Voice : KiraRoute
+    @Immutable
     data object Mcp : KiraRoute
+    @Immutable
     data class Inbox(
         val reminderId: String? = null,
         val action: String? = null,
         val snoozeMinutes: Long? = null,
     ) : KiraRoute
+    @Immutable
     data object Settings : KiraRoute
     /** Drill-down sub-screen inside grouped Settings. */
+    @Immutable
     data class SettingsSectionRoute(val section: SettingsSection) : KiraRoute
+    @Immutable
     data object Onboarding : KiraRoute
+    @Immutable
     data object Gallery : KiraRoute
 }
 
@@ -41,6 +55,7 @@ enum class KiraTopTab(val route: KiraRoute, val tag: String) {
  * Unknown paths safely fall back to [KiraRoute.Chat] with a user-visible notice.
  */
 object DeepLinkRouter {
+    @Immutable
     data class ResolvedLink(
         val route: KiraRoute,
         val notice: String? = null,

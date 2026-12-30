@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -102,7 +103,7 @@ fun SearchScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item(key = "search.query") {
+            item(key = "search.query", contentType = "search-input") {
                 KiraTextField(
                     value = state.query,
                     onValueChange = onQueryChange,
@@ -126,16 +127,24 @@ fun SearchScreen(
                     inputModifier = Modifier.testTag("search.input"),
                 )
             }
-            item(key = "search.filters") {
+            item(key = "search.filters", contentType = "search-filters") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { KiraChip(stringResource(Res.string.all), state.roleFilter == null, { onRoleFilterChange(null) }) }
-                    item { KiraChip(userRoleLabel, state.roleFilter == "user", { onRoleFilterChange("user") }) }
-                    item { KiraChip(assistantRoleLabel, state.roleFilter == "assistant", { onRoleFilterChange("assistant") }) }
-                    item { KiraChip(stringResource(Res.string.with_files), state.hasAttachmentOnly, onToggleAttachmentOnly, icon = KiraIconKind.ATTACH) }
+                    item(key = "filter.all", contentType = "filter-chip") {
+                        KiraChip(stringResource(Res.string.all), state.roleFilter == null, { onRoleFilterChange(null) })
+                    }
+                    item(key = "filter.user", contentType = "filter-chip") {
+                        KiraChip(userRoleLabel, state.roleFilter == "user", { onRoleFilterChange("user") })
+                    }
+                    item(key = "filter.assistant", contentType = "filter-chip") {
+                        KiraChip(assistantRoleLabel, state.roleFilter == "assistant", { onRoleFilterChange("assistant") })
+                    }
+                    item(key = "filter.files", contentType = "filter-chip") {
+                        KiraChip(stringResource(Res.string.with_files), state.hasAttachmentOnly, onToggleAttachmentOnly, icon = KiraIconKind.ATTACH)
+                    }
                 }
             }
             if (state.hits.isEmpty()) {
-                item(key = "search.empty") {
+                item(key = "search.empty", contentType = "search-empty") {
                     KiraEmptyState(
                         title = if (state.query.isBlank()) {
                             stringResource(Res.string.search_your_history)
@@ -152,9 +161,13 @@ fun SearchScreen(
                     )
                 }
             } else {
-                itemsIndexed(state.hits, key = { idx, hit -> "${hit.messageId}:$idx" }) { idx, hit ->
+                itemsIndexed(
+                    items = state.hits,
+                    key = { idx, hit -> "${hit.messageId}:$idx" },
+                    contentType = { _, _ -> "search-hit" },
+                ) { idx, hit ->
                     val title = hit.chatTitle.ifBlank { stringResource(Res.string.conversation) }
-                    val snippet = cleanSearchSnippetText(hit.snippet)
+                    val snippet = remember(hit.snippet) { cleanSearchSnippetText(hit.snippet) }
                     val author = when (hit.roleLabel) {
                         "user" -> userRoleLabel
                         "assistant" -> assistantRoleLabel

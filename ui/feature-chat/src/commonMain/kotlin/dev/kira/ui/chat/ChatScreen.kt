@@ -6,7 +6,6 @@ import dev.kira.ui.designsystem.components.KiraLayers
 import dev.kira.ui.designsystem.components.LocalChatHeaderActions
 import dev.kira.ui.designsystem.components.richChatPreview
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import dev.kira.ui.kit.files.FileSaver
@@ -52,9 +51,11 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -238,8 +239,13 @@ import dev.kira.ui.designsystem.resources.time_pm
 import dev.kira.ui.designsystem.resources.untitled_conversation
 import dev.kira.ui.designsystem.resources.what_can_i_help_with
 import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraMotion
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
+
+private val MENTION_TRIGGER_REGEX = Regex("""(?:^|\s)@([A-Za-z0-9_-]{0,24})$""")
+private val RECEIPT_MARKUP_REGEX = Regex("""(\*\*|__|~~|[*`#>_]+|\[\[kira-[^\]]+]])""")
+private val WHITESPACE_COLLAPSE_REGEX = Regex("""\s+""")
 
 @Immutable
 data class ChatListItemUi(
@@ -574,9 +580,10 @@ fun ChatScreen(
             draftHydrated = true
         }
     }
+    val latestFlushDraft = rememberUpdatedState(onFlushDraft)
     DisposableEffect(state.activeChatId) {
         onDispose {
-            onFlushDraft()
+            latestFlushDraft.value()
         }
     }
     // Shared text goes into the composer after anything already typed; nothing is sent until the user sends it.
@@ -597,11 +604,13 @@ fun ChatScreen(
         focusManager.clearFocus()
         keyboard?.hide()
     }
-    val scrollDismissConnection = remember(keyboardVisible) {
+    val latestKeyboardVisible = rememberUpdatedState(keyboardVisible)
+    val latestDismissKeyboard = rememberUpdatedState(dismissKeyboard)
+    val scrollDismissConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (keyboardVisible && source == NestedScrollSource.UserInput && available.y > 12f) {
-                    dismissKeyboard()
+                if (latestKeyboardVisible.value && source == NestedScrollSource.UserInput && available.y > 12f) {
+                    latestDismissKeyboard.value()
                 }
                 return Offset.Zero
             }
@@ -642,9 +651,9 @@ fun ChatScreen(
         }
         val keepControlsVisible = LocalChatHeaderActions.current != null || noModelConfigured || state.issue != null || state.isIncognito || state.messages.isEmpty()
         val collapseControls = chromeHidden && !keepControlsVisible && !scrollControls
-        val controlsVisibility by animateFloatAsState(
+        val controlsVisibilityState = animateFloatAsState(
             targetValue = if (collapseControls) 0f else 1f,
-            animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+            animationSpec = tween(durationMillis = KiraMotion.LONG_MS, easing = KiraMotion.EasingEmphasized),
             label = "chat-controls-collapse",
         )
         Box(
@@ -653,9 +662,9 @@ fun ChatScreen(
                 .fillMaxSize()
                 .padding(horizontal = 12.dp),
         ) {
-            var topControlsHeightPx by remember { mutableStateOf(0) }
+            var topControlsHeightPx by remember { mutableIntStateOf(0) }
             val topControlsHeight = with(density) { topControlsHeightPx.toDp() }
-            var bottomDockHeightPx by remember { mutableStateOf(0) }
+            var bottomDockHeightPx by remember { mutableIntStateOf(0) }
             val bottomDockHeight = with(density) { bottomDockHeightPx.toDp() }
             val controls: @Composable () -> Unit = {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -899,7 +908,7 @@ fun ChatScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .pointerInput(Unit) {
-                            detectTapGestures { dismissKeyboard() }
+                            detectTapGestures { latestDismissKeyboard.value() }
                         }
                         .testTag("chat.empty"),
                     contentAlignment = Alignment.TopCenter,
@@ -1046,7 +1055,7 @@ fun ChatScreen(
                         .fillMaxSize()
                         .nestedScroll(scrollDismissConnection)
                         .pointerInput(Unit) {
-                            detectTapGestures { dismissKeyboard() }
+                            detectTapGestures { latestDismissKeyboard.value() }
                         },
                 ) {
                     // Content padding alone scrolls out of view. Keep the routine outside the message viewport.
@@ -1062,10 +1071,14 @@ fun ChatScreen(
                         contentPadding = PaddingValues(top = effectiveTopClearance - routineInset, bottom = bottomDockHeight + 14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (scrollControls) item(key = "chat-context-controls") {
+                        if (scrollControls) item(key = "chat-context-controls", contentType = "chat-controls") {
                             Column(Modifier.padding(bottom = if (state.activeAutomations.isEmpty()) 0.dp else 8.dp)) { controls() }
                         }
-                        itemsIndexed(reversedMessages, key = { _, m -> m.id }) { revIdx, msg ->
+                        itemsIndexed(
+                            items = reversedMessages,
+                            key = { _, m -> m.id },
+                            contentType = { _, m -> if (m.isUser) "user-msg" else "assistant-msg" },
+                        ) { revIdx, msg ->
                             // Keep the worklog visible after the lazy item is measured at its new height.
                             // Reverse layout measures from the bottom of the unobscured message area.
                             var anchorAfterResize by remember(msg.id) { mutableStateOf(false) }
@@ -1339,8 +1352,9 @@ fun ChatScreen(
                         .fillMaxWidth()
                         .onSizeChanged { topControlsHeightPx = it.height }
                         .graphicsLayer {
-                            alpha = controlsVisibility
-                            translationY = -(1f - controlsVisibility) * (size.height * 0.65f)
+                            val v = controlsVisibilityState.value
+                            alpha = v
+                            translationY = -(1f - v) * (size.height * 0.65f)
                         },
                 ) {
                     Box(
@@ -1666,7 +1680,7 @@ fun ChatScreen(
             )
             // Sleek single-row pill composer; while a voice message is recorded or transcribed, its bar takes the place.
             // @assistant mention quick-trigger popover above the composer when typing `@...`.
-            val mentionMatch = Regex("(?:^|\\s)@([A-Za-z0-9_-]{0,24})$").find(draft.text)
+            val mentionMatch = MENTION_TRIGGER_REGEX.find(draft.text)
             if (slashQuery == null && mentionMatch != null && state.assistantMentions.isNotEmpty()) {
                 val query = mentionMatch.groupValues[1]
                 val matches = state.assistantMentions.filter { (handle, name) ->
@@ -1982,10 +1996,12 @@ private fun SpawnedThreadCard(
                 )
             }
             card.summaryReceipt?.takeIf { it.isNotBlank() }?.let { rawReceipt ->
-                val cleanReceipt = rawReceipt
-                    .replace(Regex("""(\*\*|__|~~|[*`#>_]+|\[\[kira-[^\]]+]])"""), "")
-                    .replace(Regex("""\s+"""), " ")
-                    .trim()
+                val cleanReceipt = remember(rawReceipt) {
+                    rawReceipt
+                        .replace(RECEIPT_MARKUP_REGEX, "")
+                        .replace(WHITESPACE_COLLAPSE_REGEX, " ")
+                        .trim()
+                }
                 if (cleanReceipt.isNotEmpty()) {
                     Text(
                         text = cleanReceipt,

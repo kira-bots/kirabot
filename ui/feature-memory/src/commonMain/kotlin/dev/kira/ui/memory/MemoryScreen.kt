@@ -433,7 +433,7 @@ fun MemoryScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Single clean header (native top bar owns the "Memory" title) + full-bleed scrollable sub-tabs
-            item(key = "hub.header") {
+            item(key = "hub.header", contentType = "hub-header") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(Res.string.what_kira_remembers_for_you_stored),
@@ -456,7 +456,7 @@ fun MemoryScreen(
                             Triple(MemoryHubTab.SKILLS, Res.string.memory_tab_skills, state.skills.size),
                             Triple(MemoryHubTab.TRASH, Res.string.memory_tab_trash, state.trashedItems.size),
                         )
-                        items(tabs, key = { it.first.key }) { (tab, labelRes, count) ->
+                        items(tabs, key = { it.first.key }, contentType = { "hub-tab" }) { (tab, labelRes, count) ->
                             val title = stringResource(labelRes)
                             KiraChip(
                                 label = if (count > 0) "$title ($count)" else title,
@@ -471,14 +471,14 @@ fun MemoryScreen(
 
             // Always surface pending approvals & confirmations at the top so nothing requires tab-hunting.
             if (state.pendingApprovals.isNotEmpty()) {
-                item(key = "hub.approvals.header") {
+                item(key = "hub.approvals.header", contentType = "section-header") {
                     KiraSectionHeader(
                         title = stringResource(Res.string.pending_approvals),
                         subtitle = stringResource(Res.string.external_actions_waiting_for_your_explicit),
                         modifier = Modifier.padding(horizontal = KiraSpacing.l),
                     )
                 }
-                items(state.pendingApprovals, key = { "appr:${it.effectId}" }) { appr ->
+                items(state.pendingApprovals, key = { "appr:${it.effectId}" }, contentType = { "approval-card" }) { appr ->
                     KiraApprovalCard(
                         effectId = appr.effectId,
                         kind = appr.kind,
@@ -501,14 +501,14 @@ fun MemoryScreen(
             }
 
             if (state.pendingConfirmations.isNotEmpty()) {
-                item(key = "hub.pending.header") {
+                item(key = "hub.pending.header", contentType = "section-header") {
                     KiraSectionHeader(
                         title = strings.memoryPendingTitle,
                         subtitle = stringResource(Res.string.confirm_details_kira_noticed_before_saving),
                         modifier = Modifier.padding(horizontal = KiraSpacing.l),
                     )
                 }
-                items(state.pendingConfirmations, key = { "pend:${it.id}" }) { mem ->
+                items(state.pendingConfirmations, key = { "pend:${it.id}" }, contentType = { "pending-memory" }) { mem ->
                     KiraCard(
                         modifier = Modifier.padding(horizontal = KiraSpacing.l).testTag("memory.pending.${mem.id}"),
                         borderColor = Kira.colors.warning.copy(alpha = 0.28f),
@@ -548,7 +548,7 @@ fun MemoryScreen(
 
             when (activeTab) {
                 MemoryHubTab.MEMORIES -> {
-                    item(key = "memories.controls") {
+                    item(key = "memories.controls", contentType = "memories-controls") {
                         var moreMenuOpen by remember { mutableStateOf(false) }
                         val hasOverflowActions = onToggleLearningPaused != null || (onExportMemories != null && state.activeMemories.isNotEmpty())
                         val showSearch = state.activeMemories.isNotEmpty() || searchQuery.isNotEmpty()
@@ -684,7 +684,7 @@ fun MemoryScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                items(filterItems, key = { it.first }) { (key, label, tag) ->
+                                items(filterItems, key = { it.first }, contentType = { "filter-chip" }) { (key, label, tag) ->
                                     KiraChip(
                                         label = label,
                                         selected = categoryFilter == key,
@@ -697,7 +697,7 @@ fun MemoryScreen(
                     }
 
                     if (filteredMemories.isEmpty()) {
-                        item(key = "memories.empty") {
+                        item(key = "memories.empty", contentType = "empty-state") {
                             KiraEmptyState(
                                 actionLabel = if (state.activeMemories.isEmpty()) null else stringResource(Res.string.memory_filter_all, state.activeMemories.size),
                                 onAction = { categoryFilter = "all"; searchQuery = "" },
@@ -716,7 +716,7 @@ fun MemoryScreen(
                             )
                         }
                     } else {
-                        items(filteredMemories, key = { mem -> "mem:${mem.id}" }) { mem ->
+                        items(filteredMemories, key = { mem -> "mem:${mem.id}" }, contentType = { "memory-card" }) { mem ->
                             val scopeLabel = stringResource(
                                 if (mem.scope == "space") Res.string.memory_scope_space else Res.string.memory_scope_personal,
                             )
@@ -806,7 +806,7 @@ fun MemoryScreen(
                 }
 
                 MemoryHubTab.LIFE_HUB -> {
-                    item(key = "lifehub.controls") {
+                    item(key = "lifehub.controls", contentType = "lifehub-controls") {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("life_hub.section"),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -838,7 +838,7 @@ fun MemoryScreen(
                     }
 
                     if (filteredLifeItems.isEmpty()) {
-                        item(key = "lifehub.empty") {
+                        item(key = "lifehub.empty", contentType = "empty-state") {
                             KiraEmptyState(
                                 title = stringResource(Res.string.life_hub_empty_title),
                                 subtitle = stringResource(Res.string.life_hub_empty_subtitle),
@@ -847,7 +847,7 @@ fun MemoryScreen(
                             )
                         }
                     } else {
-                        items(filteredLifeItems, key = { "life:${it.id}" }) { entry ->
+                        items(filteredLifeItems, key = { "life:${it.id}" }, contentType = { "life-item" }) { entry ->
                             val statusTone = when (entry.status) {
                                 "done", "settled", "returned" -> KiraPillTone.SUCCESS
                                 "pinned" -> KiraPillTone.NEUTRAL
@@ -936,7 +936,7 @@ fun MemoryScreen(
 
                 MemoryHubTab.NOTES -> {
                     if (onCreateNote != null) {
-                        item(key = "notes.add") {
+                        item(key = "notes.add", contentType = "notes-add") {
                             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("memory.notes.section")) {
                                 KiraButton(
                                     text = stringResource(Res.string.memory_notes_add),
@@ -949,7 +949,7 @@ fun MemoryScreen(
                         }
                     }
                     if (state.notes.isEmpty()) {
-                        item(key = "notes.empty") {
+                        item(key = "notes.empty", contentType = "empty-state") {
                             KiraEmptyState(
                                 title = stringResource(Res.string.memory_notes_empty_title),
                                 subtitle = stringResource(Res.string.memory_notes_empty_subtitle),
@@ -958,7 +958,7 @@ fun MemoryScreen(
                             )
                         }
                     } else {
-                        items(state.notes, key = { "note:${it.id}" }) { note ->
+                        items(state.notes, key = { "note:${it.id}" }, contentType = { "note-card" }) { note ->
                             KiraCard(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("memory.note.${note.id}"),
                             ) {
@@ -1014,7 +1014,7 @@ fun MemoryScreen(
 
                 MemoryHubTab.REMINDERS -> {
                     if (state.reminders.isEmpty()) {
-                        item(key = "reminders.empty") {
+                        item(key = "reminders.empty", contentType = "empty-state") {
                             KiraEmptyState(
                                 title = stringResource(Res.string.memory_reminders_empty_title),
                                 subtitle = stringResource(Res.string.memory_reminders_empty_subtitle),
@@ -1023,7 +1023,7 @@ fun MemoryScreen(
                             )
                         }
                     } else {
-                        items(state.reminders, key = { "rem:${it.id}" }) { rem ->
+                        items(state.reminders, key = { "rem:${it.id}" }, contentType = { "reminder-card" }) { rem ->
                             val isDone = rem.state == "done"
                             KiraCard(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("memory.reminder.${rem.id}"),
@@ -1110,7 +1110,7 @@ fun MemoryScreen(
 
                 MemoryHubTab.DOCS -> {
                     if (state.knowledgeDocs.isEmpty()) {
-                        item(key = "docs.empty") {
+                        item(key = "docs.empty", contentType = "empty-state") {
                             KiraEmptyState(
                                 title = stringResource(Res.string.memory_docs_empty_title),
                                 subtitle = stringResource(Res.string.memory_docs_empty_subtitle),
@@ -1119,7 +1119,7 @@ fun MemoryScreen(
                             )
                         }
                     } else {
-                        items(state.knowledgeDocs, key = { "doc:${it.docId}" }) { doc ->
+                        items(state.knowledgeDocs, key = { "doc:${it.docId}" }, contentType = { "doc-card" }) { doc ->
                             KiraCard(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l).testTag("memory.doc.${doc.docId}"),
                             ) {
@@ -1178,7 +1178,7 @@ fun MemoryScreen(
                     )
                 }
                 MemoryHubTab.TRASH -> {
-                    item(key = "trash.header") {
+                    item(key = "trash.header", contentType = "trash-header") {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = KiraSpacing.l),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1208,7 +1208,7 @@ fun MemoryScreen(
                         }
                     }
                     if (state.trashedItems.isEmpty()) {
-                        item(key = "trash.empty") {
+                        item(key = "trash.empty", contentType = "empty-state") {
                             KiraEmptyState(
                                 title = stringResource(Res.string.memory_trash_empty_title),
                                 subtitle = stringResource(Res.string.memory_trash_empty_subtitle),
@@ -1217,7 +1217,7 @@ fun MemoryScreen(
                             )
                         }
                     } else {
-                        items(state.trashedItems, key = { "trash:${it.kind}:${it.id}" }) { item ->
+                        items(state.trashedItems, key = { "trash:${it.kind}:${it.id}" }, contentType = { "trash-card" }) { item ->
                             val kindLabel = when (item.kind.lowercase()) {
                                 "memory" -> stringResource(Res.string.memory_trash_kind_memory)
                                 "note" -> stringResource(Res.string.memory_trash_kind_note)
@@ -1296,7 +1296,7 @@ fun MemoryScreen(
                 }
             }
 
-            item(key = "hub.bottom.spacer") { Spacer(Modifier.height(8.dp)) }
+            item(key = "hub.bottom.spacer", contentType = "spacer") { Spacer(Modifier.height(8.dp)) }
         }
     }
 

@@ -22,9 +22,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -217,7 +220,7 @@ fun VoiceScreen(
                 )
                 Text(
                     text = strings.voiceTitle,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).semantics { heading() },
                     style = Kira.typography.title,
                     color = colors.onSurface,
                     textAlign = TextAlign.Start,
@@ -261,7 +264,13 @@ fun VoiceScreen(
                     modifier = Modifier.testTag("voice.orb"),
                 )
                 Spacer(Modifier.height(8.dp))
-                Text(headline, style = Kira.typography.title, color = colors.onSurface, textAlign = TextAlign.Center)
+                Text(
+                    headline,
+                    style = Kira.typography.title,
+                    color = colors.onSurface,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { heading() },
+                )
                 Spacer(Modifier.height(4.dp))
                 Text(guidance, style = Kira.typography.body, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
                 if (showExpandedTranscript) {
@@ -286,7 +295,7 @@ fun VoiceScreen(
                         } else {
                             val youLabel = stringResource(Res.string.voice_speaker_you)
                             val kiraLabel = stringResource(Res.string.app_name)
-                            val turns = parseVoiceTranscriptTurns(state.captionsText)
+                            val turns = remember(state.captionsText) { parseVoiceTranscriptTurns(state.captionsText) }
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -389,9 +398,10 @@ private data class VoiceTranscriptTurn(
 )
 
 private val VOICE_TURN_PREFIX_REGEX = Regex("""^(You|Kira)\s*:\s*([\s\S]*)$""", RegexOption.IGNORE_CASE)
+private val VOICE_PARAGRAPH_SPLIT_REGEX = Regex("""\n{2,}""")
 
 private fun parseVoiceTranscriptTurns(raw: String): List<VoiceTranscriptTurn> =
-    raw.split(Regex("""\n{2,}"""))
+    raw.split(VOICE_PARAGRAPH_SPLIT_REGEX)
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .map { block ->

@@ -32,6 +32,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -127,33 +129,45 @@ data class EgressRowUi(
 )
 
 /** The result of the last Settings action, shown as a status pill in the user's language. */
+@Immutable
 sealed interface SettingsStatus {
+    @Immutable
     data class DiagnosticsReady(val characters: Int) : SettingsStatus
 
+    @Immutable
     data object DiagnosticsFailed : SettingsStatus
 
+    @Immutable
     data class BackupExported(val chats: Int, val memories: Int, val notes: Int, val kilobytes: Int) : SettingsStatus
 
+    @Immutable
     data class BackupRestored(val chats: Int, val memories: Int, val notes: Int, val quarantined: Int) : SettingsStatus
 
+    @Immutable
     data class BackupFailed(val reason: BackupFailure) : SettingsStatus
 
     /** The encrypted archive was written to the file the user chose. */
+    @Immutable
     data object BackupSavedToFile : SettingsStatus
 
     /** The save dialog reported a write failure; the device's own backup is unchanged. */
+    @Immutable
     data object BackupFileSaveFailed : SettingsStatus
 
     /** App lock was switched; [on] is the new state. */
+    @Immutable
     data class AppLockChanged(val on: Boolean) : SettingsStatus
 
     /** App lock was left as it was. */
+    @Immutable
     data class AppLockUnchanged(val reason: AppLockFailure) : SettingsStatus
 
     /** Persisted live browser cookies & storage were wiped cleanly. */
+    @Immutable
     data object BrowserDataCleared : SettingsStatus
 
     /** Clearing persisted live browser data failed. */
+    @Immutable
     data object BrowserDataClearFailed : SettingsStatus
 }
 
@@ -417,7 +431,7 @@ fun SettingsScreen(
         ) {
             when (section) {
                 SettingsSection.ROOT -> {
-                    item(key = "group-ai") {
+                    item(key = "group-ai", contentType = "settings-group") {
                         val contextLabel = settingsContextSizeLabel(state.chatContextSize)
                         val modelsSummary = buildString {
                             append(state.activeModel ?: stringResource(Res.string.settings_connect_a_model_provider))
@@ -449,7 +463,7 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    item(key = "group-connectivity") {
+                    item(key = "group-connectivity", contentType = "settings-group") {
                         val execSummary = when (state.turnExecutionMode.lowercase()) {
                             "on_device_only" -> stringResource(Res.string.settings_execution_mode_device)
                             "smart_offload" -> stringResource(Res.string.settings_execution_mode_smart)
@@ -496,7 +510,7 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    item(key = "group-app") {
+                    item(key = "group-app", contentType = "settings-group") {
                         val appearanceSummary = buildString {
                             append(stringResource(if (state.darkTheme) Res.string.dark_mode else Res.string.light_mode))
                             append(" · ")
@@ -530,7 +544,7 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    item(key = "version-footer") {
+                    item(key = "version-footer", contentType = "version-footer") {
                         Text(
                             text = stringResource(Res.string.settings_version_subtitle, state.appVersion),
                             style = Kira.typography.caption,
@@ -625,7 +639,7 @@ fun SettingsScreen(
                 )
             }
 
-            item(key = "bottom-spacer") { Spacer(Modifier.height(8.dp)) }
+            item(key = "bottom-spacer", contentType = "spacer") { Spacer(Modifier.height(8.dp)) }
         }
         floatingStatus?.let { status ->
             Box(
@@ -858,12 +872,17 @@ internal fun SettingsIconBadge(
 }
 
 @Composable
-internal fun SettingsSectionLabel(title: String) {
+internal fun SettingsSectionLabel(
+    title: String,
+    modifier: Modifier = Modifier,
+) {
     Text(
         text = title,
         style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
         color = Kira.colors.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 6.dp),
+        modifier = modifier
+            .padding(horizontal = 6.dp)
+            .semantics { heading() },
     )
 }
 

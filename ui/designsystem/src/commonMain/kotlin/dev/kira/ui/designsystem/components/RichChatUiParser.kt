@@ -1,12 +1,17 @@
 package dev.kira.ui.designsystem.components
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.json.*
 
-@androidx.compose.runtime.Immutable
+@Immutable
 internal sealed interface RichPart {
+    @Immutable
     data class Markdown(val text: String) : RichPart
+    @Immutable
     data class Card(val type: String, val data: JsonObject) : RichPart
+    @Immutable
     data object Preparing : RichPart
+    @Immutable
     data object Unavailable : RichPart
 }
 

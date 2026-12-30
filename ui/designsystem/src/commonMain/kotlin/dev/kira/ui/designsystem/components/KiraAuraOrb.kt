@@ -1,6 +1,5 @@
 package dev.kira.ui.designsystem.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -14,14 +13,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -37,10 +36,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.kit.theme.Kira
+import dev.kira.ui.kit.theme.KiraMotion
 import dev.kira.ui.kit.theme.KiraRadius
 import dev.kira.ui.kit.theme.LocalKiraReducedMotion
 import kotlin.math.PI
 import kotlin.math.sin
+
+private val VoiceRingScales = floatArrayOf(1.22f, 1.42f)
+private val VoiceBarProfile = floatArrayOf(0.22f, 0.42f, 0.68f, 0.90f, 0.64f, 0.40f, 0.22f)
+private val OrbHighlightColor = Color(0xFF7CB2FF)
+private val OrbDepthColor = Color(0xFF0E3EC2)
+private val ListRowShape = RoundedCornerShape(KiraRadius.m)
+private val ListRowIconShape = RoundedCornerShape(11.dp)
 
 /** Ultra-subtle 0.5.dp hairline divider for clean Apple-style grouped rows. */
 @Composable
@@ -72,35 +79,40 @@ fun KiraVoiceVisualizer(
     val colors = Kira.colors
     // With reduced motion (AT-UI-03) the orb is drawn still, at the middle of its pulse. Idle draws nothing that
     // moves, so it runs no animation either (see [voiceVisualizerAnimates]).
-    var pulse = 0.5f
-    var wavePhase = 0f
+    // Hold State<Float> references without reading .value during composition so animation reads stay in the draw phase.
+    val pulseState: State<Float>?
+    val wavePhaseState: State<Float>?
     if (voiceVisualizerAnimates(active = active, reducedMotion = LocalKiraReducedMotion.current)) {
         val infinite = rememberInfiniteTransition(label = "kira-voice")
-        val animatedPulse by infinite.animateFloat(
+        pulseState = infinite.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = if (active) 1300 else 3600, easing = FastOutSlowInEasing),
+                animation = tween(durationMillis = if (active) 1300 else 3600, easing = KiraMotion.EasingStandard),
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "voice-pulse",
         )
-        val animatedWave by infinite.animateFloat(
+        wavePhaseState = infinite.animateFloat(
             initialValue = 0f,
             targetValue = (2.0 * PI).toFloat(),
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = if (speaking) 720 else 1350, easing = FastOutSlowInEasing),
+                animation = tween(durationMillis = if (speaking) 720 else 1350, easing = KiraMotion.EasingStandard),
                 repeatMode = RepeatMode.Restart,
             ),
             label = "voice-wave",
         )
-        pulse = animatedPulse
-        wavePhase = animatedWave
+    } else {
+        pulseState = null
+        wavePhaseState = null
     }
 
     val outerSize = size * 1.50f
     Box(modifier = modifier.size(outerSize), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            if (this.size.minDimension <= 0f) return@Canvas
+            val pulse = pulseState?.value ?: 0.5f
+            val wavePhase = wavePhaseState?.value ?: 0f
             val cx = this.size.width / 2f
             val cy = this.size.height / 2f
             val center = Offset(cx, cy)
@@ -117,18 +129,18 @@ fun KiraVoiceVisualizer(
                     radius = coreR * 1.52f,
                     center = center,
                 )
-                listOf(1.22f, 1.42f).forEachIndexed { idx, scale ->
+                for (idx in VoiceRingScales.indices) {
                     drawCircle(
                         color = colors.primary.copy(alpha = 0.24f - idx * 0.09f),
-                        radius = coreR * scale,
+                        radius = coreR * VoiceRingScales[idx],
                         center = center,
                         style = Stroke(width = 1.dp.toPx()),
                     )
                 }
                 val coreColors = listOf(
-                    Color(0xFF7CB2FF),
+                    OrbHighlightColor,
                     colors.navPill,
-                    Color(0xFF0E3EC2),
+                    OrbDepthColor,
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -159,11 +171,10 @@ fun KiraVoiceVisualizer(
                 )
             }
 
-            val barCount = 7
+            val barCount = VoiceBarProfile.size
             val span = coreR * 0.96f
             val step = span / (barCount - 1)
             val startX = cx - span / 2f
-            val profile = listOf(0.22f, 0.42f, 0.68f, 0.90f, 0.64f, 0.40f, 0.22f)
             val strokeW = (coreR * 0.072f).coerceIn(2.dp.toPx(), 3.6.dp.toPx())
             val barColor = if (active) Color.White else colors.primary
 
@@ -174,7 +185,7 @@ fun KiraVoiceVisualizer(
                 } else {
                     0.36f
                 }
-                val halfH = (coreR * 0.44f * profile[i] * amp).coerceAtLeast(2.5.dp.toPx())
+                val halfH = (coreR * 0.44f * VoiceBarProfile[i] * amp).coerceAtLeast(2.5.dp.toPx())
                 drawLine(
                     color = barColor.copy(alpha = if (active) 0.96f else 0.82f),
                     start = Offset(x, cy - halfH),
@@ -206,7 +217,7 @@ fun KiraListRow(
 ) {
     val clickMod = if (onClick != null) {
         Modifier.kiraClickable(
-            shape = RoundedCornerShape(KiraRadius.m),
+            shape = ListRowShape,
             role = Role.Button,
             onClick = onClick,
         )
@@ -223,7 +234,7 @@ fun KiraListRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (leadingIcon != null) {
-            Box(Modifier.size(34.dp).background(iconTint.copy(alpha = 0.10f), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(34.dp).background(iconTint.copy(alpha = 0.10f), ListRowIconShape), contentAlignment = Alignment.Center) {
                 KiraVectorIcon(kind = leadingIcon, tint = iconTint, size = 18.dp)
             }
         }
@@ -287,10 +298,11 @@ fun KiraActionBanner(
         modifier = modifier
             .fillMaxWidth()
             .kiraClickable(
-                shape = RoundedCornerShape(KiraRadius.m),
+                shape = ListRowShape,
                 role = Role.Button,
                 onClick = onClick,
             )
+            .heightIn(min = 48.dp)
             .background(accent.copy(alpha = if (Kira.colors.isDark) 0.12f else 0.09f))
             .padding(horizontal = 12.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.SpaceBetween,

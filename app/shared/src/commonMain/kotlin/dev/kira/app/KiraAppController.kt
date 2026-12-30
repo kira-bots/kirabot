@@ -5737,11 +5737,11 @@ class KiraAppController(
                 draftLock.withLock {
                     provisionedDaemonAuthFingerprints.keys.removeAll { it.startsWith("${d.id}::") }
                 }
-                // P2-6: Clear persisted auth fingerprints for all provider accounts on this daemon so revoked keys re-provision cleanly.
+                // P2-6: Clear persisted auth fingerprints (`acct_` matching line 3362!) for all provider accounts on this daemon.
                 withContext(storeDispatcher) {
                     val accounts = rt.store.providers.listAccounts()
                     for (acc in accounts) {
-                        val pKey = "acc_${acc.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)}"
+                        val pKey = "acct_${acc.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)}"
                         rt.store.settings.delete("daemon.auth_fp.${d.id}.$pKey")
                     }
                 }
@@ -6273,9 +6273,11 @@ class KiraAppController(
                     detail.contains("not_found", ignoreCase = true) ||
                     detail.contains("expired", ignoreCase = true)
                 ) {
+                    // P0-3: Dismiss stale/expired card locally, but return `false` (NOT acknowledged!)
+                    // so failed/expired approvals can NEVER persist workspace Full Autonomy!
                     daemonPendingApprovals.update { it - entry.effectId }
                     approvalErrors.update { it - entry.effectId }
-                    true to null
+                    false to detail
                 } else {
                     approvalErrors.update { it + (entry.effectId to detail) }
                     false to detail
@@ -7212,28 +7214,41 @@ class KiraAppController(
                         true
                     }
                     "update" -> if (evId.isNotBlank() && evObj != null) {
-                        val targetId = withContext(storeDispatcher) { rt.store.settings.get(mapKey) } ?: evId
-                        calendar.updateEvent(
-                            eventId = targetId,
-                            title = evObj["title"]?.jsonPrimitive?.contentOrNull,
-                            startEpochMillis = evObj["startMs"]?.jsonPrimitive?.longOrNull,
-                            endEpochMillis = evObj["endMs"]?.jsonPrimitive?.longOrNull,
-                            allDay = evObj["allDay"]?.jsonPrimitive?.booleanOrNull,
-                            location = evObj["location"]?.jsonPrimitive?.contentOrNull,
-                            notes = evObj["notes"]?.jsonPrimitive?.contentOrNull,
-                        ) is Outcome.Success
+                        // P0-2: Only update native OS calendar events created/mapped by Kira (never mutate unmapped native IDs!).
+                        val targetId = withContext(storeDispatcher) { rt.store.settings.get(mapKey) }
+                        if (targetId == null) {
+                            KiraLog.w(LogCategory.TOOLS, "CalendarSync", "Ignoring update for unmapped daemon calendar eventId=$evId")
+                            true
+                        } else {
+                            calendar.updateEvent(
+                                eventId = targetId,
+                                title = evObj["title"]?.jsonPrimitive?.contentOrNull,
+                                startEpochMillis = evObj["startMs"]?.jsonPrimitive?.longOrNull,
+                                endEpochMillis = evObj["endMs"]?.jsonPrimitive?.longOrNull,
+                                allDay = evObj["allDay"]?.jsonPrimitive?.booleanOrNull,
+                                location = evObj["location"]?.jsonPrimitive?.contentOrNull,
+                                notes = evObj["notes"]?.jsonPrimitive?.contentOrNull,
+                            ) is Outcome.Success
+                        }
                     } else {
-                        true
+                        false
                     }
                     "delete" -> if (evId.isNotBlank()) {
-                        val targetId = withContext(storeDispatcher) { rt.store.settings.get(mapKey) } ?: evId
-                        val ok = calendar.deleteEvent(targetId) is Outcome.Success
-                        if (ok) {
-                            withContext(storeDispatcher) { rt.store.settings.delete(mapKey) }
+                        // P0-2 & P1-14: Require mapped native ID AND require `Outcome.Success(true)` before advancing cursor!
+                        val targetId = withContext(storeDispatcher) { rt.store.settings.get(mapKey) }
+                        if (targetId == null) {
+                            KiraLog.w(LogCategory.TOOLS, "CalendarSync", "Ignoring delete for unmapped daemon calendar eventId=$evId")
+                            true
+                        } else {
+                            val delRes = calendar.deleteEvent(targetId)
+                            val ok = delRes is Outcome.Success && delRes.value
+                            if (ok) {
+                                withContext(storeDispatcher) { rt.store.settings.delete(mapKey) }
+                            }
+                            ok
                         }
-                        ok
                     } else {
-                        true
+                        false
                     }
                     else -> true
                 }

@@ -436,6 +436,60 @@ COMPOSER_SELECTORS = [
 ]
 
 
+def capture_picker(tour: TourDriver, filename: str) -> None:
+    if tour.click_any([{"accessibility_id": "chat.model", "visible": True}], timeout_ms=4000, step="open_model_picker"):
+        tour.wait_for({"accessibility_id": "picker.sheet"}, timeout_ms=5000)
+        tour.capture(filename, "In-Chat Model Picker Sheet")
+        tour.dismiss_sheet(
+            "picker.sheet",
+            [
+                {"accessibility_id": "picker.close", "visible": True},
+                {"label": "Close", "visible": True},
+                {"label": "Dismiss", "visible": True},
+            ],
+        )
+
+
+def gallery_theme(tour: TourDriver, locale: str, dark: bool) -> bool:
+    # UIKit switches expose toggle, but may not expose the standard click action.
+    theme = ("المظهر: داكن" if dark else "المظهر: فاتح") if locale == "ar" else ("Theme: dark" if dark else "Theme: light")
+    def confirmed() -> bool:
+        return tour.wait_for({"resource_id": "gallery.theme.state", "text_contains": theme}, timeout_ms=1500) or tour.wait_for(
+            {"label_contains": theme, "visible": True}, timeout_ms=1500,
+        )
+
+    if tour.target == "ios":
+        tour.cmd("element.toggle", {"selector": {"resource_id": "gallery.dark"}, "target_state": dark})
+    else:
+        tour.click({"accessibility_id": "gallery.dark", "visible": True})
+    if confirmed():
+        return True
+    if tour.click({"accessibility_id": "gallery.dark.label", "visible": True}) and confirmed():
+        return True
+    tour.warn(f"Gallery theme could not be confirmed ({theme})")
+    return False
+
+
+def capture_approval(tour: TourDriver, locale: str) -> None:
+    if not tour.click({"accessibility_id": "gallery.tab.approval", "visible": True}):
+        tour.warn(f"Approval gallery unavailable ({locale})")
+        return
+    approve = {"accessibility_id": "approval.gallery.approve", "visible": True}
+    tour.wait_for(approve, timeout_ms=3000)
+    tour.capture(f"{locale}-approval-dark.png", "Approval actions and thinking effort (Dark)")
+    light = gallery_theme(tour, locale, dark=False)
+    if light:
+        tour.capture(f"{locale}-approval-light.png", "Approval actions and thinking effort (Light)")
+    label = "موافقة لمرة واحدة" if locale == "ar" else "Approve once"
+    tapped = tour.click_any([approve, {"label": label, "visible": True}], step="approve_gallery_request")
+    if tapped and light:
+        tour.capture(f"{locale}-approving-light.png", "Approval in progress (Light)")
+    if light:
+        gallery_theme(tour, locale, dark=True)
+    if tapped:
+        tour.capture(f"{locale}-approving-dark.png", "Approval in progress (Dark)")
+
+
 def run_tour(tour: TourDriver) -> None:
     # Wait until Kira finishes seeding the full visual tour workspace (including HITL card).
     tour.wait_for({"accessibility_id": "chat.composer.input"}, timeout_ms=25000)
@@ -576,18 +630,7 @@ def run_tour(tour: TourDriver) -> None:
         else:
             tour.warn("Expanded reasoning was not visible in the first turn")
 
-    # 06. In-Chat Model Picker Sheet
-    if tour.click_any([{"accessibility_id": "chat.model", "visible": True}], timeout_ms=4000, step="open_model_picker"):
-        tour.wait_for({"accessibility_id": "picker.sheet"}, timeout_ms=5000)
-        tour.capture("06-chat-model-picker-sheet.png", "In-Chat Model Picker Sheet")
-        tour.dismiss_sheet(
-            "picker.sheet",
-            [
-                {"accessibility_id": "picker.close", "visible": True},
-                {"label": "Close", "visible": True},
-                {"label": "Dismiss", "visible": True},
-            ],
-        )
+    capture_picker(tour, "06-chat-model-picker-sheet.png")
 
     # 07. Chat Actions / Organize / Export Sheet
     if tour.click_any([{"accessibility_id": "chat.actions", "visible": True}], timeout_ms=4000, step="open_chat_actions"):
@@ -889,6 +932,7 @@ def run_tour(tour: TourDriver) -> None:
         tour.capture("47-settings-root-light.png", "Grouped Settings Root (Light Theme)")
         if tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input"):
             tour.capture("48-chat-active-light.png", "Active Chat (Light Theme) + Native Tab Bar")
+            capture_picker(tour, "en-light-picker.png")
         if tour.tap_tab("nav.threads", "Chats", "المحادثات", "chats.directory.root"):
             tour.capture("49-chats-directory-light.png", "Chats Directory Tab (Light Theme)")
         if tour.tap_tab("nav.memory", "Memory", "الذاكرة", "memory.root"):
@@ -956,7 +1000,12 @@ def run_tour(tour: TourDriver) -> None:
     # 57 & 58. Expanded Component Gallery (All categories + Schedules & Automations showcase)
     if tour.open_gallery(arabic=False):
         tour.capture("57-component-gallery-all-dark.png", "Component Gallery — All Categories & Primitives (Dark)")
+        capture_approval(tour, "en")
         if tour.click_any([{"accessibility_id": "gallery.tab.chat", "visible": True}, {"label": "Chat", "visible": True}], step="gallery_chat"):
+            tour.capture("en-routine-dark.png", "Active routine and first reply (Dark)")
+            if gallery_theme(tour, "en", dark=False):
+                tour.capture("en-routine-light.png", "Active routine and first reply (Light)")
+                gallery_theme(tour, "en", dark=True)
             if tour.click({"accessibility_id": "chat.msg.gal-ai-1.worklog", "visible": True}):
                 if tour.wait_for({"accessibility_id": "chat.msg.gal-ai-1.reasoning"}, timeout_ms=2500):
                     tour.capture("57a-worklog-outcomes.png", "Tool success, partial failure and failure")
@@ -970,7 +1019,7 @@ def run_tour(tour: TourDriver) -> None:
             if tour.reveal_gallery_report():
                 tour.settle(350)
                 tour.capture("60-component-gallery-debug-dark.png", "Component Gallery — Bug report (en, Dark)")
-                if tour.click_any([{"accessibility_id": "gallery.dark", "visible": True}], step="gallery_debug_light"):
+                if gallery_theme(tour, "en", dark=False):
                     tour.settle(350)
                     tour.capture("61-component-gallery-debug-light.png", "Component Gallery — Bug report (Light)")
         tour.click_any([{"accessibility_id": "gallery.close", "visible": True}, {"label": "Close gallery", "visible": True}], timeout_ms=5000, step="close_gallery_en")
@@ -1029,6 +1078,7 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
     # 6. Populated Active Chat + Native Mirrored Tab Bar (Arabic RTL, Dark)
     if tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input"):
         tour.capture("ar-06-chat-active-rtl-dark.png", "Populated Active Chat + Native Tab Bar (Arabic RTL, Dark)")
+        capture_picker(tour, "ar-dark-picker.png")
 
     # 7. Memory Brain (Arabic RTL)
     if tour.tap_tab("nav.memory", "Memory", "الذاكرة", "memory.root"):
@@ -1055,6 +1105,7 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
     if tour.toggle_theme_via_settings(arabic=True):
         if tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input"):
             tour.capture("ar-11-chat-active-rtl-light.png", "Populated Active Chat (Arabic RTL, Light Theme)")
+            capture_picker(tour, "ar-light-picker.png")
         tour.toggle_theme_via_settings(arabic=True)
         tour.tap_tab("nav.chat", "Home", "الرئيسية", "chat.composer.input")
 
@@ -1079,7 +1130,12 @@ def run_arabic_rtl_tour(tour: TourDriver) -> None:
     # 14 & 15. Expanded Component Gallery (Arabic RTL — All + Schedules)
     if tour.open_gallery(arabic=True):
         tour.capture("ar-14-component-gallery-rtl-dark.png", "Component Gallery — All Categories (Arabic RTL, Dark)")
+        capture_approval(tour, "ar")
         if tour.click_any([{"accessibility_id": "gallery.tab.chat", "visible": True}, {"label": "المحادثة", "visible": True}], step="gallery_chat"):
+            tour.capture("ar-routine-dark.png", "Active routine and first reply (Dark)")
+            if gallery_theme(tour, "ar", dark=False):
+                tour.capture("ar-routine-light.png", "Active routine and first reply (Light)")
+                gallery_theme(tour, "ar", dark=True)
             if tour.click({"accessibility_id": "chat.msg.gal-ai-1.worklog", "visible": True}):
                 if tour.wait_for({"accessibility_id": "chat.msg.gal-ai-1.reasoning"}, timeout_ms=2500):
                     tour.capture("ar-14a-worklog-outcomes.png", "Tool success, partial failure and failure")

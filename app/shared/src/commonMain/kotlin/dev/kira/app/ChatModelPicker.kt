@@ -266,34 +266,17 @@ class ChatModelPicker(
         selectedRoute: RouteId?,
         family: ProviderFamily,
     ): List<ModelOptionUi> {
-        val grouped = LinkedHashMap<String, MutableList<PickerModel>>()
-        for (m in models) {
-            grouped.getOrPut(m.modelId.lowercase()) { mutableListOf() }.add(m)
-        }
-        return grouped.values.map { group ->
+        return distinctModelGroups(models, selectedRoute).map { group ->
             val primary = group.firstOrNull { it.routeId != null && it.routeId == selectedRoute }
                 ?: group.firstOrNull { it.availability.usable }
                 ?: group.first()
-            val alternates = if (group.size > 1) {
-                group.mapIndexed { idx, item ->
-                    val shortTag = extractKeySuffix(item.accountLabel) ?: "#${idx + 1}"
-                    shortTag to item.key
-                }
-            } else {
-                emptyList()
-            }
             val cleanedLabel = cleanDisplayAccountLabel(primary.accountLabel.orEmpty(), family)
                 .takeIf { it.isNotBlank() && !it.equals(family.label, ignoreCase = true) && group.size <= 1 }
             primary.toUi(selectedRoute).copy(
                 accountLabel = cleanedLabel,
-                alternateKeys = alternates,
+                alternateKeys = alternateKeyLabels(group),
             )
         }
-    }
-
-    private fun extractKeySuffix(rawLabel: String?): String? {
-        if (rawLabel.isNullOrBlank()) return null
-        return Regex("""(#\d+)$""").find(rawLabel.trim())?.groupValues?.get(1)
     }
 
     private fun isDefaultFamilyAccountLabel(cleaned: String, family: ProviderFamily): Boolean {
@@ -387,5 +370,31 @@ class ChatModelPicker(
         ModelAvailability.BUDGET_BLOCKED -> UnavailableReasonUi.BUDGET_REACHED
         ModelAvailability.PROVIDER_NOT_CONFIGURED -> UnavailableReasonUi.PROVIDER_NOT_SET_UP
         else -> UnavailableReasonUi.OTHER
+    }
+}
+
+// Preserve provider order and the selected route even when a catalog entry shares its key.
+internal fun distinctModelGroups(models: List<PickerModel>, selectedRoute: RouteId?): List<List<PickerModel>> {
+    val selected = selectedRoute?.let { route -> models.firstOrNull { it.routeId == route } }
+    val keys = mutableSetOf<String>()
+    val routes = mutableSetOf<RouteId>()
+    return models.filter { model ->
+        val route = model.routeId
+        if (selected != null && model.key == selected.key && route != selectedRoute) return@filter false
+        if (model.key in keys || (route != null && route in routes)) return@filter false
+        keys.add(model.key)
+        if (route != null) routes.add(route)
+        true
+    }.groupBy { it.modelId.lowercase() }.values.toList()
+}
+
+private val keySuffix = Regex("""#\d+$""")
+
+internal fun alternateKeyLabels(group: List<PickerModel>): List<Pair<String, String>> {
+    if (group.size < 2) return emptyList()
+    val labels = group.map { keySuffix.find(it.accountLabel.orEmpty().trimEnd())?.value }
+    val preserve = null !in labels && labels.toSet().size == group.size
+    return group.mapIndexed { index, model ->
+        (labels[index].takeIf { preserve } ?: "#${index + 1}") to model.key
     }
 }

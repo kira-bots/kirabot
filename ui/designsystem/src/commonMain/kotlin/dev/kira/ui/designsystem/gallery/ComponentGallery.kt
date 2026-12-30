@@ -58,6 +58,10 @@ import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraMessageBubble
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraProgress
+import dev.kira.ui.designsystem.components.KiraActiveRoutinePill
+import dev.kira.ui.designsystem.components.RoutineMessageGap
+import dev.kira.ui.designsystem.components.kiraClickable
+import dev.kira.ui.designsystem.components.KiraApprovalCard
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraSlider
@@ -79,6 +83,12 @@ import dev.kira.ui.designsystem.resources.rich_theme_light
 import dev.kira.ui.designsystem.resources.Res
 import dev.kira.ui.designsystem.resources.gallery_tab_all
 import dev.kira.ui.designsystem.resources.gallery_tab_browser
+import dev.kira.ui.designsystem.resources.approval_required
+import dev.kira.ui.designsystem.resources.settings_thinking_effort
+import dev.kira.ui.designsystem.resources.thinking_minimal
+import dev.kira.ui.designsystem.resources.thinking_low
+import dev.kira.ui.designsystem.resources.thinking_medium
+import dev.kira.ui.designsystem.resources.thinking_high
 import dev.kira.ui.designsystem.resources.gallery_tab_chat
 import dev.kira.ui.designsystem.resources.gallery_tab_memory
 import dev.kira.ui.designsystem.resources.gallery_tab_primitives
@@ -101,6 +111,7 @@ enum class GalleryCategory(val id: String, val labelRes: StringResource) {
     BROWSER("browser", Res.string.gallery_tab_browser),
     MEMORY("memory", Res.string.gallery_tab_memory),
     WORKSPACES("workspaces", Res.string.gallery_tab_workspaces),
+    APPROVAL("approval", Res.string.approval_required),
 }
 
 /**
@@ -264,6 +275,22 @@ val galleryEntries: List<GalleryEntry> = listOf(
 
     // --- 2. Chat & Streaming ---
     GalleryEntry("chat-bubbles", "Chat bubbles, Markdown, BiDi & Work Log", GalleryCategory.CHAT) {
+        Column {
+            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            KiraActiveRoutinePill(
+                autoTitle = if (rtl) "تقرير النشر" else "Deployment report",
+                intervalLabel = if (rtl) "كل ساعتين" else "Every 2 hours",
+                onStopChatAutomation = {},
+            )
+            Spacer(Modifier.height(RoutineMessageGap))
+            KiraMessageBubble(
+                roleLabel = "Kira",
+                text = if (rtl) "اكتمل النشر." else "Deployment complete.",
+                isUser = false,
+                timestampLabel = "12:48 PM",
+                messageId = "gal-routine",
+            )
+        }
         KiraMessageBubble(
             roleLabel = "You",
             text = "Summarize today's deploy and check BTC spot price.",
@@ -290,23 +317,24 @@ val galleryEntries: List<GalleryEntry> = listOf(
             citations = listOf("https://github.com/kira-bots/kirabot"),
         )
     },
-    GalleryEntry("chat-hitl", "HITL approval & streaming state", GalleryCategory.CHAT) {
-        KiraCard(modifier = Modifier.fillMaxWidth()) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                KiraStatusPill("Approval required", tone = KiraPillTone.WARNING, showDot = true)
-                KiraStatusPill("oblien", tone = KiraPillTone.NEUTRAL)
-            }
-            Text(
-                text = "Run script `x_auto_reply.py` with live session cookies?",
-                style = Kira.typography.body,
-                color = Kira.colors.onSurface,
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                KiraButton("Approve once", onClick = {})
-                KiraButton("Always allow", onClick = {}, style = KiraButtonStyle.Secondary)
-                KiraButton("Deny", onClick = {}, style = KiraButtonStyle.Destructive)
-            }
-        }
+    GalleryEntry("chat-hitl", "Approval", GalleryCategory.APPROVAL) {
+        KiraApprovalCard(
+            effectId = "gallery", kind = "Git", target = "git push origin feature",
+            ceoJson = "{}", tainted = false, expired = false,
+            onApprove = {}, onDeny = {}, onApproveSession = {}, onEnableFullAutonomy = {},
+            workspaceLabel = "Studio",
+        )
+        var effort by remember { mutableIntStateOf(3) }
+        Text(stringResource(Res.string.settings_thinking_effort), style = Kira.typography.label, color = Kira.colors.onSurface)
+        KiraSegmentedControl(
+            options = listOf(
+                stringResource(Res.string.thinking_minimal), stringResource(Res.string.thinking_low),
+                stringResource(Res.string.thinking_medium), stringResource(Res.string.thinking_high),
+            ),
+            selectedIndex = effort,
+            onSelect = { effort = it },
+            modifier = Modifier.fillMaxWidth(),
+        )
     },
 
     // --- 3. Schedules & Automations ---
@@ -517,7 +545,11 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                         KiraButton(stringResource(Res.string.rich_close_gallery), onClick = onClose, style = KiraButtonStyle.Secondary, modifier = Modifier.testTag("gallery.close"))
                         BasicText(if (rtl) "عربي" else "RTL", style = Kira.typography.label.copy(color = Kira.colors.onSurface))
                         KiraSwitch(rtl, { rtlOverride = it }, modifier = Modifier.testTag("gallery.rtl"))
-                        BasicText(stringResource(Res.string.rich_dark), style = Kira.typography.label.copy(color = Kira.colors.onSurface))
+                        BasicText(
+                            stringResource(Res.string.rich_dark),
+                            modifier = Modifier.testTag("gallery.dark.label").kiraClickable { dark = !(dark ?: systemDark) },
+                            style = Kira.typography.label.copy(color = Kira.colors.onSurface),
+                        )
                         KiraSwitch(dark ?: systemDark, { dark = it }, modifier = Modifier.testTag("gallery.dark"))
                     }
                     FlowRow(
@@ -550,7 +582,7 @@ fun ComponentGallery(onClose: () -> Unit, modifier: Modifier = Modifier) {
                 ) {
                     visibleEntries.forEach { entry ->
                         Column(Modifier.fillMaxWidth().testTag("gallery.${entry.id}"), verticalArrangement = Arrangement.spacedBy(KiraSpacing.s)) {
-                            BasicText(if (entry.category == GalleryCategory.RICH_UI) stringResource(entry.category.labelRes) else entry.title, style = Kira.typography.title.copy(color = Kira.colors.onSurface))
+                            BasicText(if (entry.category == GalleryCategory.RICH_UI || entry.category == GalleryCategory.APPROVAL) stringResource(entry.category.labelRes) else entry.title, style = Kira.typography.title.copy(color = Kira.colors.onSurface))
                             entry.content()
                         }
                     }

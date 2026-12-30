@@ -256,6 +256,12 @@ data class PendingApprovalUi(
     val ceoJson: String,
     val tainted: Boolean,
     val expired: Boolean = false,
+    val isSubmitting: Boolean = false,
+    val submittingLabel: String? = null,
+    val errorMessage: String? = null,
+    val workspaceLabel: String? = null,
+    val supportsSessionAllow: Boolean = false,
+    val supportsWorkspaceFullAutonomy: Boolean = false,
 )
 
 @Immutable
@@ -362,6 +368,8 @@ fun MemoryScreen(
     onPromoteSkill: ((id: String) -> Unit)? = null,
     onDemoteSkill: ((id: String) -> Unit)? = null,
     onDeleteSkill: ((id: String) -> Unit)? = null,
+    onApproveEffectSession: (String) -> Unit = {},
+    onEnableWorkspaceFullAutonomy: (String) -> Unit = {},
 ) {
     val strings = LocalKiraStrings.current
     var activeTabKey by rememberSaveable { mutableStateOf(MemoryHubTab.MEMORIES.key) }
@@ -480,6 +488,12 @@ fun MemoryScreen(
                         expired = appr.expired,
                         onApprove = { onApproveEffect(appr.effectId) },
                         onDeny = { onDenyEffect(appr.effectId) },
+                        isSubmitting = appr.isSubmitting,
+                        submittingLabel = appr.submittingLabel,
+                        errorMessage = appr.errorMessage,
+                        workspaceLabel = appr.workspaceLabel,
+                        onApproveSession = if (appr.supportsSessionAllow) ({ onApproveEffectSession(appr.effectId) }) else null,
+                        onEnableFullAutonomy = if (appr.supportsWorkspaceFullAutonomy) ({ onEnableWorkspaceFullAutonomy(appr.effectId) }) else null,
                         onApproveAlways = if (appr.tainted) null else ({ onApproveEffectAlways(appr.effectId) }),
                         modifier = Modifier.padding(horizontal = KiraSpacing.l),
                     )

@@ -99,7 +99,7 @@ class AutonomyAndCacheDeterminismTest {
         try {
             val rt = assertNotNull(controller.start())
             val sid = SpaceId(rt.store.spaces.list().first().id)
-            val home = rt.store.chats.ensureHome(sid.value)
+            val home = rt.store.chats.ensureHomeChat(sid.value)
             val ctx = ToolContext(
                 spaceId = sid,
                 chatId = ChatId(home.id),
@@ -188,7 +188,7 @@ class AutonomyAndCacheDeterminismTest {
                 location: String?,
                 notes: String?,
             ): Outcome<CalendarEventDto> {
-                val existing = events[eventId] ?: return Outcome.Failure(KiraError.Validation("not_found"))
+                val existing = events[eventId] ?: return Outcome.Failure(KiraError.Policy("not_found"))
                 val updated = existing.copy(
                     title = title ?: existing.title,
                     startEpochMillis = startEpochMillis ?: existing.startEpochMillis,
@@ -201,7 +201,7 @@ class AutonomyAndCacheDeterminismTest {
             }
 
             override suspend fun deleteEvent(eventId: String): Outcome<Boolean> =
-                if (events.remove(eventId) != null) Outcome.Success(true) else Outcome.Failure(KiraError.Validation("not_found"))
+                if (events.remove(eventId) != null) Outcome.Success(true) else Outcome.Failure(KiraError.Policy("not_found"))
         }
 
         val ctx = ToolContext(spaceId = SpaceId("space_1"), chatId = ChatId("chat_1"), runId = RunId("turn_c1"), isTainted = false)

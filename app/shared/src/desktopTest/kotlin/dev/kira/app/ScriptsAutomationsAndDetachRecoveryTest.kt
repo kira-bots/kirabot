@@ -608,7 +608,7 @@ class ScriptsAutomationsAndDetachRecoveryTest {
             assertTrue(snap.chat.chats.first { it.id == chat.id }.hasPendingApproval)
 
             // Deciding against an unknown/offline daemon returns false cleanly without crashing.
-            val decided = controller.decideDaemonEffectNow(rt, entry, approved = true)
+            val (decided, _) = controller.decideDaemonEffectNow(rt, entry, approved = true)
             assertFalse(decided)
             // Removing upon resolution clears the approval card from both chat and approvals sheet.
             controller.daemonPendingApprovals.value = emptyMap()

@@ -127,7 +127,7 @@ class ChatPresentationTest {
         runOnIdle { latest.value = true }
         val edit = onNodeWithTag("chat.message.edit")
         val bounds = edit.getBoundsInRoot()
-        assertTrue(bounds.right - bounds.left >= 48.dp)
+        assertTrue(bounds.right - bounds.left >= 32.dp && bounds.right - bounds.left <= 40.dp, "expected compact action icon width (32..40dp), got ${bounds.right - bounds.left}")
         edit.performClick()
         assertEquals(2, edited)
         runOnIdle { busy.value = true }

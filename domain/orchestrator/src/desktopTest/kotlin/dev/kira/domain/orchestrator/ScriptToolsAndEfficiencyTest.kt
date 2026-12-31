@@ -671,7 +671,7 @@ class ScriptToolsAndEfficiencyTest {
         val store = openTestStore()
         val broker = EgressBroker(DestinationPolicy(), InMemoryEgressLog())
         val daemonBridge = FakeDaemonBridge()
-        store.upsertPairedDaemon(
+        store.daemons.upsert(
             id = "node_sec01",
             label = "oblien",
             endpointUrl = "https://oblien.example.com:8443",

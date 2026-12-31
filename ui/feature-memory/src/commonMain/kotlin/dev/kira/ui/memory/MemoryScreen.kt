@@ -48,7 +48,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -884,6 +883,7 @@ fun MemoryScreen(
                                                 contentDescriptionText = detailsDesc,
                                                 onClick = openDetails,
                                             )
+                                            .kiraActionSemantics(detailsDesc, Role.Button, onClick = openDetails)
                                             .padding(start = 12.dp, end = 14.dp, top = 6.dp, bottom = 14.dp),
                                         contentAlignment = Alignment.CenterStart,
                                     ) {
@@ -895,7 +895,6 @@ fun MemoryScreen(
                                                 textDirection = TextDirection.Content,
                                             ),
                                             color = Kira.colors.onSurface,
-                                            modifier = Modifier.clearAndSetSemantics {},
                                         )
                                     }
                                 }

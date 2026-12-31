@@ -580,8 +580,10 @@ class DaemonOptionABAndSshTunnelTest {
     }
 
     @Test fun relay503OfflineWithFailedSshFallbackReportsOfflineNotRotatedSshAndAppliesBackoff() = runTest {
-        val (store, dir) = openStore()
+        val dir = Files.createTempDirectory("kira-offline-backoff-test").toFile()
         val secrets = InMemorySecretStore()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(secrets), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
         val policy = DestinationPolicy()
         val hostKeys = Ed25519.generateKeyPair()
         val hostPubHex = hostKeys.publicKey.toHex()
@@ -591,14 +593,21 @@ class DaemonOptionABAndSshTunnelTest {
 
         val fakeSsh = object : SshTransportPort {
             override val supported: Boolean = true
-            override suspend fun execCommand(spec: SshConnectionSpec, command: String) =
+            override suspend fun probeHostKey(host: String, port: Int) =
+                Outcome.Success(SshHostKeyInfo(host, port, "ssh-ed25519", "SHA256:oblien_fp"))
+            override suspend fun exec(spec: SshConnectionSpec, command: String) =
                 Outcome.Failure(KiraError.Auth("SSH authentication failed"))
+            override suspend fun upload(spec: SshConnectionSpec, data: ByteArray, remotePath: String, mode: Int) =
+                Outcome.Failure(KiraError.Auth("SSH authentication failed"))
+            override suspend fun bootstrapDaemon(spec: SshConnectionSpec, options: SshBootstrapOptions) =
+                error("unused")
+            override suspend fun generateEd25519Keypair(comment: String) = error("unused")
             override suspend fun startTunnel(spec: SshConnectionSpec, remoteHost: String, remotePort: Int): Outcome<SshTunnelInfo> {
                 sshCalls++
                 return Outcome.Failure(KiraError.Auth("SSH authentication failed"))
             }
             override fun isTunnelAlive(tunnelId: String): Boolean = false
-            override fun stopTunnel(tunnelId: String) = Unit
+            override fun stopTunnel(tunnelId: String): Boolean = true
         }
 
         val mockEngine = MockEngine { request ->
@@ -625,17 +634,9 @@ class DaemonOptionABAndSshTunnelTest {
                 version = "0.2.5-rc.2",
                 osArch = "linux-x86_64",
                 lastSeenAt = 1_750_000_000_000L,
+                enabled = true,
             )
-            val tunnelJson = Json.encodeToString(
-                SshTunnelConfig(
-                    sshHost = "ssh.oblien.com",
-                    sshPort = 22,
-                    username = "ephemeral",
-                    password = "old",
-                    remoteHost = "127.0.0.1",
-                    remotePort = 8443,
-                ),
-            )
+            val tunnelJson = """{"sshHost":"ssh.oblien.com","sshPort":22,"username":"ephemeral","expectedHostKeySha256":"SHA256:fp","remoteHost":"127.0.0.1","remotePort":8443}"""
             secrets.put(KiraDaemonClient.tunnelSecretRef("node_offline_503"), tunnelJson.encodeToByteArray())
 
             var clockMs = 1_750_000_000_000L

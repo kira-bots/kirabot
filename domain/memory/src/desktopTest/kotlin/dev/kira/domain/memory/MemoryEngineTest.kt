@@ -1142,51 +1142,59 @@ class MemoryEngineTest {
         }
     }
 
-    @Test fun nearDuplicateArabicExtractedMemoryMergesIntoExistingInsteadOfDuplicating() {
-        val (store, dir) = openStore()
+    @Test fun nearDuplicateArabicExtractedMemoryMergesIntoExistingInsteadOfDuplicating() = runTest {
+        val dir = Files.createTempDirectory("kira-mem-dedup-test").toFile()
+        val opener = KiraStoreOpener(JvmEncryptedDriverFactory(dir), StoreKeyProvider(InMemorySecretStore()), "0.1.0-test")
+        val store = (opener.open() as StoreOpenResult.Opened).store
         try {
             val service = MemoryService(store)
             val processor = MemoryExtractionProcessor(store, service)
             val spaceId = SpaceId(store.spaces.list().first().id)
 
             // Seed explicit 100% memory matching the live iPhone screenshot case
-            store.memories.create(
-                spaceId = spaceId.value,
-                scope = MemoryScope.PERSONAL.wire,
-                type = MemoryType.INSTRUCTION.wire,
-                subject = "user",
-                predicate = "approval_behavior_rule",
-                valueText = "موافقته على أي طلب تشغّلني وأكمل المهمة فوراً بدون توقف ولا انتظار رسالة تانية",
-                displayText = "عبد الرحمن بيفضّل إن موافقته على أي طلب تشغّلني وأكمل المهمة فوراً بدون توقف ولا انتظار رسالة تانية.",
-                language = "ar",
-                confidence = 1.0,
-                status = MemoryStatus.ACTIVE.wire,
-                origin = MemoryOrigin.EXPLICIT.wire,
-            )
-
-            // Now auto-extraction emits a slightly shorter 80% copy with a different predicate slug
-            val turnText = "موافقتي على أي طلب تشغّلك وتكمّل المهمة فوراً بدون توقف"
-            val outcomes = processor.apply(
+            val turn1 = "عبد الرحمن بيفضّل إن موافقته على أي طلب تشغّلني وأكمل المهمة فوراً بدون توقف ولا انتظار رسالة تانية."
+            val seedOutcomes = processor.processCandidates(
                 spaceId = spaceId,
+                userTurns = listOf(UserTurnSample("m-seed-1", turn1)),
                 candidates = listOf(
-                    MemoryCandidate(
-                        op = ExtractionOp.ADD,
-                        type = MemoryType.INSTRUCTION,
-                        scope = MemoryScope.PERSONAL,
+                    ExtractionCandidate(
+                        op = "ADD",
+                        type = "instruction",
                         subject = "user",
-                        predicate = "post_approval_continuation",
-                        value = "موافقته على أي طلب تشغّلني وأكمل المهمة فوراً بدون توقف",
-                        displayText = "عبد الرحمن بيفضّل إن موافقته على أي طلب تشغّلني وأكمل المهمة فوراً بدون توقف.",
-                        confidence = 0.80,
-                        quote = turnText,
+                        predicate = "approval_behavior_rule",
+                        value = "موافقته على أي طلب تشغّلني وأكمل المهمة فوراً بدون توقف ولا انتظار رسالة تانية",
+                        displayText = turn1,
+                        quote = turn1,
+                        confidence = 1.0,
                     ),
                 ),
-                userTurns = listOf(UserTurnSample("m-dedup-1", turnText)),
             )
-            assertEquals(1, outcomes.size)
+            assertEquals(1, seedOutcomes.filterIsInstance<ExtractionOutcome.Applied>().size)
+
+            // Now auto-extraction emits a slightly shorter 80% copy with a different predicate slug
+            val turn2 = "موافقته على أي طلب تشغّلني وأكمل المهمة فوراً بدون توقف"
+            val outcomes = processor.processCandidates(
+                spaceId = spaceId,
+                userTurns = listOf(UserTurnSample("m-dedup-1", turn2)),
+                candidates = listOf(
+                    ExtractionCandidate(
+                        op = "ADD",
+                        type = "instruction",
+                        subject = "user",
+                        predicate = "post_approval_continuation",
+                        value = turn2,
+                        displayText = "عبد الرحمن بيفضّل إن موافقته على أي طلب تشغّلني وأكمل المهمة فوراً بدون توقف.",
+                        quote = turn2,
+                        confidence = 0.80,
+                    ),
+                ),
+            )
+            val applied = outcomes.filterIsInstance<ExtractionOutcome.Applied>()
+            assertEquals(1, applied.size, "Near-duplicate Arabic memory should merge/confirm rather than reject")
+            assertEquals(ExtractionOp.CONFIRM, applied.single().op)
             val active = service.listActive(spaceId)
             assertEquals(1, active.size, "Near-duplicate Arabic memory must not create a second active card")
-            assertEquals(1.0, active.single().confidence)
+            assertEquals(1.0, store.memories.get(active.single().id)!!.confidence)
         } finally {
             store.close()
             dir.deleteRecursively()

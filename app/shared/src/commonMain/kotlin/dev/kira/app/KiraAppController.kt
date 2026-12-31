@@ -2787,7 +2787,7 @@ class KiraAppController(
         if (already) return
         val persisted = runCatching { rt.store.settings.listByPrefix("chat.draft.") }.getOrDefault(emptyMap())
         draftLock.withLock {
-            if (draftsHydrated) return
+            if (draftsHydrated) return@withLock
             draftsHydrated = true
             for ((key, value) in persisted) {
                 val cid = key.removePrefix("chat.draft.")

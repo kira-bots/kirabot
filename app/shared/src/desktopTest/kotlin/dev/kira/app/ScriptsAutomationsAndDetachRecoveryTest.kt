@@ -27,9 +27,11 @@ import dev.kira.ui.chat.ChatScreenState
 import dev.kira.ui.kit.i18n.LocalAppLocale
 import dev.kira.ui.kit.theme.Kira
 import dev.kira.ui.kit.theme.KiraTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.file.Files
 import javax.imageio.ImageIO
@@ -682,7 +684,7 @@ class ScriptsAutomationsAndDetachRecoveryTest {
 
             // 2. NeedsApproval bridged tool MUST surface in chat UI, wait for Approve, dispatch, and return real output.
             autoApproveMode = false
-            val needsDeferred = backgroundScope.async {
+            val needsDeferred = backgroundScope.async(Dispatchers.Default) {
                 controller.executeBridgedPhoneTool(
                     rt = rt,
                     sid = dev.kira.core.model.SpaceId(spaceId),
@@ -701,7 +703,7 @@ class ScriptsAutomationsAndDetachRecoveryTest {
                 ui.chat.pendingApprovals.any { it.kind == "test.bridged_mcp" }
             }
             val pendingCard = pendingSnap.chat.pendingApprovals.first { it.kind == "test.bridged_mcp" }
-            assertTrue(pendingSnap.chat.chats.first { it.id == chat.id }.hasPendingApproval)
+            assertTrue(pendingSnap.chat.chats.first { it.id == chat.id }.hasPendingApproval, "Chat row must show hasPendingApproval=true")
             controller.approveEffect(pendingCard.effectId)
             val (askJson, askErr) = needsDeferred.await()
             assertFalse(askErr, "Approved bridged call should succeed: $askJson")
@@ -709,20 +711,22 @@ class ScriptsAutomationsAndDetachRecoveryTest {
             assertEquals(2, executedCount)
 
             // 3. Timed-out NeedsApproval bridged tool MUST expire cleanly so late approval cannot execute.
-            val (expJson, expErr) = controller.executeBridgedPhoneTool(
-                rt = rt,
-                sid = dev.kira.core.model.SpaceId(spaceId),
-                cid = dev.kira.core.model.ChatId(chat.id),
-                daemonId = "node_oblien",
-                turnId = "turn_bridged_timeout_3",
-                userMsgId = "u3",
-                userText = "send msg",
-                assistantMsgId = "a3",
-                toolName = "test_bridged_mcp_tool",
-                args = kotlinx.serialization.json.buildJsonObject {},
-                approvalTimeoutMs = 50L,
-            )
-            assertTrue(expErr)
+            val (expJson, expErr) = withContext(Dispatchers.Default) {
+                controller.executeBridgedPhoneTool(
+                    rt = rt,
+                    sid = dev.kira.core.model.SpaceId(spaceId),
+                    cid = dev.kira.core.model.ChatId(chat.id),
+                    daemonId = "node_oblien",
+                    turnId = "turn_bridged_timeout_3",
+                    userMsgId = "u3",
+                    userText = "send msg",
+                    assistantMsgId = "a3",
+                    toolName = "test_bridged_mcp_tool",
+                    args = kotlinx.serialization.json.buildJsonObject {},
+                    approvalTimeoutMs = 80L,
+                )
+            }
+            assertTrue(expErr, "Timed out bridged call must return error: $expJson")
             assertTrue(expJson.contains("expired"), "Timed out bridged call must expire: $expJson")
             assertEquals(2, executedCount, "Expired bridged call must not execute")
         } finally {

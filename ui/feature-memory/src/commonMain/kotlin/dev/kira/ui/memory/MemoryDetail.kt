@@ -25,6 +25,7 @@ data class MemoryDetailUi(
     val updatedAt: Long,
     val sources: List<MemorySourceUi>,
     val history: List<MemoryHistoryUi>,
+    val confidence: Double? = null,
 )
 
 /** The outcome of a user's edit of a memory's value. */

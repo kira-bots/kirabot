@@ -3,11 +3,13 @@ package dev.kira.integrations.daemon
 import dev.kira.core.common.KiraClock
 import dev.kira.security.crypto.Ed25519
 import dev.kira.security.crypto.KiraLinkCrypto
+import dev.kira.security.crypto.Sha256
 import dev.kira.security.crypto.Sha256.toHex
 import dev.kira.core.database.JvmEncryptedDriverFactory
 import dev.kira.core.database.KiraStoreOpener
 import dev.kira.core.database.StoreKeyProvider
 import dev.kira.core.database.StoreOpenResult
+import dev.kira.core.model.KiraError
 import dev.kira.core.model.Outcome
 import dev.kira.security.net.DestinationPolicy
 import dev.kira.security.net.EgressBroker
@@ -26,6 +28,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -570,6 +573,87 @@ class DaemonOptionABAndSshTunnelTest {
                 policy.destinations.value.any { it.origin == tempOrigin },
                 "Temporary pairing origin must be removed after claimPairing finishes",
             )
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun relay503OfflineWithFailedSshFallbackReportsOfflineNotRotatedSshAndAppliesBackoff() = runTest {
+        val (store, dir) = openStore()
+        val secrets = InMemorySecretStore()
+        val policy = DestinationPolicy()
+        val hostKeys = Ed25519.generateKeyPair()
+        val hostPubHex = hostKeys.publicKey.toHex()
+        val spki = Sha256.digest("offline-relay-spki".encodeToByteArray()).toHex()
+        var relayCalls = 0
+        var sshCalls = 0
+
+        val fakeSsh = object : SshTransportPort {
+            override val supported: Boolean = true
+            override suspend fun execCommand(spec: SshConnectionSpec, command: String) =
+                Outcome.Failure(KiraError.Auth("SSH authentication failed"))
+            override suspend fun startTunnel(spec: SshConnectionSpec, remoteHost: String, remotePort: Int): Outcome<SshTunnelInfo> {
+                sshCalls++
+                return Outcome.Failure(KiraError.Auth("SSH authentication failed"))
+            }
+            override fun isTunnelAlive(tunnelId: String): Boolean = false
+            override fun stopTunnel(tunnelId: String) = Unit
+        }
+
+        val mockEngine = MockEngine { request ->
+            if (request.url.encodedPath.startsWith("/v1/relay/")) {
+                relayCalls++
+                respond(
+                    """{"error":"daemon_offline","nodeId":"node_offline_503"}""",
+                    HttpStatusCode.ServiceUnavailable,
+                    headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            } else {
+                respond("", HttpStatusCode.BadGateway)
+            }
+        }
+        val broker = EgressBroker(policy, InMemoryEgressLog(), engines = EngineFactory { mockEngine })
+        try {
+            store.daemons.upsert(
+                id = "node_offline_503",
+                label = "oblien",
+                endpointUrl = "https://ssh.oblien.com:8443",
+                spkiSha256 = spki,
+                hostPubkeyHex = hostPubHex,
+                status = "online",
+                version = "0.2.5-rc.2",
+                osArch = "linux-x86_64",
+                lastSeenAt = 1_750_000_000_000L,
+            )
+            val tunnelJson = Json.encodeToString(
+                SshTunnelConfig(
+                    sshHost = "ssh.oblien.com",
+                    sshPort = 22,
+                    username = "ephemeral",
+                    password = "old",
+                    remoteHost = "127.0.0.1",
+                    remotePort = 8443,
+                ),
+            )
+            secrets.put(KiraDaemonClient.tunnelSecretRef("node_offline_503"), tunnelJson.encodeToByteArray())
+
+            var clockMs = 1_750_000_000_000L
+            val client = KiraDaemonClient(store, secrets, broker, policy, KiraClock { clockMs }, sshTransport = fakeSsh)
+            client.syncDestinations()
+
+            assertIs<Outcome.Failure>(client.health("node_offline_503"))
+            val err = client.lastErrorFor("node_offline_503").orEmpty()
+            assertTrue(
+                "offline" in err.lowercase() && "rotated" !in err.lowercase(),
+                "Relay daemon_offline must not blame rotated SSH credentials: $err",
+            )
+            val callsAfterFirst = relayCalls
+            // Immediate second call within offline backoff window must not hammer relay or SSH again.
+            clockMs += 500L
+            assertIs<Outcome.Failure>(client.health("node_offline_503"))
+            assertEquals(callsAfterFirst, relayCalls, "Offline backoff must suppress immediate relay storm")
+            assertEquals(1, sshCalls, "Offline backoff must suppress repeated SSH attempts")
         } finally {
             store.close()
             dir.deleteRecursively()

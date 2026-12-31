@@ -1141,4 +1141,55 @@ class MemoryEngineTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun nearDuplicateArabicExtractedMemoryMergesIntoExistingInsteadOfDuplicating() {
+        val (store, dir) = openStore()
+        try {
+            val service = MemoryService(store)
+            val processor = MemoryExtractionProcessor(store, service)
+            val spaceId = SpaceId(store.spaces.list().first().id)
+
+            // Seed explicit 100% memory matching the live iPhone screenshot case
+            store.memories.create(
+                spaceId = spaceId.value,
+                scope = MemoryScope.PERSONAL.wire,
+                type = MemoryType.INSTRUCTION.wire,
+                subject = "user",
+                predicate = "approval_behavior_rule",
+                valueText = "موافقته على أي طلب تشغّلني وأكمل المهمة فوراً بدون توقف ولا انتظار رسالة تانية",
+                displayText = "عبد الرحمن بيفضّل إن موافقته على أي طلب تشغّلني وأكمل المهمة فوراً بدون توقف ولا انتظار رسالة تانية.",
+                language = "ar",
+                confidence = 1.0,
+                status = MemoryStatus.ACTIVE.wire,
+                origin = MemoryOrigin.EXPLICIT.wire,
+            )
+
+            // Now auto-extraction emits a slightly shorter 80% copy with a different predicate slug
+            val turnText = "موافقتي على أي طلب تشغّلك وتكمّل المهمة فوراً بدون توقف"
+            val outcomes = processor.apply(
+                spaceId = spaceId,
+                candidates = listOf(
+                    MemoryCandidate(
+                        op = ExtractionOp.ADD,
+                        type = MemoryType.INSTRUCTION,
+                        scope = MemoryScope.PERSONAL,
+                        subject = "user",
+                        predicate = "post_approval_continuation",
+                        value = "موافقته على أي طلب تشغّلني وأكمل المهمة فوراً بدون توقف",
+                        displayText = "عبد الرحمن بيفضّل إن موافقته على أي طلب تشغّلني وأكمل المهمة فوراً بدون توقف.",
+                        confidence = 0.80,
+                        quote = turnText,
+                    ),
+                ),
+                userTurns = listOf(UserTurnSample("m-dedup-1", turnText)),
+            )
+            assertEquals(1, outcomes.size)
+            val active = service.listActive(spaceId)
+            assertEquals(1, active.size, "Near-duplicate Arabic memory must not create a second active card")
+            assertEquals(1.0, active.single().confidence)
+        } finally {
+            store.close()
+            dir.deleteRecursively()
+        }
+    }
 }

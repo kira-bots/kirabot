@@ -183,7 +183,7 @@ fun KiraChip(
     val palette = LocalSelectionColors.current
     val bg by animateColorAsState(
         targetValue = if (selected) {
-            palette?.ink ?: Kira.colors.navPill
+            palette?.accentBg ?: Kira.colors.navPill
         } else {
             KiraLayers.card
         },
@@ -191,7 +191,7 @@ fun KiraChip(
         label = "chip-bg",
     )
     val fg by animateColorAsState(
-        targetValue = if (selected) palette?.paper ?: Kira.colors.onNavPill else palette?.muted ?: Kira.colors.onSurfaceVariant,
+        targetValue = if (selected) palette?.onAccent ?: Kira.colors.onNavPill else palette?.muted ?: Kira.colors.onSurfaceVariant,
         animationSpec = tween(KiraMotion.SHORT_MS, easing = KiraMotion.EasingStandard),
         label = "chip-fg",
     )
@@ -228,14 +228,25 @@ fun KiraChip(
     }
 }
 
+/**
+ * Unified obsidian-navy (Dark) & cool-porcelain (Light) selection palette anchored by Kira Blue,
+ * keeping `Choose a model`, `Thinking effort`, and segmented controls visually cohesive with
+ * the rest of Kira (no clashing pitch-black/zinc or blinding white active blocks).
+ */
 @Immutable
 class SelectionColors internal constructor(dark: Boolean) {
-    val paper = if (dark) Color(0xFF101011) else Color.White
-    val card = if (dark) Color(0xFF1C1C1E) else Color(0xFFF7F7F8)
-    val track = if (dark) Color(0xFF303033) else Color(0xFFE8E8EB)
-    val line = if (dark) Color(0xFF49494D) else Color(0xFFD1D1D5)
-    val ink = if (dark) Color(0xFFFAFAFA) else Color(0xFF18181B)
-    val muted = if (dark) Color(0xFFD4D4D8) else Color(0xFF45454B)
+    val paper = if (dark) Color(0xFF0B0F19) else Color(0xFFF7F8FB)
+    val card = if (dark) Color(0xFF131A27) else Color.White
+    val track = if (dark) Color(0xFF1A2233) else Color(0xFFECEFF5)
+    val line = if (dark) Color(0xFFFFFFFF).copy(alpha = 0.11f) else Color(0xFF111318).copy(alpha = 0.12f)
+    val ink = if (dark) Color(0xFFF3F5F8) else Color(0xFF111318)
+    val muted = if (dark) Color(0xFF9AA3B5) else Color(0xFF555B6B)
+    val accentBg = if (dark) Color(0xFF2563EB) else Color(0xFF165DFC)
+    val onAccent = Color.White
+    val accentBorder = if (dark) Color(0xFF3B82F6) else Color(0xFF165DFC)
+    val selectedCard = if (dark) Color(0xFF16243D) else Color(0xFFEEF4FF)
+    val badgeBg = if (dark) Color(0xFF1E293B) else Color(0xFFEDF1F7)
+    val badgeInk = if (dark) Color(0xFFCBD5E1) else Color(0xFF334155)
 }
 
 @Composable
@@ -328,8 +339,8 @@ private fun SegmentedOptionCell(
             .then(
                 if (selected) {
                     Modifier
-                        .background(palette.ink, SegmentedInnerShape)
-                        .border(1.dp, palette.muted, SegmentedInnerShape)
+                        .background(palette.accentBg, SegmentedInnerShape)
+                        .border(0.75.dp, palette.accentBorder, SegmentedInnerShape)
                 } else {
                     Modifier
                 },
@@ -339,8 +350,8 @@ private fun SegmentedOptionCell(
     ) {
         Text(
             text = label,
-            style = Kira.typography.caption.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
-            color = if (selected) palette.paper else palette.muted,
+            style = Kira.typography.caption.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
+            color = if (selected) palette.onAccent else palette.muted,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
         )

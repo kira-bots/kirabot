@@ -635,6 +635,7 @@ class KiraAppController(
                 runCatching { daemonPairingCoordinator.syncDaemonPushRegistrationsFromSaved(rt) }
                 runCatching { reconcileDetachedDaemonTurns(rt) }
                 runCatching { syncDaemonChatsDelta(rt) }
+                runCatching { syncLocalThreadsAndDomainsToDaemon(rt) }
                 runCatching { syncDaemonCalendarMutations(rt) }
                 runCatching { pollDaemonEventsOnce(rt, includeChatDelta = false) }
                 runCatching { refreshAutomationsSnapshot(rt) }
@@ -1236,7 +1237,12 @@ class KiraAppController(
                             }
                             isTurn -> {
                                 val t = payload["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Background update"
-                                val b = payload["body"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Finished on ${daemon.label}."
+                                val rawBody = payload["body"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                                val b = if (isFailed) {
+                                    dev.kira.domain.notifications.NotificationErrorHumanizer.failureBody(t, rawBody)
+                                } else {
+                                    rawBody ?: "Finished on ${daemon.label}."
+                                }
                                 val dl = payload["deep_link"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("kira://") } ?: ""
                                 listOf(t, b, dl, "system", "turn")
                             }
@@ -1248,8 +1254,12 @@ class KiraAppController(
                                     ?: payload["error"]?.jsonPrimitive?.contentOrNull
                                     ?: ""
                                 listOf(
-                                    if (isFailed) "$routineName (failed)" else routineName,
-                                    preview.trim().ifBlank { "Completed on ${daemon.label}." },
+                                    if (isFailed) dev.kira.domain.notifications.NotificationErrorHumanizer.failureTitle(routineName) else routineName,
+                                    if (isFailed) {
+                                        dev.kira.domain.notifications.NotificationErrorHumanizer.failureBody(routineName, preview)
+                                    } else {
+                                        preview.trim().ifBlank { "Completed on ${daemon.label}." }
+                                    },
                                     "",
                                     "system",
                                     "schedule",
@@ -3921,11 +3931,12 @@ class KiraAppController(
                                             tainted = toolName.startsWith("browser_") || toolName.startsWith("mcp__"),
                                         ).id.also { dbToolCallIdsByCallId[callId] = it }
                                     }
+                                    val dbToolStatus = if (status == "partial_failure") "failed" else status
                                     withContext(storeDispatcher) {
                                         rt.store.runs.finishToolCall(
                                             id = dbId,
                                             spaceId = sid.value,
-                                            status = status,
+                                            status = dbToolStatus,
                                             resultPartRef = null,
                                             durationMs = delta.durationMs,
                                         )
@@ -6034,6 +6045,7 @@ class KiraAppController(
             spaceName = rt.store.spaces.get(row.space_id)?.name.orEmpty(),
             recordedAt = row.recorded_at,
             updatedAt = row.updated_at,
+            confidence = row.confidence,
             sources = rt.store.memories.sources(row.id).map { src ->
                 // A source whose chat was deleted keeps its quote but no longer links to a chat.
                 val message = rt.store.messages.get(src.message_id)
@@ -7149,6 +7161,44 @@ class KiraAppController(
         val daemons = withContext(storeDispatcher) { rt.store.daemons.list() }
         for (d in daemons) {
             runCatching { rt.daemonClient.updateAutonomyConfig(d.id, patch) }
+        }
+    }
+
+    /**
+     * Pushes local thread metadata (including `isMain`) and lightweight synced domain items to online
+     * paired daemons so `kira_thread_get_main` and 24/7 offline headless agents have live synced state.
+     */
+    suspend fun syncLocalThreadsAndDomainsToDaemon(rt: KiraRuntime) {
+        val daemons = withContext(storeDispatcher) { rt.store.daemons.list() }
+            .filter { it.enabled != 0L && (it.status.equals("online", ignoreCase = true) || it.status.equals("connected", ignoreCase = true)) }
+        if (daemons.isEmpty()) return
+        val threadPayload = withContext(storeDispatcher) {
+            val spaces = rt.store.spaces.list()
+            buildJsonArray {
+                for (sp in spaces) {
+                    val chats = rt.store.chats.list(sp.id, state = "active")
+                    for (c in chats) {
+                        add(
+                            buildJsonObject {
+                                put("chatId", c.id)
+                                put("spaceId", c.space_id)
+                                put("title", c.title.orEmpty())
+                                put("isMain", c.is_home != 0L)
+                                put("kind", if (c.is_home != 0L) "home" else "chat")
+                                if (!c.parent_chat_id.isNullOrBlank()) put("parentChatId", c.parent_chat_id)
+                                put("archived", c.state == "archived")
+                                put("pinned", c.pinned != 0L)
+                                put("deleted", c.state == "trashed")
+                                put("updatedAt", c.updated_at)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        if (threadPayload.isEmpty()) return
+        for (d in daemons) {
+            runCatching { rt.daemonClient.pushSyncedThreads(d.id, threadPayload) }
         }
     }
 

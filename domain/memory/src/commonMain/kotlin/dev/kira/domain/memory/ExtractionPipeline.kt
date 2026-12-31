@@ -652,16 +652,42 @@ class MemoryExtractionProcessor(
                 findSameValue(spaceId, canonSubject, canonPred, c.value)
             } else {
                 matching
-            }
+            } ?: findNearDuplicateActive(spaceId, type, canonSubject, display, c.value)
 
             // The model's own memory_save copy of the statement may already be waiting (live Android run 46803336826:
             // "allergic to penicillin" waited once from the tool; extraction would have queued it a second time).
             val waiting = if (needsConfirmation) findWaitingCopy(spaceId, canonSubject, c.value, display) else null
 
+            val isNearDuplicate = existing != null &&
+                matching == null &&
+                isNearDuplicateText(existing.display_text, existing.value_text, display, c.value)
+
             when {
                 needsConfirmation && waiting != null &&
                     (waiting.sensitivity == MemorySensitivity.SENSITIVE.wire || sensitivity == MemorySensitivity.NORMAL) -> {
                     results += ExtractionOutcome.Applied(ExtractionOp.ASK, waiting.toDomain())
+                }
+                isNearDuplicate && existing != null -> {
+                    // Merge near-identical memories (e.g. an explicit 100% memory_save and a slightly shorter 80%
+                    // auto-extracted copy) instead of stacking duplicate cards.
+                    val existingNormLen = comparableMemoryText(existing.display_text).length
+                    val incomingNormLen = comparableMemoryText(display).length
+                    val shouldUpgrade = incomingNormLen > existingNormLen + 4 && c.confidence >= existing.confidence
+                    if (shouldUpgrade) {
+                        val updated = store.memories.updateValue(
+                            existing.id,
+                            c.value.trim(),
+                            display.trim(),
+                            maxOf(existing.confidence, c.confidence),
+                            byActor = "auto",
+                            reason = c.reason ?: "merged_near_duplicate",
+                        ).toDomain()
+                        retireSettledPending(spaceId, updated, earlier = existing)
+                        results += ExtractionOutcome.Applied(ExtractionOp.UPDATE, updated)
+                    } else {
+                        store.memories.touchUsed(existing.id)
+                        results += ExtractionOutcome.Applied(ExtractionOp.CONFIRM, store.memories.get(existing.id)!!.toDomain())
+                    }
                 }
                 needsConfirmation -> {
                     val pending = store.memories.create(
@@ -822,6 +848,50 @@ class MemoryExtractionProcessor(
                 PredicateCanonicalizer.canonicalPredicate(row.predicate) == canonPredicate &&
                 ArabicNormalizer.normalizeText(row.value_text) == wanted
         }
+    }
+
+    /**
+     * Detects an existing active memory that says essentially the same thing as [display]/[value]
+     * (for instance an explicit 100% `memory_save` and a slightly shorter 80% auto-extracted summary
+     * with a different predicate slug), preventing stacked near-duplicate cards in Memory.
+     */
+    private fun findNearDuplicateActive(
+        spaceId: SpaceId,
+        type: MemoryType,
+        canonSubject: String,
+        display: String,
+        value: String,
+    ): Memory_item? {
+        val visible = store.memories.listVisible(spaceId.value, memoryService.isIsolated(spaceId), MemoryStatus.ACTIVE.wire)
+        val newestFirst = visible.sortedByDescending { it.confidence }
+        return newestFirst.firstOrNull { row ->
+            val sameSubjectOrType =
+                PredicateCanonicalizer.canonicalSubject(row.subject) == canonSubject ||
+                    row.type.equals(type.wire, ignoreCase = true)
+            sameSubjectOrType && isNearDuplicateText(row.display_text, row.value_text, display, value)
+        }
+    }
+
+    internal fun isNearDuplicateText(
+        existingDisplay: String,
+        existingValue: String,
+        incomingDisplay: String,
+        incomingValue: String,
+    ): Boolean {
+        val aDisp = comparableMemoryText(existingDisplay)
+        val bDisp = comparableMemoryText(incomingDisplay)
+        if (aDisp.isNotEmpty() && bDisp.isNotEmpty()) {
+            if (aDisp == bDisp) return true
+            if (minOf(aDisp.length, bDisp.length) >= 24 && (aDisp in bDisp || bDisp in aDisp)) return true
+        }
+        val aToks = meaningfulTokens("$existingDisplay $existingValue").toSet()
+        val bToks = meaningfulTokens("$incomingDisplay $incomingValue").toSet()
+        val minSize = minOf(aToks.size, bToks.size)
+        if (minSize < 4) return false
+        val shared = aToks.count { it in bToks }
+        val containment = shared.toDouble() / minSize.toDouble()
+        val dice = (2.0 * shared.toDouble()) / (aToks.size + bToks.size).toDouble()
+        return containment >= 0.85 || dice >= 0.80
     }
 
     private fun findMatchingActive(

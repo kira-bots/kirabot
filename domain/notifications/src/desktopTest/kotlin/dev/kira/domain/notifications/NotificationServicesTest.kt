@@ -321,4 +321,21 @@ class NotificationServicesTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun notificationErrorHumanizerNeverExposesRawJsonParserErrors() {
+        val enBody = NotificationErrorHumanizer.failureBody(
+            "E2E Offline Trigger Routine",
+            "invalid routine steps JSON: unsupported routine step kind 'notify'",
+        )
+        assertTrue("JSON" !in enBody && "unsupported routine step" !in enBody)
+        assertTrue("configuration needs attention" in enBody)
+
+        val arTitle = NotificationErrorHumanizer.failureTitle("سعر البيتكوين")
+        val arBody = NotificationErrorHumanizer.failureBody(
+            "سعر البيتكوين",
+            "invalid routine steps JSON: unsupported routine step kind 'notify'",
+        )
+        assertTrue("(failed)" !in arTitle && NotificationErrorHumanizer.containsArabic(arTitle))
+        assertTrue("JSON" !in arBody && NotificationErrorHumanizer.containsArabic(arBody))
+    }
 }

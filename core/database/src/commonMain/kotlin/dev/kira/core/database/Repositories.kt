@@ -755,8 +755,13 @@ class RunRepository internal constructor(private val store: KiraStore) {
     }
 
     fun finishToolCall(id: String, spaceId: String, status: String, resultPartRef: String?, durationMs: Long?) = store.write {
-        db.runQueries.finishToolCall(status = status, result_part_ref = resultPartRef, duration_ms = durationMs, now = now, id = id)
-        event(spaceId, "tool_call", id, "state", buildJsonObject { put("to", status); put("duration_ms", durationMs) })
+        val dbStatus = if (status in ALLOWED_TOOL_CALL_STATUSES) status else "failed"
+        db.runQueries.finishToolCall(status = dbStatus, result_part_ref = resultPartRef, duration_ms = durationMs, now = now, id = id)
+        event(spaceId, "tool_call", id, "state", buildJsonObject { put("to", dbStatus); put("duration_ms", durationMs) })
+    }
+
+    companion object {
+        private val ALLOWED_TOOL_CALL_STATUSES = setOf("pending", "running", "succeeded", "failed", "denied", "cancelled")
     }
 
     fun toolCalls(runId: String): List<Tool_call> = store.db.runQueries.toolCallsForRun(runId).executeAsList()

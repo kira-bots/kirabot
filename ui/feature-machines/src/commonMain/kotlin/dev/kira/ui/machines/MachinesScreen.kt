@@ -357,7 +357,10 @@ fun MachinesScreen(
                     }
                     val transportBadge: Pair<String, KiraPillTone>? = when {
                         d.transportMode == "relay" -> stringResource(Res.string.daemon_badge_relay) to KiraPillTone.ACCENT
-                        d.transportMode == "ssh_tunnel" || d.viaSshTunnel -> stringResource(Res.string.daemon_badge_ssh_tunnel) to KiraPillTone.ACCENT
+                        d.transportMode == "relay_offline" || d.relayUrl.isNotBlank() ->
+                            stringResource(Res.string.daemon_badge_relay) to (if (isOnline) KiraPillTone.ACCENT else KiraPillTone.NEUTRAL)
+                        d.transportMode == "ssh_tunnel" || d.viaSshTunnel ->
+                            stringResource(Res.string.daemon_badge_ssh_tunnel) to (if (isOnline) KiraPillTone.ACCENT else KiraPillTone.NEUTRAL)
                         d.transportMode == "direct" && isOnline -> stringResource(Res.string.daemon_badge_direct) to KiraPillTone.NEUTRAL
                         else -> null
                     }

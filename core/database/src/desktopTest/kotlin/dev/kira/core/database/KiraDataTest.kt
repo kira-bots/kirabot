@@ -168,4 +168,16 @@ class KiraDataTest {
         assertEquals(42L, calls.single().durationMs)
         assertEquals(model, scope.run(model.id).getOrNull())
     }
+
+    @Test fun finishToolCallNormalizesPartialFailureForSqliteCheckConstraint() = runTest {
+        val scope = data.inSpace(personal)
+        val chat = scope.createChat().getOrNull()!!
+        val user = store.messages.insertUserMessage(chat.id.value, "c-partial", "batch").message
+        val run = store.runs.start(chat.id.value, user.id)
+        val call = store.runs.startToolCall(run.id, "tool_batch", """{"calls":[]}""", tainted = false)
+        // Must not throw SQLite CHECK constraint failure on status="partial_failure"
+        store.runs.finishToolCall(call.id, run.space_id, "partial_failure", resultPartRef = null, durationMs = 15)
+        val stored = store.runs.toolCalls(run.id).single()
+        assertEquals("failed", stored.status)
+    }
 }

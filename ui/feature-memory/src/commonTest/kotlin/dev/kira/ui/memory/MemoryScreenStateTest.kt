@@ -15,4 +15,12 @@ class MemoryScreenStateTest {
         assertTrue(state.pendingConfirmations.single().sensitive)
         assertTrue(state.pendingApprovals.single().tainted)
     }
+
+    @Test fun bidiIsolationWrapsHandlesAndLatinTokensInsideArabicText() {
+        val raw = "عبدالرحمن فهمي يقول إن حسابه الأساسي على تويتر هو @l1911l1."
+        val isolated = isolateBidiInlineTokens(raw)
+        assertTrue(isolated.contains("\u2066@l1911l1\u2069."))
+        val englishOnly = "Primary handle is @l1911l1."
+        assertEquals(englishOnly, isolateBidiInlineTokens(englishOnly))
+    }
 }

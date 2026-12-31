@@ -615,10 +615,10 @@ private fun AutoSelectionCard(picker: ModelPickerUi, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (picker.auto) palette.track else palette.card, shape)
+            .background(if (picker.auto) palette.selectedCard else palette.card, shape)
             .border(
-                width = if (picker.auto) 1.5.dp else 1.dp,
-                color = if (picker.auto) palette.ink else palette.line,
+                width = if (picker.auto) 1.25.dp else 0.75.dp,
+                color = if (picker.auto) palette.accentBorder else palette.line,
                 shape = shape,
             )
             .kiraClickable(
@@ -635,12 +635,12 @@ private fun AutoSelectionCard(picker: ModelPickerUi, onClick: () -> Unit) {
         Box(
             modifier = Modifier
                 .size(34.dp)
-                .background(if (picker.auto) palette.ink else palette.paper, CircleShape),
+                .background(if (picker.auto) palette.accentBg else palette.track, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             KiraVectorIcon(
                 kind = KiraIconKind.SPARKLES,
-                tint = if (picker.auto) palette.paper else palette.ink,
+                tint = if (picker.auto) palette.onAccent else Kira.colors.accent,
                 size = 16.dp,
             )
         }
@@ -664,10 +664,10 @@ private fun AutoSelectionCard(picker: ModelPickerUi, onClick: () -> Unit) {
         }
         if (picker.auto) {
             Box(
-                modifier = Modifier.size(22.dp).background(palette.ink, CircleShape),
+                modifier = Modifier.size(22.dp).background(palette.accentBg, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                KiraVectorIcon(kind = KiraIconKind.CHECK, tint = palette.paper, size = 13.dp)
+                KiraVectorIcon(kind = KiraIconKind.CHECK, tint = palette.onAccent, size = 13.dp)
             }
         }
     }
@@ -906,15 +906,13 @@ internal fun ModelRow(
                 onClick = onClick,
             )
             .background(
-                if (model.selected) palette.track
+                if (model.selected) palette.selectedCard
                 else palette.card,
             )
-            .then(
-                if (model.selected) {
-                    Modifier.border(width = 1.5.dp, color = palette.ink, shape = shape)
-                } else {
-                    Modifier
-                },
+            .border(
+                width = if (model.selected) 1.25.dp else 0.5.dp,
+                color = if (model.selected) palette.accentBorder else palette.line,
+                shape = shape,
             )
             .heightIn(min = 56.dp)
             .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -977,9 +975,14 @@ internal fun ModelRow(
                         Text(
                             text = keyLabel,
                             style = Kira.typography.caption.copy(fontWeight = if (isActiveKey) FontWeight.SemiBold else FontWeight.Medium),
-                            color = if (isActiveKey) palette.paper else palette.muted,
+                            color = if (isActiveKey) palette.onAccent else palette.badgeInk,
                             modifier = Modifier
-                                .background(if (isActiveKey) palette.ink else palette.paper, RoundedCornerShape(8.dp))
+                                .background(if (isActiveKey) palette.accentBg else palette.badgeBg, RoundedCornerShape(8.dp))
+                                .border(
+                                    width = if (isActiveKey) 0.75.dp else 0.5.dp,
+                                    color = if (isActiveKey) palette.accentBorder else palette.line,
+                                    shape = RoundedCornerShape(8.dp),
+                                )
                                 .kiraClickable(shape = RoundedCornerShape(8.dp), role = Role.Button) {
                                     onChooseKey?.invoke(targetKey) ?: onClick()
                                 }
@@ -991,10 +994,10 @@ internal fun ModelRow(
         }
         if (model.selected) {
             Box(
-                modifier = Modifier.size(22.dp).background(palette.ink, CircleShape),
+                modifier = Modifier.size(22.dp).background(palette.accentBg, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                KiraVectorIcon(kind = KiraIconKind.CHECK, tint = palette.paper, size = 13.dp)
+                KiraVectorIcon(kind = KiraIconKind.CHECK, tint = palette.onAccent, size = 13.dp)
             }
         }
     }
@@ -1006,9 +1009,9 @@ private fun Badge(label: String) {
     Text(
         text = label,
         style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
-        color = palette.ink,
+        color = palette.badgeInk,
         modifier = Modifier
-            .background(palette.paper, RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 3.dp),
+            .background(palette.badgeBg, RoundedCornerShape(6.dp))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
     )
 }

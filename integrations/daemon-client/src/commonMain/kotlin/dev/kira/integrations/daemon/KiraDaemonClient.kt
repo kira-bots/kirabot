@@ -106,6 +106,8 @@ class KiraDaemonClient(
     private val inFlightHealth = mutableMapOf<String, CompletableDeferred<HealthFlightOutcome>>()
     private val healthGenerations = mutableMapOf<String, Long>()
     private val recentHealth = mutableMapOf<String, Pair<Long, DaemonHostInfo>>()
+    /** Per-daemon exponential backoff `(nextRetryAtMs, consecutiveFailures)` when offline, preventing 503/SSH storms. */
+    private val offlineBackoff = mutableMapOf<String, Pair<Long, Int>>()
 
     override fun close() {
         val tunnels = stateLock.withLock {
@@ -195,14 +197,17 @@ class KiraDaemonClient(
 
     /**
      * Reports the active transport mode for [daemonId] so Workspaces UI shows an honest transport badge
-     * (`"relay"`, `"ssh_tunnel"`, `"direct"`, or `"offline"`).
+     * (`"relay"`, `"relay_offline"`, `"ssh_tunnel"`, `"direct"`, or `"offline"`).
      */
     fun transportModeFor(daemonId: String, status: String): String {
         val isOnline = status.equals("online", ignoreCase = true) || status.equals("connected", ignoreCase = true)
-        if (!isOnline) return "offline"
+        val storedRelay = relayUrlFor(daemonId)
+        val relayBound = isRelayPreferred(daemonId) || storedRelay != null
+        if (!isOnline) {
+            return if (relayBound) "relay_offline" else "offline"
+        }
         if (isRelayPreferred(daemonId)) return "relay"
         if (stateLock.withLock { activeTunnels.containsKey(daemonId) }) return "ssh_tunnel"
-        val storedRelay = relayUrlFor(daemonId)
         val endpoint = store.daemons.get(daemonId)?.endpoint_url?.trimEnd('/')
         if (storedRelay != null && (endpoint.isNullOrBlank() || endpoint.equals(storedRelay, ignoreCase = true))) {
             return "relay"
@@ -217,11 +222,51 @@ class KiraDaemonClient(
     /** Concise last transport/auth error recorded for [daemonId], cleared on the next successful call. */
     fun lastErrorFor(daemonId: String): String? = stateLock.withLock { lastErrors[daemonId] }
 
+    private fun isRelayDaemonOfflineError(error: KiraError): Boolean {
+        val raw = error.detail?.lowercase().orEmpty()
+        return error is KiraError.ProviderUnavailable &&
+            ("daemon_offline" in raw || "offline on kira link relay" in raw)
+    }
+
+    private fun recordOfflineFailure(daemonId: String) {
+        val now = clock.nowMillis()
+        stateLock.withLock {
+            val prev = offlineBackoff[daemonId]?.second ?: 0
+            val nextFailures = (prev + 1).coerceAtMost(5)
+            val delayMs = (3_000L shl (nextFailures - 1).coerceAtMost(3)).coerceAtMost(30_000L)
+            offlineBackoff[daemonId] = (now + delayMs) to nextFailures
+        }
+    }
+
+    private fun clearOfflineBackoff(daemonId: String) {
+        stateLock.withLock { offlineBackoff.remove(daemonId) }
+    }
+
+    private fun activeOfflineBackoffError(daemonId: String): KiraError? {
+        val now = clock.nowMillis()
+        return stateLock.withLock {
+            val entry = offlineBackoff[daemonId] ?: return@withLock null
+            if (now < entry.first) {
+                val msg = lastErrors[daemonId]
+                    ?: "Host daemon is offline — server may be restarting. Auto-reconnecting via Kira Link Relay."
+                KiraError.ProviderUnavailable(msg)
+            } else {
+                null
+            }
+        }
+    }
+
     private fun recordError(daemonId: String, error: KiraError) {
         val raw = error.detail?.trim().orEmpty().ifBlank { error.messageKey }
+        val lower = raw.lowercase()
         val friendly = when {
-            error is KiraError.Auth && ("ssh" in raw.lowercase() || "auth" in raw.lowercase()) ->
-                "SSH authentication failed — credentials may have rotated. Update SSH credentials or set a Kira Link Relay URL."
+            isRelayDaemonOfflineError(error) ->
+                "Host daemon is offline — server may be restarting. Auto-reconnecting via Kira Link Relay."
+            "connection reset" in lower || "disconnected" in lower || "refused" in lower ||
+                "timed out" in lower || "timeout" in lower || "unreachable" in lower || "broken pipe" in lower ->
+                "Host unreachable — server may be restarting. Auto-reconnecting…"
+            error is KiraError.Auth && ("ssh" in lower || "auth" in lower) ->
+                "SSH authentication failed — update SSH credentials or set a Kira Link Relay URL."
             else -> raw.take(180)
         }
         stateLock.withLock { lastErrors[daemonId] = friendly }
@@ -229,7 +274,10 @@ class KiraDaemonClient(
     }
 
     private fun clearError(daemonId: String) {
-        stateLock.withLock { lastErrors.remove(daemonId) }
+        stateLock.withLock {
+            lastErrors.remove(daemonId)
+            offlineBackoff.remove(daemonId)
+        }
     }
 
     fun setDefaultRelayUrl(relayUrl: String?) {
@@ -345,14 +393,17 @@ class KiraDaemonClient(
 
     /**
      * Forces a fresh connection attempt for [daemonId]: tears down any stale/half-open SSH tunnel,
-     * clears cached relay preference and health cache, refreshes allowed destinations, and runs `/v1/host`.
+     * clears cached health and offline backoff, refreshes allowed destinations, and runs `/v1/host`.
+     * Preserves Kira Link Relay preference when this daemon is relay-bound so reconnecting after a
+     * server reboot tries Kira Link Relay first instead of failing on stale SSH credentials.
      */
     suspend fun forceReconnect(daemonId: String): Outcome<DaemonHostInfo> {
         invalidateTunnel(daemonId)
-        setRelayPreferred(daemonId, false)
+        val wasRelayBound = isRelayPreferred(daemonId) || relayUrlFor(daemonId) != null
+        clearOfflineBackoff(daemonId)
         stateLock.withLock { recentHealth.remove(daemonId) }
         syncDestinations()
-        return healthInternal(daemonId, probeDirectFirst = true, bypassCache = true)
+        return healthInternal(daemonId, probeDirectFirst = !wasRelayBound, bypassCache = true)
     }
 
     /**
@@ -708,6 +759,7 @@ class KiraDaemonClient(
                     return Outcome.Success(cached.second)
                 }
             }
+            activeOfflineBackoffError(daemonId)?.let { return Outcome.Failure(it) }
         }
         while (true) {
             val (deferred, isLeader, probeGen) = stateLock.withLock {
@@ -772,6 +824,7 @@ class KiraDaemonClient(
         ) {
             is Outcome.Failure -> {
                 recordError(daemonId, r.error)
+                recordOfflineFailure(daemonId)
                 store.daemons.updateStatus(daemonId, status = "offline")
                 return r
             }
@@ -887,6 +940,7 @@ class KiraDaemonClient(
     ): Outcome<List<DaemonEventRecord>> {
         val daemon = store.daemons.get(daemonId)
             ?: return Outcome.Failure(KiraError.InvalidRequest("unknown paired daemon $daemonId"))
+        activeOfflineBackoffError(daemonId)?.let { return Outcome.Failure(it) }
         val clamped = limit.coerceIn(1, 1000)
         val pathAndQuery = "/v1/events?after=$afterSeq&limit=$clamped"
         val resp = when (
@@ -901,6 +955,7 @@ class KiraDaemonClient(
             is Outcome.Failure -> {
                 if (isTransportConnectivityError(r.error) || r.error is KiraError.Auth) {
                     recordError(daemonId, r.error)
+                    recordOfflineFailure(daemonId)
                     if (daemon.status.equals("online", ignoreCase = true)) {
                         store.daemons.updateStatus(daemonId, status = "offline")
                     }
@@ -1513,10 +1568,16 @@ class KiraDaemonClient(
             probeDirectFirst = probeDirectFirst,
             idempotent = idempotent,
         )
-        if (first is Outcome.Success) return first
+        if (first is Outcome.Success) {
+            clearOfflineBackoff(daemon.id)
+            return first
+        }
         // Never auto-retry non-idempotent POST mutations with a fresh nonce after an ambiguous timeout or drop.
         if (!idempotent) return first
         val firstErr = (first as Outcome.Failure).error
+        // When the Kira Link Relay definitively reported `daemon_offline`, retrying 100ms later only hammers
+        // the relay & SSH gateway; let the caller's backoff retry cleanly once the server finishes booting.
+        if (isRelayDaemonOfflineError(firstErr)) return first
         if (!isTransportConnectivityError(firstErr)) return first
 
         // Recycle any potentially half-open SSH forward before retrying with a fresh Ed25519 nonce.
@@ -1572,6 +1633,7 @@ class KiraDaemonClient(
                     ))
             )
 
+        var firstRelayFailure: Outcome.Failure? = null
         if (preferRelayFirst) {
             var relayed = sendViaRelay(
                 nodeId = daemon.id,
@@ -1610,6 +1672,9 @@ class KiraDaemonClient(
                 (isRelayPreferred(daemon.id) || relayUrlFor(daemon.id) != null)
             ) {
                 return relayed
+            }
+            if (relayed is Outcome.Failure) {
+                firstRelayFailure = relayed
             }
         }
 
@@ -1689,7 +1754,14 @@ class KiraDaemonClient(
                 setRelayPreferred(daemon.id, true)
                 return relayed
             }
-            if (relayUrlFor(daemon.id) != null) return relayed
+            if (relayed is Outcome.Failure && (relayUrlFor(daemon.id) != null || isRelayDaemonOfflineError(relayed.error))) {
+                return relayed
+            }
+        }
+        // If Kira Link Relay already reported `daemon_offline` and the SSH fallback also failed, surface
+        // the honest relay offline status rather than blaming rotated SSH credentials.
+        if (firstRelayFailure != null && isRelayDaemonOfflineError(firstRelayFailure.error)) {
+            return firstRelayFailure
         }
         return directOutcome
     }

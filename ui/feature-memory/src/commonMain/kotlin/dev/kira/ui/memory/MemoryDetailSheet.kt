@@ -45,7 +45,9 @@ import dev.kira.ui.designsystem.i18n.LocalKiraLanguage
 import dev.kira.ui.designsystem.i18n.LocalKiraStrings
 import dev.kira.ui.designsystem.i18n.localizedSpaceName
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.memory_confidence_fmt
 import dev.kira.ui.designsystem.resources.memory_detail_close
+import kotlin.math.roundToInt
 import dev.kira.ui.designsystem.resources.memory_detail_date_time
 import dev.kira.ui.designsystem.resources.memory_detail_edit
 import dev.kira.ui.designsystem.resources.memory_detail_history
@@ -308,7 +310,7 @@ private fun MemoryValueEditor(
 @Composable
 private fun MemoryDetailContent(detail: MemoryDetailUi, onOpenSource: (String, String?) -> Unit) {
     if (detail.displayText.isNotBlank() && detail.displayText != detail.value) {
-        DetailText(detail.displayText)
+        DetailText(isolateBidiInlineTokens(detail.displayText))
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         KiraStatusPill(memoryTypeLabel(detail.type), tone = KiraPillTone.ACCENT)
@@ -321,12 +323,15 @@ private fun MemoryDetailContent(detail: MemoryDetailUi, onOpenSource: (String, S
         } else {
             KiraStatusPill(stringResource(Res.string.active), tone = KiraPillTone.SUCCESS)
         }
+        detail.confidence?.takeIf { it in 0.0..1.0 }?.let { conf ->
+            KiraStatusPill(stringResource(Res.string.memory_confidence_fmt, (conf * 100).roundToInt()))
+        }
         if (detail.sensitive) KiraStatusPill(stringResource(Res.string.sensitive), tone = KiraPillTone.DANGER)
         if (detail.pinned) KiraStatusPill(stringResource(Res.string.memory_detail_pinned), tone = KiraPillTone.NEUTRAL)
     }
     DetailField(
         Res.string.memory_detail_value,
-        detail.value,
+        isolateBidiInlineTokens(detail.value),
         valueModifier = Modifier.testTag("memory.detail.value"),
     )
     DetailField(Res.string.memory_detail_space, localizedSpaceName(detail.spaceName))

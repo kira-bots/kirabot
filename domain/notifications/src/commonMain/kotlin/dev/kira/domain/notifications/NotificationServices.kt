@@ -149,6 +149,63 @@ interface BackgroundSchedulerPort {
     suspend fun cancel(kind: BackgroundJobKind)
 }
 
+/**
+ * Maps raw technical/parser/HTTP errors into concise, human-friendly EN/AR notification copy
+ * so lock-screen alerts never expose stack traces, JSON errors, or internal field names.
+ */
+object NotificationErrorHumanizer {
+    private val ARABIC_REGEX = Regex("""[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]""")
+
+    fun containsArabic(text: String): Boolean = ARABIC_REGEX.containsMatchIn(text)
+
+    fun failureTitle(name: String): String {
+        val label = name.trim().ifBlank { "Kira Routine" }
+        return if (containsArabic(label)) "$label — تعذر التشغيل" else "$label — Needs attention"
+    }
+
+    fun failureBody(contextTitle: String, rawError: String?): String {
+        val ar = containsArabic(contextTitle)
+        val lower = rawError.orEmpty().lowercase()
+        return when {
+            "invalid routine steps" in lower ||
+                "unsupported routine step" in lower ||
+                "invalid cron" in lower ||
+                "invalid timezone" in lower ||
+                "serde" in lower ||
+                "json" in lower ||
+                "missing required" in lower ->
+                if (ar) {
+                    "تحتاج إعدادات هذه الأتمتة إلى مراجعة. افتح كيرا لعرض التفاصيل."
+                } else {
+                    "This routine's configuration needs attention. Open Kira to view details."
+                }
+
+            "401" in lower || "403" in lower || "unauthorized" in lower || "forbidden" in lower ||
+                "revoked" in lower || "expired" in lower || "authentication" in lower || "denied" in lower ->
+                if (ar) {
+                    "انتهت صلاحية الإذن أو تحتاج إعادة موافقة. افتح كيرا للمراجعة."
+                } else {
+                    "Authorization expired or needs re-approval. Open Kira to review."
+                }
+
+            "timed out" in lower || "timeout" in lower || "connection" in lower || "network" in lower ||
+                "unreachable" in lower || "502" in lower || "503" in lower || "504" in lower || "429" in lower ->
+                if (ar) {
+                    "مشكلة اتصال مؤقتة. سيعيد كيرا المحاولة تلقائياً."
+                } else {
+                    "Temporary connection issue. Kira will retry on the next run."
+                }
+
+            else ->
+                if (ar) {
+                    "تعذر إكمال التشغيل هذه المرة. افتح كيرا لعرض التفاصيل."
+                } else {
+                    "Couldn't complete this run. Open Kira to view details."
+                }
+        }
+    }
+}
+
 /** Quiet hours, reminder sound style, and lock-screen redaction policy (T-R1-NOTIF-01, AT-NOTIFY-02). */
 data class QuietHoursPolicy(
     val enabled: Boolean = false,

@@ -17,6 +17,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -914,6 +915,46 @@ private fun scriptObjSchema(
     if (required.isNotEmpty()) put("required", JsonArray(required.map(::JsonPrimitive)))
 }
 
+/**
+ * Parse a JSON object parameter that may arrive either as a [JsonObject] or as a JSON-encoded
+ * object string (e.g. `"{\"ENV_VAR\":\"secret_name\"}"` or `"{}"`), which occurs when provider
+ * schema sanitizers convert empty-property `type: "object"` fields to `STRING`.
+ *
+ * - Missing, [JsonNull], or blank string -> `Outcome.Success(null)`
+ * - `{}` or `"{}"` -> `Outcome.Success(JsonObject(emptyMap()))` (explicit clear)
+ * - Malformed JSON string or non-object value -> `Outcome.Failure(InvalidRequest)` (never silently dropped)
+ */
+internal fun parseJsonObjectParam(el: JsonElement?, fieldName: String): Outcome<JsonObject?> {
+    if (el == null || el is JsonNull) return Outcome.Success(null)
+    return when (el) {
+        is JsonObject -> Outcome.Success(el)
+        is JsonPrimitive -> {
+            if (!el.isString) {
+                return Outcome.Failure(
+                    KiraError.InvalidRequest("$fieldName must be a JSON object or JSON-encoded object string"),
+                )
+            }
+            val trimmed = el.content.trim()
+            if (trimmed.isEmpty()) return Outcome.Success(null)
+            val parsed = runCatching { Json.parseToJsonElement(trimmed) }.getOrElse { e ->
+                return Outcome.Failure(
+                    KiraError.InvalidRequest("$fieldName must be a valid JSON object string: ${e.message}"),
+                )
+            }
+            if (parsed is JsonObject) {
+                Outcome.Success(parsed)
+            } else {
+                Outcome.Failure(
+                    KiraError.InvalidRequest("$fieldName JSON string must decode to a JSON object"),
+                )
+            }
+        }
+        else -> Outcome.Failure(
+            KiraError.InvalidRequest("$fieldName must be a JSON object or JSON-encoded object string"),
+        )
+    }
+}
+
 class KiraScriptSaveTool(private val service: ScriptToolService) : KiraTool {
     override val name = "kira_script_save"
     override val description = "Save a reusable parameterized deterministic script so future requests run in 1 fast tool call instead of repeating multi-step browsing/fetching/MCP reads. Supports target='local' (http_get/tool/mcp_call/extract/assert/format — can call any registered MCP or native tool like t3_thread_read), target='browser' (browser_open/wait/interact/fill_secret/snapshot/tool/extract/assert/format), or target='daemon' (sh/bash/python3/node script on paired kira-daemon)."
@@ -959,11 +1000,20 @@ class KiraScriptSaveTool(private val service: ScriptToolService) : KiraTool {
         val desc = args["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val target = args["target"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val stepsJson = (args["steps"] as? JsonArray)?.toString() ?: "[]"
-        val inputSchemaJson = (args["input_schema"] as? JsonObject)?.toString() ?: """{"type":"object","properties":{}}"""
+        val inputSchemaJson = (parseJsonObjectParam(args["input_schema"], "input_schema") as? Outcome.Success)
+            ?.value?.toString() ?: """{"type":"object","properties":{}}"""
         val source = args["source"]?.jsonPrimitive?.contentOrNull
         val runtime = args["runtime"]?.jsonPrimitive?.contentOrNull ?: "sh"
         val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
-        val secretEnvBindings = args["secret_env_bindings"] as? JsonObject
+        val secretEnvBindings = when (
+            val parsed = parseJsonObjectParam(
+                args["secret_env_bindings"] ?: args["secretEnvBindings"],
+                "secret_env_bindings",
+            )
+        ) {
+            is Outcome.Failure -> return ToolOutcome.Error("invalid_args", parsed.error.detail ?: parsed.error.messageKey)
+            is Outcome.Success -> parsed.value
+        }
 
         if (ctx.isTainted) {
             return ToolOutcome.ProposedEffect(
@@ -1263,7 +1313,15 @@ class KiraScriptPatchTool(private val service: ScriptToolService) : KiraTool {
         val edits = args["edits"] as? JsonArray
         val dryRun = args["dry_run"]?.jsonPrimitive?.booleanOrNull ?: false
         val ifMatchSha256 = args["if_match_sha256"]?.jsonPrimitive?.contentOrNull
-        val secretEnvBindings = args["secret_env_bindings"] as? JsonObject
+        val secretEnvBindings = when (
+            val parsed = parseJsonObjectParam(
+                args["secret_env_bindings"] ?: args["secretEnvBindings"],
+                "secret_env_bindings",
+            )
+        ) {
+            is Outcome.Failure -> return ToolOutcome.Error("invalid_args", parsed.error.detail ?: parsed.error.messageKey)
+            is Outcome.Success -> parsed.value
+        }
         val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
         if ((edits == null || edits.isEmpty()) && (oldText.isEmpty() || newText == null) && secretEnvBindings == null) {
             return ToolOutcome.Error("invalid_args", "kira_script_patch requires old_text + new_text, edits[], or secret_env_bindings")
@@ -1365,8 +1423,17 @@ class KiraScriptUpdateTool(private val service: ScriptToolService) : KiraTool {
         val nextRuntime = (args["runtime"]?.jsonPrimitive?.contentOrNull ?: existing.daemonRuntime).trim().lowercase().ifEmpty { "sh" }
         val nextName = args["name"]?.jsonPrimitive?.contentOrNull ?: existing.name
         val nextDesc = args["description"]?.jsonPrimitive?.contentOrNull ?: existing.description
-        val nextInputSchema = (args["input_schema"] as? JsonObject)?.toString() ?: existing.inputSchemaJson
-        val secretEnvBindings = args["secret_env_bindings"] as? JsonObject
+        val nextInputSchema = (parseJsonObjectParam(args["input_schema"], "input_schema") as? Outcome.Success)
+            ?.value?.toString() ?: existing.inputSchemaJson
+        val secretEnvBindings = when (
+            val parsed = parseJsonObjectParam(
+                args["secret_env_bindings"] ?: args["secretEnvBindings"],
+                "secret_env_bindings",
+            )
+        ) {
+            is Outcome.Failure -> return ToolOutcome.Error("invalid_args", parsed.error.detail ?: parsed.error.messageKey)
+            is Outcome.Success -> parsed.value
+        }
         val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
         if (ctx.isTainted) {
             return ToolOutcome.ProposedEffect(
@@ -1475,7 +1542,7 @@ fun scriptPatchEffectExecutor(service: ScriptToolService): EffectExecutor = Effe
     val replaceAll = root["replace_all"]?.jsonPrimitive?.booleanOrNull ?: false
     val edits = root["edits"] as? JsonArray
     val ifMatchSha = root["if_match_sha256"]?.jsonPrimitive?.contentOrNull
-    val secretEnvBindings = root["secret_env_bindings"] as? JsonObject
+    val secretEnvBindings = (parseJsonObjectParam(root["secret_env_bindings"] ?: root["secretEnvBindings"], "secret_env_bindings") as? Outcome.Success)?.value
     val daemonId = root["daemon_id"]?.jsonPrimitive?.contentOrNull
     when (val res = service.patchScript(id, oldText, newText, replaceAll, daemonId, edits, dryRun = false, ifMatchSha256 = ifMatchSha, secretEnvBindings = secretEnvBindings)) {
         is Outcome.Success -> DispatchResult.Succeeded(res.value.toString().take(3_500))
@@ -1497,7 +1564,7 @@ fun scriptSaveEffectExecutor(service: ScriptToolService): EffectExecutor = Effec
         daemonSource = root["source"]?.jsonPrimitive?.contentOrNull,
         daemonRuntime = root["runtime"]?.jsonPrimitive?.contentOrNull ?: "sh",
         daemonId = root["daemon_id"]?.jsonPrimitive?.contentOrNull,
-        secretEnvBindings = root["secret_env_bindings"] as? JsonObject,
+        secretEnvBindings = (parseJsonObjectParam(root["secret_env_bindings"] ?: root["secretEnvBindings"], "secret_env_bindings") as? Outcome.Success)?.value,
     )
     when (res) {
         is Outcome.Success -> DispatchResult.Succeeded("Saved script '${res.value.id}' (${res.value.target}).")

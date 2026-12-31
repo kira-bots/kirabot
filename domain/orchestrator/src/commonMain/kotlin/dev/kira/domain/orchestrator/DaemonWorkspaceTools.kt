@@ -376,6 +376,15 @@ class DaemonScheduleCreateTool(
 
         val originChatId = args["origin_chat_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             ?: ctx.chatId.value
+        val secretEnvBindings = when (
+            val parsedBindings = parseJsonObjectParam(
+                args["secret_env_bindings"] ?: args["secretEnvBindings"],
+                "secret_env_bindings",
+            )
+        ) {
+            is Outcome.Failure -> return ToolOutcome.Error("invalid_args", parsedBindings.error.detail ?: parsedBindings.error.messageKey)
+            is Outcome.Success -> parsedBindings.value
+        }
 
         val rpcParams = buildJsonObject {
             put("routine_id", routineId)
@@ -397,7 +406,7 @@ class DaemonScheduleCreateTool(
             args["effort"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { put("effort", it) }
             args["system_prompt"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { put("system_prompt", it) }
             args["pass_event_payload"]?.jsonPrimitive?.booleanOrNull?.let { put("pass_event_payload", it) }
-            (args["secret_env_bindings"] as? JsonObject)?.takeIf { it.isNotEmpty() }?.let { put("secret_env_bindings", it) }
+            secretEnvBindings?.let { put("secret_env_bindings", it) }
             args["max_steps"]?.jsonPrimitive?.intOrNull?.let { put("max_steps", it) }
             args["max_runs_per_hour"]?.jsonPrimitive?.intOrNull?.let { put("max_runs_per_hour", it) }
             args["daily_token_budget"]?.jsonPrimitive?.longOrNull?.let { put("daily_token_budget", it) }
@@ -462,7 +471,7 @@ class DaemonScheduleCreateTool(
 
         val fetchUrl = args["fetch_url"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val scriptId = args["script_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-        val scriptArgs = (args["script_args"] as? JsonObject) ?: JsonObject(emptyMap())
+        val scriptArgs = (parseJsonObjectParam(args["script_args"], "script_args") as? Outcome.Success)?.value ?: JsonObject(emptyMap())
         val message = args["message"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val prompt = args["prompt"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val provider = args["provider"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
@@ -914,7 +923,7 @@ class DaemonMcpCallTool(
         if (serverId.isEmpty() || toolName.isEmpty()) {
             return ToolOutcome.Error("invalid_args", "server_id and tool_name are required")
         }
-        val toolArgs = (args["arguments"] as? JsonObject) ?: JsonObject(emptyMap())
+        val toolArgs = (parseJsonObjectParam(args["arguments"], "arguments") as? Outcome.Success)?.value ?: JsonObject(emptyMap())
         return ToolOutcome.ProposedEffect(
             request = EffectRequest(
                 spaceId = ctx.spaceId,
@@ -974,7 +983,7 @@ fun daemonMcpCallEffectExecutor(bridge: DaemonBridgePort): EffectExecutor = Effe
     val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
     val serverId = args["server_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
     val toolName = args["tool_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-    val toolArgs = (args["arguments"] as? JsonObject) ?: JsonObject(emptyMap())
+    val toolArgs = (parseJsonObjectParam(args["arguments"], "arguments") as? Outcome.Success)?.value ?: JsonObject(emptyMap())
     if (daemonId.isBlank() || serverId.isBlank() || toolName.isBlank()) {
         return@EffectExecutor DispatchResult.Failed("missing daemon_id, server_id, or tool_name")
     }

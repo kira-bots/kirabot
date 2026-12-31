@@ -665,4 +665,93 @@ class ScriptToolsAndEfficiencyTest {
         assertTrue("secret_env_bindings" in updateProps)
         broker.close()
     }
+
+    @Test
+    fun jsonStringifiedSecretEnvBindingsParsedAcrossSavePatchAndUpdate() = runTest {
+        val store = openTestStore()
+        val broker = EgressBroker(DestinationPolicy(), InMemoryEgressLog())
+        val daemonBridge = FakeDaemonBridge()
+        store.upsertPairedDaemon(
+            id = "node_sec01",
+            label = "oblien",
+            endpointUrl = "https://oblien.example.com:8443",
+            spkiSha256 = "a".repeat(64),
+            hostPubkeyHex = "b".repeat(64),
+            status = "online",
+            version = "0.2.6-rc.3",
+            osArch = "linux-x86_64",
+            lastSeenAt = 1_700_000_000_000L,
+            enabled = true,
+        )
+        val registry = ToolRegistry()
+        val scriptService = ScriptToolService(
+            store = store,
+            broker = broker,
+            daemonBridge = daemonBridge,
+            toolLookup = { registry.get(it) },
+            clock = KiraClock { 1_700_000_000_000L },
+        )
+        registerScriptTools(registry, scriptService)
+
+        // 1. Save with JSON-encoded string secret_env_bindings (as emitted by Gemini schema sanitizer).
+        assertIs<ToolOutcome.Result>(
+            registry.get("kira_script_save")!!.invoke(
+                testCtx(),
+                buildJsonObject {
+                    put("id", "sec_str_test")
+                    put("name", "Secret String Test")
+                    put("description", "Verifies JSON-stringified bindings")
+                    put("target", "daemon")
+                    put("runtime", "sh")
+                    put("source", "echo \$TEST_TOKEN")
+                    put("secret_env_bindings", """{"TEST_TOKEN":"tmp_bind_test_val"}""")
+                },
+            ),
+        )
+        val saveCall = daemonBridge.rpcLog.last()
+        assertEquals("scripts.save", saveCall.first)
+        assertEquals("tmp_bind_test_val", saveCall.second["secret_env_bindings"]?.jsonObject?.get("TEST_TOKEN")?.jsonPrimitive?.content)
+
+        // 2. Patch with ONLY JSON-encoded string secret_env_bindings (no text edits).
+        assertIs<ToolOutcome.Result>(
+            registry.get("kira_script_patch")!!.invoke(
+                testCtx(),
+                buildJsonObject {
+                    put("id", "sec_str_test")
+                    put("secret_env_bindings", """{"TEST_TOKEN":"tmp_bind_v2"}""")
+                },
+            ),
+        )
+        val patchCall = daemonBridge.rpcLog.last()
+        assertEquals("scripts.patch", patchCall.first)
+        assertEquals("tmp_bind_v2", patchCall.second["secret_env_bindings"]?.jsonObject?.get("TEST_TOKEN")?.jsonPrimitive?.content)
+
+        // 3. Update omitting source & clearing bindings with "{}" JSON string.
+        assertIs<ToolOutcome.Result>(
+            registry.get("kira_script_update")!!.invoke(
+                testCtx(),
+                buildJsonObject {
+                    put("id", "sec_str_test")
+                    put("description", "Updated without source")
+                    put("secret_env_bindings", "{}")
+                },
+            ),
+        )
+        val updateCall = daemonBridge.rpcLog.last()
+        assertEquals("scripts.save", updateCall.first)
+        assertEquals("echo \$TEST_TOKEN", updateCall.second["source"]?.jsonPrimitive?.content)
+        assertEquals(JsonObject(emptyMap()), updateCall.second["secret_env_bindings"]?.jsonObject)
+
+        // 4. Malformed JSON string fails loudly with invalid_args (never silently ignored).
+        val malformed = registry.get("kira_script_patch")!!.invoke(
+            testCtx(),
+            buildJsonObject {
+                put("id", "sec_str_test")
+                put("secret_env_bindings", "{not valid json")
+            },
+        )
+        assertIs<ToolOutcome.Error>(malformed)
+        assertEquals("invalid_args", malformed.code)
+        broker.close()
+    }
 }

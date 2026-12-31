@@ -19,6 +19,7 @@ import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 /** End-to-end post-approval dispatch, startup sweep, and WAITING_APPROVAL run resumption (Issue #12). */
 class EffectDispatcherTest {

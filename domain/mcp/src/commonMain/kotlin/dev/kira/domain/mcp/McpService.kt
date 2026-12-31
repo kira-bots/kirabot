@@ -1069,7 +1069,7 @@ class McpServerService(
                     put("transport", "stdio")
                     put("command", spec.command)
                     put("args", buildJsonArray { spec.args.forEach { add(JsonPrimitive(it)) } })
-                    if (!spec.workingDir.isNullOrBlank()) put("cwd", spec.workingDir)
+                    if (spec.workingDirectory.isNotBlank()) put("cwd", spec.workingDirectory)
                     if (envObj != null && envObj.isNotEmpty()) put("env", envObj)
                     put("enabled", srv.enabled != 0L)
                 },

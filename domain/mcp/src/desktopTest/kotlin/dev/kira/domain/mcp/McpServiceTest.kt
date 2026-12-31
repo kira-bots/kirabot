@@ -27,6 +27,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.nio.file.Files
 import kotlin.test.Test
@@ -894,7 +895,7 @@ class McpServiceTest {
             )
 
             // Full Autonomy auto-approves ASK on trusted unchanged server, while still blocking DENY & digest_changed!
-            val autoSvc = McpServerService(store, secrets, client, allowAllPolicy, clock, fullAutonomyEnabled = { true })
+            val autoSvc = McpServerService(store, secrets, fakeClient, DestinationPolicy(), fullAutonomyEnabled = { true })
             autoSvc.setServerTrusted(spaceId, srv.id, trusted = true)
             autoSvc.setToolPolicy(spaceId, srv.id, "t3_thread_create", McpToolPolicyKind.ASK)
             val autoReg = ToolRegistry()
@@ -916,10 +917,11 @@ class McpServiceTest {
             )
 
             // buildDaemonSyncParams exports remote_url/url + auth_token cleanly for daemon sync.
-            val syncParams = assertIs<Outcome.Success<JsonObject>>(autoSvc.buildDaemonSyncParams(srv.id)).value
-            assertEquals(srv.id, syncParams["server_id"]?.jsonPrimitive?.content)
-            assertEquals("https://t3.example.com/mcp", syncParams["remote_url"]?.jsonPrimitive?.content)
-            assertEquals("https://t3.example.com/mcp", syncParams["url"]?.jsonPrimitive?.content)
+            val authedSrv = (autoSvc.addServer("t3code-authed", McpTransportKind.HTTP, "https://t3.example.test/mcp", McpAuthKind.HEADER, "tok-t3") as Outcome.Success).value
+            val syncParams = assertIs<Outcome.Success<JsonObject>>(autoSvc.buildDaemonSyncParams(authedSrv.id)).value
+            assertEquals(authedSrv.id, syncParams["server_id"]?.jsonPrimitive?.content)
+            assertEquals("https://t3.example.test/mcp", syncParams["remote_url"]?.jsonPrimitive?.content)
+            assertEquals("https://t3.example.test/mcp", syncParams["url"]?.jsonPrimitive?.content)
             assertEquals("tok-t3", syncParams["auth_token"]?.jsonPrimitive?.content)
         } finally {
             store.close()

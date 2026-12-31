@@ -48,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -894,6 +895,7 @@ fun MemoryScreen(
                                                 textDirection = TextDirection.Content,
                                             ),
                                             color = Kira.colors.onSurface,
+                                            modifier = Modifier.clearAndSetSemantics {},
                                         )
                                     }
                                 }

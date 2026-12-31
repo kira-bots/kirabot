@@ -430,7 +430,7 @@ fun ChatsDirectoryScreen(
                         colors = if (colors.isDark) {
                             listOf(
                                 colors.primary.copy(alpha = if (homeSelected) 0.24f else 0.16f),
-                                KiraLayers.cardElevated,
+                                colors.surfaceElevated,
                             )
                         } else {
                             listOf(

@@ -194,6 +194,45 @@ class MemoryService(
         )
     }
 
+    /**
+     * One-time non-destructive cleanup that merges existing active near-duplicate memories in [spaceId]
+     * (e.g., an explicit 100% instruction alongside an older 80% auto-extracted near-copy). Keeps the
+     * highest-priority canonical row active and supersedes duplicates while preserving full history.
+     */
+    suspend fun deduplicateExistingActiveNearDuplicates(spaceId: SpaceId): Int = withContext(io) {
+        val active = store.memories.listVisible(spaceId.value, isIsolated(spaceId), MemoryStatus.ACTIVE.wire)
+        if (active.size < 2) return@withContext 0
+        val ordered = active.sortedWith(
+            compareByDescending<Memory_item> { it.pinned != 0L }
+                .thenByDescending { it.origin == MemoryOrigin.EXPLICIT.wire }
+                .thenByDescending { it.confidence }
+                .thenByDescending { it.display_text.length }
+                .thenByDescending { it.updated_at },
+        )
+        val kept = mutableListOf<Memory_item>()
+        var retired = 0
+        for (row in ordered) {
+            val canonical = kept.firstOrNull { winner ->
+                val sameScopeAndKind = winner.scope == row.scope && (
+                    PredicateCanonicalizer.canonicalSubject(winner.subject) == PredicateCanonicalizer.canonicalSubject(row.subject) ||
+                        winner.type.equals(row.type, ignoreCase = true)
+                    )
+                sameScopeAndKind && isNearDuplicateMemoryText(winner.display_text, winner.value_text, row.display_text, row.value_text)
+            }
+            if (canonical != null) {
+                if (row.pinned != 0L && canonical.pinned == 0L) {
+                    runCatching { store.memories.setPinned(canonical.id, true) }
+                }
+                if (store.memories.retireActiveDuplicate(row.id, canonical.id)) {
+                    retired++
+                }
+            } else {
+                kept += row
+            }
+        }
+        retired
+    }
+
     suspend fun saveExplicit(
         spaceId: SpaceId,
         type: MemoryType,

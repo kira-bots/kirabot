@@ -127,7 +127,12 @@ import dev.kira.agent.orchestrator.WebSearchResultItem
 import dev.kira.domain.orchestrator.WebSearchTool
 import dev.kira.domain.orchestrator.browserCommitEffectExecutor
 import dev.kira.domain.orchestrator.browserOpenEffectExecutor
+import dev.kira.domain.orchestrator.DAEMON_ADMIN_TOOL_NAMES
+import dev.kira.domain.orchestrator.KIND_DAEMON_FS_PATCH
+import dev.kira.domain.orchestrator.KIND_DAEMON_FS_WRITE
 import dev.kira.domain.orchestrator.daemonExecEffectExecutor
+import dev.kira.domain.orchestrator.daemonFsPatchEffectExecutor
+import dev.kira.domain.orchestrator.daemonFsWriteEffectExecutor
 import dev.kira.domain.orchestrator.daemonMcpCallEffectExecutor
 import dev.kira.domain.orchestrator.daemonRoutineRunEffectExecutor
 import dev.kira.domain.orchestrator.daemonScheduleCreateEffectExecutor
@@ -1244,6 +1249,8 @@ class KiraRuntime(
                 }
             }
             effectDispatcher.registerExecutor(KIND_DAEMON_EXEC, daemonExecEffectExecutor(daemonClient))
+            effectDispatcher.registerExecutor(KIND_DAEMON_FS_WRITE, daemonFsWriteEffectExecutor(daemonClient))
+            effectDispatcher.registerExecutor(KIND_DAEMON_FS_PATCH, daemonFsPatchEffectExecutor(daemonClient))
             effectDispatcher.registerExecutor(KIND_DAEMON_ROUTINE_RUN, daemonRoutineRunEffectExecutor(daemonClient))
             effectDispatcher.registerExecutor(KIND_DAEMON_MCP_CALL, daemonMcpCallEffectExecutor(daemonClient))
             effectDispatcher.registerExecutor(
@@ -1596,6 +1603,10 @@ class KiraRuntime(
                                 val toolName = tc.tool
                                 when {
                                     toolName in BROWSER_TOOL_NAMES || toolName.startsWith("browser_") -> add(ToolScope.BROWSER)
+                                    toolName in DAEMON_ADMIN_TOOL_NAMES -> {
+                                        add(ToolScope.DAEMON)
+                                        add(ToolScope.DAEMON_ADMIN)
+                                    }
                                     toolName.startsWith("daemon_") -> add(ToolScope.DAEMON)
                                     toolName.startsWith("mcp_") || toolName.contains("__") -> add(ToolScope.MCP)
                                     toolName.startsWith("t3_") -> add(ToolScope.T3)

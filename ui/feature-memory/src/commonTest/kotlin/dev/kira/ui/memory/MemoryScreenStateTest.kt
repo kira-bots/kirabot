@@ -19,7 +19,10 @@ class MemoryScreenStateTest {
     @Test fun bidiIsolationWrapsHandlesAndLatinTokensInsideArabicText() {
         val raw = "عبدالرحمن فهمي يقول إن حسابه الأساسي على تويتر هو @l1911l1."
         val isolated = isolateBidiInlineTokens(raw)
-        assertTrue(isolated.contains("\u2066@l1911l1\u2069."))
+        assertTrue(isolated.contains("\u2066@l1911l1\u2069\u200F\u2009."), "Handle must be LTR-isolated with punctuation outside: $isolated")
+        val codeRaw = "أوضح عبد الرحمن فهمي أنه أضاف MCP إلى t3code."
+        val codeIsolated = isolateBidiInlineTokens(codeRaw)
+        assertTrue(codeIsolated.contains("\u2066t3code\u2069\u200F."), "Trailing period must stay outside LTR isolate: $codeIsolated")
         val englishOnly = "Primary handle is @l1911l1."
         assertEquals(englishOnly, isolateBidiInlineTokens(englishOnly))
     }

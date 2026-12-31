@@ -830,6 +830,7 @@
     <string name="chats_search_placeholder">Search chats and threads...</string>
     <string name="chats_new_chat">New chat</string>
     <string name="chats_main_kira_subtitle">Always-on home stream</string>
+    <string name="chat_main_badge">Main</string>
     <string name="chats_status_running">Running</string>
     <string name="chats_status_needs_approval">Needs approval</string>
     <string name="chats_status_completed">Completed</string>

@@ -167,10 +167,15 @@ class TurnRouter(
             hasDaemons = hasDaemons(),
             stickyScopes = existingSticky,
         )
-        val withDebug = if (debugDiagnosticsEnabled() && (isDiagnosticsQuery(userText) || ToolScope.DEBUG_DIAGNOSTICS in existingSticky)) {
-            resolved + ToolScope.DEBUG_DIAGNOSTICS
+        val withDaemonAdmin = if (hasDaemons() && (isDaemonAdminQuery(userText) || ToolScope.DAEMON_ADMIN in existingSticky)) {
+            resolved + ToolScope.DAEMON + ToolScope.DAEMON_ADMIN
         } else {
             resolved
+        }
+        val withDebug = if (debugDiagnosticsEnabled() && (isDiagnosticsQuery(userText) || ToolScope.DEBUG_DIAGNOSTICS in existingSticky)) {
+            withDaemonAdmin + ToolScope.DEBUG_DIAGNOSTICS
+        } else {
+            withDaemonAdmin
         }
         val newlySticky = withDebug.filterTo(mutableSetOf()) { it in ToolSubsetter.TIER_2_SCOPES }
         if (newlySticky.isNotEmpty()) {
@@ -179,6 +184,17 @@ class TurnRouter(
             }
         }
         return withDebug
+    }
+
+    private fun isDaemonAdminQuery(text: String): Boolean {
+        val lower = text.lowercase()
+        return listOf(
+            "trigger", "webhook", "connector", "allowlist", "mcp", "secret", "vault", "env var",
+            "kv", "key-value", "state store", "patch", "write file", "create file", "edit file",
+            "save file", "fs_write", "fs_patch", "background", "job_id", "exec_status", "long-running",
+            "circuit breaker", "kira-ctl", "loopback",
+            "تريجر", "ويبهوك", "موصل", "سري", "خزنة", "متغير بيئة", "ملف", "خلفية", "مفتاح",
+        ).any { it in lower }
     }
 
     private fun isDiagnosticsQuery(text: String): Boolean {

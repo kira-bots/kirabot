@@ -1195,6 +1195,26 @@ class MemoryEngineTest {
             val active = service.listActive(spaceId)
             assertEquals(1, active.size, "Near-duplicate Arabic memory must not create a second active card")
             assertEquals(1.0, store.memories.get(active.single().id)!!.confidence)
+
+            // Also verify one-time cleanup merges pre-existing active near-duplicate rows non-destructively
+            store.memories.create(
+                spaceId = spaceId.value,
+                scope = MemoryScopeKind.PERSONAL.wire,
+                type = MemoryType.INSTRUCTION.wire,
+                subject = "user",
+                predicate = "legacy_dup_slug",
+                valueText = turn2,
+                displayText = "عبد الرحمن بيفضّل إن موافقته على أي طلب تشغّلني وأكمل المهمة فوراً بدون توقف.",
+                language = "ar",
+                confidence = 0.80,
+                status = MemoryStatus.ACTIVE.wire,
+                origin = MemoryOrigin.AUTO.wire,
+            )
+            assertEquals(2, service.listActive(spaceId).size)
+            val retired = service.deduplicateExistingActiveNearDuplicates(spaceId)
+            assertEquals(1, retired)
+            assertEquals(1, service.listActive(spaceId).size)
+            assertEquals(1.0, store.memories.get(service.listActive(spaceId).single().id)!!.confidence)
         } finally {
             store.close()
             dir.deleteRecursively()

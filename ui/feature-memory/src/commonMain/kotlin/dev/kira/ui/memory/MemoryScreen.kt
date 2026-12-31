@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -204,6 +207,7 @@ data class MemoryItemUi(
     val sensitive: Boolean,
     val pinned: Boolean = false,
     val confidence: Double? = null,
+    val updatedLabel: String? = null,
 )
 
 @Immutable
@@ -322,25 +326,53 @@ private fun MemoryPlainActionIcon(
     KiraPlainIconButton(
         contentDescription = contentDescription,
         onClick = onClick,
-        modifier = modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp),
+        modifier = modifier.sizeIn(minWidth = 34.dp, minHeight = 34.dp),
     ) {
-        KiraVectorIcon(kind = icon, tint = tint, size = 16.dp)
+        KiraVectorIcon(kind = icon, tint = tint, size = 15.dp)
     }
 }
 
 private val BIDI_INLINE_TOKEN_REGEX = Regex(
-    """(?:https?://[^\s\u2066\u2069]+|@[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?|[A-Za-z][A-Za-z0-9_./:-]{2,})""",
+    """(?:https?://[^\s\u2066\u2069.,;:!?()\[\]]+|@[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?|[A-Za-z][A-Za-z0-9_./:-]*[A-Za-z0-9_])""",
 )
 private val ARABIC_CHAR_REGEX = Regex("""[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]""")
+private val HANDLE_TRAILING_PUNCT_REGEX = Regex("""(\u2066@[^\u2069]+\u2069\u200F)([.،؛!؟:])""")
 
 /**
  * Wraps inline LTR tokens (`@handles`, URLs, Latin identifiers/code) inside Arabic/RTL sentences
- * with Unicode Left-to-Right Isolate (`\u2066` ... `\u2069`) so punctuation next to `@l1911l1.`
- * or `t3code.` never jumps to the wrong side (e.g. `.l1911l1@`).
+ * with Unicode Left-to-Right Isolate (`\u2066` ... `\u2069`) while keeping sentence punctuation
+ * strictly outside the isolate and anchored cleanly in RTL flow (`\u200F`), so `@l1911l1.` and
+ * `t3code.` render naturally without flipping `@` or gluing `.@` together at line wraps.
  */
 internal fun isolateBidiInlineTokens(text: String): String {
     if (!ARABIC_CHAR_REGEX.containsMatchIn(text)) return text
-    return BIDI_INLINE_TOKEN_REGEX.replace(text) { m -> "\u2066${m.value}\u2069" }
+    val isolated = BIDI_INLINE_TOKEN_REGEX.replace(text) { m -> "\u2066${m.value}\u2069\u200F" }
+    return HANDLE_TRAILING_PUNCT_REGEX.replace(isolated) { m -> "${m.groupValues[1]}\u2009${m.groupValues[2]}" }
+}
+
+private fun memoryCategoryIcon(type: String): KiraIconKind = when (type.lowercase()) {
+    "instruction" -> KiraIconKind.SPARKLES
+    "preference" -> KiraIconKind.SETTINGS
+    "person" -> KiraIconKind.CHAT
+    "commitment" -> KiraIconKind.CHECK
+    "project" -> KiraIconKind.LAYERS
+    "date" -> KiraIconKind.CLOCK
+    "decision" -> KiraIconKind.SHIELD
+    "fact" -> KiraIconKind.DOCUMENT
+    else -> KiraIconKind.MEMORY
+}
+
+@Composable
+private fun memoryCategoryAccent(type: String): Color {
+    val c = Kira.colors
+    return when (type.lowercase()) {
+        "instruction", "preference" -> c.primary
+        "person" -> if (c.isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
+        "commitment", "project" -> c.success
+        "date", "decision" -> c.warning
+        "fact" -> if (c.isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+        else -> c.primary
+    }
 }
 
 private class MemoryInspection(val memoryId: String)
@@ -742,93 +774,126 @@ fun MemoryScreen(
                             val forgetLabel = stringResource(Res.string.memory_forget_named, mem.displayText)
                             val displayText = remember(mem.displayText) { isolateBidiInlineTokens(mem.displayText) }
                             val isLowConfidence = mem.confidence != null && mem.confidence in 0.0..<0.70
-                            val shape = RoundedCornerShape(18.dp)
-                            Column(
+                            val accent = memoryCategoryAccent(mem.type)
+                            val shape = RoundedCornerShape(16.dp)
+                            val headerMeta = buildString {
+                                append(scopeLabel)
+                                mem.updatedLabel?.takeIf { it.isNotBlank() }?.let {
+                                    append(" · ")
+                                    append(it)
+                                }
+                            }
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = KiraSpacing.l)
+                                    .height(IntrinsicSize.Min)
                                     .clip(shape)
                                     .background(KiraLayers.card)
                                     .border(
-                                        width = if (mem.pinned) 0.75.dp else 0.5.dp,
-                                        color = if (mem.pinned) Kira.colors.primary.copy(alpha = 0.35f) else KiraLayers.line,
+                                        width = if (mem.pinned) 1.dp else 0.5.dp,
+                                        color = if (mem.pinned) accent.copy(alpha = 0.45f) else KiraLayers.line,
                                         shape = shape,
                                     )
                                     .testTag("memory.item.${mem.id}"),
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("memory.details.${mem.id}")
-                                        .kiraClickable(
-                                            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-                                            contentDescriptionText = detailsDesc,
-                                            onClick = openDetails,
-                                        )
-                                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
-                                    contentAlignment = Alignment.CenterStart,
-                                ) {
-                                    Text(
-                                        text = displayText,
-                                        style = Kira.typography.body.copy(
-                                            lineHeight = 22.sp,
-                                            textDirection = TextDirection.Content,
-                                        ),
-                                        color = Kira.colors.onSurface,
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 16.dp, end = 8.dp, bottom = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
+                                        .width(3.dp)
+                                        .fillMaxHeight()
+                                        .background(accent.copy(alpha = if (mem.pinned) 0.92f else 0.62f)),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
                                     Row(
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 6.dp, top = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        KiraStatusPill(
-                                            text = "${memoryTypeLabel(mem.type)} · $scopeLabel",
-                                            tone = KiraPillTone.ACCENT,
-                                            showDot = true,
-                                            maxLines = 1,
-                                        )
-                                        if (mem.pinned) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(accent.copy(alpha = if (Kira.colors.isDark) 0.16f else 0.11f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
                                             KiraVectorIcon(
-                                                kind = KiraIconKind.PIN,
-                                                tint = Kira.colors.primary,
+                                                kind = memoryCategoryIcon(mem.type),
+                                                tint = accent,
                                                 size = 13.dp,
                                             )
                                         }
-                                        if (isLowConfidence) {
-                                            KiraStatusPill(
-                                                text = stringResource(Res.string.memory_needs_review),
-                                                tone = KiraPillTone.WARNING,
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = memoryTypeLabel(mem.type),
+                                                style = Kira.typography.caption.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 12.sp,
+                                                ),
+                                                color = accent,
                                                 maxLines = 1,
+                                            )
+                                            Text(
+                                                text = "· $headerMeta",
+                                                style = Kira.typography.caption.copy(fontSize = 11.sp),
+                                                color = Kira.colors.onSurfaceVariant,
+                                                maxLines = 1,
+                                            )
+                                            if (isLowConfidence) {
+                                                KiraStatusPill(
+                                                    text = stringResource(Res.string.memory_needs_review),
+                                                    tone = KiraPillTone.WARNING,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                                        ) {
+                                            if (onTogglePinMemory != null) {
+                                                MemoryPlainActionIcon(
+                                                    icon = if (mem.pinned) KiraIconKind.UNPIN else KiraIconKind.PIN,
+                                                    contentDescription = stringResource(if (mem.pinned) Res.string.memory_pinned else Res.string.memory_pin),
+                                                    onClick = { onTogglePinMemory(mem.id, !mem.pinned) },
+                                                    tint = if (mem.pinned) accent else Kira.colors.onSurfaceVariant.copy(alpha = 0.52f),
+                                                    modifier = Modifier.testTag("memory.pin.${mem.id}"),
+                                                )
+                                            }
+                                            MemoryPlainActionIcon(
+                                                icon = KiraIconKind.DELETE,
+                                                contentDescription = forgetLabel,
+                                                onClick = { memoryToForget = mem.id },
+                                                tint = Kira.colors.onSurfaceVariant.copy(alpha = 0.52f),
+                                                modifier = Modifier.testTag("memory.forget.${mem.id}"),
                                             )
                                         }
                                     }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(0.dp),
-                                    ) {
-                                        if (onTogglePinMemory != null) {
-                                            MemoryPlainActionIcon(
-                                                icon = if (mem.pinned) KiraIconKind.UNPIN else KiraIconKind.PIN,
-                                                contentDescription = stringResource(if (mem.pinned) Res.string.memory_pinned else Res.string.memory_pin),
-                                                onClick = { onTogglePinMemory(mem.id, !mem.pinned) },
-                                                tint = if (mem.pinned) Kira.colors.primary else Kira.colors.onSurfaceVariant.copy(alpha = 0.62f),
-                                                modifier = Modifier.testTag("memory.pin.${mem.id}"),
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("memory.details.${mem.id}")
+                                            .kiraClickable(
+                                                shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
+                                                contentDescriptionText = detailsDesc,
+                                                onClick = openDetails,
                                             )
-                                        }
-                                        MemoryPlainActionIcon(
-                                            icon = KiraIconKind.DELETE,
-                                            contentDescription = forgetLabel,
-                                            onClick = { memoryToForget = mem.id },
-                                            tint = Kira.colors.onSurfaceVariant.copy(alpha = 0.62f),
-                                            modifier = Modifier.testTag("memory.forget.${mem.id}"),
+                                            .padding(start = 12.dp, end = 14.dp, top = 6.dp, bottom = 14.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        Text(
+                                            text = displayText,
+                                            style = Kira.typography.body.copy(
+                                                fontSize = 15.sp,
+                                                lineHeight = 23.sp,
+                                                textDirection = TextDirection.Content,
+                                            ),
+                                            color = Kira.colors.onSurface,
                                         )
                                     }
                                 }

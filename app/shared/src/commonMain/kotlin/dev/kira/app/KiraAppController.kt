@@ -632,6 +632,7 @@ class KiraAppController(
             runCatching { rt.broker.resetAllowlistedConnections() }
             runCatching { rt.daemonClient.reconnectTunnels() }
             if (shouldRunFullSync) {
+                runCatching { deduplicateActiveMemoriesOnce(rt) }
                 runCatching { daemonPairingCoordinator.syncDaemonPushRegistrationsFromSaved(rt) }
                 runCatching { reconcileDetachedDaemonTurns(rt) }
                 runCatching { syncDaemonChatsDelta(rt) }
@@ -712,7 +713,12 @@ class KiraAppController(
         rt.startup()
         rt.startOutbox(scope)
         // Memories saved while memory search was off, or before an update, are embedded in the background.
-        scope.launch { rt.syncMemoryEmbeddings() }
+        scope.launch {
+            if (runCatching { deduplicateActiveMemoriesOnce(rt) }.getOrDefault(0) > 0) {
+                refreshAll()
+            }
+            rt.syncMemoryEmbeddings()
+        }
         scope.launch { reconcileGeminiRoutes(rt) }
         scope.launch {
             if (withContext(storeDispatcher) { rt.store.daemons.list().isNotEmpty() }) {
@@ -3505,6 +3511,7 @@ class KiraAppController(
                 append("\nRuntime policy: browser_autonomy=")
                 append(if (browserFullAutonomy) "full" else "ask")
                 append(". When writing condition-waiting or polling daemon scripts, emit `KIRA_NOOP: <reason>` when the condition is NOT met, default `notify_on=\"action_or_error\"`, and set `one_shot_on_action=true` when the user wants a single alert once the condition triggers.")
+                append("\nDaemon script bridge: scripts run with `kira-ctl` on PATH plus `KIRA_LOOPBACK_URL` and `KIRA_LOOPBACK_TOKEN` for <10ms local calls (`kira-ctl kv get|set|delete|list`, `kira-ctl tool <name> '<json>'` for notes/reminders/threads/memory/calendar, `kira-ctl notify <title> <body>`) — never shell out to curl/sqlite directly for Kira state.")
                 append("\nUse `kira_present_ui` only when the answer is 3+ comparable items, a numeric trend, or a multi-step status; call it at most once and add one concise sentence of takeaway.")
                 if (spaceRow != null) {
                     append("\nActive space: ").append(spaceRow.name)
@@ -6102,6 +6109,12 @@ class KiraAppController(
             "daemon_routine_update" -> "daemon.routine_update"
             "daemon_routine_control" -> "daemon.routine_control"
             "daemon_routine_run" -> "daemon.routine_run"
+            "daemon_fs_write" -> "daemon.fs_write"
+            "daemon_fs_patch" -> "daemon.fs_patch"
+            "daemon_trigger_create", "daemon_trigger_update", "daemon_trigger_delete" -> "daemon.trigger"
+            "daemon_mcp_add", "daemon_mcp_update", "daemon_mcp_remove" -> "daemon.mcp_admin"
+            "daemon_connector_upsert", "daemon_connector_delete" -> "daemon.connector"
+            "daemon_secret_set", "daemon_secret_delete" -> "daemon.secret"
             else -> toolName
         }
         val parsedArgs = argsJson?.let { raw ->
@@ -7162,6 +7175,20 @@ class KiraAppController(
         for (d in daemons) {
             runCatching { rt.daemonClient.updateAutonomyConfig(d.id, patch) }
         }
+    }
+
+    private suspend fun deduplicateActiveMemoriesOnce(rt: KiraRuntime): Int {
+        val spaces = withContext(storeDispatcher) { rt.store.spaces.list() }
+        var totalRetired = 0
+        for (sp in spaces) {
+            val doneKey = "memory.dedup_active_v1.${sp.id}"
+            val alreadyDone = withContext(storeDispatcher) { rt.store.settings.get(doneKey) == "1" }
+            if (alreadyDone) continue
+            val retired = runCatching { rt.memoryService.deduplicateExistingActiveNearDuplicates(SpaceId(sp.id)) }.getOrDefault(0)
+            withContext(storeDispatcher) { rt.store.settings.put(doneKey, "1") }
+            totalRetired += retired
+        }
+        return totalRetired
     }
 
     /**
@@ -8798,11 +8825,32 @@ class KiraAppController(
         val anyRoute = activeRouteLabel != null ||
             (rt.routeSelector.select(ModelRole.MAIN, spaceDefaultRouteId = spaceDefault) is Outcome.Success)
 
+        val nowMillisForMems = rt.clock.nowMillis()
         val activeMems = rt.memoryService.listActive(sid).map {
-            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive", it.pinned, confidence = it.confidence)
+            MemoryItemUi(
+                id = it.id,
+                type = it.type.wire,
+                scope = it.scope.wire,
+                displayText = it.displayText,
+                status = it.status.wire,
+                sensitive = it.sensitivity.wire == "sensitive",
+                pinned = it.pinned,
+                confidence = it.confidence,
+                updatedLabel = formatRelativeChatTime(it.updatedAt, nowMillisForMems),
+            )
         }
         val pendingMems = rt.memoryService.listPendingConfirmation(sid).map {
-            MemoryItemUi(it.id, it.type.wire, it.scope.wire, it.displayText, it.status.wire, it.sensitivity.wire == "sensitive", it.pinned, confidence = it.confidence)
+            MemoryItemUi(
+                id = it.id,
+                type = it.type.wire,
+                scope = it.scope.wire,
+                displayText = it.displayText,
+                status = it.status.wire,
+                sensitive = it.sensitivity.wire == "sensitive",
+                pinned = it.pinned,
+                confidence = it.confidence,
+                updatedLabel = formatRelativeChatTime(it.updatedAt, nowMillisForMems),
+            )
         }
         val spaceNotes = rt.store.read {
             val checklistsByNote = rt.store.notes.listChecklistForSpace(sid.value)

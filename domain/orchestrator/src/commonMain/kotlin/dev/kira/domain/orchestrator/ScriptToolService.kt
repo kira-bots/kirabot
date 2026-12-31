@@ -144,6 +144,7 @@ class ScriptToolService(
         daemonRuntime: String = "sh",
         autoRunTrusted: Boolean? = null,
         daemonId: String? = null,
+        secretEnvBindings: JsonObject? = null,
     ): Outcome<SavedScriptTool> {
         val cleanId = normalizeScriptId(id)
         if (!ID_REGEX.matches(cleanId)) {
@@ -182,6 +183,9 @@ class ScriptToolService(
                         put("description", cleanDesc)
                         put("runtime", rt)
                         put("source", src)
+                        if (secretEnvBindings != null && secretEnvBindings.isNotEmpty()) {
+                            put("secret_env_bindings", secretEnvBindings)
+                        }
                     },
                 )
                 if (rpc is Outcome.Failure) {
@@ -931,6 +935,10 @@ class KiraScriptSaveTool(private val service: ScriptToolService) : KiraTool {
             },
             "source" to scriptStrProp("For daemon target: script source code (receives KIRA_ARG_<NAME> env vars & KIRA_ARGS_JSON)"),
             "runtime" to scriptStrProp("For daemon target: sh | bash | python3 | node (default sh)"),
+            "secret_env_bindings" to buildJsonObject {
+                put("type", "object")
+                put("description", "Optional map of ENV_VAR_NAME -> vault secret_name injected at script runtime and auto-redacted from stdout/stderr")
+            },
             "input_schema" to buildJsonObject {
                 put("type", "object")
                 put("description", "Optional JSON schema describing script parameters")
@@ -950,6 +958,7 @@ class KiraScriptSaveTool(private val service: ScriptToolService) : KiraTool {
         val source = args["source"]?.jsonPrimitive?.contentOrNull
         val runtime = args["runtime"]?.jsonPrimitive?.contentOrNull ?: "sh"
         val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
+        val secretEnvBindings = args["secret_env_bindings"] as? JsonObject
 
         if (ctx.isTainted) {
             return ToolOutcome.ProposedEffect(
@@ -988,6 +997,7 @@ class KiraScriptSaveTool(private val service: ScriptToolService) : KiraTool {
                 daemonSource = source,
                 daemonRuntime = runtime,
                 daemonId = daemonId,
+                secretEnvBindings = secretEnvBindings,
             )
         ) {
             is Outcome.Failure -> ToolOutcome.Error("script_save_failed", res.error.detail ?: res.error.messageKey)

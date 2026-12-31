@@ -830,6 +830,7 @@
     <string name="chats_search_placeholder">ابحث في المحادثات...</string>
     <string name="chats_new_chat">محادثة جديدة</string>
     <string name="chats_main_kira_subtitle">المحادثة الرئيسية الدائمة</string>
+    <string name="chat_main_badge">الرئيسية</string>
     <string name="chats_status_running">قيد التشغيل</string>
     <string name="chats_status_needs_approval">بانتظار الموافقة</string>
     <string name="chats_status_completed">مكتملة</string>

@@ -28,6 +28,8 @@ enum class ToolScope {
     T3,
     MCP,
     DAEMON,
+    /** Extended daemon admin/workflow tools (triggers, connectors, hosted MCP admin, secrets, KV, fs write/patch, bg exec). */
+    DAEMON_ADMIN,
     VOICE,
     /** Debug-only self-diagnostics & bug-report tools. Strictly omitted in Release builds. */
     DEBUG_DIAGNOSTICS,

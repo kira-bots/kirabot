@@ -194,14 +194,14 @@ internal fun MessageActionHost(
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp)
+                    .padding(top = 2.dp)
                     .bringIntoViewRequester(actionPosition)
                     .testTag("chat.message.${message.id}.toolbar"),
-                horizontalArrangement = Arrangement.spacedBy(4.dp, if (message.isUser) Alignment.End else Alignment.Start),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, if (message.isUser) Alignment.End else Alignment.Start),
                 verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (canCopy) {
@@ -297,12 +297,12 @@ private fun ActionIcon(
         KiraPlainIconButton(
             contentDescription = label,
             onClick = onClick,
-            modifier = Modifier.width(48.dp).height(32.dp),
+            modifier = Modifier.width(34.dp).height(32.dp),
         ) {
             KiraVectorIcon(
                 kind = icon,
                 tint = if (active) Kira.colors.primary else Kira.colors.onSurfaceVariant.copy(alpha = 0.72f),
-                size = 16.dp,
+                size = 15.dp,
             )
         }
     }

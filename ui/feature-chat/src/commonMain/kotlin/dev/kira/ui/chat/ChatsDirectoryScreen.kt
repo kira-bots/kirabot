@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -90,6 +91,7 @@ import dev.kira.ui.designsystem.resources.chat_actions_archive
 import dev.kira.ui.designsystem.resources.chat_actions_pin
 import dev.kira.ui.designsystem.resources.chat_actions_trash
 import dev.kira.ui.designsystem.resources.chat_actions_unpin
+import dev.kira.ui.designsystem.resources.chat_main_badge
 import dev.kira.ui.designsystem.resources.chat_main_kira
 import dev.kira.ui.designsystem.resources.chat_private_badge
 import dev.kira.ui.designsystem.resources.chat_actions_rename
@@ -360,20 +362,12 @@ fun ChatsDirectoryScreen(
                     } else {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = stringResource(Res.string.chats_main_kira_subtitle),
-                                style = Kira.typography.caption,
-                                color = colors.onSurfaceVariant,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 if (visibleNonHome.isNotEmpty()) {
                                     KiraButton(
@@ -431,50 +425,79 @@ fun ChatsDirectoryScreen(
             if (homeChat != null && query.isBlank() && filter == ThreadDirectoryFilter.ALL && !multiSelectMode) {
                 item(key = "home-chat", contentType = "home-chat") {
                     val homeSelected = activeChatId == homeChat.id
+                    val heroShape = RoundedCornerShape(18.dp)
+                    val heroGradient = Brush.horizontalGradient(
+                        colors = if (colors.isDark) {
+                            listOf(
+                                colors.primary.copy(alpha = if (homeSelected) 0.24f else 0.16f),
+                                KiraLayers.cardElevated,
+                            )
+                        } else {
+                            listOf(
+                                colors.primary.copy(alpha = if (homeSelected) 0.14f else 0.08f),
+                                Color.White,
+                            )
+                        },
+                    )
+                    val heroBorder = colors.primary.copy(
+                        alpha = when {
+                            homeSelected -> 0.72f
+                            colors.isDark -> 0.42f
+                            else -> 0.34f
+                        },
+                    )
                     Box(modifier = Modifier.padding(horizontal = KiraSpacing.l)) {
-                        KiraCard(
-                            containerColor = if (homeSelected) colors.navPill.copy(alpha = 0.14f) else colors.surfaceVariant,
-                            borderColor = if (homeSelected) colors.primary.copy(alpha = 0.25f) else Color.Transparent,
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(heroShape)
+                                .background(heroGradient)
+                                .border(1.dp, heroBorder, heroShape)
+                                .kiraClickable(
+                                    shape = heroShape,
+                                    role = Role.Button,
+                                    contentDescriptionText = stringResource(Res.string.chat_main_kira),
+                                    selectedState = homeSelected,
+                                    onClick = onOpenHome,
+                                )
+                                .testTag("chats.directory.home")
+                                .padding(horizontal = 14.dp, vertical = 13.dp),
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .kiraClickable(
-                                        shape = RoundedCornerShape(10.dp),
-                                        role = Role.Button,
-                                        contentDescriptionText = stringResource(Res.string.chat_main_kira),
-                                        selectedState = homeSelected,
-                                        onClick = onOpenHome,
-                                    )
-                                    .testTag("chats.directory.home"),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(34.dp)
+                                        .size(40.dp)
                                         .clip(CircleShape)
-                                        .background(colors.primary.copy(alpha = 0.14f)),
+                                        .background(colors.primary.copy(alpha = if (colors.isDark) 0.24f else 0.16f))
+                                        .border(1.dp, colors.primary.copy(alpha = 0.55f), CircleShape),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    KiraVectorIcon(kind = KiraIconKind.SPARKLES, tint = colors.primary, size = 17.dp)
+                                    KiraVectorIcon(kind = KiraIconKind.SPARKLES, tint = colors.primary, size = 19.dp)
                                 }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     val layoutStartAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
+                                        KiraStatusPill(
+                                            text = stringResource(Res.string.chat_main_badge),
+                                            tone = KiraPillTone.ACCENT,
+                                            showDot = true,
+                                            maxLines = 1,
+                                        )
                                         Text(
-                                            text = localizedChatTitle(homeChat.title, isHome = true),
-                                            style = Kira.typography.label.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                textDirection = TextDirection.Content,
+                                            text = stringResource(Res.string.chats_main_kira_subtitle),
+                                            style = Kira.typography.caption.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
                                             ),
-                                            color = colors.onSurface,
-                                            textAlign = layoutStartAlign,
+                                            color = colors.primary.copy(alpha = if (colors.isDark) 0.90f else 0.85f),
                                             maxLines = 1,
                                             softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
@@ -488,6 +511,20 @@ fun ChatsDirectoryScreen(
                                             )
                                         }
                                     }
+                                    Text(
+                                        text = localizedChatTitle(homeChat.title, isHome = true),
+                                        style = Kira.typography.label.copy(
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            textDirection = TextDirection.Content,
+                                        ),
+                                        color = colors.onSurface,
+                                        textAlign = layoutStartAlign,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
                                     val homeSnippet = cleanThreadSnippet(homeChat.preview).ifBlank {
                                         stringResource(Res.string.chats_main_kira_subtitle)
                                     }
@@ -512,7 +549,11 @@ fun ChatsDirectoryScreen(
                                         showDot = true,
                                     )
                                 }
-                                KiraVectorIcon(kind = KiraIconKind.CHEVRON_RIGHT, tint = colors.onSurfaceVariant, size = 16.dp)
+                                KiraVectorIcon(
+                                    kind = KiraIconKind.CHEVRON_RIGHT,
+                                    tint = colors.primary.copy(alpha = 0.78f),
+                                    size = 16.dp,
+                                )
                             }
                         }
                     }

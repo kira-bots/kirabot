@@ -877,22 +877,7 @@ class MemoryExtractionProcessor(
         existingValue: String,
         incomingDisplay: String,
         incomingValue: String,
-    ): Boolean {
-        val aDisp = comparableMemoryText(existingDisplay)
-        val bDisp = comparableMemoryText(incomingDisplay)
-        if (aDisp.isNotEmpty() && bDisp.isNotEmpty()) {
-            if (aDisp == bDisp) return true
-            if (minOf(aDisp.length, bDisp.length) >= 24 && (aDisp in bDisp || bDisp in aDisp)) return true
-        }
-        val aToks = meaningfulTokens("$existingDisplay $existingValue").toSet()
-        val bToks = meaningfulTokens("$incomingDisplay $incomingValue").toSet()
-        val minSize = minOf(aToks.size, bToks.size)
-        if (minSize < 4) return false
-        val shared = aToks.count { it in bToks }
-        val containment = shared.toDouble() / minSize.toDouble()
-        val dice = (2.0 * shared.toDouble()) / (aToks.size + bToks.size).toDouble()
-        return containment >= 0.85 || dice >= 0.80
-    }
+    ): Boolean = isNearDuplicateMemoryText(existingDisplay, existingValue, incomingDisplay, incomingValue)
 
     private fun findMatchingActive(
         spaceId: SpaceId,
@@ -959,6 +944,42 @@ class MemoryExtractionProcessor(
             "في", "من", "على", "الى", "عن", "انا", "هو", "هي", "كان", "مع",
         )
     }
+}
+
+internal fun isNearDuplicateMemoryText(
+    existingDisplay: String,
+    existingValue: String,
+    incomingDisplay: String,
+    incomingValue: String,
+): Boolean {
+    fun normComparable(s: String): String = ArabicNormalizer.normalizeText(s)
+        .filter { it.isLetterOrDigit() || it.isWhitespace() }
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+    val stop = setOf(
+        "the", "and", "for", "with", "that", "this", "from", "have", "has", "was", "were", "are",
+        "user", "lives", "live", "likes", "like", "prefers", "prefer", "works", "work", "uses", "use", "is", "am",
+        "المستخدم", "في", "من", "على", "الى", "عن", "انا", "هو", "هي", "كان", "مع",
+    )
+    fun toks(s: String): Set<String> = normComparable(s)
+        .split(' ')
+        .filter { it.length >= 2 && it !in stop }
+        .toSet()
+
+    val aDisp = normComparable(existingDisplay)
+    val bDisp = normComparable(incomingDisplay)
+    if (aDisp.isNotEmpty() && bDisp.isNotEmpty()) {
+        if (aDisp == bDisp) return true
+        if (minOf(aDisp.length, bDisp.length) >= 24 && (aDisp in bDisp || bDisp in aDisp)) return true
+    }
+    val aToks = toks("$existingDisplay $existingValue")
+    val bToks = toks("$incomingDisplay $incomingValue")
+    val minSize = minOf(aToks.size, bToks.size)
+    if (minSize < 4) return false
+    val shared = aToks.count { it in bToks }
+    val containment = shared.toDouble() / minSize.toDouble()
+    val dice = (2.0 * shared.toDouble()) / (aToks.size + bToks.size).toDouble()
+    return containment >= 0.85 || dice >= 0.80
 }
 
 /**

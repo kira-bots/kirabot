@@ -1729,7 +1729,20 @@ class OrchestratorAndRouterTest {
         assertFalse(ToolScope.MCP in tier1Scopes)
         assertFalse(ToolScope.T3 in tier1Scopes)
         assertFalse(ToolScope.DAEMON in tier1Scopes)
+        assertFalse(ToolScope.DAEMON_ADMIN in tier1Scopes)
         assertFalse(ToolScope.BROWSER in tier1Scopes)
+
+        // Sticky DAEMON_ADMIN activation stays lean on baseline turns, activates on admin/workflow terms, and stays sticky.
+        val adminRouter = TurnRouter(hasDaemons = { true })
+        val adminChat = ChatId("chat-daemon-admin")
+        val plainChat = ChatId("chat-plain-daemon")
+        val plainScopes = adminRouter.scopesFor(SpaceId("sp-sticky"), plainChat, "ping 1")
+        assertFalse(ToolScope.DAEMON_ADMIN in plainScopes, "Baseline ping must NOT include DAEMON_ADMIN schemas: $plainScopes")
+        val adminScopes1 = adminRouter.scopesFor(SpaceId("sp-sticky"), adminChat, "Create a webhook trigger and store secret in vault")
+        assertTrue(ToolScope.DAEMON in adminScopes1 && ToolScope.DAEMON_ADMIN in adminScopes1, "Admin query must activate DAEMON_ADMIN: $adminScopes1")
+        val adminScopes2 = adminRouter.scopesFor(SpaceId("sp-sticky"), adminChat, "ping 2")
+        assertTrue(ToolScope.DAEMON_ADMIN in adminScopes2, "DAEMON_ADMIN must stay monotonically sticky on follow-up turn: $adminScopes2")
+        assertFalse(ToolScope.DAEMON_ADMIN in adminRouter.scopesFor(SpaceId("sp-sticky"), plainChat, "ping 2"))
 
         // Sticky Tier-2 activation stays monotonic for chat A and does not leak to chat B!
         val router = TurnRouter(hasMcpServers = { true })

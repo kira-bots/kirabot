@@ -33,6 +33,8 @@ const val KIND_DAEMON_ROUTINE_RUN = "daemon.routine_run"
 const val KIND_DAEMON_MCP_CALL = "daemon.mcp_call"
 const val KIND_DAEMON_SCHEDULE_CREATE = "daemon.schedule_create"
 const val KIND_DAEMON_SCHEDULE_DELETE = "daemon.schedule_delete"
+const val KIND_DAEMON_FS_WRITE = "daemon.fs_write"
+const val KIND_DAEMON_FS_PATCH = "daemon.fs_patch"
 
 /** Canonical routine step kinds supported by `kira-daemon` v0.2.0+ (`SUPPORTED_ROUTINE_STEP_KINDS` in `scheduler.rs`). */
 val SUPPORTED_DAEMON_ROUTINE_STEP_KINDS: Set<String> = setOf(
@@ -53,7 +55,7 @@ internal fun isRetryableDaemonError(error: KiraError): Boolean = when (error) {
     else -> false
 }
 
-private fun daemonRpcError(code: String, error: KiraError): ToolOutcome.Error = ToolOutcome.Error(
+internal fun daemonRpcError(code: String, error: KiraError): ToolOutcome.Error = ToolOutcome.Error(
     code = code,
     message = error.detail ?: error.messageKey,
     retryable = isRetryableDaemonError(error),
@@ -70,7 +72,7 @@ private fun parseCachedCapabilities(daemon: Kira_daemon): Set<String>? {
         .toSet()
 }
 
-private fun missingCapabilityError(
+internal fun missingCapabilityError(
     daemon: Kira_daemon,
     requiredCapability: String,
     featureLabel: String,
@@ -85,12 +87,12 @@ private fun missingCapabilityError(
     )
 }
 
-private fun daemonStrProp(description: String): JsonObject = buildJsonObject {
+internal fun daemonStrProp(description: String): JsonObject = buildJsonObject {
     put("type", "string")
     put("description", description)
 }
 
-private fun daemonObjSchema(
+internal fun daemonObjSchema(
     properties: Map<String, JsonObject>,
     required: List<String> = emptyList(),
 ): JsonObject = buildJsonObject {
@@ -101,7 +103,7 @@ private fun daemonObjSchema(
     }
 }
 
-private fun resolveTargetDaemon(store: KiraStore, requestedId: String?): Kira_daemon? {
+internal fun resolveTargetDaemon(store: KiraStore, requestedId: String?): Kira_daemon? {
     val enabled = store.daemons.list().filter { it.enabled != 0L }
     if (enabled.isEmpty()) return null
     val trimmed = requestedId?.trim().orEmpty()
@@ -113,7 +115,7 @@ private fun resolveTargetDaemon(store: KiraStore, requestedId: String?): Kira_da
     return enabled.firstOrNull { it.status.equals("online", ignoreCase = true) } ?: enabled.first()
 }
 
-private fun noDaemonError(): ToolOutcome.Error = ToolOutcome.Error(
+internal fun noDaemonError(): ToolOutcome.Error = ToolOutcome.Error(
     "no_paired_daemon",
     "No enabled kira-daemon server is paired in Workspaces yet. Pair a daemon server first in Workspaces → Add Kira Daemon Server.",
 )
@@ -250,6 +252,53 @@ class DaemonScheduleCreateTool(
             "prompt" to daemonStrProp("Optional LLM prompt to run on the daemon (uses vaulted BYOK/Ollama grant if configured; can include {{prev}})"),
             "provider" to daemonStrProp("Optional LLM provider for prompt step: gemini | openai | anthropic | ollama"),
             "model" to daemonStrProp("Optional LLM model ID for prompt step"),
+            "action_mode" to daemonStrProp("Headless agent mode when routine fires: 'notify' (default), 'wake_agent', or 'wake_agent_readonly'"),
+            "target_thread" to daemonStrProp("Target thread for wake_agent or delivery: 'main' | 'origin' | 'new' | <chat_id>"),
+            "target_chat_id" to daemonStrProp("Optional explicit target chat_id (alias for target_thread)"),
+            "origin_chat_id" to daemonStrProp("Optional explicit origin_chat_id to deliver results into (defaults to current chat)"),
+            "effort" to daemonStrProp("Headless agent reasoning effort: low | medium | high"),
+            "system_prompt" to daemonStrProp("Optional custom system prompt for headless wake_agent routines"),
+            "pass_event_payload" to buildJsonObject {
+                put("type", "boolean")
+                put("description", "When true, pass the full step/event payload into the headless wake_agent prompt")
+            },
+            "secret_env_bindings" to buildJsonObject {
+                put("type", "object")
+                put("description", "Optional map of ENV_VAR -> vault secret_name injected into script steps and auto-redacted")
+            },
+            "max_steps" to buildJsonObject {
+                put("type", "integer")
+                put("description", "Max tool-loop steps per headless wake_agent run (1..32)")
+            },
+            "max_runs_per_hour" to buildJsonObject {
+                put("type", "integer")
+                put("description", "Rate limit: max headless wake_agent runs per hour")
+            },
+            "daily_token_budget" to buildJsonObject {
+                put("type", "integer")
+                put("description", "Daily input+output token cap for headless wake_agent runs")
+            },
+            "daily_cost_usd_cap" to buildJsonObject {
+                put("type", "number")
+                put("description", "Daily USD spend cap for headless wake_agent runs")
+            },
+            "allowed_senders" to buildJsonObject {
+                put("type", "array")
+                put("description", "Optional allowlist of trigger/event sender IDs permitted to wake the agent")
+                put("items", buildJsonObject { put("type", "string") })
+            },
+            "max_recursion_depth" to buildJsonObject {
+                put("type", "integer")
+                put("description", "Max nested routine-trigger recursion depth")
+            },
+            "circuit_breaker_threshold" to buildJsonObject {
+                put("type", "integer")
+                put("description", "Consecutive failures before pausing with cooldown (default 5)")
+            },
+            "circuit_breaker_cooldown_secs" to buildJsonObject {
+                put("type", "integer")
+                put("description", "Base cooldown seconds when circuit breaker trips (default 300)")
+            },
             "routine_id" to daemonStrProp("Optional explicit routine ID to update an existing schedule"),
             "daemon_id" to daemonStrProp("Optional paired daemon node ID or label"),
         ),
@@ -325,10 +374,13 @@ class DaemonScheduleCreateTool(
         val oneShotOnAction = args["one_shot_on_action"]?.jsonPrimitive?.booleanOrNull ?: false
         val idempotencyKey = args["idempotency_key"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
 
+        val originChatId = args["origin_chat_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ctx.chatId.value
+
         val rpcParams = buildJsonObject {
             put("routine_id", routineId)
             put("space_id", ctx.spaceId.value)
-            put("origin_chat_id", ctx.chatId.value)
+            put("origin_chat_id", originChatId)
             put("name", scheduleName)
             put("cron_expr", effectiveCronExpr)
             put("timezone", timezone)
@@ -339,6 +391,21 @@ class DaemonScheduleCreateTool(
             if (noopMarker != null) put("noop_marker", noopMarker)
             if (oneShotOnAction) put("one_shot_on_action", true)
             if (idempotencyKey != null) put("idempotency_key", idempotencyKey)
+            args["action_mode"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { put("action_mode", it) }
+            args["target_thread"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { put("target_thread", it) }
+            args["target_chat_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { put("target_chat_id", it) }
+            args["effort"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { put("effort", it) }
+            args["system_prompt"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { put("system_prompt", it) }
+            args["pass_event_payload"]?.jsonPrimitive?.booleanOrNull?.let { put("pass_event_payload", it) }
+            (args["secret_env_bindings"] as? JsonObject)?.takeIf { it.isNotEmpty() }?.let { put("secret_env_bindings", it) }
+            args["max_steps"]?.jsonPrimitive?.intOrNull?.let { put("max_steps", it) }
+            args["max_runs_per_hour"]?.jsonPrimitive?.intOrNull?.let { put("max_runs_per_hour", it) }
+            args["daily_token_budget"]?.jsonPrimitive?.longOrNull?.let { put("daily_token_budget", it) }
+            args["daily_cost_usd_cap"]?.jsonPrimitive?.doubleOrNull?.let { put("daily_cost_usd_cap", it) }
+            (args["allowed_senders"] as? JsonArray)?.let { put("allowed_senders", it) }
+            args["max_recursion_depth"]?.jsonPrimitive?.intOrNull?.let { put("max_recursion_depth", it) }
+            args["circuit_breaker_threshold"]?.jsonPrimitive?.intOrNull?.let { put("circuit_breaker_threshold", it) }
+            args["circuit_breaker_cooldown_secs"]?.jsonPrimitive?.longOrNull?.let { put("circuit_breaker_cooldown_secs", it) }
             put("steps", steps)
             put("enabled", true)
         }
@@ -719,7 +786,11 @@ class DaemonWorkspaceExecTool(
             "cwd" to daemonStrProp("Optional working directory inside the workspace (default '.')"),
             "timeout_secs" to buildJsonObject {
                 put("type", "integer")
-                put("description", "Execution timeout in seconds (1..120, default 30)")
+                put("description", "Execution timeout in seconds (1..600, default 30)")
+            },
+            "background" to buildJsonObject {
+                put("type", "boolean")
+                put("description", "When true, run command asynchronously and return a job_id immediately (poll/tail/kill via daemon_exec_status)")
             },
             "daemon_id" to daemonStrProp("Optional paired daemon node ID or label"),
         ),
@@ -747,7 +818,8 @@ class DaemonWorkspaceExecTool(
             return ToolOutcome.Error("invalid_args", "combined command exceeds 4,096 characters")
         }
         val cwd = args["cwd"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifEmpty { "." }
-        val timeoutSecs = (args["timeout_secs"]?.jsonPrimitive?.intOrNull ?: 30).coerceIn(1, 120)
+        val timeoutSecs = (args["timeout_secs"]?.jsonPrimitive?.intOrNull ?: 30).coerceIn(1, 600)
+        val background = args["background"]?.jsonPrimitive?.booleanOrNull ?: false
 
         return ToolOutcome.ProposedEffect(
             request = EffectRequest(
@@ -761,6 +833,7 @@ class DaemonWorkspaceExecTool(
                     put("command", command)
                     put("cwd", cwd)
                     put("timeout_secs", timeoutSecs)
+                    if (background) put("background", true)
                 },
                 trustedTarget = false,
                 autoApproveTrusted = false,
@@ -863,7 +936,7 @@ class DaemonMcpCallTool(
     }
 }
 
-private val daemonEffectJson = Json { ignoreUnknownKeys = true }
+internal val daemonEffectJson = Json { ignoreUnknownKeys = true }
 
 fun daemonExecEffectExecutor(bridge: DaemonBridgePort): EffectExecutor = EffectExecutor { eff ->
     val args = runCatching { daemonEffectJson.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject }.getOrNull()
@@ -875,6 +948,7 @@ fun daemonExecEffectExecutor(bridge: DaemonBridgePort): EffectExecutor = EffectE
         put("command", command)
         args["cwd"]?.jsonPrimitive?.contentOrNull?.let { put("cwd", it) }
         args["timeout_secs"]?.jsonPrimitive?.intOrNull?.let { put("timeout_secs", it) }
+        args["background"]?.jsonPrimitive?.booleanOrNull?.let { if (it) put("background", true) }
     }
     when (val res = bridge.callRpc(daemonId, "workspace.exec", params)) {
         is Outcome.Failure -> DispatchResult.Failed(res.error.detail ?: res.error.messageKey)
@@ -955,7 +1029,7 @@ class DaemonRoutineUpdateTool(
     private val bridge: DaemonBridgePort,
 ) : KiraTool {
     override val name = "daemon_routine_update"
-    override val description = "Patch an existing 24/7 daemon schedule/routine in place (priority, cron_expr, timezone, notify_policy, enabled, script_args, max_stored_runs/retention_limit, noop_marker, one_shot_on_action) without deleting and recreating it."
+    override val description = "Patch an existing 24/7 daemon schedule/routine in place (steps, message, prompt, fetch_url, script_id, script_args, origin_chat_id, target_chat_id/target_thread, action_mode, effort, system_prompt, pass_event_payload, guardrails, secret_env_bindings, reset_circuit_breaker, priority, cron_expr, timezone, notify_policy, enabled) without deleting and recreating it."
     override val effectClass = EffectClass.LOCAL_WRITE
     override val scope = ToolScope.DAEMON
     override val untrustedByDefault = false
@@ -968,7 +1042,37 @@ class DaemonRoutineUpdateTool(
             "priority" to daemonStrProp("Optional notification priority: high | medium | low"),
             "notify_policy" to daemonStrProp("Optional notify policy: action_or_error | every_run | errors_only"),
             "enabled" to buildJsonObject { put("type", "boolean"); put("description", "Enable or pause the routine") },
+            "steps" to buildJsonObject {
+                put("type", "array")
+                put("description", "Optional replacement steps array")
+                put("items", buildJsonObject { put("type", "object") })
+            },
+            "message" to daemonStrProp("Optional updated template message step"),
+            "prompt" to daemonStrProp("Optional updated prompt text"),
+            "fetch_url" to daemonStrProp("Optional updated https:// URL for http_fetch step"),
+            "script_id" to daemonStrProp("Optional updated saved script_id"),
             "script_args" to buildJsonObject { put("type", "object"); put("description", "Optional updated JSON arguments for the script step") },
+            "origin_chat_id" to daemonStrProp("Optional updated origin_chat_id for result delivery"),
+            "target_thread" to daemonStrProp("Optional updated target thread: main | origin | new | <chat_id>"),
+            "target_chat_id" to daemonStrProp("Optional updated explicit target_chat_id"),
+            "action_mode" to daemonStrProp("Optional updated mode: notify | wake_agent | wake_agent_readonly"),
+            "effort" to daemonStrProp("Optional updated effort: low | medium | high"),
+            "system_prompt" to daemonStrProp("Optional updated headless agent system_prompt"),
+            "pass_event_payload" to buildJsonObject { put("type", "boolean"); put("description", "Pass full payload into headless wake_agent prompt") },
+            "secret_env_bindings" to buildJsonObject { put("type", "object"); put("description", "Optional updated map of ENV_VAR -> vault secret_name") },
+            "max_steps" to buildJsonObject { put("type", "integer"); put("description", "Max tool steps per headless run (1..32)") },
+            "max_runs_per_hour" to buildJsonObject { put("type", "integer"); put("description", "Max headless runs per hour") },
+            "daily_token_budget" to buildJsonObject { put("type", "integer"); put("description", "Daily token budget cap") },
+            "daily_cost_usd_cap" to buildJsonObject { put("type", "number"); put("description", "Daily USD spend cap") },
+            "allowed_senders" to buildJsonObject {
+                put("type", "array")
+                put("description", "Optional sender allowlist")
+                put("items", buildJsonObject { put("type", "string") })
+            },
+            "max_recursion_depth" to buildJsonObject { put("type", "integer"); put("description", "Max recursion depth") },
+            "circuit_breaker_threshold" to buildJsonObject { put("type", "integer"); put("description", "Failures before circuit trips") },
+            "circuit_breaker_cooldown_secs" to buildJsonObject { put("type", "integer"); put("description", "Base cooldown seconds when circuit trips") },
+            "reset_circuit_breaker" to buildJsonObject { put("type", "boolean"); put("description", "When true, immediately clears tripped circuit breaker & cooldown") },
             "max_stored_runs" to buildJsonObject { put("type", "integer"); put("description", "Optional retention limit (1..1000)") },
             "noop_marker" to daemonStrProp("Optional custom plain-text no-op marker"),
             "one_shot_on_action" to buildJsonObject { put("type", "boolean"); put("description", "Auto-disable after first non-noop action") },
@@ -1007,6 +1111,10 @@ class DaemonLogsReadTool(
             "source" to daemonStrProp("Log source: 'daemon' | 'routine' | 'turn_runner' | 'browser' (default 'daemon')"),
             "routine_id" to daemonStrProp("Optional routine_id filter (when source='routine')"),
             "chat_id" to daemonStrProp("Optional chat_id filter"),
+            "status" to daemonStrProp("Optional high-signal status filter: 'action' | 'noop' | 'error'"),
+            "exclude_noop" to buildJsonObject { put("type", "boolean"); put("description", "When true, filter out noisy noop occurrences") },
+            "since_ms" to buildJsonObject { put("type", "integer"); put("description", "Only return entries at or after this epoch millisecond timestamp") },
+            "min_seq" to buildJsonObject { put("type", "integer"); put("description", "Only return daemon event entries with seq > min_seq") },
             "limit" to buildJsonObject { put("type", "integer"); put("description", "Max entries (1..200, default 50)") },
             "offset" to buildJsonObject { put("type", "integer"); put("description", "Pagination offset (default 0)") },
             "max_chars" to buildJsonObject { put("type", "integer"); put("description", "Max output characters (default 12000)") },
@@ -1047,4 +1155,5 @@ fun registerDaemonWorkspaceTools(
     registry.register(DaemonWorkspaceExecTool(store, bridge))
     registry.register(DaemonMcpListTool(store, bridge))
     registry.register(DaemonMcpCallTool(store, bridge))
+    registerDaemonWorkflowKitTools(registry, store, bridge)
 }

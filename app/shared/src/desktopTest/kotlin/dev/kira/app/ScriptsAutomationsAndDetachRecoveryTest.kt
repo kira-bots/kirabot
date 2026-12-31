@@ -27,6 +27,7 @@ import dev.kira.ui.chat.ChatScreenState
 import dev.kira.ui.kit.i18n.LocalAppLocale
 import dev.kira.ui.kit.theme.Kira
 import dev.kira.ui.kit.theme.KiraTheme
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import java.io.File
@@ -681,7 +682,7 @@ class ScriptsAutomationsAndDetachRecoveryTest {
 
             // 2. NeedsApproval bridged tool MUST surface in chat UI, wait for Approve, dispatch, and return real output.
             autoApproveMode = false
-            val needsDeferred = kotlinx.coroutines.async {
+            val needsDeferred = backgroundScope.async {
                 controller.executeBridgedPhoneTool(
                     rt = rt,
                     sid = dev.kira.core.model.SpaceId(spaceId),

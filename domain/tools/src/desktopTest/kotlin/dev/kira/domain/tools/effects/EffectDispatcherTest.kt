@@ -98,6 +98,44 @@ class EffectDispatcherTest {
             assertEquals(1, reconciledCalled)
             assertEquals(ReconcileResult.SUCCEEDED, report.reconciled[p2.effect.id])
             assertEquals(EffectState.RECONCILED_SUCCEEDED.wire, store.effects.get(p2.effect.id.value)!!.state)
+
+            // Guardrail: pre-existing orphaned APPROVED daemon-bridged effects (`run_id = "turn_..."`)
+            // are marked EXPIRED on startupSweep and NEVER auto-executed!
+            var orphanDispatched = 0
+            dispatcher.registerExecutor("mcp.call") {
+                orphanDispatched++
+                DispatchResult.Succeeded("should-never-run")
+            }
+            val orphaned = assertIs<Proposal.PreApproved>(
+                (broker.proposer.propose(
+                    EffectRequest(
+                        spaceId = spaceId,
+                        runId = RunId("turn_1798732000_1"),
+                        kind = "mcp.call",
+                        tool = "mcp_t3_read",
+                        target = "t3code/t3_thread_read",
+                        args = buildJsonObject { put("threadId", "th-1") },
+                        trustedTarget = true,
+                        autoApproveTrusted = true,
+                    ),
+                ) as Outcome.Success).value,
+            )
+            assertEquals(EffectState.APPROVED.wire, store.effects.get(orphaned.effect.id.value)!!.state)
+            val sweep2 = dispatcher.startupSweep()
+            assertEquals(1, sweep2.expiredCount)
+            assertEquals(0, orphanDispatched, "Orphaned daemon-bridged approved effect must NEVER auto-execute on startup")
+            assertEquals(EffectState.EXPIRED.wire, store.effects.get(orphaned.effect.id.value)!!.state)
+
+            // Guardrail: expireAwaitingApproval cleanly expires timed-out bridged approvals so late taps fail cleanly.
+            val p4 = assertIs<Proposal.NeedsApproval>(
+                (broker.proposer.propose(
+                    EffectRequest(spaceId, RunId("turn_1798732000_2"), "mcp.call", "mcp_t3_send", "t3code/t3_thread_send", buildJsonObject {}),
+                ) as Outcome.Success).value,
+            )
+            assertTrue(broker.expireAwaitingApproval(p4.effect.id, "bridged approval timed out"))
+            assertEquals(EffectState.EXPIRED.wire, store.effects.get(p4.effect.id.value)!!.state)
+            assertIs<Outcome.Failure>(dispatcher.approveAndDispatch(p4.effect.id))
+            assertEquals(0, orphanDispatched)
         } finally {
             store.close()
             dir.deleteRecursively()

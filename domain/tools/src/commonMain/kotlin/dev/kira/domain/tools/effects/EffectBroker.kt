@@ -298,6 +298,40 @@ class EffectBroker(
     }
 
     /**
+     * Startup guardrail: expires any pre-existing orphaned `approved` rows created by bridged daemon turns
+     * (`run_id` starting with `"turn_"`) so stale bridged proposals are NEVER auto-executed on app startup.
+     */
+    suspend fun expireOrphanedApprovedDaemonEffects(): Int = withContext(io) {
+        store.write {
+            store.effects.inState(EffectState.APPROVED.wire)
+                .filter { it.run_id?.startsWith("turn_") == true }
+                .count {
+                    store.effects.transition(
+                        it.id,
+                        EffectState.APPROVED.wire,
+                        EffectState.EXPIRED.wire,
+                        "orphaned approved daemon-bridged effect expired on startup",
+                    )
+                }
+        }
+    }
+
+    /**
+     * Cleanly expires a single `awaiting_approval` proposal (e.g. when a bridged phone-tool request times out
+     * or disconnects before the user responds), preventing late taps from double-executing or silently vanishing.
+     */
+    suspend fun expireAwaitingApproval(id: EffectId, reason: String): Boolean = withContext(io) {
+        store.write {
+            store.effects.transition(
+                id.value,
+                EffectState.AWAITING_APPROVAL.wire,
+                EffectState.EXPIRED.wire,
+                reason,
+            )
+        }
+    }
+
+    /**
      * Runs the matching [Reconciler] for every `outcome_unknown` effect (at startup and on demand). Effects
      * without a reconciler, or whose reconciler cannot tell, stay unknown for the user to resolve.
      */

@@ -652,7 +652,7 @@ class ScriptToolsAndEfficiencyTest {
         assertEquals("partial_failure", mixed.data["status"]!!.jsonPrimitive.content)
         assertTrue(mixed.data["partial_failure"]!!.jsonPrimitive.boolean)
 
-        // Contract check: kira_script_patch exposes edits, dry_run, if_match_sha256 alongside id/old_text/new_text.
+        // Contract check: kira_script_patch & kira_script_update expose secret_env_bindings alongside edits/dry_run/if_match_sha256.
         val patchProps = registry.get("kira_script_patch")!!.inputSchema["properties"]!!.jsonObject
         assertTrue("id" in patchProps)
         assertTrue("old_text" in patchProps)
@@ -660,6 +660,9 @@ class ScriptToolsAndEfficiencyTest {
         assertTrue("edits" in patchProps)
         assertTrue("dry_run" in patchProps)
         assertTrue("if_match_sha256" in patchProps)
+        assertTrue("secret_env_bindings" in patchProps)
+        val updateProps = registry.get("kira_script_update")!!.inputSchema["properties"]!!.jsonObject
+        assertTrue("secret_env_bindings" in updateProps)
         broker.close()
     }
 }

@@ -619,4 +619,165 @@ class ScriptsAutomationsAndDetachRecoveryTest {
             controller.shutdown()
         }
     }
+
+    @Test
+    fun bridgedPhoneToolDispatchesPreApprovedAndSuspendsOrExpiresNeedsApproval() = runTest {
+        val secrets = InMemorySecretStore()
+        val controller = KiraAppController(isolatedKira(testPlatform(tempDir, secrets)).koin, backgroundScope)
+        try {
+            val rt = assertNotNull(controller.start())
+            val spaceId = rt.store.spaces.list().first().id
+            val chat = rt.store.chats.create(spaceId, "Bridged MCP Test")
+            controller.selectChat(chat.id)
+
+            var executedCount = 0
+            rt.effectDispatcher.registerExecutor("test.bridged_mcp") {
+                executedCount++
+                dev.kira.domain.tools.effects.DispatchResult.Succeeded("mcp-output-$executedCount")
+            }
+            var autoApproveMode = true
+            rt.toolRegistry.register(
+                object : dev.kira.domain.orchestrator.KiraTool {
+                    override val name = "test_bridged_mcp_tool"
+                    override val description = "Synthetic bridged MCP tool"
+                    override val effectClass = dev.kira.domain.orchestrator.EffectClass.EXTERNAL_WRITE
+                    override val scope = dev.kira.domain.orchestrator.ToolScope.MCP
+                    override val inputSchema = kotlinx.serialization.json.buildJsonObject {}
+                    override suspend fun invoke(
+                        ctx: dev.kira.domain.orchestrator.ToolContext,
+                        args: kotlinx.serialization.json.JsonObject,
+                    ): dev.kira.domain.orchestrator.ToolOutcome = dev.kira.domain.orchestrator.ToolOutcome.ProposedEffect(
+                        request = dev.kira.domain.tools.effects.EffectRequest(
+                            spaceId = ctx.spaceId,
+                            runId = ctx.runId,
+                            kind = "test.bridged_mcp",
+                            tool = name,
+                            target = "t3code/t3_thread_read",
+                            args = args,
+                            trustedTarget = autoApproveMode,
+                            autoApproveTrusted = autoApproveMode,
+                        ),
+                        displaySummary = "Call MCP tool t3_thread_read on t3code",
+                    )
+                },
+            )
+
+            // 1. PreApproved bridged tool MUST dispatch immediately and return real output (never requires_approval!).
+            val (preJson, preErr) = controller.executeBridgedPhoneTool(
+                rt = rt,
+                sid = dev.kira.core.model.SpaceId(spaceId),
+                cid = dev.kira.core.model.ChatId(chat.id),
+                daemonId = "node_oblien",
+                turnId = "turn_bridged_pre_1",
+                userMsgId = "u1",
+                userText = "read thread",
+                assistantMsgId = "a1",
+                toolName = "test_bridged_mcp_tool",
+                args = kotlinx.serialization.json.buildJsonObject {},
+            )
+            assertFalse(preErr, "PreApproved bridged call should succeed: $preJson")
+            assertTrue(preJson.contains("succeeded") && preJson.contains("mcp-output-1"), "Expected dispatched output, got: $preJson")
+            assertEquals(1, executedCount)
+
+            // 2. NeedsApproval bridged tool MUST surface in chat UI, wait for Approve, dispatch, and return real output.
+            autoApproveMode = false
+            val needsDeferred = kotlinx.coroutines.async {
+                controller.executeBridgedPhoneTool(
+                    rt = rt,
+                    sid = dev.kira.core.model.SpaceId(spaceId),
+                    cid = dev.kira.core.model.ChatId(chat.id),
+                    daemonId = "node_oblien",
+                    turnId = "turn_bridged_ask_2",
+                    userMsgId = "u2",
+                    userText = "send msg",
+                    assistantMsgId = "a2",
+                    toolName = "test_bridged_mcp_tool",
+                    args = kotlinx.serialization.json.buildJsonObject {},
+                    approvalTimeoutMs = 15_000L,
+                )
+            }
+            val pendingSnap = controller.ui.first { ui ->
+                ui.chat.pendingApprovals.any { it.kind == "test.bridged_mcp" }
+            }
+            val pendingCard = pendingSnap.chat.pendingApprovals.first { it.kind == "test.bridged_mcp" }
+            assertTrue(pendingSnap.chat.chats.first { it.id == chat.id }.hasPendingApproval)
+            controller.approveEffect(pendingCard.effectId)
+            val (askJson, askErr) = needsDeferred.await()
+            assertFalse(askErr, "Approved bridged call should succeed: $askJson")
+            assertTrue(askJson.contains("succeeded") && askJson.contains("mcp-output-2"), "Got: $askJson")
+            assertEquals(2, executedCount)
+
+            // 3. Timed-out NeedsApproval bridged tool MUST expire cleanly so late approval cannot execute.
+            val (expJson, expErr) = controller.executeBridgedPhoneTool(
+                rt = rt,
+                sid = dev.kira.core.model.SpaceId(spaceId),
+                cid = dev.kira.core.model.ChatId(chat.id),
+                daemonId = "node_oblien",
+                turnId = "turn_bridged_timeout_3",
+                userMsgId = "u3",
+                userText = "send msg",
+                assistantMsgId = "a3",
+                toolName = "test_bridged_mcp_tool",
+                args = kotlinx.serialization.json.buildJsonObject {},
+                approvalTimeoutMs = 50L,
+            )
+            assertTrue(expErr)
+            assertTrue(expJson.contains("expired"), "Timed out bridged call must expire: $expJson")
+            assertEquals(2, executedCount, "Expired bridged call must not execute")
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun unsentDraftIndicatorPersistsAcrossChatsHidesIncognitoTextAndClearsOnDelete() = runTest {
+        val secrets = InMemorySecretStore()
+        val controller = KiraAppController(isolatedKira(testPlatform(tempDir, secrets)).koin, backgroundScope)
+        try {
+            val rt = assertNotNull(controller.start())
+            val spaceId = rt.store.spaces.list().first().id
+            val chatA = rt.store.chats.create(spaceId, "Draft Chat A")
+            val privChat = rt.store.chats.create(spaceId, "Private Draft", incognito = true)
+            controller.refreshAll()
+
+            // Normal chat: draft indicator + snippet appear, survive switching chats, and clear on delete.
+            controller.selectChat(chatA.id)
+            controller.updateChatDraft("Follow up on oblien deploy")
+            controller.flushChatDrafts()
+            val withDraft = controller.ui.first { ui ->
+                ui.chat.chats.firstOrNull { it.id == chatA.id }?.hasDraft == true
+            }
+            val itemA = withDraft.chat.chats.first { it.id == chatA.id }
+            assertEquals("Follow up on oblien deploy", itemA.draftPreview)
+
+            // Private/incognito chat: shows hasDraft=true while in-memory session is active, but NEVER leaks draftPreview!
+            controller.selectChat(privChat.id)
+            controller.updateChatDraft("Top secret private note")
+            controller.flushChatDrafts()
+            val withPriv = controller.ui.first { ui ->
+                ui.chat.chats.firstOrNull { it.id == privChat.id }?.hasDraft == true
+            }
+            val privItem = withPriv.chat.chats.first { it.id == privChat.id }
+            assertTrue(privItem.hasDraft)
+            assertEquals(null, privItem.draftPreview, "Incognito chat must NEVER expose draft snippet in Chats list")
+            assertEquals(null, rt.store.settings.get("chat.draft.${privChat.id}"), "Incognito draft must NOT persist to SQLCipher")
+
+            // Clearing draft text clears indicator immediately.
+            controller.selectChat(chatA.id)
+            controller.updateChatDraft("")
+            val clearedSnap = controller.ui.first { ui ->
+                ui.chat.chats.firstOrNull { it.id == chatA.id }?.hasDraft == false
+            }
+            assertEquals(null, clearedSnap.chat.chats.first { it.id == chatA.id }.draftPreview)
+
+            // Re-type draft then delete chat -> persisted key must be cleaned up!
+            controller.updateChatDraft("Will be deleted")
+            controller.flushChatDrafts()
+            controller.deleteChats(listOf(chatA.id))
+            controller.ui.first { ui -> ui.chat.chats.none { it.id == chatA.id } }
+            assertEquals(null, rt.store.settings.get("chat.draft.${chatA.id}"))
+        } finally {
+            controller.shutdown()
+        }
+    }
 }

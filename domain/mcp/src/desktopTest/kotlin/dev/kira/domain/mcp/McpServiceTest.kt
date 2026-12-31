@@ -892,6 +892,35 @@ class McpServiceTest {
                 setOf(McpServerService.MCP_TOOLS_SEARCH_TOOL_NAME, McpServerService.MCP_TOOL_CALL_TOOL_NAME),
                 registry.allNames().toSet(),
             )
+
+            // Full Autonomy auto-approves ASK on trusted unchanged server, while still blocking DENY & digest_changed!
+            val autoSvc = McpServerService(store, secrets, client, allowAllPolicy, clock, fullAutonomyEnabled = { true })
+            autoSvc.setServerTrusted(spaceId, srv.id, trusted = true)
+            autoSvc.setToolPolicy(spaceId, srv.id, "t3_thread_create", McpToolPolicyKind.ASK)
+            val autoReg = ToolRegistry()
+            autoSvc.registerToolsInto(autoReg)
+            val autoCall = autoReg.get(McpServerService.MCP_TOOL_CALL_TOOL_NAME)!!
+            val askUnderFull = assertIs<ToolOutcome.ProposedEffect>(
+                autoCall.invoke(
+                    ctx,
+                    buildJsonObject {
+                        put("tool_name", "t3_thread_create")
+                        put("arguments", buildJsonObject { put("thread_id", "th-3") })
+                    },
+                ),
+            )
+            assertTrue(askUnderFull.request.trustedTarget && askUnderFull.request.autoApproveTrusted, "Full Autonomy must mark ASK on trusted unchanged server autoApproveTrusted")
+            assertIs<ToolOutcome.Error>(
+                autoCall.invoke(ctx, buildJsonObject { put("tool_name", "t3_admin_wipe") }),
+                "DENY policy must remain blocked even under Full Autonomy",
+            )
+
+            // buildDaemonSyncParams exports remote_url/url + auth_token cleanly for daemon sync.
+            val syncParams = assertIs<Outcome.Success<JsonObject>>(autoSvc.buildDaemonSyncParams(srv.id)).value
+            assertEquals(srv.id, syncParams["server_id"]?.jsonPrimitive?.content)
+            assertEquals("https://t3.example.com/mcp", syncParams["remote_url"]?.jsonPrimitive?.content)
+            assertEquals("https://t3.example.com/mcp", syncParams["url"]?.jsonPrimitive?.content)
+            assertEquals("tok-t3", syncParams["auth_token"]?.jsonPrimitive?.content)
         } finally {
             store.close()
             dir.deleteRecursively()

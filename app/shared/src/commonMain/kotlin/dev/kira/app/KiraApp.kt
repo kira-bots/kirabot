@@ -907,6 +907,7 @@ fun KiraApp(
                                                         onUnquarantineServer = { controller?.unquarantineMcpServer(it) },
                                                         onSetServerTrusted = { sid, trusted -> controller?.setMcpServerTrusted(sid, trusted) },
                                                         onDisable = { controller?.disableMcpServer(it) },
+                                                        onSyncToDaemon = { controller?.syncMcpServerToDaemon(it) },
                                                         onRunSavedScript = { controller?.runSavedScript(it) },
                                                         onSetSavedScriptTrusted = { id, trusted -> controller?.setSavedScriptTrusted(id, trusted) },
                                                         onDeleteSavedScript = { controller?.deleteSavedScript(it) },

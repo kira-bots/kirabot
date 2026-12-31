@@ -736,7 +736,18 @@ class KiraRuntime(
             val directMcpClient = StreamableHttpMcpClient(broker, secrets, purpose = EgressPurpose.MCP, stdioFallback = platform.mcpStdio)
             val daemonMcpClient = DaemonMcpClient(daemonClient, store)
             val mcpClient = RoutingMcpClient(directMcpClient, daemonMcpClient, store)
-            val mcpService = McpServerService(store, secrets, mcpClient, policy)
+            val mcpService = McpServerService(
+                store = store,
+                secrets = secrets,
+                client = mcpClient,
+                egressPolicy = policy,
+                fullAutonomyEnabled = {
+                    store.settings.get(FULL_AUTONOMY_MASTER_SETTING) == "true" ||
+                        store.daemons.list().any { d ->
+                            d.enabled != 0L && store.settings.get("daemon.full_autonomy.${d.id}") == "true"
+                        }
+                },
+            )
             val mcpSignIn = LoopbackOAuthSignIn(McpOAuthClient(broker, purpose = EgressPurpose.MCP), policy, EgressPurpose.MCP)
             val mcpConnect = McpConnectFlow(mcpClient, mcpService, mcpSignIn, policy, secrets, clock)
 

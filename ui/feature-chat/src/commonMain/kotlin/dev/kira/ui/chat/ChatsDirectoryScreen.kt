@@ -91,6 +91,7 @@ import dev.kira.ui.designsystem.resources.chat_actions_archive
 import dev.kira.ui.designsystem.resources.chat_actions_pin
 import dev.kira.ui.designsystem.resources.chat_actions_trash
 import dev.kira.ui.designsystem.resources.chat_actions_unpin
+import dev.kira.ui.designsystem.resources.chat_draft_badge
 import dev.kira.ui.designsystem.resources.chat_main_badge
 import dev.kira.ui.designsystem.resources.chat_main_kira
 import dev.kira.ui.designsystem.resources.chat_private_badge
@@ -146,6 +147,51 @@ private val DIRECTORY_FILTER_OPTIONS = listOf(
     ThreadDirectoryFilter.WAITING_APPROVAL to Res.string.threads_filter_waiting,
     ThreadDirectoryFilter.COMPLETED to Res.string.threads_filter_completed,
 )
+
+@Composable
+private fun ChatDraftPreviewRow(
+    draftPreview: String?,
+    layoutStartAlign: TextAlign,
+    chatId: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Kira.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("chats.draft.$chatId"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = stringResource(Res.string.chat_draft_badge),
+            style = Kira.typography.caption.copy(
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = colors.warning,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.warning.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
+                .padding(horizontal = 6.dp, vertical = 1.dp)
+                .testTag("chats.draft.badge.$chatId"),
+        )
+        if (!draftPreview.isNullOrBlank()) {
+            Text(
+                text = draftPreview,
+                style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                color = colors.onSurfaceVariant,
+                textAlign = layoutStartAlign,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
 
 private fun cleanThreadSnippet(raw: String): String =
     richChatPreview(raw).replace(TREE_PREVIEW_STRIP_REGEX, "").replace(TREE_WHITESPACE_REGEX, " ").trim()
@@ -241,7 +287,7 @@ fun ChatsDirectoryScreen(
         val referencedParents = nonHome.mapNotNull { it.parentChatId }.toSet()
         nonHome
             .filter { chat ->
-                val isEmptyDraft = chat.title.isBlank() && !chat.hasMessages && !chat.pinned &&
+                val isEmptyDraft = chat.title.isBlank() && !chat.hasMessages && !chat.pinned && !chat.hasDraft &&
                     chat.id != activeChatId && chat.parentChatId == null && effectiveThreadStatus(chat) == "idle" &&
                     chat.id !in referencedParents
                 !isEmptyDraft
@@ -259,6 +305,7 @@ fun ChatsDirectoryScreen(
                 if (needle.isEmpty()) true
                 else chat.title.lowercase().contains(needle) ||
                     chat.preview.lowercase().contains(needle) ||
+                    chat.draftPreview.orEmpty().lowercase().contains(needle) ||
                     chat.summaryReceipt.orEmpty().lowercase().contains(needle)
             }
     }
@@ -525,19 +572,27 @@ fun ChatsDirectoryScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
-                                    val homeSnippet = cleanThreadSnippet(homeChat.preview).ifBlank {
-                                        stringResource(Res.string.chats_main_kira_subtitle)
+                                    if (homeChat.hasDraft) {
+                                        ChatDraftPreviewRow(
+                                            draftPreview = if (homeChat.isIncognito) null else homeChat.draftPreview,
+                                            layoutStartAlign = layoutStartAlign,
+                                            chatId = homeChat.id,
+                                        )
+                                    } else {
+                                        val homeSnippet = cleanThreadSnippet(homeChat.preview).ifBlank {
+                                            stringResource(Res.string.chats_main_kira_subtitle)
+                                        }
+                                        Text(
+                                            text = homeSnippet,
+                                            style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
+                                            color = colors.onSurfaceVariant,
+                                            textAlign = layoutStartAlign,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
                                     }
-                                    Text(
-                                        text = homeSnippet,
-                                        style = Kira.typography.caption.copy(textDirection = TextDirection.Content),
-                                        color = colors.onSurfaceVariant,
-                                        textAlign = layoutStartAlign,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
                                 }
                                 if (effectiveThreadStatus(homeChat) == "running") {
                                     Box(Modifier.widthIn(max = 140.dp)) { KiraRunningPill(homeChat.activeRunLabel) }
@@ -878,7 +933,13 @@ fun ChatsDirectoryScreen(
                                             }
                                         }
                                         if (status == "running") KiraRunningPill(thread.activeRunLabel)
-                                        if (snippet.isNotBlank()) {
+                                        if (thread.hasDraft) {
+                                            ChatDraftPreviewRow(
+                                                draftPreview = if (thread.isIncognito) null else thread.draftPreview,
+                                                layoutStartAlign = layoutStartAlign,
+                                                chatId = thread.id,
+                                            )
+                                        } else if (snippet.isNotBlank()) {
                                             Text(
                                                 text = snippet,
                                                 style = Kira.typography.caption.copy(textDirection = TextDirection.Content),

@@ -440,6 +440,7 @@ class KiraAppController(
     private val chatDrafts = mutableMapOf<String, String>()
     private val dirtyDraftChatIds = mutableSetOf<String>()
     private val loadedDraftChatIds = mutableSetOf<String>()
+    private var draftsHydrated = false
     private var draftPersistJob: Job? = null
     private data class PendingRemoteScroll(val x: Double, val y: Double, val dx: Double, val dy: Double)
     private var pendingRemoteScroll: PendingRemoteScroll? = null
@@ -462,6 +463,8 @@ class KiraAppController(
     )
     private val pendingOptimisticSends = mutableMapOf<String, PendingOptimisticSend>()
     private val activeSendJobs = mutableMapOf<String, Job>()
+    private val bridgedApprovalChatByEffectId = mutableMapOf<String, String>()
+    private val bridgedApprovalWaiters = mutableMapOf<String, CompletableDeferred<dev.kira.core.model.Effect?>>()
     private val daemonScheduleDeadlines = mutableListOf<Long>()
     private val refreshSignals = Channel<Unit>(Channel.CONFLATED)
     @Volatile
@@ -2504,10 +2507,16 @@ class KiraAppController(
             organize(leaveChat = true) { sid, cid -> conversationManagement.archive(sid, cid, cascadeChildren = cascadeChildren) }
         override fun trash() = trash(cascadeChildren = false)
         override fun trash(cascadeChildren: Boolean) =
-            organize(leaveChat = true) { sid, cid -> conversationManagement.trash(sid, cid, cascadeChildren = cascadeChildren) }
+            organize(leaveChat = true) { sid, cid ->
+                clearPersistedDraftNow(this, cid.value)
+                conversationManagement.trash(sid, cid, cascadeChildren = cascadeChildren)
+            }
         override fun restore(chatId: String) = organize(ChatId(chatId)) { sid, cid -> conversationManagement.restore(sid, cid) }
         override fun deleteForever(chatId: String) =
-            organize(ChatId(chatId)) { sid, cid -> conversationManagement.deleteTrashedNow(sid, cid) }
+            organize(ChatId(chatId)) { sid, cid ->
+                clearPersistedDraftNow(this, cid.value)
+                conversationManagement.deleteTrashedNow(sid, cid)
+            }
         override fun move(spaceId: String) = organize(leaveChat = true) { sid, cid ->
             conversationManagement.move(sid, cid, SpaceId(spaceId))
         }
@@ -2765,6 +2774,59 @@ class KiraAppController(
 
     private fun chatDraftSettingKey(chatId: String): String = "chat.draft.$chatId"
 
+    private fun formatDraftPreview(raw: String, isIncognito: Boolean): Pair<Boolean, String?> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false to null
+        if (isIncognito) return true to null
+        val collapsed = trimmed.replace(Regex("\\s+"), " ")
+        return true to trimAtWordBoundary(collapsed, 120)
+    }
+
+    private fun hydratePersistedDraftsOnce(rt: KiraRuntime) {
+        val already = draftLock.withLock { draftsHydrated }
+        if (already) return
+        val persisted = runCatching { rt.store.settings.listByPrefix("chat.draft.") }.getOrDefault(emptyMap())
+        draftLock.withLock {
+            if (draftsHydrated) return
+            draftsHydrated = true
+            for ((key, value) in persisted) {
+                val cid = key.removePrefix("chat.draft.")
+                if (cid.isBlank()) continue
+                if (cid !in loadedDraftChatIds) {
+                    loadedDraftChatIds += cid
+                    if (value.isNotEmpty()) chatDrafts[cid] = value
+                }
+            }
+        }
+    }
+
+    private fun clearPersistedDraftNow(rt: KiraRuntime, chatId: String) {
+        draftLock.withLock {
+            chatDrafts.remove(chatId)
+            dirtyDraftChatIds.remove(chatId)
+            loadedDraftChatIds.remove(chatId)
+        }
+        runCatching { rt.store.settings.deleteQuiet(chatDraftSettingKey(chatId)) }
+    }
+
+    private fun applyDraftIndicatorsToChatList(updates: Map<String, String>) {
+        if (updates.isEmpty()) return
+        _ui.update { prev ->
+            var changed = false
+            val nextChats = prev.chat.chats.map { item ->
+                val raw = updates[item.id] ?: return@map item
+                val (hasDraft, preview) = formatDraftPreview(raw, item.isIncognito)
+                if (item.hasDraft == hasDraft && item.draftPreview == preview) {
+                    item
+                } else {
+                    changed = true
+                    item.copy(hasDraft = hasDraft, draftPreview = preview)
+                }
+            }
+            if (!changed) prev else prev.copy(chat = prev.chat.copy(chats = nextChats))
+        }
+    }
+
     private fun loadDraftForChatCached(rt: KiraRuntime?, chatId: String): String {
         val (alreadyLoaded, cached) = draftLock.withLock {
             (chatId in loadedDraftChatIds) to chatDrafts[chatId].orEmpty()
@@ -2790,10 +2852,13 @@ class KiraAppController(
 
     fun updateChatDraft(text: String) {
         val cid = conversationSelection.value.chatId?.value ?: return
-        draftLock.withLock {
+        val flippedEmptiness = draftLock.withLock {
+            val prevNonEmpty = !chatDrafts[cid].isNullOrBlank()
+            val nextNonEmpty = text.isNotBlank()
             loadedDraftChatIds += cid
             dirtyDraftChatIds += cid
             if (text.isEmpty()) chatDrafts.remove(cid) else chatDrafts[cid] = text
+            prevNonEmpty != nextNonEmpty
         }
         _ui.update { prev ->
             if (prev.chat.activeChatId == cid && prev.chat.savedDraft != text) {
@@ -2801,6 +2866,9 @@ class KiraAppController(
             } else {
                 prev
             }
+        }
+        if (flippedEmptiness) {
+            applyDraftIndicatorsToChatList(mapOf(cid to text))
         }
         if (text.isEmpty()) {
             flushChatDrafts()
@@ -2825,6 +2893,7 @@ class KiraAppController(
             items
         }
         if (snapshot.isEmpty()) return
+        applyDraftIndicatorsToChatList(snapshot.toMap())
         scope.launch(storeDispatcher) {
             for ((chatId, draftText) in snapshot) {
                 runCatching {
@@ -2846,10 +2915,18 @@ class KiraAppController(
             chatDrafts.remove(chatId)
         }
         _ui.update { prev ->
-            if (prev.chat.activeChatId == chatId && prev.chat.savedDraft.isNotEmpty()) {
-                prev.copy(chat = prev.chat.copy(savedDraft = ""))
-            } else {
+            val nextDraft = if (prev.chat.activeChatId == chatId) "" else prev.chat.savedDraft
+            val nextChats = prev.chat.chats.map { item ->
+                if (item.id == chatId && (item.hasDraft || item.draftPreview != null)) {
+                    item.copy(hasDraft = false, draftPreview = null)
+                } else {
+                    item
+                }
+            }
+            if (nextDraft == prev.chat.savedDraft && nextChats === prev.chat.chats) {
                 prev
+            } else {
+                prev.copy(chat = prev.chat.copy(savedDraft = nextDraft, chats = nextChats))
             }
         }
         flushChatDrafts()
@@ -3811,6 +3888,7 @@ class KiraAppController(
         var accumulatedDeltaReply = StringBuilder()
         var accumulatedDeltaThinking = StringBuilder()
         var detachedOnNetwork = false
+        val bridgedToolJobs = mutableListOf<Job>()
         try {
             while (true) {
                 // P0-5: Adaptive long-poll (`waitMs = 8000`, `deltasOnly = true`) cuts poll payloads from O(N^2) to O(1)
@@ -3986,11 +4064,12 @@ class KiraAppController(
                                         val argsObj = delta.argsJson?.let { raw ->
                                             runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
                                         } ?: JsonObject(emptyMap())
-                                        scope.launch {
+                                        val bridgedJob = scope.launch {
                                             val (resultJson, isErr) = executeBridgedPhoneTool(
                                                 rt = rt,
                                                 sid = sid,
                                                 cid = cid,
+                                                daemonId = placement.daemonId,
                                                 turnId = turnId,
                                                 userMsgId = userMsg.id,
                                                 userText = text,
@@ -4006,6 +4085,7 @@ class KiraAppController(
                                                 isError = isErr,
                                             )
                                         }
+                                        bridgedToolJobs += bridgedJob
                                     }
                                 }
                                 "approval_required" -> {
@@ -4240,6 +4320,7 @@ class KiraAppController(
             revealLock.withLock { revealFinished = true }
             revealSignal.trySend(Unit)
             revealJob.cancel()
+            bridgedToolJobs.forEach { it.cancel() }
             draftLock.withLock {
                 bridgedTurnTaints.remove(turnId)
                 if (detachedOnNetwork) {
@@ -4336,16 +4417,18 @@ class KiraAppController(
         val thinkingEffort: String?,
     )
 
-    private suspend fun executeBridgedPhoneTool(
+    internal suspend fun executeBridgedPhoneTool(
         rt: KiraRuntime,
         sid: SpaceId,
         cid: ChatId,
+        daemonId: String,
         turnId: String,
         userMsgId: String,
         userText: String,
         assistantMsgId: String,
         toolName: String,
         args: JsonObject,
+        approvalTimeoutMs: Long = 10 * 60 * 1_000L,
     ): Pair<String, Boolean> {
         val tool = rt.toolRegistry.get(toolName)
             ?: return buildJsonObject { put("error", "Unknown phone tool: $toolName") }.toString() to true
@@ -4382,18 +4465,66 @@ class KiraAppController(
                     out.data.toString() to false
                 }
                 is ToolOutcome.ProposedEffect -> {
-                    // Opus Item 3: actually persist & surface a real HITL approval card via EffectBroker!
-                    val proposed = runCatching { rt.effectBroker.propose(out.request) }.getOrNull()
-                    val effectId = when (proposed) {
-                        is Outcome.Success -> proposed.value.effect.id.value
-                        else -> null
+                    val proposalOutcome = rt.effectBroker.propose(out.request)
+                    when (proposalOutcome) {
+                        is Outcome.Failure -> buildJsonObject {
+                            put("status", "proposal_failed")
+                            put("error", proposalOutcome.error.detail ?: proposalOutcome.error.messageKey)
+                        }.toString() to true
+                        is Outcome.Success -> when (val p = proposalOutcome.value) {
+                            is dev.kira.domain.tools.effects.Proposal.PreApproved -> {
+                                val dispatched = rt.effectDispatcher.dispatchApproved(p.effect.id)
+                                formatBridgedDispatchedEffect(p.effect.id.value, dispatched)
+                            }
+                            is dev.kira.domain.tools.effects.Proposal.NeedsApproval -> {
+                                val effectId = p.effect.id.value
+                                val waiter = CompletableDeferred<dev.kira.core.model.Effect?>()
+                                draftLock.withLock {
+                                    bridgedApprovalChatByEffectId[effectId] = cid.value
+                                    bridgedApprovalWaiters[effectId] = waiter
+                                }
+                                // Surface the approval card immediately in the active chat UI and Chats list badge.
+                                refreshAll()
+                                var settled: dev.kira.core.model.Effect? = null
+                                var disconnectedOrTimedOut = false
+                                try {
+                                    settled = kotlinx.coroutines.withTimeoutOrNull(approvalTimeoutMs) {
+                                        waiter.await()
+                                    }
+                                    if (settled == null) {
+                                        disconnectedOrTimedOut = true
+                                    }
+                                } catch (ce: CancellationException) {
+                                    disconnectedOrTimedOut = true
+                                    throw ce
+                                } finally {
+                                    draftLock.withLock {
+                                        bridgedApprovalWaiters.remove(effectId)
+                                        bridgedApprovalChatByEffectId.remove(effectId)
+                                    }
+                                    if (disconnectedOrTimedOut) {
+                                        withContext(NonCancellable) {
+                                            rt.effectBroker.expireAwaitingApproval(
+                                                p.effect.id,
+                                                "bridged approval timed out or bridge disconnected before confirmation",
+                                            )
+                                        }
+                                        scope.launch { refreshAll() }
+                                    }
+                                }
+                                if (settled == null) {
+                                    buildJsonObject {
+                                        put("status", "expired")
+                                        put("effect_id", effectId)
+                                        put("summary", out.displaySummary)
+                                        put("error", "Approval request timed out or disconnected before confirmation.")
+                                    }.toString() to true
+                                } else {
+                                    formatSettledBridgedEffect(settled, out.displaySummary)
+                                }
+                            }
+                        }
                     }
-                    buildJsonObject {
-                        put("status", "requires_approval")
-                        if (effectId != null) put("effect_id", effectId)
-                        put("summary", out.displaySummary)
-                        put("note", "Persisted approval card created in chat; waiting for user confirmation.")
-                    }.toString() to false
                 }
                 is ToolOutcome.Error -> buildJsonObject {
                     put("error", out.message)
@@ -4407,6 +4538,44 @@ class KiraAppController(
                 put("error", t.message ?: (t::class.simpleName ?: "tool execution failed"))
             }.toString() to true
         }
+    }
+
+    private fun formatBridgedDispatchedEffect(
+        effectId: String,
+        dispatched: Outcome<dev.kira.core.model.Effect>,
+    ): Pair<String, Boolean> = when (dispatched) {
+        is Outcome.Failure -> buildJsonObject {
+            put("status", "dispatch_failed")
+            put("effect_id", effectId)
+            put("error", dispatched.error.detail ?: dispatched.error.messageKey)
+        }.toString() to true
+        is Outcome.Success -> formatSettledBridgedEffect(dispatched.value, null)
+    }
+
+    private fun formatSettledBridgedEffect(
+        eff: dev.kira.core.model.Effect,
+        fallbackSummary: String?,
+    ): Pair<String, Boolean> {
+        val state = eff.state
+        val isErr = state == dev.kira.core.model.EffectState.FAILED ||
+            state == dev.kira.core.model.EffectState.RECONCILED_FAILED ||
+            state == dev.kira.core.model.EffectState.OUTCOME_UNKNOWN ||
+            state == dev.kira.core.model.EffectState.EXPIRED
+        val payload = buildJsonObject {
+            put("status", state.wire)
+            put("effect_id", eff.id.value)
+            if (!fallbackSummary.isNullOrBlank()) put("summary", fallbackSummary)
+            eff.lastError?.takeIf { it.isNotBlank() }?.let { note ->
+                if (state == dev.kira.core.model.EffectState.SUCCEEDED ||
+                    state == dev.kira.core.model.EffectState.RECONCILED_SUCCEEDED
+                ) {
+                    put("result", note)
+                } else {
+                    put("error", note)
+                }
+            }
+        }.toString()
+        return payload to isErr
     }
 
     /** Pulls cursor-based incremental chat message deltas from paired online daemons into local SQLCipher. */
@@ -6401,13 +6570,16 @@ class KiraAppController(
                     return@launch
                 }
                 val dispatched = rt.effectDispatcher.approveAndDispatch(EffectId(effectId), always = createStandingRule)
+                val bridgedWaiter = draftLock.withLock { bridgedApprovalWaiters.remove(effectId) }
                 if (dispatched is Outcome.Success) {
                     syncThreadApprovalStatus(rt, dispatched.value)
+                    bridgedWaiter?.complete(dispatched.value)
                 } else if (dispatched is Outcome.Failure) {
                     approvalErrors.update { it + (effectId to (dispatched.error.detail ?: dispatched.error.messageKey)) }
+                    bridgedWaiter?.complete(null)
                 }
                 refreshAll()
-                if (dispatched is Outcome.Success) {
+                if (dispatched is Outcome.Success && bridgedWaiter == null) {
                     continueChatAfterApprovedEffects(rt, dispatched.value)
                 }
             } finally {
@@ -6529,13 +6701,16 @@ class KiraAppController(
                     return@launch
                 }
                 val denied = rt.effectDispatcher.denyAndSettle(EffectId(effectId))
+                val bridgedWaiter = draftLock.withLock { bridgedApprovalWaiters.remove(effectId) }
                 if (denied is Outcome.Success) {
                     syncThreadApprovalStatus(rt, denied.value)
+                    bridgedWaiter?.complete(denied.value)
                 } else if (denied is Outcome.Failure) {
                     approvalErrors.update { it + (effectId to (denied.error.detail ?: denied.error.messageKey)) }
+                    bridgedWaiter?.complete(null)
                 }
                 refreshAll()
-                if (denied is Outcome.Success) {
+                if (denied is Outcome.Success && bridgedWaiter == null) {
                     continueChatAfterApprovedEffects(rt, denied.value)
                 }
             } finally {
@@ -7605,6 +7780,7 @@ class KiraAppController(
     fun setMcpServerTrusted(serverId: String, trusted: Boolean) = mcpHubCoordinator.setMcpServerTrusted(serverId, trusted)
 
     fun removeMcpServer(serverId: String) = mcpHubCoordinator.removeMcpServer(serverId)
+    fun syncMcpServerToDaemon(serverId: String) = mcpHubCoordinator.syncMcpServerToDaemon(serverId)
 
     fun startVoiceSession(requestMicrophone: suspend () -> Boolean = { true }) {
         val rt = runtime ?: return
@@ -8947,12 +9123,16 @@ class KiraAppController(
         }
         val liveDaemonTools = daemonTurnLiveTools.value
         val streamingChatIds = localStreamingChatIds + activeDaemonChatIds
+        val bridgedChatMap = draftLock.withLock { bridgedApprovalChatByEffectId.toMap() }
         val approvalChatIds = rt.store.read {
             localPendingApprovals.mapNotNull { pa ->
-                rt.store.effects.get(pa.effectId)?.run_id?.let { rid -> rt.store.runs.get(rid)?.chat_id }
+                bridgedChatMap[pa.effectId]
+                    ?: rt.store.effects.get(pa.effectId)?.run_id?.let { rid -> rt.store.runs.get(rid)?.chat_id }
             }.toSet()
         } + daemonApprovalsSnapshot.mapNotNull { it.chatId }.toSet()
         // Cache chat previews by (chat.id, chat.updated_at) to avoid N+1 latest/parts queries on every refresh (#182).
+        hydratePersistedDraftsOnce(rt)
+        val draftsSnap = draftLock.withLock { chatDrafts.toMap() }
         val activeChatIds = chats.mapTo(HashSet()) { it.id }
         chatPreviewCache.keys.retainAll(activeChatIds)
         val nowMillisForChats = rt.clock.nowMillis()
@@ -8986,6 +9166,7 @@ class KiraAppController(
                     c.id in localStreamingChatIds -> ""
                     else -> null
                 }
+                val (hasDraft, draftPreview) = formatDraftPreview(draftsSnap[c.id].orEmpty(), c.incognito != 0L)
                 ChatListItemUi(
                     id = c.id,
                     title = c.title.orEmpty(),
@@ -9003,13 +9184,15 @@ class KiraAppController(
                     isIncognito = c.incognito != 0L,
                     updatedAt = c.updated_at,
                     updatedLabel = formatRelativeChatTime(c.updated_at, nowMillisForChats),
+                    hasDraft = hasDraft,
+                    draftPreview = draftPreview,
                 )
             }
         }
         // P1-26: Filter inline chat approvals strictly to the active conversation so an approval
         // from Chat A never surfaces inside Chat B (all space approvals remain visible in Memory/Approvals).
         val activeChatIdVal = cid?.value
-        val daemonApprovalChatMap = daemonApprovalsSnapshot.associate { it.effectId to it.chatId }
+        val daemonApprovalChatMap = daemonApprovalsSnapshot.associate { it.effectId to it.chatId } + bridgedChatMap
         val chatApprovals = pendingApprovals
             .filter { pa ->
                 val targetChat = daemonApprovalChatMap[pa.effectId]
@@ -9438,6 +9621,8 @@ class KiraAppController(
                         )
                     },
                     lastScriptMessage = prev.mcp.lastScriptMessage,
+                    syncDaemonLabel = mcpHubCoordinator.currentSyncDaemonLabel(rt),
+                    syncStatusMessage = mcpHubCoordinator.currentSyncStatusMessage(),
                 ),
                 inbox = InboxScreenState(
                     todayCalendarSummary = todayCalendarSummary,

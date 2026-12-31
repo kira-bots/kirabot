@@ -71,6 +71,7 @@ class McpServerService(
     private val client: McpClientPort,
     private val egressPolicy: DestinationPolicy,
     private val clock: KiraClock = KiraClock.System,
+    private val fullAutonomyEnabled: () -> Boolean = { false },
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val stateLock = SimpleLock()
@@ -627,9 +628,11 @@ class McpServerService(
         }
         val serverLabel = (latestServer.label.ifBlank { fallbackServer?.label.orEmpty() }).ifBlank { latestServer.id }
         val registeredToolName = kiraToolName(latestServer.id, latestTool.tool_name)
+        val allowViaPolicyOrFullAutonomy = policy == McpToolPolicyKind.ALLOW ||
+            (policy == McpToolPolicyKind.ASK && fullAutonomyEnabled())
         val trustedAutoApprove = isServerTrusted(latestServer.id) &&
             latestTool.digest_changed == 0L &&
-            policy == McpToolPolicyKind.ALLOW
+            allowViaPolicyOrFullAutonomy
         // Invariant (Issue #4): ALL write-like MCP tools MUST go through EffectBroker via ProposedEffect,
         // even under ALLOW (which registers a standing rule). Never call client.callTool directly for writes.
         val mustProposeEffect = latestWriteLike ||
@@ -1034,6 +1037,68 @@ class McpServerService(
     private fun toolErrorText(result: McpCallResult): String =
         result.text.ifBlank { if (result.structured.isNotEmpty()) result.structured.toString() else "" }
             .ifBlank { "MCP tool reported an error" }
+
+    /**
+     * Builds the RPC payload to sync a phone-configured MCP server to a paired `kira-daemon` (`mcp.add_server`),
+     * reading any encrypted secret token or stdio env from [SecretStore] (and wiping raw bytes immediately)
+     * so `kira-daemon` can seal them into its own XChaCha20 vault (`env_grant_id`).
+     */
+    suspend fun buildDaemonSyncParams(serverId: String): Outcome<JsonObject> {
+        val srv = store.mcp.getServer(serverId)
+            ?: return Outcome.Failure(KiraError.InvalidRequest("MCP server '$serverId' not found"))
+        val transport = srv.transport.trim().lowercase()
+        if (transport == McpTransportKind.STDIO.wire) {
+            val spec = McpStdioSpec.parse(srv.endpoint)
+                ?: return Outcome.Failure(KiraError.InvalidRequest("Invalid stdio MCP configuration"))
+            val envObj: JsonObject? = srv.secret_ref?.let { ref ->
+                val raw = secrets.get(SecretRef(ref))
+                if (raw != null) {
+                    try {
+                        runCatching { json.parseToJsonElement(raw.decodeToString()).jsonObject }.getOrNull()
+                    } finally {
+                        raw.fill(0)
+                    }
+                } else {
+                    null
+                }
+            }
+            return Outcome.Success(
+                buildJsonObject {
+                    put("server_id", srv.id)
+                    put("label", srv.label)
+                    put("transport", "stdio")
+                    put("command", spec.command)
+                    put("args", buildJsonArray { spec.args.forEach { add(JsonPrimitive(it)) } })
+                    if (!spec.workingDir.isNullOrBlank()) put("cwd", spec.workingDir)
+                    if (envObj != null && envObj.isNotEmpty()) put("env", envObj)
+                    put("enabled", srv.enabled != 0L)
+                },
+            )
+        }
+        val authToken: String? = srv.secret_ref?.let { ref ->
+            val raw = secrets.get(SecretRef(ref))
+            if (raw != null) {
+                try {
+                    raw.decodeToString().trim().takeIf { it.isNotEmpty() }
+                } finally {
+                    raw.fill(0)
+                }
+            } else {
+                null
+            }
+        }
+        return Outcome.Success(
+            buildJsonObject {
+                put("server_id", srv.id)
+                put("label", srv.label)
+                put("transport", transport.ifBlank { "http" })
+                put("remote_url", srv.endpoint)
+                put("url", srv.endpoint)
+                if (authToken != null) put("auth_token", authToken)
+                put("enabled", srv.enabled != 0L)
+            },
+        )
+    }
 
     private fun Mcp_server.toEndpoint() = McpServerEndpoint(
         serverId = id,

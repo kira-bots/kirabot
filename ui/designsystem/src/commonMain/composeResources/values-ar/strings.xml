@@ -466,6 +466,12 @@
     <string name="mcp_add_failed_denied">رفض الخادم الوصول. تحقّق من الرمز، أو سجّل الدخول مرة أخرى.</string>
     <string name="mcp_add_failed">لم يكتمل الاتصال. حاول مرة أخرى.</string>
     <string name="mcp_refresh_tools">تحديث الأدوات</string>
+    <string name="mcp_sync_to_daemon">مزامنة إلى %1$s</string>
+    <string name="mcp_resync_to_daemon">إعادة المزامنة إلى %1$s</string>
+    <string name="mcp_synced_badge">متزامن</string>
+    <string name="mcp_sync_stdio_title">مزامنة الخادم المحلي إلى %1$s؟</string>
+    <string name="mcp_sync_stdio_message">يشغّل هذا الخادم أمراً محلياً عبر stdio. تأكد من تثبيت البرنامج التنفيذي على %1$s قبل المزامنة. سيتم تشفير متغيرات البيئة داخل خزنة الخادم.</string>
+    <string name="mcp_sync_confirm">مزامنة الآن</string>
     <string name="chat_actions_save_md">حفظ كملف Markdown</string>
     <string name="chat_actions_save_json">حفظ كملف JSON</string>
     <string name="chat_actions_saved">حُفظت المحادثة في الملف الذي اخترته.</string>
@@ -831,6 +837,7 @@
     <string name="chats_new_chat">محادثة جديدة</string>
     <string name="chats_main_kira_subtitle">المحادثة الرئيسية الدائمة</string>
     <string name="chat_main_badge">الرئيسية</string>
+    <string name="chat_draft_badge">مسودة</string>
     <string name="chats_status_running">قيد التشغيل</string>
     <string name="chats_status_needs_approval">بانتظار الموافقة</string>
     <string name="chats_status_completed">مكتملة</string>

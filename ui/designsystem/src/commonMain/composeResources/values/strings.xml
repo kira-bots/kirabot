@@ -466,6 +466,12 @@
     <string name="mcp_add_failed_denied">The server refused access. Check the token, or sign in again.</string>
     <string name="mcp_add_failed">Connecting didn't finish. Try again.</string>
     <string name="mcp_refresh_tools">Refresh tools</string>
+    <string name="mcp_sync_to_daemon">Sync to %1$s</string>
+    <string name="mcp_resync_to_daemon">Re-sync to %1$s</string>
+    <string name="mcp_synced_badge">Synced</string>
+    <string name="mcp_sync_stdio_title">Sync local server to %1$s?</string>
+    <string name="mcp_sync_stdio_message">This stdio server runs a local command. Make sure the executable is installed on %1$s before syncing. Environment variables will be encrypted in the daemon vault.</string>
+    <string name="mcp_sync_confirm">Sync now</string>
     <string name="chat_actions_save_md">Save Markdown</string>
     <string name="chat_actions_save_json">Save JSON</string>
     <string name="chat_actions_saved">Saved the chat to the file you chose.</string>
@@ -831,6 +837,7 @@
     <string name="chats_new_chat">New chat</string>
     <string name="chats_main_kira_subtitle">Always-on home stream</string>
     <string name="chat_main_badge">Main</string>
+    <string name="chat_draft_badge">Draft</string>
     <string name="chats_status_running">Running</string>
     <string name="chats_status_needs_approval">Needs approval</string>
     <string name="chats_status_completed">Completed</string>

@@ -183,7 +183,7 @@ class ScriptToolService(
                         put("description", cleanDesc)
                         put("runtime", rt)
                         put("source", src)
-                        if (secretEnvBindings != null && secretEnvBindings.isNotEmpty()) {
+                        if (secretEnvBindings != null) {
                             put("secret_env_bindings", secretEnvBindings)
                         }
                     },
@@ -252,11 +252,13 @@ class ScriptToolService(
         edits: JsonArray? = null,
         dryRun: Boolean = false,
         ifMatchSha256: String? = null,
+        secretEnvBindings: JsonObject? = null,
     ): Outcome<JsonObject> {
         val cleanId = id.trim()
         val hasEdits = edits != null && edits.isNotEmpty()
-        if (cleanId.isEmpty() || (!hasEdits && oldText.isEmpty())) {
-            return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("id and non-empty old_text (or edits[]) are required"))
+        val hasBindings = secretEnvBindings != null
+        if (cleanId.isEmpty() || (!hasEdits && oldText.isEmpty() && !hasBindings)) {
+            return Outcome.Failure(dev.kira.core.model.KiraError.InvalidRequest("id and non-empty old_text, edits[], or secret_env_bindings are required"))
         }
         val all = listScripts().toMutableList()
         val idx = all.indexOfFirst { it.id == cleanId }
@@ -282,17 +284,20 @@ class ScriptToolService(
                     put("script_id", cleanId)
                     if (hasEdits) {
                         put("edits", edits!!)
-                    } else {
+                    } else if (oldText.isNotEmpty()) {
                         put("old_text", oldText)
                         put("new_text", newText)
                         put("replace_all", replaceAll)
+                    }
+                    if (secretEnvBindings != null) {
+                        put("secret_env_bindings", secretEnvBindings)
                     }
                     if (dryRun) put("dry_run", true)
                     if (!ifMatchSha256.isNullOrBlank()) put("if_match_sha256", ifMatchSha256.trim())
                 },
             )
             if (rpcRes is Outcome.Success) {
-                if (!dryRun && local != null && local.daemonSource != null && !hasEdits) {
+                if (!dryRun && local != null && local.daemonSource != null && !hasEdits && oldText.isNotEmpty()) {
                     val patchedLocal = if (replaceAll) local.daemonSource.replace(oldText, newText) else local.daemonSource.replaceFirst(oldText, newText)
                     all[idx] = local.copy(daemonSource = patchedLocal, updatedAt = clock.nowMillis())
                     persistScripts(all)
@@ -977,6 +982,7 @@ class KiraScriptSaveTool(private val service: ScriptToolService) : KiraTool {
                         put("input_schema_json", inputSchemaJson)
                         if (source != null) put("source", source)
                         put("runtime", runtime)
+                        if (secretEnvBindings != null) put("secret_env_bindings", secretEnvBindings)
                         if (daemonId != null) put("daemon_id", daemonId)
                     },
                     trustedTarget = false,
@@ -1240,6 +1246,10 @@ class KiraScriptPatchTool(private val service: ScriptToolService) : KiraTool {
             },
             "dry_run" to buildJsonObject { put("type", "boolean"); put("description", "Validate patch without writing to disk/DB") },
             "if_match_sha256" to scriptStrProp("Optional expected SHA-256 of current source for optimistic concurrency"),
+            "secret_env_bindings" to buildJsonObject {
+                put("type", "object")
+                put("description", "Optional updated map of ENV_VAR_NAME -> vault secret_name (pass {} to clear bindings)")
+            },
             "daemon_id" to scriptStrProp("Optional paired daemon ID"),
         ),
         required = listOf("id"),
@@ -1253,15 +1263,16 @@ class KiraScriptPatchTool(private val service: ScriptToolService) : KiraTool {
         val edits = args["edits"] as? JsonArray
         val dryRun = args["dry_run"]?.jsonPrimitive?.booleanOrNull ?: false
         val ifMatchSha256 = args["if_match_sha256"]?.jsonPrimitive?.contentOrNull
+        val secretEnvBindings = args["secret_env_bindings"] as? JsonObject
         val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
-        if ((edits == null || edits.isEmpty()) && (oldText.isEmpty() || newText == null)) {
-            return ToolOutcome.Error("invalid_args", "kira_script_patch requires old_text + new_text (or non-empty edits[])")
+        if ((edits == null || edits.isEmpty()) && (oldText.isEmpty() || newText == null) && secretEnvBindings == null) {
+            return ToolOutcome.Error("invalid_args", "kira_script_patch requires old_text + new_text, edits[], or secret_env_bindings")
         }
         if (ctx.isTainted && !dryRun) {
-            val preview = if (edits != null && edits.isNotEmpty()) {
-                "${edits.size} edit(s) to '$id'"
-            } else {
-                "- ${oldText.replace("\n", "\\n").take(140)}\n+ ${(newText ?: "").replace("\n", "\\n").take(140)}"
+            val preview = when {
+                edits != null && edits.isNotEmpty() -> "${edits.size} edit(s) to '$id'"
+                oldText.isNotEmpty() -> "- ${oldText.replace("\n", "\\n").take(140)}\n+ ${(newText ?: "").replace("\n", "\\n").take(140)}"
+                else -> "Update secret_env_bindings on '$id'"
             }
             return ToolOutcome.ProposedEffect(
                 request = EffectRequest(
@@ -1274,11 +1285,12 @@ class KiraScriptPatchTool(private val service: ScriptToolService) : KiraTool {
                         put("id", id)
                         if (edits != null && edits.isNotEmpty()) {
                             put("edits", edits)
-                        } else {
+                        } else if (oldText.isNotEmpty()) {
                             put("old_text", oldText)
                             put("new_text", newText ?: "")
                             put("replace_all", replaceAll)
                         }
+                        if (secretEnvBindings != null) put("secret_env_bindings", secretEnvBindings)
                         if (!ifMatchSha256.isNullOrBlank()) put("if_match_sha256", ifMatchSha256)
                         if (daemonId != null) put("daemon_id", daemonId)
                     },
@@ -1298,6 +1310,7 @@ class KiraScriptPatchTool(private val service: ScriptToolService) : KiraTool {
                 edits = edits,
                 dryRun = dryRun,
                 ifMatchSha256 = ifMatchSha256,
+                secretEnvBindings = secretEnvBindings,
             )
         ) {
             is Outcome.Failure -> ToolOutcome.Error("script_patch_failed", res.error.detail ?: res.error.messageKey)
@@ -1333,6 +1346,10 @@ class KiraScriptUpdateTool(private val service: ScriptToolService) : KiraTool {
             },
             "source" to scriptStrProp("Optional updated script source for daemon target"),
             "runtime" to scriptStrProp("Optional updated runtime for daemon target"),
+            "secret_env_bindings" to buildJsonObject {
+                put("type", "object")
+                put("description", "Optional updated map of ENV_VAR_NAME -> vault secret_name for daemon target (pass {} to clear)")
+            },
             "daemon_id" to scriptStrProp("Optional paired daemon ID"),
         ),
         required = listOf("id"),
@@ -1349,6 +1366,7 @@ class KiraScriptUpdateTool(private val service: ScriptToolService) : KiraTool {
         val nextName = args["name"]?.jsonPrimitive?.contentOrNull ?: existing.name
         val nextDesc = args["description"]?.jsonPrimitive?.contentOrNull ?: existing.description
         val nextInputSchema = (args["input_schema"] as? JsonObject)?.toString() ?: existing.inputSchemaJson
+        val secretEnvBindings = args["secret_env_bindings"] as? JsonObject
         val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull
         if (ctx.isTainted) {
             return ToolOutcome.ProposedEffect(
@@ -1367,6 +1385,7 @@ class KiraScriptUpdateTool(private val service: ScriptToolService) : KiraTool {
                         put("input_schema_json", nextInputSchema)
                         if (nextSource != null) put("source", nextSource)
                         put("runtime", nextRuntime)
+                        if (secretEnvBindings != null) put("secret_env_bindings", secretEnvBindings)
                         if (daemonId != null) put("daemon_id", daemonId)
                     },
                     trustedTarget = false,
@@ -1391,6 +1410,7 @@ class KiraScriptUpdateTool(private val service: ScriptToolService) : KiraTool {
             daemonRuntime = nextRuntime,
             autoRunTrusted = if (codeOrTargetChanged) false else existing.autoRunTrusted,
             daemonId = daemonId,
+            secretEnvBindings = secretEnvBindings,
         )
         return when (res) {
             is Outcome.Failure -> ToolOutcome.Error("script_update_failed", res.error.detail ?: res.error.messageKey)
@@ -1455,8 +1475,9 @@ fun scriptPatchEffectExecutor(service: ScriptToolService): EffectExecutor = Effe
     val replaceAll = root["replace_all"]?.jsonPrimitive?.booleanOrNull ?: false
     val edits = root["edits"] as? JsonArray
     val ifMatchSha = root["if_match_sha256"]?.jsonPrimitive?.contentOrNull
+    val secretEnvBindings = root["secret_env_bindings"] as? JsonObject
     val daemonId = root["daemon_id"]?.jsonPrimitive?.contentOrNull
-    when (val res = service.patchScript(id, oldText, newText, replaceAll, daemonId, edits, dryRun = false, ifMatchSha256 = ifMatchSha)) {
+    when (val res = service.patchScript(id, oldText, newText, replaceAll, daemonId, edits, dryRun = false, ifMatchSha256 = ifMatchSha, secretEnvBindings = secretEnvBindings)) {
         is Outcome.Success -> DispatchResult.Succeeded(res.value.toString().take(3_500))
         is Outcome.Failure -> DispatchResult.Failed(res.error.detail ?: res.error.messageKey)
     }
@@ -1476,6 +1497,7 @@ fun scriptSaveEffectExecutor(service: ScriptToolService): EffectExecutor = Effec
         daemonSource = root["source"]?.jsonPrimitive?.contentOrNull,
         daemonRuntime = root["runtime"]?.jsonPrimitive?.contentOrNull ?: "sh",
         daemonId = root["daemon_id"]?.jsonPrimitive?.contentOrNull,
+        secretEnvBindings = root["secret_env_bindings"] as? JsonObject,
     )
     when (res) {
         is Outcome.Success -> DispatchResult.Succeeded("Saved script '${res.value.id}' (${res.value.target}).")

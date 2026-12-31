@@ -102,9 +102,9 @@ class EffectDispatcher(
         return results
     }
 
-    /** Startup / resume sweep: expire stale proposals, reconcile `outcome_unknown`, and dispatch approved effects. */
+    /** Startup / resume sweep: expire stale proposals & orphaned daemon-bridged approvals, reconcile `outcome_unknown`, and dispatch local approved effects. */
     suspend fun startupSweep(): EffectSweepReport {
-        val expired = broker.expireStale()
+        val expired = broker.expireStale() + broker.expireOrphanedApprovedDaemonEffects()
         val reconciled = broker.reconcileUnknown()
         val dispatched = dispatchAllApproved()
         return EffectSweepReport(

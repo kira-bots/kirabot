@@ -310,8 +310,11 @@ class DaemonMcpAddTool(private val store: KiraStore, private val bridge: DaemonB
                 put("description", "Optional CLI arguments for stdio transport")
                 put("items", buildJsonObject { put("type", "string") })
             },
-            "url" to daemonStrProp("Endpoint URL for http/sse transport"),
-            "env" to buildJsonObject { put("type", "object"); put("description", "Optional environment variables") },
+            "url" to daemonStrProp("Endpoint URL for http/sse transport (alias for remote_url)"),
+            "remote_url" to daemonStrProp("Public https:// endpoint URL for http/sse transport"),
+            "auth_token" to daemonStrProp("Optional bearer/auth token sealed into the daemon's encrypted vault (never stored in plaintext)"),
+            "headers" to buildJsonObject { put("type", "object"); put("description", "Optional custom HTTP headers sealed into the daemon vault") },
+            "env" to buildJsonObject { put("type", "object"); put("description", "Optional environment variables sealed into the daemon vault") },
             "enabled" to buildJsonObject { put("type", "boolean"); put("description", "Enable immediately (default true)") },
             "daemon_id" to daemonStrProp("Optional paired daemon node ID or label"),
         ),
@@ -338,8 +341,11 @@ class DaemonMcpUpdateTool(private val store: KiraStore, private val bridge: Daem
                 put("description", "Optional updated args")
                 put("items", buildJsonObject { put("type", "string") })
             },
-            "url" to daemonStrProp("Optional updated URL"),
-            "env" to buildJsonObject { put("type", "object"); put("description", "Optional updated env map") },
+            "url" to daemonStrProp("Optional updated URL (alias for remote_url)"),
+            "remote_url" to daemonStrProp("Optional updated public https:// endpoint URL"),
+            "auth_token" to daemonStrProp("Optional updated auth token sealed into the daemon vault"),
+            "headers" to buildJsonObject { put("type", "object"); put("description", "Optional updated HTTP headers sealed into the daemon vault") },
+            "env" to buildJsonObject { put("type", "object"); put("description", "Optional updated env map sealed into the daemon vault") },
             "enabled" to buildJsonObject { put("type", "boolean"); put("description", "Enable or disable server") },
             "daemon_id" to daemonStrProp("Optional paired daemon node ID or label"),
         ),

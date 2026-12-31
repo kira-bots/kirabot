@@ -265,6 +265,8 @@ data class ChatListItemUi(
     val updatedLabel: String? = null,
     val modelLabel: String? = null,
     val activeRunLabel: String? = null,
+    val hasDraft: Boolean = false,
+    val draftPreview: String? = null,
 )
 
 @Immutable

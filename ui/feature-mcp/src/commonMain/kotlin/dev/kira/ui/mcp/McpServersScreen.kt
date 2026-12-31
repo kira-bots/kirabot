@@ -79,7 +79,13 @@ import dev.kira.ui.designsystem.resources.mcp_policy_deny
 import dev.kira.ui.designsystem.resources.mcp_reconnect
 import dev.kira.ui.designsystem.resources.mcp_reenable
 import dev.kira.ui.designsystem.resources.mcp_refresh_tools
+import dev.kira.ui.designsystem.resources.mcp_resync_to_daemon
 import dev.kira.ui.designsystem.resources.mcp_search_tools_placeholder
+import dev.kira.ui.designsystem.resources.mcp_sync_confirm
+import dev.kira.ui.designsystem.resources.mcp_sync_stdio_message
+import dev.kira.ui.designsystem.resources.mcp_sync_stdio_title
+import dev.kira.ui.designsystem.resources.mcp_sync_to_daemon
+import dev.kira.ui.designsystem.resources.mcp_synced_badge
 import dev.kira.ui.designsystem.resources.mcp_tools_section_fmt
 import dev.kira.ui.designsystem.resources.mcp_trusted_badge
 import dev.kira.ui.designsystem.resources.mcp_trusted_hint
@@ -120,6 +126,7 @@ data class McpServerUi(
     val lastError: String? = null,
     val consecutiveFailures: Int = 0,
     val busy: Boolean = false,
+    val syncedToDaemon: Boolean = false,
 )
 
 @Immutable
@@ -141,6 +148,8 @@ data class McpScreenState(
     val stdioSupported: Boolean = false,
     val savedScripts: List<SavedScriptUi> = emptyList(),
     val lastScriptMessage: String? = null,
+    val syncDaemonLabel: String? = null,
+    val syncStatusMessage: String? = null,
 )
 
 private val McpBadgeShape = RoundedCornerShape(12.dp)
@@ -159,12 +168,14 @@ fun McpServersScreen(
     onUnquarantineServer: ((String) -> Unit)? = null,
     onSetServerTrusted: ((String, Boolean) -> Unit)? = null,
     onDisable: (String) -> Unit = {},
+    onSyncToDaemon: ((String) -> Unit)? = null,
     onRunSavedScript: ((String) -> Unit)? = null,
     onSetSavedScriptTrusted: ((String, Boolean) -> Unit)? = null,
     onDeleteSavedScript: ((String) -> Unit)? = null,
 ) {
     val strings = LocalKiraStrings.current
     var serverToDisconnect by remember { mutableStateOf<String?>(null) }
+    var stdioServerToSync by remember { mutableStateOf<McpServerUi?>(null) }
     // Hoist per-server expand & search state above LazyColumn so expanded MCP tool lists render as
     // top-level LazyColumn items (zero synchronous 50-card frame stall; Forensic Audit P4).
     var expandedOverrides by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
@@ -215,6 +226,22 @@ fun McpServersScreen(
                         onClick = onAddServer,
                         modifier = Modifier.testTag("mcp.add"),
                     )
+                }
+            }
+
+            state.syncStatusMessage?.takeIf { it.isNotBlank() }?.let { syncMsg ->
+                item(key = "mcp-sync-status", contentType = "mcp-sync-status") {
+                    KiraCard(
+                        modifier = Modifier.fillMaxWidth().testTag("mcp.sync.status"),
+                        containerColor = Kira.colors.primary.copy(alpha = if (Kira.colors.isDark) 0.14f else 0.08f),
+                        borderColor = Kira.colors.primary.copy(alpha = 0.28f),
+                    ) {
+                        Text(
+                            text = syncMsg,
+                            style = Kira.typography.caption.copy(fontWeight = FontWeight.Medium),
+                            color = Kira.colors.onSurface,
+                        )
+                    }
                 }
             }
 
@@ -282,6 +309,12 @@ fun McpServersScreen(
                                 )
                                 if (srv.trusted && !srv.quarantined) {
                                     KiraStatusPill(stringResource(Res.string.mcp_trusted_badge), tone = KiraPillTone.ACCENT)
+                                }
+                                if (srv.syncedToDaemon && !state.syncDaemonLabel.isNullOrBlank()) {
+                                    KiraStatusPill(
+                                        text = "${stringResource(Res.string.mcp_synced_badge)} · ${state.syncDaemonLabel}",
+                                        tone = KiraPillTone.SUCCESS,
+                                    )
                                 }
                             }
                             Text(
@@ -357,6 +390,27 @@ fun McpServersScreen(
                                     style = KiraButtonStyle.Secondary,
                                     modifier = Modifier.testTag("mcp.refresh.${srv.id}"),
                                 )
+                                val syncTargetLabel = state.syncDaemonLabel?.takeIf { it.isNotBlank() }
+                                if (syncTargetLabel != null && onSyncToDaemon != null) {
+                                    KiraButton(
+                                        text = stringResource(
+                                            if (srv.syncedToDaemon) Res.string.mcp_resync_to_daemon else Res.string.mcp_sync_to_daemon,
+                                            syncTargetLabel,
+                                        ),
+                                        icon = KiraIconKind.TERMINAL,
+                                        onClick = {
+                                            if (srv.transport.equals("stdio", ignoreCase = true)) {
+                                                stdioServerToSync = srv
+                                            } else {
+                                                onSyncToDaemon(srv.id)
+                                            }
+                                        },
+                                        enabled = !srv.quarantined && srv.enabled,
+                                        busy = srv.busy,
+                                        style = KiraButtonStyle.Secondary,
+                                        modifier = Modifier.testTag("mcp.sync.${srv.id}"),
+                                    )
+                                }
                                 KiraPlainIconButton(
                                     contentDescription = stringResource(Res.string.mcp_disconnect_named, srv.label),
                                     onClick = { serverToDisconnect = srv.id },
@@ -684,6 +738,21 @@ fun McpServersScreen(
                 onRemoveServer(serverId)
             },
             modifier = Modifier.testTag("mcp.remove.dialog"),
+        )
+    }
+    stdioServerToSync?.let { srv ->
+        val daemonName = state.syncDaemonLabel.orEmpty()
+        KiraDialog(
+            title = stringResource(Res.string.mcp_sync_stdio_title, daemonName),
+            text = stringResource(Res.string.mcp_sync_stdio_message, daemonName),
+            confirmText = stringResource(Res.string.mcp_sync_confirm),
+            dismissText = strings.cancel,
+            onDismiss = { stdioServerToSync = null },
+            onConfirm = {
+                stdioServerToSync = null
+                onSyncToDaemon?.invoke(srv.id)
+            },
+            modifier = Modifier.testTag("mcp.sync.stdio.dialog"),
         )
     }
 }

@@ -3650,24 +3650,19 @@ class KiraAppController(
 
         // Cache-stable core/extended tool partition: the LLM `tools` array depends ONLY on static space
         // capabilities (never per-turn heuristics or in-memory sticky scopes), cutting the fixed floor by
-        // ~60-70% and eliminating Tier-2 mid-chat / app-restart cache busts.
-        val webEnabledInSpace = withContext(storeDispatcher) {
-            rt.store.spaces.get(sid.value)?.web_enabled != 0L
-        }
-        val allSpaceScopes = buildSet {
-            add(dev.kira.domain.orchestrator.ToolScope.BASE)
-            add(dev.kira.domain.orchestrator.ToolScope.MEMORY)
-            add(dev.kira.domain.orchestrator.ToolScope.CALENDAR)
-            add(dev.kira.domain.orchestrator.ToolScope.DAEMON)
-            add(dev.kira.domain.orchestrator.ToolScope.DAEMON_ADMIN)
-            add(dev.kira.domain.orchestrator.ToolScope.MCP)
-            add(dev.kira.domain.orchestrator.ToolScope.T3)
-            add(dev.kira.domain.orchestrator.ToolScope.DEBUG_DIAGNOSTICS)
-            if (webEnabledInSpace) {
-                add(dev.kira.domain.orchestrator.ToolScope.WEB)
-                add(dev.kira.domain.orchestrator.ToolScope.BROWSER)
-            }
-        }
+        // ~55-73% and eliminating Tier-2 mid-chat / app-restart cache busts.
+        val allSpaceScopes = setOf(
+            dev.kira.domain.orchestrator.ToolScope.BASE,
+            dev.kira.domain.orchestrator.ToolScope.MEMORY,
+            dev.kira.domain.orchestrator.ToolScope.CALENDAR,
+            dev.kira.domain.orchestrator.ToolScope.WEB,
+            dev.kira.domain.orchestrator.ToolScope.BROWSER,
+            dev.kira.domain.orchestrator.ToolScope.DAEMON,
+            dev.kira.domain.orchestrator.ToolScope.DAEMON_ADMIN,
+            dev.kira.domain.orchestrator.ToolScope.MCP,
+            dev.kira.domain.orchestrator.ToolScope.T3,
+            dev.kira.domain.orchestrator.ToolScope.DEBUG_DIAGNOSTICS,
+        )
         val partitionedTools = dev.kira.domain.orchestrator.CacheStableToolCatalog.partition(
             rt.toolRegistry.definitionsFor(allSpaceScopes),
         )

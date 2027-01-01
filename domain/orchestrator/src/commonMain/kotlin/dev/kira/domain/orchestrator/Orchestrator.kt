@@ -176,7 +176,9 @@ class Orchestrator(
         val startedAt = clock.nowMillis()
 
         val scopes = allowedScopesProvider(spaceId, chatId, userMessage.text)
-        val toolDefs = toolFilter(spaceId, chatId, registry.definitionsFor(scopes)).sortedBy { it.name }
+        val toolDefs = CacheStableToolCatalog.partition(
+            toolFilter(spaceId, chatId, registry.definitionsFor(scopes)),
+        ).directTools
         val effectiveSystemPrompt = if (toolDefs.any { it.name == ConsultDecisionModelTool.TOOL_NAME }) {
             insertBeforeVolatileSections(prepared.systemPrompt, ConsultDecisionModelTool.GUIDANCE_NOTE)
         } else {

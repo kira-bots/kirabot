@@ -57,7 +57,12 @@ class LoopbackOAuthSignIn(
     private val purpose: EgressPurpose,
 ) {
     sealed interface Result {
-        data class SignedIn(val clientId: String, val token: OAuthTokenResponse) : Result
+        data class SignedIn(
+            val clientId: String,
+            val token: OAuthTokenResponse,
+            val tokenEndpoint: String? = null,
+            val resource: String? = null,
+        ) : Result
 
         data class Failed(val reason: RemoteSignInFailure, val detail: String? = null) : Result
     }
@@ -110,7 +115,12 @@ class LoopbackOAuthSignIn(
                     if (exchanged.error is KiraError.Auth) RemoteSignInFailure.DENIED else RemoteSignInFailure.FAILED,
                     "exchange: ${exchanged.error}",
                 )
-                is Outcome.Success -> Result.SignedIn(client.clientId, exchanged.value)
+                is Outcome.Success -> Result.SignedIn(
+                    clientId = client.clientId,
+                    token = exchanged.value,
+                    tokenEndpoint = server.tokenEndpoint,
+                    resource = resource.resource,
+                )
             }
         } finally {
             redirect.close()

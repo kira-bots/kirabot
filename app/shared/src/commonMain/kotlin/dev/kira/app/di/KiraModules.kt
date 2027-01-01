@@ -1576,6 +1576,11 @@ class KiraRuntime(
                 toolLookup = { toolName -> toolRegistry.get(toolName) },
                 hints = domainHintService,
             )
+            dev.kira.domain.orchestrator.registerDeferredToolCatalogTools(
+                registry = toolRegistry,
+                toolLookup = { toolName -> toolRegistry.get(toolName) },
+                allToolsLookup = { toolRegistry.allTools() },
+            )
             mcpService.registerToolsInto(toolRegistry)
             registerT3Tools(toolRegistry, t3Summarizer, t3Projection, t3Machines, t3Transport)
 
@@ -1798,7 +1803,9 @@ class KiraRuntime(
                 },
                 toolTokenEstimator = { space, chat, text ->
                     val scopes = turnRouter.scopesFor(space, chat, text)
-                    val defs = toolRegistry.definitionsFor(scopes)
+                    val defs = dev.kira.domain.orchestrator.CacheStableToolCatalog.partition(
+                        toolRegistry.definitionsFor(scopes),
+                    ).directTools
                     val bytes = defs.sumOf { d ->
                         d.name.encodeToByteArray().size +
                             d.description.encodeToByteArray().size +

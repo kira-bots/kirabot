@@ -44,6 +44,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlin.math.floor
 
@@ -128,6 +129,7 @@ class McpServerService(
             (client as? DaemonHostedMcpLifecycle)?.removeHostedServer(hostedDaemonId, serverId)
         }
         existing?.secret_ref?.let { secrets.delete(SecretRef(it)) }
+        secrets.delete(oauthMetadataSecretRef(serverId))
         store.settings.delete(trustedSettingKey(serverId))
         for (tool in store.mcp.listTools(serverId)) {
             revokeStandingRulesForTool(serverId, tool.tool_name)
@@ -1039,9 +1041,39 @@ class McpServerService(
             .ifBlank { "MCP tool reported an error" }
 
     /**
+     * Persists encrypted OAuth refresh metadata for an OAuth-authenticated MCP server so daemon sync
+     * (`buildDaemonSyncParams`) can transfer refresh credentials into `kira-daemon`'s encrypted vault.
+     */
+    suspend fun saveOAuthRefreshMetadata(
+        serverId: String,
+        refreshToken: String,
+        clientId: String,
+        tokenEndpoint: String? = null,
+        resource: String? = null,
+        expiresAtMs: Long? = null,
+    ) {
+        val cleanRefresh = refreshToken.trim()
+        val cleanClientId = clientId.trim()
+        if (cleanRefresh.isEmpty() || cleanClientId.isEmpty()) return
+        val payload = buildJsonObject {
+            put("refresh_token", cleanRefresh)
+            put("client_id", cleanClientId)
+            tokenEndpoint?.trim()?.takeIf { it.isNotEmpty() }?.let { put("token_endpoint", it) }
+            resource?.trim()?.takeIf { it.isNotEmpty() }?.let { put("resource", it) }
+            expiresAtMs?.takeIf { it > 0L }?.let { put("expires_at_ms", it) }
+        }
+        val bytes = payload.toString().encodeToByteArray()
+        try {
+            secrets.put(oauthMetadataSecretRef(serverId), bytes)
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    /**
      * Builds the RPC payload to sync a phone-configured MCP server to a paired `kira-daemon` (`mcp.add_server`),
-     * reading any encrypted secret token or stdio env from [SecretStore] (and wiping raw bytes immediately)
-     * so `kira-daemon` can seal them into its own XChaCha20 vault (`env_grant_id`).
+     * reading any encrypted secret token, OAuth refresh metadata, or stdio env from [SecretStore] (and wiping raw
+     * bytes immediately) so `kira-daemon` can seal them into its own XChaCha20 vault (`env_grant_id`).
      */
     suspend fun buildDaemonSyncParams(serverId: String): Outcome<JsonObject> {
         val srv = store.mcp.getServer(serverId)
@@ -1087,6 +1119,13 @@ class McpServerService(
                 null
             }
         }
+        val oauthMeta: JsonObject? = secrets.get(oauthMetadataSecretRef(serverId))?.let { raw ->
+            try {
+                runCatching { json.parseToJsonElement(raw.decodeToString()).jsonObject }.getOrNull()
+            } finally {
+                raw.fill(0)
+            }
+        }
         return Outcome.Success(
             buildJsonObject {
                 put("server_id", srv.id)
@@ -1095,6 +1134,21 @@ class McpServerService(
                 put("remote_url", srv.endpoint)
                 put("url", srv.endpoint)
                 if (authToken != null) put("auth_token", authToken)
+                oauthMeta?.get("refresh_token")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                    put("oauth_refresh_token", it)
+                }
+                oauthMeta?.get("client_id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                    put("oauth_client_id", it)
+                }
+                oauthMeta?.get("token_endpoint")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                    put("oauth_token_endpoint", it)
+                }
+                oauthMeta?.get("resource")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                    put("oauth_resource", it)
+                }
+                oauthMeta?.get("expires_at_ms")?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }?.let {
+                    put("oauth_expires_at_ms", it)
+                }
                 put("enabled", srv.enabled != 0L)
             },
         )
@@ -1164,6 +1218,7 @@ class McpServerService(
             "dns", "unresolved", "broken pipe", "session expired", "down",
         )
         private fun trustedSettingKey(serverId: String): String = "mcp.trusted.$serverId"
+        private fun oauthMetadataSecretRef(serverId: String): SecretRef = SecretRef("mcp/$serverId/oauth")
 
         internal fun isTransientDisabledError(lastError: String?): Boolean {
             val err = lastError?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false

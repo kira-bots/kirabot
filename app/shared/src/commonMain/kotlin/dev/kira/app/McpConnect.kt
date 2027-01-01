@@ -61,6 +61,7 @@ class McpConnectFlow(
                 authKind = if (token != null) McpAuthKind.HEADER else McpAuthKind.NONE,
                 secretRef = if (token != null) probeRef else null,
             )
+            var oauthSignedIn: LoopbackOAuthSignIn.Result.SignedIn? = null
             val (authKind, secret) = when (val first = mcp.initialize(probe).toKiraOutcome()) {
                 is Outcome.Success -> (if (token != null) McpAuthKind.HEADER else McpAuthKind.NONE) to token
                 is Outcome.Failure -> {
@@ -73,7 +74,10 @@ class McpConnectFlow(
                     }
                     when (val signed = signIn.signIn(error, CALLBACK_PATH, browser, donePage)) {
                         is LoopbackOAuthSignIn.Result.Failed -> return Result.Failed(signed.reason, signed.detail)
-                        is LoopbackOAuthSignIn.Result.SignedIn -> McpAuthKind.OAUTH to signed.token.accessToken
+                        is LoopbackOAuthSignIn.Result.SignedIn -> {
+                            oauthSignedIn = signed
+                            McpAuthKind.OAUTH to signed.token.accessToken
+                        }
                     }
                 }
             }
@@ -81,6 +85,20 @@ class McpConnectFlow(
             val server = when (val added = service.addServer(name, McpTransportKind.HTTP, url, authKind, secret)) {
                 is Outcome.Failure -> return Result.Failed(RemoteSignInFailure.FAILED, "store: ${added.error}")
                 is Outcome.Success -> added.value
+            }
+            val oauthMeta = oauthSignedIn
+            if (oauthMeta != null && !oauthMeta.token.refreshToken.isNullOrBlank()) {
+                val expiresAtMs = oauthMeta.token.expiresInSeconds
+                    ?.takeIf { it > 0L }
+                    ?.let { clock.nowMillis() + it * 1_000L }
+                service.saveOAuthRefreshMetadata(
+                    serverId = server.id,
+                    refreshToken = oauthMeta.token.refreshToken!!,
+                    clientId = oauthMeta.clientId,
+                    tokenEndpoint = oauthMeta.tokenEndpoint,
+                    resource = oauthMeta.resource,
+                    expiresAtMs = expiresAtMs,
+                )
             }
             return Result.Connected(server, (service.syncTools(server.id) as? Outcome.Success)?.value)
         } finally {

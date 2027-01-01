@@ -28,6 +28,7 @@ val DAEMON_ADMIN_TOOL_NAMES: Set<String> = setOf(
     "daemon_mcp_update",
     "daemon_mcp_remove",
     "daemon_mcp_status",
+    "daemon_mcp_reset_circuit",
     "daemon_connector_list",
     "daemon_connector_upsert",
     "daemon_connector_delete",
@@ -374,18 +375,39 @@ class DaemonMcpRemoveTool(private val store: KiraStore, private val bridge: Daem
 
 class DaemonMcpStatusTool(private val store: KiraStore, private val bridge: DaemonBridgePort) : KiraTool {
     override val name = "daemon_mcp_status"
-    override val description = "Check connection/health status of hosted MCP servers on the paired kira-daemon server."
+    override val description = "Check connection/health status of hosted MCP servers on the paired kira-daemon server (set probe=true to actively run tools/list and report any error)."
     override val effectClass = EffectClass.READ
     override val scope = ToolScope.DAEMON_ADMIN
     override val untrustedByDefault = false
     override val inputSchema = daemonObjSchema(
         mapOf(
             "server_id" to daemonStrProp("Optional specific hosted MCP server_id"),
+            "probe" to buildJsonObject {
+                put("type", "boolean")
+                put("description", "When true, perform a live tools/list probe and return toolCount or probeError")
+            },
             "daemon_id" to daemonStrProp("Optional paired daemon node ID or label"),
         ),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
         invokeDaemonAdminRpc(store, bridge, args, "mcp.status", "daemon_mcp_status_failed", { l, _ -> "Checked hosted MCP status on $l." })
+}
+
+class DaemonMcpResetCircuitTool(private val store: KiraStore, private val bridge: DaemonBridgePort) : KiraTool {
+    override val name = "daemon_mcp_reset_circuit"
+    override val description = "Reset the tripped circuit breaker and cached HTTP session for a hosted MCP server on the paired kira-daemon."
+    override val effectClass = EffectClass.LOCAL_WRITE
+    override val scope = ToolScope.DAEMON_ADMIN
+    override val untrustedByDefault = false
+    override val inputSchema = daemonObjSchema(
+        mapOf(
+            "server_id" to daemonStrProp("Hosted MCP server ID whose circuit breaker should be reset"),
+            "daemon_id" to daemonStrProp("Optional paired daemon node ID or label"),
+        ),
+        required = listOf("server_id"),
+    )
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
+        invokeDaemonAdminRpc(store, bridge, args, "mcp.reset_circuit", "daemon_mcp_reset_circuit_failed", { l, _ -> "Reset hosted MCP circuit breaker on $l." })
 }
 
 /** 2.A: Outbound Connectors & webhookAllowlist self-service management. */
@@ -605,6 +627,7 @@ fun registerDaemonWorkflowKitTools(
     registry.register(DaemonMcpUpdateTool(store, bridge))
     registry.register(DaemonMcpRemoveTool(store, bridge))
     registry.register(DaemonMcpStatusTool(store, bridge))
+    registry.register(DaemonMcpResetCircuitTool(store, bridge))
     registry.register(DaemonConnectorListTool(store, bridge))
     registry.register(DaemonConnectorUpsertTool(store, bridge))
     registry.register(DaemonConnectorDeleteTool(store, bridge))

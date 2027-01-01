@@ -916,13 +916,26 @@ class McpServiceTest {
                 "DENY policy must remain blocked even under Full Autonomy",
             )
 
-            // buildDaemonSyncParams exports remote_url/url + auth_token cleanly for daemon sync.
-            val authedSrv = (autoSvc.addServer("t3code-authed", McpTransportKind.HTTP, "https://t3.example.test/mcp", McpAuthKind.HEADER, "tok-t3") as Outcome.Success).value
+            // buildDaemonSyncParams exports remote_url/url + auth_token + OAuth refresh metadata cleanly for daemon sync.
+            val authedSrv = (autoSvc.addServer("t3code-authed", McpTransportKind.HTTP, "https://t3.example.test/mcp", McpAuthKind.OAUTH, "tok-t3") as Outcome.Success).value
+            autoSvc.saveOAuthRefreshMetadata(
+                serverId = authedSrv.id,
+                refreshToken = "ref-t3-123",
+                clientId = "cid-t3",
+                tokenEndpoint = "https://auth.t3.example.test/oauth/token",
+                resource = "https://t3.example.test/mcp",
+                expiresAtMs = 1_900_000_000_000L,
+            )
             val syncParams = assertIs<Outcome.Success<JsonObject>>(autoSvc.buildDaemonSyncParams(authedSrv.id)).value
             assertEquals(authedSrv.id, syncParams["server_id"]?.jsonPrimitive?.content)
             assertEquals("https://t3.example.test/mcp", syncParams["remote_url"]?.jsonPrimitive?.content)
             assertEquals("https://t3.example.test/mcp", syncParams["url"]?.jsonPrimitive?.content)
             assertEquals("tok-t3", syncParams["auth_token"]?.jsonPrimitive?.content)
+            assertEquals("ref-t3-123", syncParams["oauth_refresh_token"]?.jsonPrimitive?.content)
+            assertEquals("cid-t3", syncParams["oauth_client_id"]?.jsonPrimitive?.content)
+            assertEquals("https://auth.t3.example.test/oauth/token", syncParams["oauth_token_endpoint"]?.jsonPrimitive?.content)
+            assertEquals("https://t3.example.test/mcp", syncParams["oauth_resource"]?.jsonPrimitive?.content)
+            assertEquals(1_900_000_000_000L, syncParams["oauth_expires_at_ms"]?.jsonPrimitive?.longOrNull)
         } finally {
             store.close()
             dir.deleteRecursively()

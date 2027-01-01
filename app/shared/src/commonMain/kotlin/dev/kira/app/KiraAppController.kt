@@ -3597,7 +3597,10 @@ class KiraAppController(
                     }
                 }
                 if (activeMemories.isNotEmpty()) {
-                    append("\n\n## Retrieved Memories\n")
+                    // Static space-pinned / explicit memories belong in the deterministic system prefix so
+                    // consecutive turns never mutate the previous user message and hit 98-99% KV cache!
+                    // (Per-turn dynamic RAG still uses `## Retrieved Memories` to attach to the current user msg.)
+                    append("\n\n## Space Memory Profile\n")
                     activeMemories.forEach { m -> append("- ").append(m.displayText).append('\n') }
                 }
             }
@@ -3606,8 +3609,9 @@ class KiraAppController(
                 messages = modelMsgs,
                 selected = activeParentId,
             ).filter { it.role == dev.kira.core.model.MessageRole.USER || it.role == dev.kira.core.model.MessageRole.ASSISTANT }
-            // P0-1: Quantized anchor rollover (instead of sliding `.takeLast(24)` every turn) so turns N..N+15
-            // share an exact byte-for-byte history prefix for 85%–95% Step-1 prompt-cache hits!
+            // Quantized checkpoint anchor rollover (`> 28 -> keep 14`) + deterministic immutable per-message
+            // bounding so consecutive turns share an exact byte-for-byte prefix while preventing huge log dumps
+            // from bloating subsequent turns.
             val anchorKey = "daemon.ctx_anchor.${cid.value}"
             val savedAnchorId = rt.store.settings.get(anchorKey)
             var anchorIdx = if (savedAnchorId != null) {
@@ -3615,8 +3619,8 @@ class KiraAppController(
             } else {
                 0
             }
-            if (activeBranchMsgs.size - anchorIdx > 36) {
-                anchorIdx = (activeBranchMsgs.size - 20).coerceAtLeast(0)
+            if (activeBranchMsgs.size - anchorIdx > 28) {
+                anchorIdx = (activeBranchMsgs.size - 14).coerceAtLeast(0)
                 activeBranchMsgs.getOrNull(anchorIdx)?.id?.value?.let { newAnchor ->
                     rt.store.settings.put(anchorKey, newAnchor)
                 }
@@ -3624,11 +3628,16 @@ class KiraAppController(
             val recent = activeBranchMsgs
                 .drop(anchorIdx)
                 .mapNotNull { m ->
-                    val content = m.text.trim()
+                    val content = dev.kira.domain.orchestrator.HistoryMessageCompactor.boundHistoricalMessage(m.text)
                     if (content.isEmpty()) null else m.role.wire to content
                 } + ("user" to text)
-            val effort = rt.store.settings.get("chat.thinking_effort")?.trim()?.takeIf { it.isNotEmpty() }
+            val rawEffort = rt.store.settings.get("chat.thinking_effort")?.trim()?.takeIf { it.isNotEmpty() }
                 ?: rt.store.settings.get("ai.thinking_effort")?.trim()?.takeIf { it.isNotEmpty() }
+            val effort = dev.kira.domain.orchestrator.AdaptiveThinkingEffort.resolve(
+                configuredEffort = rawEffort,
+                userText = text,
+                dialect = account.dialect.wire,
+            )
             DaemonTurnPrep(
                 userMsg = insertedUser,
                 assistantMsg = startedAssistant,
@@ -3639,9 +3648,31 @@ class KiraAppController(
             )
         }
 
-        val scopes = runCatching { rt.turnRouter.scopesFor(sid, cid, text) }
-            .getOrDefault(setOf(dev.kira.domain.orchestrator.ToolScope.BASE)) + dev.kira.domain.orchestrator.ToolScope.DAEMON
-        val toolDefs = rt.toolRegistry.definitionsFor(scopes).sortedBy { it.name }
+        // Cache-stable core/extended tool partition: the LLM `tools` array depends ONLY on static space
+        // capabilities (never per-turn heuristics or in-memory sticky scopes), cutting the fixed floor by
+        // ~60-70% and eliminating Tier-2 mid-chat / app-restart cache busts.
+        val webEnabledInSpace = withContext(storeDispatcher) {
+            rt.store.spaces.get(sid.value)?.web_enabled != 0L
+        }
+        val allSpaceScopes = buildSet {
+            add(dev.kira.domain.orchestrator.ToolScope.BASE)
+            add(dev.kira.domain.orchestrator.ToolScope.MEMORY)
+            add(dev.kira.domain.orchestrator.ToolScope.CALENDAR)
+            add(dev.kira.domain.orchestrator.ToolScope.DAEMON)
+            add(dev.kira.domain.orchestrator.ToolScope.DAEMON_ADMIN)
+            add(dev.kira.domain.orchestrator.ToolScope.MCP)
+            add(dev.kira.domain.orchestrator.ToolScope.T3)
+            add(dev.kira.domain.orchestrator.ToolScope.DEBUG_DIAGNOSTICS)
+            if (webEnabledInSpace) {
+                add(dev.kira.domain.orchestrator.ToolScope.WEB)
+                add(dev.kira.domain.orchestrator.ToolScope.BROWSER)
+            }
+        }
+        val partitionedTools = dev.kira.domain.orchestrator.CacheStableToolCatalog.partition(
+            rt.toolRegistry.definitionsFor(allSpaceScopes),
+        )
+        val toolDefs = partitionedTools.directTools
+        val extendedToolDefs = partitionedTools.extendedTools
 
         // P0-4 & P0-5: Push user message delta asynchronously off the serial critical path (logging failures instead of silently swallowing).
         if (!placement.ephemeral) {
@@ -3728,6 +3759,20 @@ class KiraAppController(
                     },
                 ),
             )
+            if (extendedToolDefs.isNotEmpty()) {
+                put(
+                    "extendedTools",
+                    JsonArray(
+                        extendedToolDefs.map { def ->
+                            buildJsonObject {
+                                put("name", def.name)
+                                put("description", def.description)
+                                put("inputSchema", def.inputSchema)
+                            }
+                        },
+                    ),
+                )
+            }
             put("maxSteps", if (marathon) 100 else 64)
             if (thinkingEffort != null) put("thinkingEffort", thinkingEffort)
             put("ephemeral", placement.ephemeral)

@@ -152,7 +152,7 @@ object CacheStableToolCatalog {
         val direct = mutableListOf<ToolDefinition>()
         val extended = mutableListOf<ToolDefinition>()
         for (def in sorted) {
-            if (def.name in CORE_DIRECT_TOOL_NAMES) {
+            if (def.name in CORE_DIRECT_TOOL_NAMES || def.name.startsWith("mcp_")) {
                 direct += def
             } else {
                 extended += def

@@ -3,6 +3,7 @@ package dev.kira.domain.orchestrator
 import dev.kira.core.model.ChatId
 import dev.kira.core.model.RunId
 import dev.kira.core.model.SpaceId
+import dev.kira.domain.providers.ToolDefinition
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive

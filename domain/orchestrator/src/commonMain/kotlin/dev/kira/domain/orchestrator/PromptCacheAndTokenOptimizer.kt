@@ -1,6 +1,7 @@
 package dev.kira.domain.orchestrator
 
 import dev.kira.core.model.Outcome
+import dev.kira.domain.providers.ToolDefinition
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject

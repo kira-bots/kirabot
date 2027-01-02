@@ -61,7 +61,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "New chat"
+            "label": "New chat",
+            "visible": true
           },
           "state": "present"
         },
@@ -74,6 +75,7 @@
         "selector": {
           "role": "button",
           "label": "New chat",
+          "visible": true,
           "index": 0
         }
       },
@@ -269,7 +271,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "New chat"
+            "label": "New chat",
+            "visible": true
           },
           "state": "present"
         },
@@ -282,6 +285,7 @@
         "selector": {
           "role": "button",
           "label": "New chat",
+          "visible": true,
           "index": 0
         }
       },
@@ -435,7 +439,8 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "New chat"
+            "label": "New chat",
+            "visible": true
           },
           "state": "present"
         },
@@ -448,6 +453,7 @@
         "selector": {
           "role": "button",
           "label": "New chat",
+          "visible": true,
           "index": 0
         }
       },

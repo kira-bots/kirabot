@@ -174,8 +174,8 @@ val galleryEntries: List<GalleryEntry> = listOf(
             style = KiraButtonStyle.Secondary,
             modifier = Modifier.testTag("gallery.progress.toggle"),
         )
-        if (shown) KiraProgress(Modifier.size(32.dp).testTag("gallery.progress.indicator"))
         GalleryState("progress", if (shown) "Progress: shown" else "Progress: hidden")
+        if (shown) KiraProgress(Modifier.size(32.dp).testTag("gallery.progress.indicator"))
     },
     GalleryEntry("dialog", "Dialog", GalleryCategory.PRIMITIVES) {
         var open by remember { mutableStateOf(false) }

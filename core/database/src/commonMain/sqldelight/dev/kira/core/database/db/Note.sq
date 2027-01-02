@@ -43,10 +43,10 @@ listNotesInSpace:
 SELECT * FROM note WHERE space_id = :space_id AND deleted_at IS NULL ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT :limit;
 
 listTrashedNotesInSpace:
-SELECT * FROM note WHERE space_id = :space_id AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC;
+SELECT * FROM note WHERE space_id = :space_id AND deleted_at > 0 ORDER BY deleted_at DESC, id DESC;
 
 listExpiredTrashedNotes:
-SELECT * FROM note WHERE deleted_at IS NOT NULL AND deleted_at <= :cutoff;
+SELECT * FROM note WHERE deleted_at > 0 AND deleted_at <= :cutoff;
 
 updateNote:
 UPDATE note SET title = :title, body = :body, updated_at = :now WHERE id = :id AND deleted_at IS NULL;

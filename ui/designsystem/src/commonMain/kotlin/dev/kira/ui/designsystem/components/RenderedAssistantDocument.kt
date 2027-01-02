@@ -121,7 +121,7 @@ internal sealed interface RenderedBlock {
     @Immutable
     data class OrderedItem(
         override val key: String,
-        val number: Int,
+        val number: String,
         val indentLevel: Int,
         val formatted: AnnotatedString,
         val isRtl: Boolean,

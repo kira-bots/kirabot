@@ -86,10 +86,10 @@ listLifeItemsInSpace:
 SELECT * FROM life_items WHERE space_id = :space_id AND deleted_at IS NULL ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'pinned' THEN 1 ELSE 2 END, updated_at DESC LIMIT :limit;
 
 listTrashedLifeItemsInSpace:
-SELECT * FROM life_items WHERE space_id = :space_id AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC;
+SELECT * FROM life_items WHERE space_id = :space_id AND deleted_at > 0 ORDER BY deleted_at DESC, id DESC;
 
 listExpiredTrashedLifeItems:
-SELECT * FROM life_items WHERE deleted_at IS NOT NULL AND deleted_at <= :cutoff;
+SELECT * FROM life_items WHERE deleted_at > 0 AND deleted_at <= :cutoff;
 
 listOpenLifeItemsByEntityAndArchetype:
 SELECT * FROM life_items

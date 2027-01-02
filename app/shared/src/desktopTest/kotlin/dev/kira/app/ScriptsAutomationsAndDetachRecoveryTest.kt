@@ -849,6 +849,7 @@ class ScriptsAutomationsAndDetachRecoveryTest {
                     ChatListItemUi(
                         id = "stale-ui",
                         title = "Stale",
+                        spaceName = "Personal",
                         hasMessages = true,
                         streaming = false,
                         activeRunLabel = null,
@@ -863,6 +864,7 @@ class ScriptsAutomationsAndDetachRecoveryTest {
                     ChatListItemUi(
                         id = "fresh-spawn",
                         title = "Fresh",
+                        spaceName = "Personal",
                         hasMessages = false,
                         streaming = false,
                         activeRunLabel = null,

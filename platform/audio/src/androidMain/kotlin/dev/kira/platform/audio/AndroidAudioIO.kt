@@ -100,18 +100,23 @@ class AndroidAudioIO(private val context: Context) : AudioIOPort {
         } else {
             null
         }
-        lock.withLock {
+        val acquired = lock.withLock {
             if (captureLoopRunning || activeRecorder != null) {
-                runCatching { aec?.release() }
-                runCatching { recorder.release() }
-                return@flow
+                false
+            } else {
+                acquireAudioFocusLocked()
+                activeRecorder = recorder
+                activeAec = aec
+                capturing = true
+                captureLoopRunning = true
+                owners.captureStarted()
+                true
             }
-            acquireAudioFocusLocked()
-            activeRecorder = recorder
-            activeAec = aec
-            capturing = true
-            captureLoopRunning = true
-            owners.captureStarted()
+        }
+        if (!acquired) {
+            runCatching { aec?.release() }
+            runCatching { recorder.release() }
+            return@flow
         }
         refreshRoute()
         _micActive.value = true

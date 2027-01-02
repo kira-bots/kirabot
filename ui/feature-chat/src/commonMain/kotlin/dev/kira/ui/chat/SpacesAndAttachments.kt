@@ -271,9 +271,10 @@ internal fun PendingAttachmentsRow(
                             .border(1.dp, colors.borderSubtle, RoundedCornerShape(14.dp))
                             .testTag("chat.attachment.$index"),
                     ) {
-                        if (bitmap != null) {
+                        val decodedBitmap = bitmap
+                        if (decodedBitmap != null) {
                             Image(
-                                bitmap = bitmap,
+                                bitmap = decodedBitmap,
                                 contentDescription = file.name,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),

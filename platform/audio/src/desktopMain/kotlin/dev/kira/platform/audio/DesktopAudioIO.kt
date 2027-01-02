@@ -152,33 +152,35 @@ class DesktopAudioIO : AudioIOPort {
         Unit
     }
 
-    override suspend fun awaitPlaybackComplete() = withContext(Dispatchers.IO) {
-        val line = lock.withLock {
-            val l = playbackLine
-            if (l != null && l.isOpen) {
-                activeWriteCount++
-                l
-            } else {
-                null
-            }
-        } ?: return@withContext
-        try {
-            runCatching { line.drain() }
-        } finally {
-            val toClose = lock.withLock {
-                activeWriteCount = (activeWriteCount - 1).coerceAtLeast(0)
-                if (activeWriteCount == 0) {
-                    owners.playbackStopped()
-                    if (pendingCloseLines.isNotEmpty()) {
-                        pendingCloseLines.toList().also { pendingCloseLines.clear() }
+    override suspend fun awaitPlaybackComplete(): Unit {
+        withContext(Dispatchers.IO) {
+            val line = lock.withLock {
+                val l = playbackLine
+                if (l != null && l.isOpen) {
+                    activeWriteCount++
+                    l
+                } else {
+                    null
+                }
+            } ?: return@withContext
+            try {
+                runCatching { line.drain() }
+            } finally {
+                val toClose = lock.withLock {
+                    activeWriteCount = (activeWriteCount - 1).coerceAtLeast(0)
+                    if (activeWriteCount == 0) {
+                        owners.playbackStopped()
+                        if (pendingCloseLines.isNotEmpty()) {
+                            pendingCloseLines.toList().also { pendingCloseLines.clear() }
+                        } else {
+                            emptyList()
+                        }
                     } else {
                         emptyList()
                     }
-                } else {
-                    emptyList()
                 }
+                toClose.forEach { runCatching { it.close() } }
             }
-            toClose.forEach { runCatching { it.close() } }
         }
     }
 

@@ -198,23 +198,21 @@ fun ModelSetupSheet(
                         size = 16.dp,
                     )
                 }
-                if (showProviders) {
-                    KiraMenu(
-                        expanded = true,
-                        onDismiss = { showProviders = false },
-                        items = ModelProvider.entries.map { item ->
-                            KiraMenuItem(item.label, testTag = "model.provider.${item.name.lowercase()}", onClick = {
-                                provider = item
-                                endpoint = ""
-                                apiKey = ""
-                                modelId = if (item == ModelProvider.OPENCODE_GO) "deepseek-v4.1-flash" else ""
-                                liveModelId = ""
-                                transcriptionModelId = ""
-                                failed = false
-                            })
-                        },
-                    )
-                }
+                KiraMenu(
+                    expanded = showProviders,
+                    onDismiss = { showProviders = false },
+                    items = ModelProvider.entries.map { item ->
+                        KiraMenuItem(item.label, testTag = "model.provider.${item.name.lowercase()}", onClick = {
+                            provider = item
+                            endpoint = ""
+                            apiKey = ""
+                            modelId = if (item == ModelProvider.OPENCODE_GO) "deepseek-v4.1-flash" else ""
+                            liveModelId = ""
+                            transcriptionModelId = ""
+                            failed = false
+                        })
+                    },
+                )
             }
             if (compatible) {
                 KiraTextField(

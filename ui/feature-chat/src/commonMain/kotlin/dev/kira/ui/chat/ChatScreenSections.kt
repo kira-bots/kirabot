@@ -361,10 +361,10 @@ internal fun ChatTopControlsSection(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (spaceMenu && showSpaces) {
+                            if (spaceMenu) {
                                 val newSpaceLabel = stringResource(Res.string.space_new)
                                 KiraMenu(
-                                    expanded = true,
+                                    expanded = showSpaces,
                                     onDismiss = { onShowSpacesChange(false) },
                                     items = slice.spaceNames.map { space ->
                                         KiraMenuItem(localizedSpaceName(space), onClick = { onSelectSpace(space) })

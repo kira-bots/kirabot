@@ -1026,51 +1026,49 @@ fun ChatsDirectoryScreen(
                                     }
                                 }
 
-                                // Long-press Context Menu anchored to this row (mounted only when open)
-                                if (menuChatId == thread.id) {
-                                    KiraMenu(
-                                        expanded = true,
-                                        onDismiss = { menuChatId = null },
-                                        items = listOf(
-                                            KiraMenuItem(
-                                                title = stringResource(Res.string.chat_actions_rename),
-                                                icon = KiraIconKind.EDIT,
-                                                testTag = "chats.menu.rename.${thread.id}",
-                                                onClick = { renamingChat = thread },
-                                            ),
-                                            KiraMenuItem(
-                                                title = stringResource(Res.string.chats_ai_rename),
-                                                icon = KiraIconKind.SPARKLES,
-                                                testTag = "chats.menu.ai_rename.${thread.id}",
-                                                onClick = { onAiRenameChats(listOf(thread.id)) },
-                                            ),
-                                            KiraMenuItem(
-                                                title = stringResource(if (thread.pinned) Res.string.chat_actions_unpin else Res.string.chat_actions_pin),
-                                                icon = if (thread.pinned) KiraIconKind.UNPIN else KiraIconKind.PIN,
-                                                onClick = { onTogglePinChats(listOf(thread.id)) },
-                                            ),
-                                            KiraMenuItem(
-                                                title = stringResource(Res.string.chat_actions_archive),
-                                                icon = KiraIconKind.ARCHIVE,
-                                                onClick = { onArchiveChats(listOf(thread.id), false) },
-                                            ),
-                                            KiraMenuItem(
-                                                title = stringResource(Res.string.chats_select_mode),
-                                                icon = KiraIconKind.CHECK,
-                                                onClick = {
-                                                    multiSelectMode = true
-                                                    selectedIds = setOf(thread.id)
-                                                },
-                                            ),
-                                            KiraMenuItem(
-                                                title = stringResource(Res.string.chat_actions_trash),
-                                                icon = KiraIconKind.DELETE,
-                                                destructive = true,
-                                                onClick = { requestDelete(listOf(thread.id)) },
-                                            ),
+                                // Long-press Context Menu anchored to this row
+                                KiraMenu(
+                                    expanded = menuChatId == thread.id,
+                                    onDismiss = { menuChatId = null },
+                                    items = listOf(
+                                        KiraMenuItem(
+                                            title = stringResource(Res.string.chat_actions_rename),
+                                            icon = KiraIconKind.EDIT,
+                                            testTag = "chats.menu.rename.${thread.id}",
+                                            onClick = { renamingChat = thread },
                                         ),
-                                    )
-                                }
+                                        KiraMenuItem(
+                                            title = stringResource(Res.string.chats_ai_rename),
+                                            icon = KiraIconKind.SPARKLES,
+                                            testTag = "chats.menu.ai_rename.${thread.id}",
+                                            onClick = { onAiRenameChats(listOf(thread.id)) },
+                                        ),
+                                        KiraMenuItem(
+                                            title = stringResource(if (thread.pinned) Res.string.chat_actions_unpin else Res.string.chat_actions_pin),
+                                            icon = if (thread.pinned) KiraIconKind.UNPIN else KiraIconKind.PIN,
+                                            onClick = { onTogglePinChats(listOf(thread.id)) },
+                                        ),
+                                        KiraMenuItem(
+                                            title = stringResource(Res.string.chat_actions_archive),
+                                            icon = KiraIconKind.ARCHIVE,
+                                            onClick = { onArchiveChats(listOf(thread.id), false) },
+                                        ),
+                                        KiraMenuItem(
+                                            title = stringResource(Res.string.chats_select_mode),
+                                            icon = KiraIconKind.CHECK,
+                                            onClick = {
+                                                multiSelectMode = true
+                                                selectedIds = setOf(thread.id)
+                                            },
+                                        ),
+                                        KiraMenuItem(
+                                            title = stringResource(Res.string.chat_actions_trash),
+                                            icon = KiraIconKind.DELETE,
+                                            destructive = true,
+                                            onClick = { requestDelete(listOf(thread.id)) },
+                                        ),
+                                    ),
+                                )
                             }
                         }
                     }

@@ -463,7 +463,9 @@ class GeminiLiveTransport(
                 }
                 if (!ready) {
                     // The server's close reason says why (an unknown model, a refused key), so it travels with the error.
-                    val reason = runCatching { ws.closeReason.await() }.getOrNull()
+                    val reason = runCatching { ws.closeReason.await() }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrNull()
                     KiraLog.e("GeminiLive", "setup refused model=${config.route.modelId} code=${reason?.code} reason=${reason?.message.orEmpty()}")
                     throw SetupRefused("Gemini Live closed before setupComplete: ${reason?.code} ${reason?.message.orEmpty()}".trim())
                 }
@@ -481,7 +483,9 @@ class GeminiLiveTransport(
                         emit(ev)
                     }
                 }
-                val closeReason = runCatching { ws.closeReason.await() }.getOrNull()
+                val closeReason = runCatching { ws.closeReason.await() }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
                 if (closeReason != null) {
                     KiraLog.i("GeminiLive", "socket closed model=${config.route.modelId} code=${closeReason.code} reason=${closeReason.message}")
                 }

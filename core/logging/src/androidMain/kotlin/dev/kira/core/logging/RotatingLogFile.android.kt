@@ -2,6 +2,10 @@ package dev.kira.core.logging
 
 import dev.kira.core.common.SimpleLock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -15,6 +19,12 @@ actual class RotatingLogFile actual constructor(
     private val directory: String,
     maxFileBytes: Long,
 ) {
+    private data class PinnedSegment(
+        val raf: RandomAccessFile,
+        val startOffset: Long,
+        val endOffset: Long,
+    )
+
     private val capBytes: Long = maxFileBytes.coerceAtLeast(1L)
     private val lock = SimpleLock()
     private val dirFile: File? = directory.takeIf { it.isNotBlank() }?.let(::File)
@@ -24,6 +34,7 @@ actual class RotatingLogFile actual constructor(
     private var out: BufferedOutputStream? = null
     private var activeBytes: Long = 0L
     private var dirReady: Boolean = false
+    private var closed: Boolean = false
 
     actual fun appendLine(line: String) {
         runCatching {
@@ -34,6 +45,7 @@ actual class RotatingLogFile actual constructor(
             }
             val payload = (clean + "\n").encodeToByteArray()
             lock.withLock {
+                if (closed) return@withLock
                 var stream = ensureOpenLocked() ?: return@withLock
                 if (activeBytes >= capBytes || (activeBytes > 0L && activeBytes + payload.size > capBytes)) {
                     rotateLocked()
@@ -48,6 +60,7 @@ actual class RotatingLogFile actual constructor(
     actual fun flush() {
         runCatching {
             lock.withLock {
+                if (closed) return@withLock
                 out?.flush()
             }
         }
@@ -60,14 +73,18 @@ actual class RotatingLogFile actual constructor(
         if (maxBytes <= 0L) return
         val rotated = rotatedFile ?: return
         val active = activeFile ?: return
-        runCatching {
-            val plan = lock.withLock {
+        val segments = runCatching {
+            lock.withLock {
                 runCatching { out?.flush() }
-                buildReadPlanLocked(rotated, active, maxBytes)
+                openPinnedReadPlanLocked(rotated, active, maxBytes)
             }
-            for ((file, startOffset) in plan) {
-                readFileBlocking(file, startOffset, onChunk)
+        }.getOrElse { return }
+        try {
+            for (seg in segments) {
+                readSegmentBlocking(seg, onChunk)
             }
+        } finally {
+            closeSegments(segments)
         }
     }
 
@@ -78,15 +95,25 @@ actual class RotatingLogFile actual constructor(
         if (maxBytes <= 0L) return
         val rotated = rotatedFile ?: return
         val active = activeFile ?: return
-        val plan = runCatching {
-            lock.withLock {
-                runCatching { out?.flush() }
-                buildReadPlanLocked(rotated, active, maxBytes)
+        withContext(Dispatchers.IO) {
+            val segments = try {
+                lock.withLock {
+                    runCatching { out?.flush() }
+                    openPinnedReadPlanLocked(rotated, active, maxBytes)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@withContext
             }
-        }.getOrElse { return }
-
-        for ((file, startOffset) in plan) {
-            readFileSuspending(file, startOffset, onChunk)
+            try {
+                for (seg in segments) {
+                    currentCoroutineContext().ensureActive()
+                    readSegmentSuspending(seg, onChunk)
+                }
+            } finally {
+                closeSegments(segments)
+            }
         }
     }
 
@@ -102,6 +129,7 @@ actual class RotatingLogFile actual constructor(
     actual fun clear() {
         runCatching {
             lock.withLock {
+                if (closed) return@withLock
                 closeStreamLocked()
                 runCatching { activeFile?.delete() }
                 runCatching { rotatedFile?.delete() }
@@ -113,12 +141,14 @@ actual class RotatingLogFile actual constructor(
     actual fun close() {
         runCatching {
             lock.withLock {
+                closed = true
                 closeStreamLocked()
             }
         }
     }
 
     private fun ensureOpenLocked(): BufferedOutputStream? {
+        if (closed) return null
         val dir = dirFile ?: return null
         val active = activeFile ?: return null
         if (!dirReady) {
@@ -186,33 +216,45 @@ actual class RotatingLogFile actual constructor(
         runCatching { stream.close() }
     }
 
-    private fun buildReadPlanLocked(rotated: File, active: File, maxBytes: Long): List<Pair<File, Long>> {
+    private fun openPinnedReadPlanLocked(rotated: File, active: File, maxBytes: Long): List<PinnedSegment> {
         val rLen = if (rotated.exists() && rotated.isFile) rotated.length() else 0L
         val aLen = if (active.exists() && active.isFile) active.length() else 0L
         val total = rLen + aLen
         if (total <= 0L) return emptyList()
         var skip = (total - maxBytes).coerceAtLeast(0L)
-        val plan = ArrayList<Pair<File, Long>>(2)
-        if (rLen > 0L) {
-            if (skip < rLen) {
-                plan += rotated to skip
-                skip = 0L
-            } else {
-                skip -= rLen
+        val segments = ArrayList<PinnedSegment>(2)
+        try {
+            if (rLen > 0L) {
+                if (skip < rLen) {
+                    segments += PinnedSegment(RandomAccessFile(rotated, "r"), skip, rLen)
+                    skip = 0L
+                } else {
+                    skip -= rLen
+                }
             }
+            if (aLen > 0L && skip < aLen) {
+                segments += PinnedSegment(RandomAccessFile(active, "r"), skip, aLen)
+            }
+        } catch (t: Throwable) {
+            closeSegments(segments)
+            throw t
         }
-        if (aLen > 0L && skip < aLen) {
-            plan += active to skip
-        }
-        return plan
+        return segments
     }
 
-    private fun readFileBlocking(file: File, initialOffset: Long, onChunk: (String) -> Unit) {
-        var offset = initialOffset
-        var skipPartialLine = initialOffset > 0L
+    private fun closeSegments(segments: List<PinnedSegment>) {
+        for (seg in segments) {
+            runCatching { seg.raf.close() }
+        }
+    }
+
+    private fun readSegmentBlocking(seg: PinnedSegment, onChunk: (String) -> Unit) {
+        var offset = seg.startOffset
+        var skipPartialLine = seg.startOffset > 0L
         val pending = ByteArrayOutputStream()
-        while (true) {
-            val block = lock.withLock { readBlockLocked(file, offset, READ_CHUNK_BYTES) } ?: break
+        while (offset < seg.endOffset) {
+            val block = runCatching { readBlockFromRaf(seg.raf, offset, seg.endOffset, READ_CHUNK_BYTES) }
+                .getOrNull() ?: break
             offset += block.size.toLong()
             var start = 0
             if (skipPartialLine) {
@@ -230,15 +272,17 @@ actual class RotatingLogFile actual constructor(
         }
     }
 
-    private suspend fun readFileSuspending(file: File, initialOffset: Long, onChunk: suspend (String) -> Unit) {
-        var offset = initialOffset
-        var skipPartialLine = initialOffset > 0L
+    private suspend fun readSegmentSuspending(seg: PinnedSegment, onChunk: suspend (String) -> Unit) {
+        var offset = seg.startOffset
+        var skipPartialLine = seg.startOffset > 0L
         val pending = ByteArrayOutputStream()
-        while (true) {
-            val block = runCatching {
-                lock.withLock { readBlockLocked(file, offset, READ_CHUNK_BYTES) }
-            }.getOrElse { t ->
-                if (t is CancellationException) throw t
+        while (offset < seg.endOffset) {
+            currentCoroutineContext().ensureActive()
+            val block = try {
+                readBlockFromRaf(seg.raf, offset, seg.endOffset, READ_CHUNK_BYTES)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 break
             } ?: break
             offset += block.size.toLong()
@@ -261,21 +305,17 @@ actual class RotatingLogFile actual constructor(
         }
     }
 
-    private fun readBlockLocked(file: File, offset: Long, maxLen: Int): ByteArray? {
-        if (!file.exists() || !file.isFile) return null
-        val len = file.length()
-        if (offset >= len) return null
-        val toRead = minOf(maxLen.toLong(), len - offset).toInt()
+    private fun readBlockFromRaf(raf: RandomAccessFile, offset: Long, endOffset: Long, maxLen: Int): ByteArray? {
+        if (offset >= endOffset) return null
+        val toRead = minOf(maxLen.toLong(), endOffset - offset).toInt()
         if (toRead <= 0) return null
-        return RandomAccessFile(file, "r").use { raf ->
-            raf.seek(offset)
-            val buf = ByteArray(toRead)
-            val read = raf.read(buf)
-            when {
-                read <= 0 -> null
-                read == toRead -> buf
-                else -> buf.copyOf(read)
-            }
+        raf.seek(offset)
+        val buf = ByteArray(toRead)
+        val read = raf.read(buf)
+        return when {
+            read <= 0 -> null
+            read == toRead -> buf
+            else -> buf.copyOf(read)
         }
     }
 

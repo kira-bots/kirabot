@@ -152,7 +152,7 @@ object CacheStableToolCatalog {
         val direct = mutableListOf<ToolDefinition>()
         val extended = mutableListOf<ToolDefinition>()
         for (def in sorted) {
-            if (def.name in CORE_DIRECT_TOOL_NAMES || def.name.startsWith("mcp_")) {
+            if (def.name in CORE_DIRECT_TOOL_NAMES) {
                 direct += def
             } else {
                 extended += def
@@ -300,8 +300,8 @@ class KiraToolCallTool(
         if (toolName.isEmpty()) {
             return ToolOutcome.Error("invalid_args", "tool_name is required")
         }
-        if (toolName == KIRA_TOOL_CALL_NAME) {
-            return ToolOutcome.Error("invalid_args", "cannot recursively nest $KIRA_TOOL_CALL_NAME")
+        if (toolName == KIRA_TOOL_CALL_NAME || toolName == KIRA_TOOLS_SEARCH_NAME || toolName == "tool_batch") {
+            return ToolOutcome.Error("invalid_args", "cannot recursively nest $toolName inside $KIRA_TOOL_CALL_NAME")
         }
         val target = toolLookup(toolName)
             ?: return ToolOutcome.Error("unknown_tool", "No registered tool named '$toolName'. Call $KIRA_TOOLS_SEARCH_NAME to find the exact name.")

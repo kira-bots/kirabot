@@ -42,6 +42,7 @@ CREATE TABLE mcp_tool_policy (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (space_id, server_id, tool_name)
 );
+CREATE INDEX mcp_tool_policy_by_server_tool ON mcp_tool_policy(server_id, tool_name);
 
 insertServer:
 INSERT INTO mcp_server(id, label, transport, endpoint, auth_kind, secret_ref, enabled, consecutive_failures, last_error, last_connected_at, quarantined, created_at, updated_at, lineage_id, epoch, daemon_id)

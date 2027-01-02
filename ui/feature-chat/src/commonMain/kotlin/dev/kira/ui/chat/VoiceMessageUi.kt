@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,6 +90,7 @@ data class VoiceComposerUi(
 )
 
 /** Voice message actions; [None] hides recording. */
+@Stable
 interface VoiceMessageActions {
     fun startRecording()
     fun stopRecording()

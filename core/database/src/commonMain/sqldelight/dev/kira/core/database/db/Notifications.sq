@@ -44,6 +44,7 @@ CREATE TABLE notification_log (
     redacted_title TEXT NOT NULL,
     deep_link TEXT NOT NULL
 );
+CREATE INDEX notification_log_by_scheduled ON notification_log(scheduled_at DESC);
 
 insertReminder:
 INSERT INTO reminder(id, space_id, title, notes, due_at, timezone, local_iso, state, snooze_count, source_memory_id, created_at, updated_at, lineage_id, epoch)
@@ -59,10 +60,10 @@ listRemindersInSpace:
 SELECT * FROM reminder WHERE space_id = :space_id AND deleted_at IS NULL ORDER BY due_at ASC;
 
 listTrashedRemindersInSpace:
-SELECT * FROM reminder WHERE space_id = :space_id AND COALESCE(deleted_at, 0) > 0 ORDER BY deleted_at DESC, id DESC;
+SELECT * FROM reminder WHERE space_id = :space_id AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC;
 
 listExpiredTrashedReminders:
-SELECT * FROM reminder WHERE COALESCE(deleted_at, 0) > 0 AND deleted_at <= :cutoff;
+SELECT * FROM reminder WHERE deleted_at IS NOT NULL AND deleted_at <= :cutoff;
 
 listScheduledReminders:
 SELECT * FROM reminder WHERE state IN ('scheduled', 'snoozed') AND deleted_at IS NULL ORDER BY due_at ASC LIMIT :limit;

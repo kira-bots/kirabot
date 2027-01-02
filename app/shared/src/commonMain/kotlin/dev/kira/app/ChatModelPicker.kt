@@ -36,10 +36,14 @@ import dev.kira.ui.chat.ModelStatusUi
 import dev.kira.ui.chat.UnavailableReasonUi
 import dev.kira.ui.settings.ModelProvider
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.concurrent.Volatile
 
 /** A provider setup the picker asked for: the Settings form opens with this provider and endpoint. */
 data class ModelSetupRequest(val provider: ModelProvider, val endpoint: String = "")
@@ -66,14 +70,25 @@ class ChatModelPicker(
     private val _ui = MutableStateFlow(ModelPickerUi())
     val ui: StateFlow<ModelPickerUi> = _ui.asStateFlow()
 
+    @Volatile
     private var chatId: String? = null
+    @Volatile
     private var spaceDefault: RouteId? = null
+    @Volatile
     private var open = false
+    @Volatile
     private var query = ""
+    @Volatile
     private var filters: Set<ModelFilter> = emptySet()
+    @Volatile
     private var refreshing = false
     private var discoveredOnce = false
+    @Volatile
     private var notice: ModelProblemUi? = null
+    private var filterRebuildJob: Job? = null
+    private var chooseJob: Job? = null
+    @Volatile
+    private var rebuildGeneration: Long = 0L
 
     /** The manual route for [chatId], or null when the chat uses Auto. */
     fun explicitRoute(chatId: String?): RouteId? = (selections.forChat(chatId) as? ModelSelection.Manual)?.routeId
@@ -91,14 +106,44 @@ class ChatModelPicker(
     }
 
     fun rebuild() {
-        val selection = selections.forChat(chatId)
-        val effective = service.effective(selection, spaceDefault)
-        val autoPick = service.autoPick(spaceDefault)
+        filterRebuildJob?.cancel()
+        val gen = ++rebuildGeneration
+        val built = buildUiSnapshot()
+        if (rebuildGeneration == gen) {
+            _ui.value = built
+        }
+    }
+
+    private fun rebuildAsync() {
+        val gen = ++rebuildGeneration
+        filterRebuildJob?.cancel()
+        filterRebuildJob = scope.launch(Dispatchers.Default) {
+            val built = buildUiSnapshot()
+            if (rebuildGeneration == gen) {
+                _ui.value = built
+            }
+        }
+    }
+
+    private fun buildUiSnapshot(): ModelPickerUi {
+        val currentChatId = chatId
+        val currentSpaceDefault = spaceDefault
+        val isOpen = open
+        val currentQuery = query
+        val currentFilters = filters
+        val isRefreshing = refreshing
+        val currentNotice = notice
+        val selection = selections.forChat(currentChatId)
+        val effective = service.effective(selection, currentSpaceDefault)
+        val autoPick = service.autoPick(currentSpaceDefault)
         val manual = effective as? EffectiveModel.Manual
         val problem = manual?.takeUnless { it.usable }?.let { ModelProblemUi(it.model?.displayName, reasonOf(it.model?.availability)) }
         val selectedRoute = (selection as? ModelSelection.Manual)?.routeId
         val catalogState = rt.catalog.state.value
-        _ui.value = ModelPickerUi(
+        val supportedEfforts = service.supportedThinkingEfforts(selection, currentSpaceDefault)
+        val storedEffort = ThinkingEffortSupport.normalize(rt.store.settings.get(Orchestrator.THINKING_EFFORT_SETTING))
+            ?: Orchestrator.DEFAULT_THINKING_EFFORT
+        return ModelPickerUi(
             auto = effective is EffectiveModel.Auto,
             autoModel = autoPick?.let { "${it.route.account.label} · ${it.route.route.displayName}" },
             autoModelName = autoPick?.route?.route?.displayName,
@@ -112,13 +157,13 @@ class ChatModelPicker(
             },
             manualModel = manual?.model?.displayName,
             problem = problem,
-            open = open,
-            query = query,
-            filters = ModelFilter.entries.map { ModelFilterUi(it.toUi(), it in filters) },
-            sections = if (!open) {
+            open = isOpen,
+            query = currentQuery,
+            filters = ModelFilter.entries.map { ModelFilterUi(it.toUi(), it in currentFilters) },
+            sections = if (!isOpen) {
                 emptyList()
             } else {
-                service.sections(query, filters).map { section ->
+                service.sections(currentQuery, currentFilters).map { section ->
                     val cleanedAccountLabels = section.accountLabels
                         .map { cleanDisplayAccountLabel(it, section.family) }
                         .filter { it.isNotBlank() }
@@ -143,17 +188,12 @@ class ChatModelPicker(
                     )
                 }
             },
-            refreshing = refreshing,
-            notice = notice,
+            refreshing = isRefreshing,
+            notice = currentNotice,
             catalogDate = catalogState.catalog.priceEvidenceDate,
             pricesStale = catalogState.isPriceStale,
-            thinkingEffort = run {
-                val stored = ThinkingEffortSupport.normalize(rt.store.settings.get(Orchestrator.THINKING_EFFORT_SETTING))
-                    ?: Orchestrator.DEFAULT_THINKING_EFFORT
-                val supported = service.supportedThinkingEfforts(selection, spaceDefault)
-                ThinkingEffortSupport.coerceEffort(stored, supported) ?: stored
-            },
-            supportedThinkingEfforts = service.supportedThinkingEfforts(selection, spaceDefault),
+            thinkingEffort = ThinkingEffortSupport.coerceEffort(storedEffort, supportedEfforts) ?: storedEffort,
+            supportedThinkingEfforts = supportedEfforts,
         )
     }
 
@@ -188,7 +228,8 @@ class ChatModelPicker(
             rebuild()
             return
         }
-        scope.launch {
+        chooseJob?.cancel()
+        chooseJob = scope.launch {
             when (val ensured = service.ensureRoute(model)) {
                 is Outcome.Success -> {
                     selections.set(chatId, ModelSelection.Manual(ensured.value))
@@ -208,13 +249,16 @@ class ChatModelPicker(
 
     override fun search(query: String) {
         this.query = query
-        rebuild()
+        _ui.update { it.copy(query = query) }
+        rebuildAsync()
     }
 
     override fun toggleFilter(id: ModelFilterId) {
         val filter = ModelFilter.entries.first { it.toUi() == id }
-        filters = if (filter in filters) filters - filter else filters + filter
-        rebuild()
+        val nextFilters = if (filter in filters) filters - filter else filters + filter
+        filters = nextFilters
+        _ui.update { cur -> cur.copy(filters = ModelFilter.entries.map { ModelFilterUi(it.toUi(), it in nextFilters) }) }
+        rebuildAsync()
     }
 
     override fun refresh() {

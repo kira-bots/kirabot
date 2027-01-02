@@ -1204,4 +1204,19 @@
     <string name="worklog_pending">قيد الانتظار</string>
     <string name="worklog_warning">تحذير</string>
     <string name="worklog_partial">فشل جزئي</string>
+    <string name="settings_autonomy_master_title">وضع الاستقلالية الكاملة</string>
+    <string name="settings_autonomy_master_subtitle">الموافقة التلقائية على أوامر الطرفية في مساحة العمل، وتشغيل السكربتات وتعديلها، وإجراءات المتصفح، والروابط المعتمدة مسبقاً، والوكلاء المجدولين على مدار الساعة دون نوافذ تأكيد متكررة.</string>
+    <string name="settings_autonomy_granular_heading">سياسات مساحة العمل والأدوات التفصيلية</string>
+    <string name="settings_autonomy_master_override_hint">خاضعة لوضع الاستقلالية الكاملة. أوقف المفتاح الرئيسي أعلاه لتخصيص السياسات الفردية.</string>
+    <string name="settings_autonomy_mode_full">كامل</string>
+    <string name="settings_autonomy_mode_ask">اسألني</string>
+    <string name="settings_autonomy_mode_readonly">قراءة فقط</string>
+    <string name="settings_autonomy_policy_exec">تنفيذ أوامر مساحة العمل (daemon.exec)</string>
+    <string name="settings_autonomy_policy_script_run">تشغيل السكربتات المحفوظة (kira_script_run)</string>
+    <string name="settings_autonomy_policy_script_patch">تعديل وتصحيح السكربتات (التجربة مجانية دائماً)</string>
+    <string name="settings_autonomy_policy_browser">الاستقلالية الكاملة للمتصفح (browser_commit)</string>
+    <string name="settings_autonomy_policy_webhook">الروابط المعتمدة مسبقاً والموصّلات</string>
+    <string name="settings_autonomy_policy_routine_agent">الوكلاء المجدولون على مدار الساعة</string>
+    <string name="machines_daemon_autonomy_on">الاستقلالية الكاملة: مفعّلة</string>
+    <string name="machines_daemon_autonomy_off">الاستقلالية الكاملة: متوقفة</string>
 </resources>

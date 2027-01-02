@@ -943,6 +943,7 @@ class T3Monitor(
                         deepLink = deepLink,
                     )
                     runCatching { onMilestonePosted(dedupeKey, title, summaryBody, deepLink, priority == "high") }
+                        .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
                     posted++
                 }
             }

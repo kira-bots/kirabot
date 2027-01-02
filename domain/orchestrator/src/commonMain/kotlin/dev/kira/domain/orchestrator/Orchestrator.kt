@@ -176,7 +176,9 @@ class Orchestrator(
         val startedAt = clock.nowMillis()
 
         val scopes = allowedScopesProvider(spaceId, chatId, userMessage.text)
-        val toolDefs = toolFilter(spaceId, chatId, registry.definitionsFor(scopes))
+        val allowedToolDefs = toolFilter(spaceId, chatId, registry.definitionsFor(scopes))
+        val allowedToolNames = allowedToolDefs.mapTo(HashSet()) { it.name }
+        val toolDefs = allowedToolDefs
             .sortedBy { it.name }
             .map { ToolSchemaCompactor.compactDefinition(it) }
         val effectiveSystemPrompt = if (toolDefs.any { it.name == ConsultDecisionModelTool.TOOL_NAME }) {
@@ -572,6 +574,8 @@ class Orchestrator(
                             userMessage = userMessage,
                             assistantMessageId = assistantMessageId,
                             call = callsList[0],
+                            allowedScopes = scopes,
+                            allowedToolNames = allowedToolNames,
                             stepTainted = stepTainted,
                             stepPrivateDataAccessed = stepPrivateDataAccessed,
                             stepAllowedWebUrls = stepAllowedWebUrls,
@@ -597,6 +601,8 @@ class Orchestrator(
                                     userMessage = userMessage,
                                     assistantMessageId = assistantMessageId,
                                     call = tc,
+                                    allowedScopes = scopes,
+                                    allowedToolNames = allowedToolNames,
                                     stepTainted = stepTainted,
                                     stepPrivateDataAccessed = stepPrivateDataAccessed,
                                     stepAllowedWebUrls = stepAllowedWebUrls,
@@ -704,6 +710,8 @@ class Orchestrator(
         userMessage: Message,
         assistantMessageId: MessageId,
         call: MutableToolCall,
+        allowedScopes: Set<ToolScope>,
+        allowedToolNames: Set<String>,
         stepTainted: Boolean,
         stepPrivateDataAccessed: Boolean,
         stepAllowedWebUrls: Set<String>,
@@ -725,10 +733,97 @@ class Orchestrator(
                 wrappedContent = errorJson("unknown_tool", "Tool ${call.name} is not registered"),
                 isError = true,
             )
+        if (tool.scope !in allowedScopes || call.name !in allowedToolNames) {
+            return ToolExecResult(
+                callId = call.callId,
+                toolName = call.name,
+                wrappedContent = errorJson("tool_not_allowed", "Tool ${call.name} is not allowed in this turn"),
+                isError = true,
+            )
+        }
 
-        // Identical PURE/READ call dedupe within a turn
+        // Intercept deferred-catalog meta-dispatcher (`kira_tool_call`) and route its target tool through
+        // this exact Orchestrator choke point so scope checks, ToolGuardrail, preconfigured params,
+        // PRIVATE_DATA_READ_TOOLS, untrustedByDefault tainting, EXTERNAL_WRITE invariants, retry caps,
+        // and UntrustedDataWrapper are never bypassed.
+        if (call.name == KIRA_TOOL_CALL_NAME) {
+            val outerArgs = runCatching { json.parseToJsonElement(rawArgs).jsonObject }.getOrNull()
+                ?: return ToolExecResult(
+                    callId = call.callId,
+                    toolName = call.name,
+                    wrappedContent = errorJson("invalid_args", "Tool arguments must be a JSON object"),
+                    isError = true,
+                )
+            val targetName = (outerArgs["tool_name"] ?: outerArgs["name"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (targetName.isEmpty()) {
+                return ToolExecResult(
+                    callId = call.callId,
+                    toolName = call.name,
+                    wrappedContent = errorJson("invalid_args", "tool_name is required"),
+                    isError = true,
+                )
+            }
+            if (targetName == KIRA_TOOL_CALL_NAME || targetName == KIRA_TOOLS_SEARCH_NAME || targetName == "tool_batch") {
+                return ToolExecResult(
+                    callId = call.callId,
+                    toolName = call.name,
+                    wrappedContent = errorJson("invalid_args", "cannot recursively nest $targetName inside $KIRA_TOOL_CALL_NAME"),
+                    isError = true,
+                )
+            }
+            val innerArgs = when (val parsed = parseJsonObjectParam(outerArgs["arguments"] ?: outerArgs["args"], "arguments")) {
+                is Outcome.Failure -> return ToolExecResult(
+                    callId = call.callId,
+                    toolName = call.name,
+                    wrappedContent = errorJson("invalid_args", parsed.error.detail ?: parsed.error.messageKey),
+                    isError = true,
+                )
+                is Outcome.Success -> parsed.value ?: JsonObject(emptyMap())
+            }
+            val delegated = MutableToolCall(
+                callId = call.callId,
+                name = targetName,
+                args = StringBuilder(innerArgs.toString()),
+                thoughtSignature = call.thoughtSignature,
+            )
+            return executeOneToolCall(
+                spaceId = spaceId,
+                chatId = chatId,
+                runId = runId,
+                userMessage = userMessage,
+                assistantMessageId = assistantMessageId,
+                call = delegated,
+                allowedScopes = allowedScopes,
+                allowedToolNames = allowedToolNames,
+                stepTainted = stepTainted,
+                stepPrivateDataAccessed = stepPrivateDataAccessed,
+                stepAllowedWebUrls = stepAllowedWebUrls,
+                stateLock = stateLock,
+                callCache = callCache,
+                failedCallKeys = failedCallKeys,
+                toolErrors = toolErrors,
+                unknownWriteTools = unknownWriteTools,
+                allowedWebUrls = allowedWebUrls,
+                privateDataState = privateDataState,
+                untrustedWrapper = untrustedWrapper,
+                preconfiguredCache = preconfiguredCache,
+            ).copy(toolName = call.name)
+        }
+
+        val rawParsedArgs = runCatching { json.parseToJsonElement(rawArgs).jsonObject }.getOrNull()
+            ?: return ToolExecResult(
+                callId = call.callId,
+                toolName = call.name,
+                wrappedContent = errorJson("invalid_args", "Tool arguments must be a JSON object"),
+                isError = true,
+            )
+
+        // Identical PURE/READ call dedupe within a turn (never cache mutating tool_batch sequences).
+        val isMutatingBatch = call.name == "tool_batch" &&
+            rawParsedArgs["mode"]?.jsonPrimitive?.contentOrNull?.trim()?.equals("sequence", ignoreCase = true) == true
+        val isCacheableRead = (tool.effectClass == EffectClass.PURE || tool.effectClass == EffectClass.READ) && !isMutatingBatch
         val cacheKey = "${call.name}:$rawArgs"
-        if (tool.effectClass == EffectClass.PURE || tool.effectClass == EffectClass.READ) {
+        if (isCacheableRead) {
             stateLock.withLock { callCache[cacheKey] }?.let { cached ->
                 return ToolExecResult(call.callId, call.name, cached, isError = false)
             }
@@ -745,14 +840,6 @@ class Orchestrator(
                 isError = true,
             )
         }
-
-        val rawParsedArgs = runCatching { json.parseToJsonElement(rawArgs).jsonObject }.getOrNull()
-            ?: return ToolExecResult(
-                callId = call.callId,
-                toolName = call.name,
-                wrappedContent = errorJson("invalid_args", "Tool arguments must be a JSON object"),
-                isError = true,
-            )
         val defaults = stateLock.withLock { preconfiguredCache[call.name] }
             ?: preconfiguredToolParams(spaceId, call.name).also { loaded ->
                 stateLock.withLock { preconfiguredCache[call.name] = loaded }
@@ -880,7 +967,7 @@ class Orchestrator(
                     } else {
                         capped
                     }
-                    if (tool.effectClass == EffectClass.PURE || tool.effectClass == EffectClass.READ) {
+                    if (isCacheableRead) {
                         stateLock.withLock { callCache[cacheKey] = wrapped }
                     } else {
                         // Invalidate intra-turn READ cache after any write tool (Opus Item 20) so
@@ -1034,6 +1121,33 @@ class Orchestrator(
                                         put("effect_id", p.effect.id.value)
                                     }.toString()
                                 }
+                                if (exec != null) {
+                                    // Pre-approved effects may mutate local or external state: invalidate cached reads.
+                                    stateLock.withLock { callCache.clear() }
+                                }
+                                val effectReturnsExternalContent = exec != null && (
+                                    tool.untrustedByDefault ||
+                                        p.effect.kind.startsWith("browser.") ||
+                                        p.effect.kind.startsWith("daemon.") ||
+                                        p.effect.kind.startsWith("web.") ||
+                                        p.effect.kind.startsWith("mcp.") ||
+                                        p.effect.kind.startsWith("script.") ||
+                                        p.effect.kind.startsWith("t3.") ||
+                                        p.effect.kind == "webhook.send"
+                                    )
+                                val wrappedStatusJson = if (effectReturnsExternalContent) {
+                                    val taintSource = when {
+                                        p.effect.kind.startsWith("browser.") || tool.scope == ToolScope.BROWSER -> TaintSource.LIVE_BROWSER
+                                        p.effect.kind.startsWith("web.") || tool.scope == ToolScope.WEB -> TaintSource.URL_READ
+                                        p.effect.kind.startsWith("t3.") || tool.scope == ToolScope.T3 -> TaintSource.T3_TRANSCRIPT
+                                        p.effect.kind.startsWith("mcp.") || p.effect.kind.startsWith("daemon.") || tool.scope == ToolScope.MCP || tool.scope == ToolScope.DAEMON -> TaintSource.MCP_TOOL
+                                        else -> TaintSource.URL_READ
+                                    }
+                                    taintTracker.mark(runId, taintSource)
+                                    untrustedWrapper.wrap(call.name, statusJson)
+                                } else {
+                                    statusJson
+                                }
                                 store.runs.finishToolCall(
                                     row.id,
                                     spaceId.value,
@@ -1041,7 +1155,7 @@ class Orchestrator(
                                     p.effect.id.value,
                                     clock.nowMillis() - t0,
                                 )
-                                ToolExecResult(call.callId, call.name, statusJson, isError = dispatchIsError)
+                                ToolExecResult(call.callId, call.name, wrappedStatusJson, isError = dispatchIsError)
                             }
                         }
                     }
@@ -1215,7 +1329,7 @@ class Orchestrator(
         const val PARTIAL_TOOLS_RECEIPT_PREFIX: String = "run.partial_tools."
         const val RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY_MARKER: String = "[RESUMED_INTERRUPTED_TOOLS_SYNTHESIS_ONLY]"
         val VALID_THINKING_EFFORTS: Set<String> = ThinkingEffortSupport.VALID_EFFORTS
-        private val PRIVATE_DATA_READ_TOOLS = setOf("memory_search", "history_search", "note_list", "calendar_read", "reminder_list", "query_life_items")
+        internal val PRIVATE_DATA_READ_TOOLS = setOf("memory_search", "history_search", "note_list", "calendar_read", "reminder_list", "query_life_items")
         private val WEB_SEARCH_SIGNALS = listOf(
             "search", "google", "look up", "lookup", "latest", "news", "current", "today's", "weather",
             "price", "stock", "score", "who won", "release date", "online", "internet", "web",

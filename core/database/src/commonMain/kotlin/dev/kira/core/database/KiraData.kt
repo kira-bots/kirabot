@@ -157,7 +157,10 @@ class SpaceData internal constructor(private val data: KiraData, val spaceId: Sp
     /** The chat's runs, oldest first, with their tool calls. */
     fun runs(chatId: ChatId): Flow<List<Pair<Run, List<ToolCall>>>> = data.observe {
         if (chatRow(chatId) == null) return@observe emptyList()
-        store.runs.forChat(chatId.value).map { run -> run.toModel() to store.runs.toolCalls(run.id).map { it.toModel() } }
+        val callsByRun = store.runs.toolCallsForChat(chatId.value).groupBy { it.run_id }
+        store.runs.forChat(chatId.value).map { run ->
+            run.toModel() to callsByRun[run.id].orEmpty().map { it.toModel() }
+        }
     }
 
     suspend fun run(id: RunId): Outcome<Run> = data.call {

@@ -8,6 +8,11 @@ import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSNumber
 import platform.Foundation.NSURL
@@ -34,6 +39,12 @@ actual class RotatingLogFile actual constructor(
     private val directory: String,
     maxFileBytes: Long,
 ) {
+    private data class PinnedFdSegment(
+        val readFd: Int,
+        val startOffset: Long,
+        val endOffset: Long,
+    )
+
     private val capBytes: Long = maxFileBytes.coerceAtLeast(1L)
     private val lock = SimpleLock()
     private val cleanDir: String? = directory.trim().trimEnd('/').takeIf { it.isNotEmpty() }
@@ -43,6 +54,7 @@ actual class RotatingLogFile actual constructor(
     private var fd: Int = -1
     private var activeBytes: Long = 0L
     private var dirReady: Boolean = false
+    private var closed: Boolean = false
     private val writeBuf = ByteArray(WRITE_BUFFER_BYTES)
     private var writeBufLen: Int = 0
 
@@ -55,6 +67,7 @@ actual class RotatingLogFile actual constructor(
             }
             val payload = (clean + "\n").encodeToByteArray()
             lock.withLock {
+                if (closed) return@withLock
                 var currentFd = ensureOpenLocked()
                 if (currentFd < 0) return@withLock
                 if (activeBytes >= capBytes || (activeBytes > 0L && activeBytes + payload.size > capBytes)) {
@@ -63,11 +76,14 @@ actual class RotatingLogFile actual constructor(
                     if (currentFd < 0) return@withLock
                 }
                 if (payload.size >= writeBuf.size) {
-                    flushBufferLocked()
-                    if (!writeAll(currentFd, payload, payload.size)) return@withLock
+                    if (!flushBufferLocked()) return@withLock
+                    if (!writeAll(currentFd, payload, payload.size)) {
+                        activeBytes = activePath?.let(::fileSizeBytes) ?: activeBytes
+                        return@withLock
+                    }
                 } else {
                     if (writeBufLen + payload.size > writeBuf.size) {
-                        flushBufferLocked()
+                        if (!flushBufferLocked()) return@withLock
                     }
                     payload.copyInto(writeBuf, destinationOffset = writeBufLen)
                     writeBufLen += payload.size
@@ -80,6 +96,7 @@ actual class RotatingLogFile actual constructor(
     actual fun flush() {
         runCatching {
             lock.withLock {
+                if (closed) return@withLock
                 flushBufferLocked()
             }
         }
@@ -92,14 +109,18 @@ actual class RotatingLogFile actual constructor(
         if (maxBytes <= 0L) return
         val rotated = rotatedPath ?: return
         val active = activePath ?: return
-        runCatching {
-            val plan = lock.withLock {
+        val segments = runCatching {
+            lock.withLock {
                 flushBufferLocked()
-                buildReadPlanLocked(rotated, active, maxBytes)
+                openPinnedReadPlanLocked(rotated, active, maxBytes)
             }
-            for ((path, startOffset) in plan) {
-                readFileBlocking(path, startOffset, onChunk)
+        }.getOrElse { return }
+        try {
+            for (seg in segments) {
+                readSegmentBlocking(seg, onChunk)
             }
+        } finally {
+            closeSegments(segments)
         }
     }
 
@@ -110,15 +131,25 @@ actual class RotatingLogFile actual constructor(
         if (maxBytes <= 0L) return
         val rotated = rotatedPath ?: return
         val active = activePath ?: return
-        val plan = runCatching {
-            lock.withLock {
-                flushBufferLocked()
-                buildReadPlanLocked(rotated, active, maxBytes)
+        withContext(Dispatchers.IO) {
+            val segments = try {
+                lock.withLock {
+                    flushBufferLocked()
+                    openPinnedReadPlanLocked(rotated, active, maxBytes)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@withContext
             }
-        }.getOrElse { return }
-
-        for ((path, startOffset) in plan) {
-            readFileSuspending(path, startOffset, onChunk)
+            try {
+                for (seg in segments) {
+                    currentCoroutineContext().ensureActive()
+                    readSegmentSuspending(seg, onChunk)
+                }
+            } finally {
+                closeSegments(segments)
+            }
         }
     }
 
@@ -134,6 +165,7 @@ actual class RotatingLogFile actual constructor(
     actual fun clear() {
         runCatching {
             lock.withLock {
+                if (closed) return@withLock
                 closeFdLocked()
                 activePath?.let { unlink(it) }
                 rotatedPath?.let { unlink(it) }
@@ -145,23 +177,26 @@ actual class RotatingLogFile actual constructor(
     actual fun close() {
         runCatching {
             lock.withLock {
+                closed = true
                 closeFdLocked()
             }
         }
     }
 
     private fun ensureOpenLocked(): Int {
+        if (closed) return -1
         val dir = cleanDir ?: return -1
         val active = activePath ?: return -1
         if (!dirReady) {
             val fm = NSFileManager.defaultManager
-            val created = fm.createDirectoryAtPath(
+            fm.createDirectoryAtPath(
                 path = dir,
                 withIntermediateDirectories = true,
                 attributes = null,
                 error = null,
             )
-            if (!created && !fm.fileExistsAtPath(dir)) return -1
+            if (!isDirectory(dir)) return -1
+            runCatching { chmod(dir, MODE_0700_USHORT) }
             // Exclude log ring directory from iCloud / iTunes backups.
             runCatching {
                 val url = NSURL.fileURLWithPath(dir, isDirectory = true)
@@ -195,10 +230,14 @@ actual class RotatingLogFile actual constructor(
         activeBytes = 0L
     }
 
-    private fun flushBufferLocked() {
-        if (writeBufLen <= 0 || fd < 0) return
-        writeAll(fd, writeBuf, writeBufLen)
+    private fun flushBufferLocked(): Boolean {
+        if (writeBufLen <= 0 || fd < 0) return true
+        val ok = writeAll(fd, writeBuf, writeBufLen)
         writeBufLen = 0
+        if (!ok) {
+            activeBytes = activePath?.let(::fileSizeBytes) ?: activeBytes
+        }
+        return ok
     }
 
     private fun closeFdLocked() {
@@ -211,33 +250,46 @@ actual class RotatingLogFile actual constructor(
         }
     }
 
-    private fun buildReadPlanLocked(rotated: String, active: String, maxBytes: Long): List<Pair<String, Long>> {
+    private fun openPinnedReadPlanLocked(rotated: String, active: String, maxBytes: Long): List<PinnedFdSegment> {
         val rLen = fileSizeBytes(rotated)
         val aLen = fileSizeBytes(active)
         val total = rLen + aLen
         if (total <= 0L) return emptyList()
         var skip = (total - maxBytes).coerceAtLeast(0L)
-        val plan = ArrayList<Pair<String, Long>>(2)
-        if (rLen > 0L) {
-            if (skip < rLen) {
-                plan += rotated to skip
-                skip = 0L
-            } else {
-                skip -= rLen
+        val segments = ArrayList<PinnedFdSegment>(2)
+        try {
+            if (rLen > 0L) {
+                if (skip < rLen) {
+                    val rfd = open(rotated, O_RDONLY)
+                    if (rfd >= 0) segments += PinnedFdSegment(rfd, skip, rLen)
+                    skip = 0L
+                } else {
+                    skip -= rLen
+                }
             }
+            if (aLen > 0L && skip < aLen) {
+                val afd = open(active, O_RDONLY)
+                if (afd >= 0) segments += PinnedFdSegment(afd, skip, aLen)
+            }
+        } catch (t: Throwable) {
+            closeSegments(segments)
+            throw t
         }
-        if (aLen > 0L && skip < aLen) {
-            plan += active to skip
-        }
-        return plan
+        return segments
     }
 
-    private fun readFileBlocking(path: String, initialOffset: Long, onChunk: (String) -> Unit) {
-        var offset = initialOffset
-        var skipPartialLine = initialOffset > 0L
+    private fun closeSegments(segments: List<PinnedFdSegment>) {
+        for (seg in segments) {
+            if (seg.readFd >= 0) close(seg.readFd)
+        }
+    }
+
+    private fun readSegmentBlocking(seg: PinnedFdSegment, onChunk: (String) -> Unit) {
+        var offset = seg.startOffset
+        var skipPartialLine = seg.startOffset > 0L
         var pending = ByteArray(0)
-        while (true) {
-            val block = lock.withLock { readBlockLocked(path, offset, READ_CHUNK_BYTES) } ?: break
+        while (offset < seg.endOffset) {
+            val block = readBlockFromFd(seg.readFd, offset, seg.endOffset, READ_CHUNK_BYTES) ?: break
             offset += block.size.toLong()
             var start = 0
             if (skipPartialLine) {
@@ -257,15 +309,17 @@ actual class RotatingLogFile actual constructor(
         }
     }
 
-    private suspend fun readFileSuspending(path: String, initialOffset: Long, onChunk: suspend (String) -> Unit) {
-        var offset = initialOffset
-        var skipPartialLine = initialOffset > 0L
+    private suspend fun readSegmentSuspending(seg: PinnedFdSegment, onChunk: suspend (String) -> Unit) {
+        var offset = seg.startOffset
+        var skipPartialLine = seg.startOffset > 0L
         var pending = ByteArray(0)
-        while (true) {
-            val block = runCatching {
-                lock.withLock { readBlockLocked(path, offset, READ_CHUNK_BYTES) }
-            }.getOrElse { t ->
-                if (t is CancellationException) throw t
+        while (offset < seg.endOffset) {
+            currentCoroutineContext().ensureActive()
+            val block = try {
+                readBlockFromFd(seg.readFd, offset, seg.endOffset, READ_CHUNK_BYTES)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 break
             } ?: break
             offset += block.size.toLong()
@@ -287,31 +341,29 @@ actual class RotatingLogFile actual constructor(
         }
     }
 
-    private fun readBlockLocked(path: String, offset: Long, maxLen: Int): ByteArray? {
-        val len = fileSizeBytes(path)
-        if (offset >= len) return null
-        val toRead = minOf(maxLen.toLong(), len - offset).toInt()
+    private fun readBlockFromFd(readFd: Int, offset: Long, endOffset: Long, maxLen: Int): ByteArray? {
+        if (offset >= endOffset) return null
+        val toRead = minOf(maxLen.toLong(), endOffset - offset).toInt()
         if (toRead <= 0) return null
-        val readFd = open(path, O_RDONLY)
-        if (readFd < 0) return null
-        try {
-            if (offset > 0L && lseek(readFd, offset, SEEK_SET) < 0L) return null
-            val buf = ByteArray(toRead)
-            val n = buf.usePinned { pinned ->
-                var result: Long
-                do {
-                    result = read(readFd, pinned.addressOf(0), toRead.toULong())
-                } while (result < 0L && errno == EINTR)
-                result
-            }
-            return when {
-                n <= 0L -> null
-                n.toInt() == toRead -> buf
-                else -> buf.copyOf(n.toInt())
-            }
-        } finally {
-            close(readFd)
+        if (lseek(readFd, offset, SEEK_SET) < 0L) return null
+        val buf = ByteArray(toRead)
+        val n = buf.usePinned { pinned ->
+            var result: Long
+            do {
+                result = read(readFd, pinned.addressOf(0), toRead.toULong())
+            } while (result < 0L && errno == EINTR)
+            result
         }
+        return when {
+            n <= 0L -> null
+            n.toInt() == toRead -> buf
+            else -> buf.copyOf(n.toInt())
+        }
+    }
+
+    private fun isDirectory(path: String): Boolean = memScoped {
+        val st = alloc<stat>()
+        stat(path, st.ptr) == 0 && (st.st_mode.toInt() and S_IFMT_MASK) == S_IFDIR_BITS
     }
 
     private fun fileSizeBytes(path: String): Long = memScoped {
@@ -375,6 +427,9 @@ actual class RotatingLogFile actual constructor(
     private companion object {
         private const val MODE_0600_INT = 0x180
         private val MODE_0600_USHORT: UShort = 0x180u
+        private val MODE_0700_USHORT: UShort = 0x1C0u
+        private const val S_IFMT_MASK = 0xF000
+        private const val S_IFDIR_BITS = 0x4000
         private const val WRITE_BUFFER_BYTES = 8 * 1024
         private const val READ_CHUNK_BYTES = 64 * 1024
         private const val NEWLINE_BYTE: Byte = '\n'.code.toByte()

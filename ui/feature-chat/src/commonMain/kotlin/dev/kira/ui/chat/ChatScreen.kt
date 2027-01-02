@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -162,6 +163,7 @@ import dev.kira.ui.designsystem.resources.slash_settings_desc
 import dev.kira.ui.designsystem.resources.slash_t3_desc
 import dev.kira.ui.designsystem.resources.slash_voice_desc
 import dev.kira.ui.designsystem.resources.store_recovery_action
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import dev.kira.ui.designsystem.resources.chat_save_as_script
 import dev.kira.ui.designsystem.resources.chat_state_queued
@@ -245,6 +247,19 @@ import org.jetbrains.compose.resources.stringResource
 
 private val RECEIPT_MARKUP_REGEX = Regex("""(\*\*|__|~~|[*`#>_]+|\[\[kira-[^\]]+]])""")
 private val WHITESPACE_COLLAPSE_REGEX = Regex("""\s+""")
+
+internal fun isStreamingMessageState(stateLabel: String?): Boolean =
+    stateLabel == "streaming" || stateLabel?.startsWith("running_on_workspace") == true
+
+@Immutable
+data class LiveStreamingOverlay(
+    val chatId: String? = null,
+    val messageId: String? = null,
+    val text: String? = null,
+    val reasoningSummary: String? = null,
+    val toolCalls: List<WorkLogToolItem>? = null,
+    val active: Boolean = false,
+)
 
 @Immutable
 data class ChatListItemUi(
@@ -558,6 +573,7 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
     onApproveEffectSession: (String) -> Unit = {},
     onEnableWorkspaceFullAutonomy: (String) -> Unit = {},
+    liveOverlayFlow: StateFlow<LiveStreamingOverlay>? = null,
 ) {
     var showChatActions by remember { mutableStateOf(false) }
     var showSpaces by remember { mutableStateOf(false) }
@@ -623,11 +639,38 @@ fun ChatScreen(
 
     val noModelConfigured = !state.modelConfigured
 
-    val shortcuts = listOf(
-        PromptShortcut(stringResource(Res.string.shortcut_summarize), stringResource(Res.string.shortcut_summarize_prompt), KiraIconKind.SPARKLES),
-        PromptShortcut(stringResource(Res.string.shortcut_translate), stringResource(Res.string.shortcut_translate_prompt), KiraIconKind.TRANSLATE),
-        PromptShortcut(stringResource(Res.string.shortcut_agents), stringResource(Res.string.shortcut_agents_prompt), KiraIconKind.TERMINAL),
-        PromptShortcut(stringResource(Res.string.shortcut_today), stringResource(Res.string.shortcut_today_prompt), KiraIconKind.CLOCK),
+    val topControlsSlice = ChatTopControlsSlice(
+        activeChatId = state.activeChatId,
+        isHomeChat = state.isHomeChat,
+        parentChatTitle = state.parentChatTitle,
+        isIncognito = state.isIncognito,
+        spaceNames = state.spaceNames,
+        activeSpace = state.activeSpace,
+        hasMessages = state.messages.isNotEmpty(),
+        activeAutomations = state.activeAutomations,
+        issue = state.issue,
+        issueDetail = state.issueDetail,
+    )
+    val bottomOverlaysSlice = ChatBottomOverlaysSlice(
+        hasOfflineQueued = state.hasOfflineQueued,
+        isIncognito = state.isIncognito,
+        hasMessages = state.messages.isNotEmpty(),
+        pendingApprovals = state.pendingApprovals,
+        pendingMemoryConfirmations = state.pendingMemoryConfirmations,
+        queuedFollowUp = state.queuedFollowUp,
+        pendingBrowserSecret = state.pendingBrowserSecret,
+        liveBrowser = state.liveBrowser,
+        skillSlashCommands = state.skillSlashCommands,
+        pendingAttachments = state.pendingAttachments,
+        attachmentBusy = state.attachmentBusy,
+        activeRouteLabel = state.activeRouteLabel,
+        assistantMentions = state.assistantMentions,
+    )
+    val composerSlice = ChatComposerSlice(
+        voice = state.voice,
+        streaming = state.streaming,
+        hasPendingAttachments = state.pendingAttachments.isNotEmpty(),
+        attachmentBusy = state.attachmentBusy,
     )
 
     BoxWithConstraints(
@@ -672,7 +715,7 @@ fun ChatScreen(
             val bottomDockHeight = with(density) { bottomDockHeightPx.toDp() }
             val controls: @Composable () -> Unit = {
                 ChatTopControlsSection(
-                    state = state,
+                    slice = topControlsSlice,
                     noModelConfigured = noModelConfigured,
                     organize = organize,
                     chatActions = chatActions,
@@ -705,7 +748,8 @@ fun ChatScreen(
             }
             if (state.messages.isEmpty()) {
                 ChatEmptyWelcomeSection(
-                    state = state,
+                    chats = state.chats,
+                    isIncognito = state.isIncognito,
                     showRecentChats = showRecentChats,
                     viewportMaxWidth = viewportMaxWidth,
                     viewportMaxHeight = viewportMaxHeight,
@@ -713,7 +757,6 @@ fun ChatScreen(
                     bottomDockHeight = bottomDockHeight,
                     scrollControls = scrollControls,
                     draftText = draft.text,
-                    shortcuts = shortcuts,
                     onSelectShortcut = { prompt ->
                         draft = TextFieldValue(prompt, TextRange(prompt.length))
                         composerFocus.requestFocus()
@@ -727,6 +770,7 @@ fun ChatScreen(
             } else {
                 val listState = rememberLazyListState()
                 val messageCache = remember(state.activeChatId, state.isIncognito) { AssistantMessageCache() }
+                val isScrollInProgressStable = remember(listState) { { listState.isScrollInProgress } }
                 // Single derived pass over state.messages (avoids repeated list scans & allocations on every tick).
                 val messageProjection = remember(state.messages) {
                     var promptId: String? = null
@@ -747,7 +791,6 @@ fun ChatScreen(
                 // overlay heights have been measured (so contentPadding growth on reverseLayout doesn't push it offscreen).
                 var focused by remember(focusMessageId) { mutableStateOf(false) }
                 var prevMsgCount by remember(state.activeChatId) { mutableStateOf(state.messages.size) }
-                var prevLastMsgId by remember(state.activeChatId) { mutableStateOf(state.messages.lastOrNull()?.id) }
                 val overlaysMeasured = (scrollControls || topControlsHeightPx > 0) && bottomDockHeightPx > 0
                 val latestMessagesRef = rememberUpdatedState(state.messages)
                 LaunchedEffect(state.activeChatId, state.messages.size, state.messages.lastOrNull()?.id, focusMessageId, overlaysMeasured) {
@@ -760,7 +803,6 @@ fun ChatScreen(
                             (addedCount > 1 && msgs.getOrNull(curCount - 2)?.isUser == true)
                         )
                     prevMsgCount = curCount
-                    prevLastMsgId = curLast?.id
                     if (focusMessageId != null && !focused) {
                         val index = msgs.asReversed().indexOfFirst { it.id == focusMessageId }
                         if (index >= 0 && overlaysMeasured) {
@@ -883,10 +925,12 @@ fun ChatScreen(
                                     }
                                 }
                             }
+                            val isMsgStreaming = isStreamingMessageState(msg.stateLabel)
+                            val subscribeOverlay = !msg.isUser && liveOverlayFlow != null && (isMsgStreaming || msg.id == latestReply)
                             Box(modifier = itemMod) {
                                 MessageActionHost(
                                     message = msg,
-                                    showActions = msg.stateLabel != "streaming",
+                                    showActions = !isMsgStreaming,
                                     expanded = expandedActions == msg.id,
                                     onExpandedChange = onExpandedChangeStable,
                                     enabled = !state.streaming,
@@ -898,30 +942,51 @@ fun ChatScreen(
                                     primaryActionTags = isPrimaryActions,
                                 ) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
-                                    KiraMessageBubble(
-                                        roleLabel = stringResource(if (msg.isUser) Res.string.chat_role_you else Res.string.chat_role_kira),
-                                        text = msg.text,
-                                        isUser = msg.isUser,
-                                        stateLabel = msg.stateLabel?.let { stateText(it) },
-                                        citations = msg.citations,
-                                        attachments = msg.attachments,
-                                        timestampLabel = msg.timestampLabel?.let { localizeTimestampLabel(it) },
-                                        attachmentsContent = attachmentsContentStable,
-                                        modifier = Modifier.testTag("chat.msg.${msg.id}"),
-                                        streaming = msg.stateLabel == "streaming" || msg.stateLabel?.startsWith("running_on_workspace") == true,
-                                        messageId = msg.id,
-                                        messageCache = messageCache,
-                                        reasoningSummary = msg.reasoningSummary,
-                                        onReasoningExpand = onReasoningExpandStable,
-                                        onReasoningCollapse = onReasoningCollapseStable,
-                                        toolCalls = msg.toolCalls,
-                                        onCitationClick = onCitationClickStable,
-                                        onPreviewArtifact = onPreviewArtifactStable,
-                                        onRichUiAction = onRichUiAction,
-                                        onExportBugReportSlice = onExportBugReportSlice,
-                                        debugReportsEnabled = debugReportsEnabled,
-                                        onOpenScheduleHistory = onOpenScheduleHistory,
-                                    )
+                                    if (subscribeOverlay) {
+                                        StreamingOverlayBubbleHost(
+                                            activeChatId = state.activeChatId,
+                                            msg = msg,
+                                            baseStreaming = isMsgStreaming,
+                                            liveOverlayFlow = liveOverlayFlow,
+                                            attachmentsContent = attachmentsContentStable,
+                                            messageCache = messageCache,
+                                            isScrollInProgress = isScrollInProgressStable,
+                                            onReasoningExpand = onReasoningExpandStable,
+                                            onReasoningCollapse = onReasoningCollapseStable,
+                                            onCitationClick = onCitationClickStable,
+                                            onPreviewArtifact = onPreviewArtifactStable,
+                                            onRichUiAction = onRichUiAction,
+                                            onExportBugReportSlice = onExportBugReportSlice,
+                                            debugReportsEnabled = debugReportsEnabled,
+                                            onOpenScheduleHistory = onOpenScheduleHistory,
+                                        )
+                                    } else {
+                                        KiraMessageBubble(
+                                            roleLabel = stringResource(if (msg.isUser) Res.string.chat_role_you else Res.string.chat_role_kira),
+                                            text = msg.text,
+                                            isUser = msg.isUser,
+                                            stateLabel = msg.stateLabel?.let { stateText(it) },
+                                            citations = msg.citations,
+                                            attachments = msg.attachments,
+                                            timestampLabel = msg.timestampLabel?.let { localizeTimestampLabel(it) },
+                                            attachmentsContent = attachmentsContentStable,
+                                            modifier = Modifier.testTag("chat.msg.${msg.id}"),
+                                            streaming = isMsgStreaming,
+                                            messageId = msg.id,
+                                            messageCache = messageCache,
+                                            reasoningSummary = msg.reasoningSummary,
+                                            onReasoningExpand = onReasoningExpandStable,
+                                            onReasoningCollapse = onReasoningCollapseStable,
+                                            toolCalls = msg.toolCalls,
+                                            onCitationClick = onCitationClickStable,
+                                            onPreviewArtifact = onPreviewArtifactStable,
+                                            onRichUiAction = onRichUiAction,
+                                            onExportBugReportSlice = onExportBugReportSlice,
+                                            debugReportsEnabled = debugReportsEnabled,
+                                            onOpenScheduleHistory = onOpenScheduleHistory,
+                                            isScrollInProgress = isScrollInProgressStable,
+                                        )
+                                    }
                                     ChatMessageExtrasSection(
                                         msg = msg,
                                         streaming = state.streaming,
@@ -957,8 +1022,22 @@ fun ChatScreen(
                 }
             }
 
+            val canvasColor = KiraLayers.canvas
+            val topScrimBrush = remember(canvasColor) {
+                Brush.verticalGradient(
+                    0.0f to canvasColor,
+                    1.0f to Color.Transparent,
+                )
+            }
+            val bottomDockBrush = remember(canvasColor) {
+                Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.14f to canvasColor.copy(alpha = 0.96f),
+                    0.28f to canvasColor,
+                    1.0f to canvasColor,
+                )
+            }
             if (!scrollControls) {
-                val topHeaderBackdrop = KiraLayers.canvas
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -973,7 +1052,7 @@ fun ChatScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(topHeaderBackdrop)
+                            .background(canvasColor)
                             .padding(top = topInset, bottom = 3.dp),
                     ) {
                         controls()
@@ -982,12 +1061,7 @@ fun ChatScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(10.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    0.0f to topHeaderBackdrop,
-                                    1.0f to Color.Transparent,
-                                ),
-                            ),
+                            .background(topScrimBrush),
                     )
                 }
             }
@@ -997,18 +1071,11 @@ fun ChatScreen(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .onSizeChanged { bottomDockHeightPx = it.height }
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.14f to KiraLayers.canvas.copy(alpha = 0.96f),
-                            0.28f to KiraLayers.canvas,
-                            1.0f to KiraLayers.canvas,
-                        ),
-                    )
+                    .background(bottomDockBrush)
                     .padding(top = 10.dp, bottom = composerBottomPadding),
             ) {
                 ChatBottomOverlaysSection(
-                    state = state,
+                    slice = bottomOverlaysSlice,
                     viewportMaxHeight = viewportMaxHeight,
                     keyboardVisible = keyboardVisible,
                     popoverMaxHeight = popoverMaxHeight,
@@ -1038,7 +1105,7 @@ fun ChatScreen(
                     onRemoveAttachment = onRemoveAttachment,
                 )
                 ChatComposerSection(
-                    state = state,
+                    slice = composerSlice,
                     draft = draft,
                     onDraftValueChange = { updated ->
                         draft = updated
@@ -1143,9 +1210,10 @@ fun ChatScreen(
         }
         activeCostBreakdownMsgId?.let { targetMsgId ->
             val targetMsg = state.messages.firstOrNull { it.id == targetMsgId }
-            if (targetMsg == null) {
-                activeCostBreakdownMsgId = null
-            } else {
+            LaunchedEffect(targetMsgId, targetMsg == null) {
+                if (targetMsg == null) activeCostBreakdownMsgId = null
+            }
+            if (targetMsg != null) {
                 TurnCostBreakdownSheet(
                     totalMicros = targetMsg.costMicros ?: 0L,
                     entries = targetMsg.costBreakdown,
@@ -1162,6 +1230,62 @@ fun ChatScreen(
             )
         }
     }
+}
+
+/**
+ * Isolated collector for [LiveStreamingOverlay] scoped exclusively to the active streaming
+ * assistant bubble so high-frequency streaming deltas never recompose [ChatTopControlsSection],
+ * [ChatBottomOverlaysSection], [ChatComposerSection], or sibling messages in `LazyColumn`.
+ */
+@Composable
+private fun StreamingOverlayBubbleHost(
+    activeChatId: String?,
+    msg: ChatMessageUi,
+    baseStreaming: Boolean,
+    liveOverlayFlow: StateFlow<LiveStreamingOverlay>,
+    attachmentsContent: (@Composable () -> Unit)?,
+    messageCache: AssistantMessageCache,
+    isScrollInProgress: () -> Boolean,
+    onReasoningExpand: () -> Unit,
+    onReasoningCollapse: () -> Unit,
+    onCitationClick: (String) -> Unit,
+    onPreviewArtifact: (String, String) -> Unit,
+    onRichUiAction: ((String, String, String) -> Unit)?,
+    onExportBugReportSlice: ((String) -> Unit)?,
+    debugReportsEnabled: Boolean,
+    onOpenScheduleHistory: ((daemonId: String, scheduleId: String, title: String, daemonLabel: String) -> Unit)?,
+) {
+    val overlay = liveOverlayFlow.collectAsState().value
+    val applies = overlay.active && overlay.chatId == activeChatId && overlay.messageId == msg.id
+    val effectiveText = if (applies) overlay.text ?: msg.text else msg.text
+    val effectiveReasoning = if (applies) overlay.reasoningSummary ?: msg.reasoningSummary else msg.reasoningSummary
+    val effectiveTools = if (applies) overlay.toolCalls ?: msg.toolCalls else msg.toolCalls
+    val effectiveStreaming = baseStreaming || applies
+    KiraMessageBubble(
+        roleLabel = stringResource(Res.string.chat_role_kira),
+        text = effectiveText,
+        isUser = false,
+        stateLabel = msg.stateLabel?.let { stateText(it) },
+        citations = msg.citations,
+        attachments = msg.attachments,
+        timestampLabel = msg.timestampLabel?.let { localizeTimestampLabel(it) },
+        attachmentsContent = attachmentsContent,
+        modifier = Modifier.testTag("chat.msg.${msg.id}"),
+        streaming = effectiveStreaming,
+        messageId = msg.id,
+        messageCache = messageCache,
+        reasoningSummary = effectiveReasoning,
+        onReasoningExpand = onReasoningExpand,
+        onReasoningCollapse = onReasoningCollapse,
+        toolCalls = effectiveTools,
+        onCitationClick = onCitationClick,
+        onPreviewArtifact = onPreviewArtifact,
+        onRichUiAction = onRichUiAction,
+        onExportBugReportSlice = onExportBugReportSlice,
+        debugReportsEnabled = debugReportsEnabled,
+        onOpenScheduleHistory = onOpenScheduleHistory,
+        isScrollInProgress = isScrollInProgress,
+    )
 }
 
 @Composable

@@ -304,21 +304,21 @@ object MultilingualTerms {
         "special", "really", "actually", "certain", "much", "many", "should", "will", "going",
         "also", "memory", "memories", "saved", "stored", "recall", "remembered",
         "ما", "ماذا", "ماهو", "ماهي", "هو", "هي", "ايه", "ايش", "وش", "شو", "شنو", "شنهو", "اش", "واش", "فين", "وين", "اين",
-        "منين", "امتى", "متى", "كم", "كام", "قديش", "هل", "انا", "انت", "انتي", "لي", "ليا", "عن", "في", "من", "على", "علي",
+        "منين", "امتي", "متي", "كم", "كام", "قديش", "هل", "انا", "انت", "انتي", "لي", "ليا", "عن", "في", "من", "علي",
         "اللي", "الذي", "التي", "دي", "ده", "هذا", "هذه", "يا", "تعرف", "تعرفي", "فاكر", "فاكره", "تفتكر", "عارف", "تتذكر",
         "تذكر", "قلتلك", "قولتلك", "قولي", "قلي", "قل", "اخبرني", "بتاعي", "بتاعتي", "تبعي", "ديالي", "متاعي", "حالي",
-        "حاليا", "دلوقتي", "الان", "هلق", "هلا", "توا", "كان", "كانت", "عندي", "عندك", "بقى", "طيب", "بس",
+        "حاليا", "دلوقتي", "الان", "هلق", "هلا", "توا", "كان", "كانت", "عندي", "عندك", "بقي", "طيب", "بس",
         "كمان", "ايضا", "ذاكره", "ذاكرتي", "الذاكره", "ذكرياتي", "محفوظه",
-        "ازاي", "كيف", "كيفاش", "شلون", "ولا", "لا", "مش", "ما", "بالظبط", "بالضبط", "بالزبط", "امتي", "ايمتى", "فوقاش",
-        "وقتاش", "انهي", "اي", "اية", "مين", "منو", "شكون", "اشمن", "شمن", "بزاف", "اوي", "خالص", "فشمن", "باي", "بأي",
-        "نوع", "نوعو", "نوعه", "نوعها", "مما", "اعاني", "بعاني", "يعاني", "ايام", "يوم", "وقت", "الساعه", "ساعه", "كام",
-        "اروح", "بروح", "روح", "ذهابي", "اذهب", "كنمشي", "بمشي", "امشي", "بتوعي", "بتاعتي", "بحب", "احب", "حب",
+        "ازاي", "كيف", "كيفاش", "شلون", "ولا", "لا", "مش", "بالظبط", "بالضبط", "بالزبط", "ايمتي", "فوقاش",
+        "وقتاش", "انهي", "اي", "مين", "منو", "شكون", "اشمن", "شمن", "بزاف", "اوي", "خالص", "فشمن", "باي",
+        "نوع", "نوعو", "نوعه", "نوعها", "مما", "اعاني", "بعاني", "يعاني", "ايام", "يوم", "وقت", "الساعه", "ساعه",
+        "اروح", "بروح", "روح", "ذهابي", "اذهب", "كنمشي", "بمشي", "امشي", "بتوعي", "بحب", "احب", "حب",
         "eh", "ah", "ana", "enta", "enty", "fein", "feen", "fen", "emta", "kam", "howa", "heya", "el", "ely", "elly",
         "da", "di", "dah", "deh", "eih", "esh", "shu", "shou", "sho", "shno", "wesh", "wach", "fin", "wein", "mnein",
         "bta3y", "beta3y", "ta3y", "dyali", "3andy", "3ndy", "momken", "ya", "ba2a", "ezay", "ezzay", "walla", "la2",
-        "anhy", "meen", "min", "emta", "bezabt", "no3", "no3o", "no3aha", "ba7eb", "ba7ib", "days", "day", "time", "get",
+        "anhy", "meen", "min", "bezabt", "no3", "no3o", "no3aha", "ba7eb", "ba7ib", "days", "day", "time", "get",
         "go", "goes", "going", "like", "likes", "favourite", "favorite",
-    )
+    ).mapTo(hashSetOf(), ArabicNormalizer::normalizeText)
 
     private val ARABIC_CLITIC_PREFIXES = listOf("وبال", "وال", "فال", "بال", "كال", "عال", "لل", "ال", "و", "ف", "ب", "ل", "ك")
     private val ARABIC_VERB_PREFIXES = listOf("بت", "بي", "بن", "با", "هت", "هي", "هن", "ها", "حت", "حي", "حن", "كن", "كت", "كي", "ب", "ه", "ح", "ت", "ي", "ن", "ا")
@@ -488,7 +488,7 @@ object MultilingualTerms {
     }
 
     private fun splitCompoundQuestion(segment: String): List<String> {
-        val all = tokens(segment)
+        val all = tokens(segment).toMutableList()
         if (all.size < 4) return listOf(segment)
         val out = mutableListOf<List<String>>()
         var start = 0
@@ -502,27 +502,29 @@ object MultilingualTerms {
                 val left = all.subList(start, i)
                 val right = all.subList(i + 1, all.size)
                 if (left.any { it !in QUERY_STOPWORDS } && right.any { it !in QUERY_STOPWORDS }) {
-                    out += left
+                    out += left.toList()
                     start = i + 1
                 }
             } else if (isArabicAttachedCue && i > start) {
                 val left = all.subList(start, i)
-                val right = listOf(tok.removePrefix("و")) + all.subList(i + 1, all.size)
+                val stripped = tok.removePrefix("و")
+                val right = listOf(stripped) + all.subList(i + 1, all.size)
                 if (left.any { it !in QUERY_STOPWORDS } && right.any { it !in QUERY_STOPWORDS }) {
-                    out += left
+                    out += left.toList()
+                    all[i] = stripped
                     start = i
                 }
             }
             i++
         }
-        out += all.subList(start, all.size)
+        out += all.subList(start, all.size).toList()
         return out.map { it.joinToString(" ") }
     }
 
     private val CLAUSE_QUESTION_CUES: Set<String> = setOf(
         "what", "whats", "which", "who", "whom", "whose", "where", "when", "how", "why", "my",
-        "ما", "ماذا", "ماهو", "ماهي", "ايه", "ايش", "وش", "شو", "شنو", "فين", "وين", "اين", "متى", "امتى", "كيف", "ازاي", "من", "هل",
-    )
+        "ما", "ماذا", "ماهو", "ماهي", "ايه", "ايش", "وش", "شو", "شنو", "فين", "وين", "اين", "متي", "امتي", "كيف", "ازاي", "من", "هل",
+    ).mapTo(hashSetOf(), ArabicNormalizer::normalizeText)
 
     /** Best coverage across [clauses] (equivalent to [coverage] when there is a single clause). */
     fun maxClauseCoverage(clauses: List<List<Set<String>>>, indexedText: String): Double {

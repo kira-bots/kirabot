@@ -24,6 +24,19 @@ import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraSegmentedControl
 import dev.kira.ui.designsystem.components.KiraStatusPill
 import dev.kira.ui.designsystem.resources.Res
+import dev.kira.ui.designsystem.resources.settings_autonomy_granular_heading
+import dev.kira.ui.designsystem.resources.settings_autonomy_master_override_hint
+import dev.kira.ui.designsystem.resources.settings_autonomy_master_subtitle
+import dev.kira.ui.designsystem.resources.settings_autonomy_master_title
+import dev.kira.ui.designsystem.resources.settings_autonomy_mode_ask
+import dev.kira.ui.designsystem.resources.settings_autonomy_mode_full
+import dev.kira.ui.designsystem.resources.settings_autonomy_mode_readonly
+import dev.kira.ui.designsystem.resources.settings_autonomy_policy_browser
+import dev.kira.ui.designsystem.resources.settings_autonomy_policy_exec
+import dev.kira.ui.designsystem.resources.settings_autonomy_policy_routine_agent
+import dev.kira.ui.designsystem.resources.settings_autonomy_policy_script_patch
+import dev.kira.ui.designsystem.resources.settings_autonomy_policy_script_run
+import dev.kira.ui.designsystem.resources.settings_autonomy_policy_webhook
 import dev.kira.ui.designsystem.resources.settings_execution_fallback_phone
 import dev.kira.ui.designsystem.resources.settings_execution_fallback_subtitle
 import dev.kira.ui.designsystem.resources.settings_execution_fallback_title
@@ -72,45 +85,65 @@ internal fun LazyListScope.executionSyncSettingsSection(
 ) {
     item(key = "execution-autonomy-master-card", contentType = "settings-card") {
         val colors = Kira.colors
-        val policyModes = listOf("full" to "Full", "ask" to "Ask", "readonly" to "Read-only")
+        val threeWayModes = listOf(
+            "full" to stringResource(Res.string.settings_autonomy_mode_full),
+            "ask" to stringResource(Res.string.settings_autonomy_mode_ask),
+            "readonly" to stringResource(Res.string.settings_autonomy_mode_readonly),
+        )
+        val twoWayModes = listOf(
+            "full" to stringResource(Res.string.settings_autonomy_mode_full),
+            "ask" to stringResource(Res.string.settings_autonomy_mode_ask),
+        )
         KiraCard {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SettingsToggleRow(
-                    title = "Full Autonomous Mode",
-                    subtitle = "Auto-approve Workspace shell exec, saved script runs & patches, browser commits, pre-authorized webhooks, and 24/7 routine agents without repeat popups.",
+                    title = stringResource(Res.string.settings_autonomy_master_title),
+                    subtitle = stringResource(Res.string.settings_autonomy_master_subtitle),
                     checked = state.fullAutonomyMaster,
                     onCheckedChange = onToggleFullAutonomyMaster,
                     testTag = "settings.autonomy.full-master",
                 )
                 KiraDivider()
                 Text(
-                    text = "Granular Workspace & Tool Policies",
+                    text = stringResource(Res.string.settings_autonomy_granular_heading),
                     style = Kira.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.onSurfaceVariant,
                 )
+                if (state.fullAutonomyMaster) {
+                    Text(
+                        text = stringResource(Res.string.settings_autonomy_master_override_hint),
+                        style = Kira.typography.caption,
+                        color = colors.primary,
+                        modifier = Modifier.testTag("settings.autonomy.master-override-hint"),
+                    )
+                }
                 val granularRows = listOf(
-                    Triple("exec", "Workspace Shell Exec (daemon.exec)", if (state.fullAutonomyMaster) "full" else state.execPolicy),
-                    Triple("scriptRun", "Saved Script Runs (kira_script_run)", if (state.fullAutonomyMaster) "full" else state.scriptRunPolicy),
-                    Triple("scriptPatch", "Script Edits & Patches (dry_run always free)", if (state.fullAutonomyMaster) "full" else state.scriptPatchPolicy),
-                    Triple("browser", "Full Browser Autonomy (browser_commit)", if (state.fullAutonomyMaster || state.browserFullAutonomy) "full" else "ask"),
-                    Triple("webhook", "Pre-Authorized Webhooks & Connectors", if (state.fullAutonomyMaster) "full" else state.webhookPolicy),
-                    Triple("routineAgent", "24/7 Headless Routine Agents", if (state.fullAutonomyMaster) "full" else state.routineAgentPolicy),
+                    Triple("exec", stringResource(Res.string.settings_autonomy_policy_exec), if (state.fullAutonomyMaster) "full" else state.execPolicy),
+                    Triple("scriptRun", stringResource(Res.string.settings_autonomy_policy_script_run), if (state.fullAutonomyMaster) "full" else state.scriptRunPolicy),
+                    Triple("scriptPatch", stringResource(Res.string.settings_autonomy_policy_script_patch), if (state.fullAutonomyMaster) "full" else state.scriptPatchPolicy),
+                    Triple("browser", stringResource(Res.string.settings_autonomy_policy_browser), if (state.fullAutonomyMaster || state.browserFullAutonomy) "full" else "ask"),
+                    Triple("webhook", stringResource(Res.string.settings_autonomy_policy_webhook), if (state.fullAutonomyMaster) "full" else state.webhookPolicy),
+                    Triple("routineAgent", stringResource(Res.string.settings_autonomy_policy_routine_agent), if (state.fullAutonomyMaster) "full" else state.routineAgentPolicy),
                 )
+                val granularEnabled = !state.fullAutonomyMaster
                 granularRows.forEach { (key, label, currentMode) ->
+                    // Browser autonomy is backed by a boolean (Full / Ask) — keep its options honest.
+                    val modes = if (key == "browser") twoWayModes else threeWayModes
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = label,
                             style = Kira.typography.caption,
-                            color = colors.onSurface,
+                            color = colors.onSurface.copy(alpha = if (granularEnabled) 1f else 0.60f),
                         )
-                        val idx = policyModes.indexOfFirst { it.first.equals(currentMode, ignoreCase = true) }.coerceAtLeast(0)
+                        val idx = modes.indexOfFirst { it.first.equals(currentMode, ignoreCase = true) }.coerceAtLeast(0)
                         KiraSegmentedControl(
-                            options = policyModes.map { it.second },
+                            options = modes.map { it.second },
                             selectedIndex = idx,
-                            onSelect = { sel -> onSelectGranularAutonomyPolicy(key, policyModes[sel].first) },
+                            onSelect = { sel -> onSelectGranularAutonomyPolicy(key, modes[sel].first) },
+                            enabled = granularEnabled,
                             modifier = Modifier.fillMaxWidth().testTag("settings.autonomy.$key"),
                         )
                     }

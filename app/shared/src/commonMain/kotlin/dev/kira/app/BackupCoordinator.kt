@@ -42,7 +42,7 @@ internal class BackupCoordinator(
     /** Opens the restore sheet for a store whose key is lost (#128). */
     fun openStoreRecovery() {
         if (controller.runtime != null || controller._ui.value.storeIssue != StoreIssue.KEY_LOST) return
-        val available = runCatching { controller.koin.get<PlatformServices>().blobs.exists(LocalBackupVault.PATH) }.getOrDefault(false)
+        val available = runCatchingCancellable { controller.koin.get<PlatformServices>().blobs.exists(LocalBackupVault.PATH) }.getOrDefault(false)
         controller._ui.update { it.copy(storeRecovery = it.storeRecovery ?: StoreRecoveryUi(backupAvailable = available)) }
     }
 
@@ -68,6 +68,11 @@ internal class BackupCoordinator(
             var status: SettingsStatus? = null
             try {
                 status = controller.startMutex.withLock { recoverFromBackupLocked(passphrase, open, maxBytes) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                KiraLog.e("Backup", "recoverFromBackup failed: ${t::class.simpleName}: ${t.message}")
+                status = SettingsStatus.BackupFailed(BackupFailure.FAILED)
             } finally {
                 controller._ui.update { s ->
                     if (controller.runtime != null && status is SettingsStatus.BackupRestored) {
@@ -136,7 +141,7 @@ internal class BackupCoordinator(
                         appendLine("=== RECENT EGRESS CSV ===")
                         append(bundle.recentEgressCsv)
                     }
-                    runCatching {
+                    runCatchingCancellable {
                         val bytes = text.encodeToByteArray()
                         val blobs = controller.koin.get<PlatformServices>().blobs
                         blobs.writeAtomic("diagnostics/kira-debug-logs.jsonl", bytes)
@@ -161,13 +166,13 @@ internal class BackupCoordinator(
         controller.scope.launch(Dispatchers.Default) {
             val daemonLines = buildList {
                 if (rt.daemonClient.supported) {
-                    val daemons = runCatching {
+                    val daemons = runCatchingCancellable {
                         withContext(Dispatchers.Default) {
                             rt.store.daemons.list().filter { it.enabled != 0L }
                         }
                     }.getOrDefault(emptyList())
                     for (daemon in daemons) {
-                        val res = runCatching {
+                        val res = runCatchingCancellable {
                             rt.daemonClient.callRpc(
                                 daemon.id,
                                 "diagnostics.export",
@@ -195,7 +200,7 @@ internal class BackupCoordinator(
                 is Outcome.Success -> {
                     val summary = res.value
                     val fullBytes = fullBuffer.toString().encodeToByteArray()
-                    runCatching {
+                    runCatchingCancellable {
                         val blobs = controller.koin.get<PlatformServices>().blobs
                         blobs.writeAtomic("diagnostics/kira-debug-logs.jsonl", fullBytes)
                         blobs.writeAtomic("diagnostics/latest-diagnostics.txt", fullBytes)
@@ -222,7 +227,7 @@ internal class BackupCoordinator(
         val preview = controller._ui.value.settings.diagnosticsBundleText
         controller.scope.launch {
             val bytes = withContext(Dispatchers.Default) {
-                runCatching { controller.koin.get<PlatformServices>().blobs.read("diagnostics/kira-debug-logs.jsonl") }.getOrNull()
+                runCatchingCancellable { controller.koin.get<PlatformServices>().blobs.read("diagnostics/kira-debug-logs.jsonl") }.getOrNull()
                     ?: preview?.encodeToByteArray()
             } ?: return@launch
             saver.save("kira-debug-logs.jsonl", "application/x-ndjson", bytes)
@@ -347,7 +352,7 @@ internal class BackupCoordinator(
                 throw c
             } catch (t: Throwable) {
                 KiraLog.e("Backup", "Backup operation failed: ${t::class.simpleName}: ${t.message}")
-                val hasBackup = runCatching { rt.backupVault.hasBackup() }.getOrDefault(cachedBackupAvailable ?: false)
+                val hasBackup = runCatchingCancellable { rt.backupVault.hasBackup() }.getOrDefault(cachedBackupAvailable ?: false)
                 cachedBackupAvailable = hasBackup
                 controller._ui.update {
                     it.copy(

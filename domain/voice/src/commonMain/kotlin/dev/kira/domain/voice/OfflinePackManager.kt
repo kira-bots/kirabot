@@ -10,10 +10,11 @@ import dev.kira.core.model.Outcome
 import dev.kira.security.net.EgressBroker
 import dev.kira.security.net.EgressPurpose
 import dev.kira.security.net.Origin
-import io.ktor.client.request.get
+import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readAvailable
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.Serializable
 
 /** On-device offline inference capability provided by an optional downloadable model pack. */
@@ -284,26 +285,31 @@ class EgressOfflinePackDownloader(
     ): Outcome<Long> {
         val origin = Origin.parse(url)
             ?: return Outcome.Failure(KiraError.InvalidRequest("invalid offline pack download URL"))
-        return runCatching {
+        return try {
             val client = egress.client(EgressPurpose.KIRA_DOMAIN, origin)
-            val resp = client.get(url)
-            if (!resp.status.isSuccess()) {
-                return Outcome.Failure(KiraError.Network("offline pack download failed: HTTP ${resp.status.value}"))
-            }
-            val channel = resp.bodyAsChannel()
-            val buf = ByteArray(64 * 1024)
-            var total = 0L
-            while (true) {
-                val n = channel.readAvailable(buf, 0, buf.size)
-                if (n <= 0) break
-                total += n
-                if (total > maxBytes) {
-                    return Outcome.Failure(KiraError.Policy("offline pack download exceeded ${maxBytes / (1024 * 1024)} MiB cap"))
+            client.prepareGet(url).execute { resp ->
+                if (!resp.status.isSuccess()) {
+                    return@execute Outcome.Failure(KiraError.Network("offline pack download failed: HTTP ${resp.status.value}"))
                 }
-                onChunk(buf, n)
+                val channel = resp.bodyAsChannel()
+                val buf = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val n = channel.readAvailable(buf, 0, buf.size)
+                    if (n <= 0) break
+                    total += n
+                    if (total > maxBytes) {
+                        return@execute Outcome.Failure(KiraError.Policy("offline pack download exceeded ${maxBytes / (1024 * 1024)} MiB cap"))
+                    }
+                    onChunk(buf, n)
+                }
+                Outcome.Success(total)
             }
-            Outcome.Success(total)
-        }.getOrElse { Outcome.Failure(KiraError.Network("offline pack download failed: ${it.message}")) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Outcome.Failure(KiraError.Network("offline pack download failed: ${t.message}"))
+        }
     }
 }
 

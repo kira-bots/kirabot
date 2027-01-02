@@ -13,7 +13,13 @@ Writes a table of every call to $GITHUB_STEP_SUMMARY when set. Run with --self-t
 """
 import json
 import os
+import re
 import sys
+
+
+SNAPSHOT_SUFFIX_RE = re.compile(
+    r"-(?:\d{4}-?\d{2}-?\d{2}|\d{3}|latest|preview(?:-\d{2}-\d{2})?)$"
+)
 
 
 def load(path):
@@ -27,11 +33,18 @@ def load(path):
 
 
 def answered_matches(model, answered):
-    """Providers may answer with a dated snapshot, a provider prefix (e.g. deepseek/), or Gemini's models/."""
-    if not answered:
+    """Providers may answer with a dated/versioned snapshot, a provider prefix (e.g. deepseek/), or Gemini's models/."""
+    if not answered or not model:
         return False
-    answered = answered.removeprefix("models/")
-    return answered == model or answered.startswith(model + "-") or answered.endswith("/" + model)
+    normalized = answered.removeprefix("models/")
+    if "/" in normalized and "/" not in model:
+        normalized = normalized.rsplit("/", 1)[1]
+    if normalized == model:
+        return True
+    if normalized.startswith(model + "-"):
+        suffix = normalized[len(model):]
+        return bool(SNAPSHOT_SUFFIX_RE.fullmatch(suffix))
+    return False
 
 
 def check(rows, expectations, stopped=()):
@@ -79,6 +92,12 @@ def self_test():
     assert check([ok, planner_streamed, gem], ["gemini:gemini-3.5-flash-lite:1:Japan"]) == [], "planner calls are not chat turns"
     assert check([ok, planner, gem], ["opencode:deepseek-v4.1-flash:1:17 times 3", "gemini:gemini-3.5-flash-lite:1:Japan"]) == []
     assert check([{**ok, "answered": "deepseek/deepseek-v4.1-flash"}], ["opencode:deepseek-v4.1-flash:1:17 times 3"]) == []
+    assert answered_matches("gpt-4o", "gpt-4o-2024-08-06"), "dated snapshot should match"
+    assert answered_matches("claude-sonnet-4-5", "claude-sonnet-4-5-20250929"), "compact dated snapshot should match"
+    assert answered_matches("gemini-2.5-flash", "models/gemini-2.5-flash-001"), "versioned snapshot should match"
+    assert answered_matches("gemini-2.5-flash", "gemini-2.5-flash-preview-05-20"), "preview snapshot should match"
+    assert not answered_matches("gpt-4o", "gpt-4o-mini"), "must reject downgrade gpt-4o-mini for gpt-4o"
+    assert not answered_matches("gemini-3.5-flash", "gemini-3.5-flash-lite"), "must reject downgrade flash-lite for flash"
     assert check([ok], ["opencode:deepseek-v4.1-flash:2:17 times 3"]), "too few calls"
     assert check([{**ok, "answered": "deepseek-v4-pro"}], ["opencode:deepseek-v4.1-flash:1:17 times 3"]), "answered by another model"
     assert check([{**gem, "prompt": "17 times 3"}], ["opencode:deepseek-v4.1-flash:1:17 times 3"]), "wrong provider"

@@ -22,6 +22,8 @@ final class ShareViewController: UIViewController {
         return label
     }()
 
+    private var didStartStaging = false
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
@@ -32,6 +34,12 @@ final class ShareViewController: UIViewController {
             statusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
             statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
         ])
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !didStartStaging else { return }
+        didStartStaging = true
         stageSharedItems()
     }
 
@@ -143,31 +151,21 @@ final class ShareViewController: UIViewController {
         reserveBytes: @escaping (Int64) -> Bool,
         completion: @escaping (StagedEntry?) -> Void
     ) {
+        // Explicit file/media types first so local file URLs, PDFs, images, and audio are copied as files.
         if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) ||
             provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) ||
             provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) ||
-            provider.hasItemConformingToTypeIdentifier(UTType.data.identifier) {
+            provider.hasItemConformingToTypeIdentifier(UTType.audio.identifier) {
             let typeId = preferredFileTypeIdentifier(for: provider)
-            provider.loadFileRepresentation(forTypeIdentifier: typeId) { url, _ in
-                guard let sourceUrl = url else {
-                    completion(nil)
-                    return
-                }
-                let fileName = self.sanitizedFileName(sourceUrl.lastPathComponent, fallbackIndex: index, typeId: typeId)
-                let destUrl = intakeRoot.appendingPathComponent(fileName)
-                guard let copiedBytes = self.copyFileWithinBudget(from: sourceUrl, to: destUrl, reserveBytes: reserveBytes) else {
-                    completion(nil)
-                    return
-                }
-                let mime = UTType(typeId)?.preferredMIMEType ?? "application/octet-stream"
-                completion(StagedEntry(index: index, kind: "file", mimeType: mime, fileName: fileName, text: nil, url: nil, bytes: copiedBytes))
-            }
+            stageFileProvider(provider, typeId: typeId, index: index, intakeRoot: intakeRoot, reserveBytes: reserveBytes, completion: completion)
             return
         }
 
+        // Check URL and plainText BEFORE generic UTType.data (both conform to public.data in Apple's UTType hierarchy).
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
             provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { item, _ in
-                guard let url = item as? URL else {
+                let urlObj = (item as? URL) ?? (item as? String).flatMap(URL.init(string:))
+                guard let url = urlObj else {
                     completion(nil)
                     return
                 }
@@ -198,11 +196,41 @@ final class ShareViewController: UIViewController {
             return
         }
 
+        // Fall back to generic UTType.data only after explicit file, URL, and text types.
+        if provider.hasItemConformingToTypeIdentifier(UTType.data.identifier) {
+            stageFileProvider(provider, typeId: UTType.data.identifier, index: index, intakeRoot: intakeRoot, reserveBytes: reserveBytes, completion: completion)
+            return
+        }
+
         completion(nil)
     }
 
+    private func stageFileProvider(
+        _ provider: NSItemProvider,
+        typeId: String,
+        index: Int,
+        intakeRoot: URL,
+        reserveBytes: @escaping (Int64) -> Bool,
+        completion: @escaping (StagedEntry?) -> Void
+    ) {
+        provider.loadFileRepresentation(forTypeIdentifier: typeId) { url, _ in
+            guard let sourceUrl = url else {
+                completion(nil)
+                return
+            }
+            let fileName = self.sanitizedFileName(sourceUrl.lastPathComponent, fallbackIndex: index, typeId: typeId)
+            let destUrl = intakeRoot.appendingPathComponent(fileName)
+            guard let copiedBytes = self.copyFileWithinBudget(from: sourceUrl, to: destUrl, reserveBytes: reserveBytes) else {
+                completion(nil)
+                return
+            }
+            let mime = UTType(typeId)?.preferredMIMEType ?? "application/octet-stream"
+            completion(StagedEntry(index: index, kind: "file", mimeType: mime, fileName: fileName, text: nil, url: nil, bytes: copiedBytes))
+        }
+    }
+
     private func preferredFileTypeIdentifier(for provider: NSItemProvider) -> String {
-        for candidate in [UTType.pdf, UTType.image, UTType.fileURL, UTType.data] {
+        for candidate in [UTType.pdf, UTType.image, UTType.audio, UTType.fileURL, UTType.data] {
             if provider.hasItemConformingToTypeIdentifier(candidate.identifier) {
                 return candidate.identifier
             }

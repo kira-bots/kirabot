@@ -471,20 +471,29 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
                 completion(nil, error.localizedDescription)
                 return
             }
-            guard let img = image, let png = img.pngData() else {
+            guard let img = image else {
                 completion(nil, "Screenshot failed")
                 return
             }
-            let payload: [String: Any] = [
-                "pngBase64": png.base64EncodedString(),
-                "width": Int(img.size.width * img.scale),
-                "height": Int(img.size.height * img.scale),
-            ]
-            if let data = try? JSONSerialization.data(withJSONObject: payload),
-               let jsonStr = String(data: data, encoding: .utf8) {
-                completion(jsonStr, nil)
-            } else {
-                completion(nil, "Screenshot JSON serialization failed")
+            let width = Int(img.size.width * img.scale)
+            let height = Int(img.size.height * img.scale)
+            // Offload heavy PNG compression, Base64 encoding, and JSON serialization off @MainActor.
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let png = img.pngData() else {
+                    completion(nil, "Screenshot failed")
+                    return
+                }
+                let payload: [String: Any] = [
+                    "pngBase64": png.base64EncodedString(),
+                    "width": width,
+                    "height": height,
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: payload),
+                   let jsonStr = String(data: data, encoding: .utf8) {
+                    completion(jsonStr, nil)
+                } else {
+                    completion(nil, "Screenshot JSON serialization failed")
+                }
             }
         }
     }
@@ -672,15 +681,6 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         }
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.hibernateParkedWebView(idleSeconds: 0, force: true)
-            }
-        }
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.willResignActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -885,7 +885,16 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
             return
         }
 
+        if currentIncognito {
+            completion(nil, "Session export is disabled in incognito mode")
+            return
+        }
+
         let targetRoot = Self.registrableDomain(targetDomain)
+        if Self.isPublicSuffix(targetRoot) {
+            completion(nil, "Refusing to export cookies for shared public suffix: \(targetRoot)")
+            return
+        }
         let allowedRoots = Self.relatedRegistrableDomains(for: targetRoot)
         // Always read directly from the exact WKWebsiteDataStore backing the live WKWebView (MainActor),
         // falling back to `.default()` when the WebView is closed/hibernated (a newly created
@@ -986,15 +995,52 @@ final class KiraLiveBrowserBridge: NSObject, WKNavigationDelegate, UIAdaptivePre
         }
     }
 
+    nonisolated private static let genericSecondLevelLabels: Set<String> = [
+        "co", "com", "org", "net", "gov", "edu", "ac", "mil", "gob", "nom",
+        "ne", "or", "go", "ed", "gr", "lg", "re", "pe", "hs", "ms", "es",
+        "sch", "nhs", "mod", "police", "ltd", "plc", "me", "web", "id",
+        "biz", "info", "firm", "gen", "ind", "res", "pro", "int", "pp",
+    ]
+
+    nonisolated private static let sharedMultiPartPublicSuffixes: Set<String> = [
+        "github.io", "gitlab.io", "vercel.app", "netlify.app", "pages.dev",
+        "workers.dev", "web.app", "firebaseapp.com", "appspot.com", "herokuapp.com",
+        "fly.dev", "onrender.com", "railway.app", "azurewebsites.net", "cloudfront.net",
+        "amazonaws.com", "googleapis.com", "blogspot.com", "wordpress.com", "tumblr.com",
+        "notion.site", "eu.org", "uk.com", "us.com", "de.com", "cn.com", "br.com",
+        "ru.com", "jpn.com", "sa.com", "za.com", "in.net", "uk.net", "se.net",
+        "gb.net", "hu.net", "jp.net",
+    ]
+
+    nonisolated private static func isTwoPartPublicSuffix(second: String, last: String) -> Bool {
+        if sharedMultiPartPublicSuffixes.contains("\(second).\(last)") {
+            return true
+        }
+        // Standard 2-letter ccTLD structured second-level domains (e.g. .co.kr, .com.sg, .com.mx,
+        // .co.uk, .com.au, .co.jp, .co.il, .com.br, .com.tw, .com.hk, .co.za, .com.tr, .or.jp).
+        if last.count == 2 && genericSecondLevelLabels.contains(second) {
+            return true
+        }
+        return false
+    }
+
+    nonisolated private static func isPublicSuffix(_ host: String) -> Bool {
+        let clean = host.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+        let parts = clean.split(separator: ".").map(String.init)
+        if parts.count <= 1 { return true }
+        if parts.count == 2 {
+            return isTwoPartPublicSuffix(second: parts[0], last: parts[1])
+        }
+        return false
+    }
+
     nonisolated private static func registrableDomain(_ host: String) -> String {
         let clean = host.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
         let parts = clean.split(separator: ".").map(String.init)
         guard parts.count > 2 else { return clean }
         let last = parts[parts.count - 1]
         let second = parts[parts.count - 2]
-        let multi = ["co", "com", "org", "net", "gov", "edu", "ac"].contains(second) &&
-            ["uk", "au", "jp", "nz", "br", "eg", "in", "za"].contains(last)
-        if multi && parts.count >= 3 {
+        if isTwoPartPublicSuffix(second: second, last: last) {
             return "\(parts[parts.count - 3]).\(second).\(last)"
         }
         return "\(second).\(last)"

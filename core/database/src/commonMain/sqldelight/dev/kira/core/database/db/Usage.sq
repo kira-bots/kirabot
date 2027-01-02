@@ -28,6 +28,8 @@ CREATE TABLE usage_record (
 );
 CREATE INDEX usage_record_by_account_time ON usage_record(account_id, created_at);
 CREATE INDEX usage_record_by_chat_trigger ON usage_record(chat_id, trigger_message_id);
+CREATE INDEX usage_record_by_time ON usage_record(created_at DESC, id DESC);
+CREATE INDEX usage_record_by_trigger ON usage_record(trigger_message_id, created_at, id) WHERE trigger_message_id IS NOT NULL;
 
 CREATE TABLE budget (
     id TEXT NOT NULL PRIMARY KEY,

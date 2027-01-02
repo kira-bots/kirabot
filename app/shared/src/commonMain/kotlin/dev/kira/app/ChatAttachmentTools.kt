@@ -285,7 +285,7 @@ internal fun chatAttachmentUploadExecutor(
         val resp = broker.client(target.purpose, target.origin).post(uploadUrl) {
             setBody(ByteArrayContent(bytes, contentType))
         }
-        val body = runCatching { resp.bodyAsText().take(500) }.getOrDefault("")
+        val body = runCatchingCancellable { resp.bodyAsText().take(500) }.getOrDefault("")
         if (resp.status.value in 200..299) {
             val receipt = buildJsonObject {
                 put("uploaded", true)
@@ -300,6 +300,8 @@ internal fun chatAttachmentUploadExecutor(
         } else {
             DispatchResult.Failed("HTTP ${resp.status.value}: ${body.ifBlank { "upload rejected" }}")
         }
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce
     } catch (t: Throwable) {
         DispatchResult.Failed("upload failed: ${t.message ?: t::class.simpleName}")
     }

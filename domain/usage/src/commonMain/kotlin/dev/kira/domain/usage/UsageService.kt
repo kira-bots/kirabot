@@ -260,6 +260,8 @@ class UsageService(
                 enqueue(OUTBOX_KIND, "$OUTBOX_KIND:$dedupeKey", json.encodeToString(payload))
             }
             Outcome.Success(enqueued)
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Outcome.Failure(KiraError.Storage(e::class.simpleName))
         }

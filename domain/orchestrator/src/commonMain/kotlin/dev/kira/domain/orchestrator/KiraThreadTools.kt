@@ -11,6 +11,7 @@ import dev.kira.core.model.MessageRole
 import dev.kira.core.model.RouteId
 import dev.kira.core.model.SpaceId
 import dev.kira.core.model.ThreadStatus
+import dev.kira.domain.tools.effects.EffectRequest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -196,6 +197,21 @@ class KiraThreadSpawnTool(
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
         val title = args["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (title.isEmpty()) return ToolOutcome.Error("invalid_args", "title is required")
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = "local.thread_spawn",
+                    tool = name,
+                    target = "${ctx.spaceId.value}/$title",
+                    args = args,
+                    trustedTarget = false,
+                    autoApproveTrusted = false,
+                ),
+                displaySummary = "Create local Kira thread \"$title\"",
+            )
+        }
         val initialPrompt = (args["initial_prompt"] ?: args["prompt"])?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val modelQuery = (args["model_query"] ?: args["model"])?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val providerHint = args["provider"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
@@ -605,6 +621,21 @@ class KiraThreadAskTool(
         if (target.space_id != ctx.spaceId.value || target.state == "trashed") {
             return ToolOutcome.Error("thread_unavailable", "Target chat '$targetId' is not active in this Space.")
         }
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = "local.thread_ask",
+                    tool = name,
+                    target = "${ctx.spaceId.value}/${target.id}",
+                    args = args,
+                    trustedTarget = false,
+                    autoApproveTrusted = false,
+                ),
+                displaySummary = "Ask Kira thread \"${target.title.orEmpty().ifBlank { target.id }}\"",
+            )
+        }
         val sourceTitle = store.chats.get(ctx.chatId.value)?.title?.takeIf { it.isNotBlank() } ?: "Kira"
         val timeoutMs = ((args["timeout_seconds"]?.jsonPrimitive?.intOrNull ?: 45).coerceIn(5, 90)) * 1_000L
         val effortOverride = args["effort"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
@@ -685,6 +716,21 @@ class KiraThreadSendTool(
             ?: return ToolOutcome.Error("thread_not_found", "No Kira chat found with chat_id '$targetId'")
         if (target.space_id != ctx.spaceId.value || target.state == "trashed") {
             return ToolOutcome.Error("thread_unavailable", "Target chat '$targetId' is not active in this Space.")
+        }
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = "local.thread_send",
+                    tool = name,
+                    target = "${ctx.spaceId.value}/${target.id}",
+                    args = args,
+                    trustedTarget = false,
+                    autoApproveTrusted = false,
+                ),
+                displaySummary = "Send message to Kira thread \"${target.title.orEmpty().ifBlank { target.id }}\"",
+            )
         }
         val sourceTitle = store.chats.get(ctx.chatId.value)?.title?.takeIf { it.isNotBlank() } ?: "Kira"
         val effortOverride = args["effort"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
@@ -782,6 +828,27 @@ class KiraThreadUpdateTool(
         if (chat.space_id != ctx.spaceId.value) {
             return ToolOutcome.Error("space_mismatch", "Thread '${chat.id}' belongs to a different Space.")
         }
+        if (chat.is_home != 0L && ("system_prompt" in args || "systemPrompt" in args)) {
+            return ToolOutcome.Error(
+                "cannot_modify_main_system_prompt",
+                "The Main Kira thread's system_prompt cannot be modified via tool call.",
+            )
+        }
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = "local.thread_update",
+                    tool = name,
+                    target = "${ctx.spaceId.value}/${chat.id}",
+                    args = args,
+                    trustedTarget = false,
+                    autoApproveTrusted = false,
+                ),
+                displaySummary = "Update Kira thread \"${chat.title.orEmpty().ifBlank { chat.id }}\"",
+            )
+        }
         val newTitle = args["title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         if (newTitle != null) {
             store.chats.rename(chat.id, newTitle.take(120), source = "user")
@@ -839,6 +906,21 @@ class KiraThreadDeleteTool(
         }
         if (chat.is_home != 0L) {
             return ToolOutcome.Error("cannot_delete_main", "The Main Kira thread cannot be deleted.")
+        }
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = "local.thread_delete",
+                    tool = name,
+                    target = "${ctx.spaceId.value}/${chat.id}",
+                    args = args,
+                    trustedTarget = false,
+                    autoApproveTrusted = false,
+                ),
+                displaySummary = "Delete Kira thread \"${chat.title.orEmpty().ifBlank { chat.id }}\"",
+            )
         }
         store.chats.trash(chat.id)
         return ToolOutcome.Result(

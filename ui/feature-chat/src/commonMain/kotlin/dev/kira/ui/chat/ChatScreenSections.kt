@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -110,6 +111,14 @@ import dev.kira.ui.designsystem.resources.forget
 import dev.kira.ui.designsystem.resources.hide_keyboard
 import dev.kira.ui.designsystem.resources.recent
 import dev.kira.ui.designsystem.resources.search_all
+import dev.kira.ui.designsystem.resources.shortcut_agents
+import dev.kira.ui.designsystem.resources.shortcut_agents_prompt
+import dev.kira.ui.designsystem.resources.shortcut_summarize
+import dev.kira.ui.designsystem.resources.shortcut_summarize_prompt
+import dev.kira.ui.designsystem.resources.shortcut_today
+import dev.kira.ui.designsystem.resources.shortcut_today_prompt
+import dev.kira.ui.designsystem.resources.shortcut_translate
+import dev.kira.ui.designsystem.resources.shortcut_translate_prompt
 import dev.kira.ui.designsystem.resources.slash_assistants_desc
 import dev.kira.ui.designsystem.resources.slash_browser_desc
 import dev.kira.ui.designsystem.resources.slash_compact_desc
@@ -135,9 +144,51 @@ private val ChatQueuedFollowUpShape = RoundedCornerShape(12.dp)
 private val ChatActionPillShape = RoundedCornerShape(6.dp)
 private val MENTION_TRIGGER_REGEX = Regex("""(?:^|\s)@([A-Za-z0-9_-]{0,24})$""")
 
+/** Narrow `@Immutable` slice for [ChatTopControlsSection] so streaming message deltas never recompose top chrome. */
+@Immutable
+internal data class ChatTopControlsSlice(
+    val activeChatId: String?,
+    val isHomeChat: Boolean,
+    val parentChatTitle: String?,
+    val isIncognito: Boolean,
+    val spaceNames: List<String>,
+    val activeSpace: String,
+    val hasMessages: Boolean,
+    val activeAutomations: List<ActiveChatAutomationUi>,
+    val issue: ChatIssue?,
+    val issueDetail: String?,
+)
+
+/** Narrow `@Immutable` slice for [ChatBottomOverlaysSection] so streaming message deltas never recompose bottom overlays. */
+@Immutable
+internal data class ChatBottomOverlaysSlice(
+    val hasOfflineQueued: Boolean,
+    val isIncognito: Boolean,
+    val hasMessages: Boolean,
+    val pendingApprovals: List<ChatApprovalUi>,
+    val pendingMemoryConfirmations: List<ChatMemoryConfirmUi>,
+    val queuedFollowUp: String?,
+    val pendingBrowserSecret: PendingBrowserSecretUi?,
+    val liveBrowser: LiveBrowserBarUi?,
+    val skillSlashCommands: List<Pair<String, String>>,
+    val pendingAttachments: List<PendingAttachmentUi>,
+    val attachmentBusy: Boolean,
+    val activeRouteLabel: String,
+    val assistantMentions: List<Pair<String, String>>,
+)
+
+/** Narrow `@Immutable` slice for [ChatComposerSection] so streaming message deltas never recompose the composer. */
+@Immutable
+internal data class ChatComposerSlice(
+    val voice: VoiceComposerUi,
+    val streaming: Boolean,
+    val hasPendingAttachments: Boolean,
+    val attachmentBusy: Boolean,
+)
+
 @Composable
 internal fun ChatTopControlsSection(
-    state: ChatScreenState,
+    slice: ChatTopControlsSlice,
     noModelConfigured: Boolean,
     organize: ChatOrganizeUi,
     chatActions: ChatActions,
@@ -176,7 +227,7 @@ internal fun ChatTopControlsSection(
                 modifier = Modifier.testTag("chat.setup"),
             )
         }
-        if (state.isIncognito) {
+        if (slice.isIncognito) {
             Spacer(Modifier.height(4.dp))
             KiraStatusPill(
                 text = stringResource(Res.string.chat_private_banner),
@@ -190,8 +241,8 @@ internal fun ChatTopControlsSection(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!state.isHomeChat && state.activeChatId != null && onBackToHome != null) {
-                val backDesc = state.parentChatTitle?.takeIf { it.isNotBlank() }?.let {
+            if (!slice.isHomeChat && slice.activeChatId != null && onBackToHome != null) {
+                val backDesc = slice.parentChatTitle?.takeIf { it.isNotBlank() }?.let {
                     stringResource(Res.string.chat_parent_back_fmt, it)
                 } ?: stringResource(Res.string.chat_back_to_home)
                 KiraCircleIconButton(
@@ -206,7 +257,7 @@ internal fun ChatTopControlsSection(
             val shellActions = LocalChatHeaderActions.current
             Column(Modifier.weight(1f)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    if (!state.isHomeChat && organize.title.isNotBlank() && state.activeChatId != null && chatActions !== ChatActions.None) {
+                    if (!slice.isHomeChat && organize.title.isNotBlank() && slice.activeChatId != null && chatActions !== ChatActions.None) {
                         val titleDisplay = localizedChatTitle(organize.title, isHome = false)
                         Row(
                             modifier = Modifier
@@ -233,13 +284,16 @@ internal fun ChatTopControlsSection(
                             if (shellActions != null) {
                                 BoxWithConstraints(Modifier.weight(1f)) {
                                     val measurer = rememberTextMeasurer()
-                                    val fitted = (15 downTo 13).firstOrNull { size ->
-                                        measurer.measure(
-                                            titleDisplay,
-                                            style = titleStyle.copy(fontSize = size.sp),
-                                            softWrap = false,
-                                        ).size.width <= constraints.maxWidth
-                                    } ?: 13
+                                    val maxWidthPx = constraints.maxWidth
+                                    val fitted = remember(titleDisplay, titleStyle, maxWidthPx, measurer) {
+                                        (15 downTo 13).firstOrNull { size ->
+                                            measurer.measure(
+                                                titleDisplay,
+                                                style = titleStyle.copy(fontSize = size.sp),
+                                                softWrap = false,
+                                            ).size.width <= maxWidthPx
+                                        } ?: 13
+                                    }
                                     Text(
                                         titleDisplay,
                                         style = titleStyle.copy(fontSize = fitted.sp),
@@ -278,7 +332,7 @@ internal fun ChatTopControlsSection(
                     ) {
                         ModelChip(picker = modelPicker, onClick = modelActions::open)
                         Box {
-                            val spaceLabel = localizedSpaceName(state.activeSpace)
+                            val spaceLabel = localizedSpaceName(slice.activeSpace)
                             val openSpaces = { onShowSpacesChange(true) }
                             val spaceAction = if (spaceMenu) {
                                 Modifier.kiraActionSemantics(spaceLabel, Role.Button, onClick = openSpaces)
@@ -307,12 +361,12 @@ internal fun ChatTopControlsSection(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (spaceMenu) {
+                            if (spaceMenu && showSpaces) {
                                 val newSpaceLabel = stringResource(Res.string.space_new)
                                 KiraMenu(
-                                    expanded = showSpaces,
+                                    expanded = true,
                                     onDismiss = { onShowSpacesChange(false) },
-                                    items = state.spaceNames.map { space ->
+                                    items = slice.spaceNames.map { space ->
                                         KiraMenuItem(localizedSpaceName(space), onClick = { onSelectSpace(space) })
                                     } + listOfNotNull(
                                         onCreateSpace?.let {
@@ -333,7 +387,7 @@ internal fun ChatTopControlsSection(
                             modifier = Modifier.testTag("chat.composer.dismiss-keyboard"),
                         )
                     }
-                    if (state.activeChatId != null && chatActions !== ChatActions.None) {
+                    if (slice.activeChatId != null && chatActions !== ChatActions.None) {
                         KiraCircleIconButton(
                             icon = KiraIconKind.DOCUMENT,
                             contentDescriptionText = stringResource(Res.string.chat_actions),
@@ -343,7 +397,7 @@ internal fun ChatTopControlsSection(
                             modifier = Modifier.testTag("chat.actions"),
                         )
                     }
-                    if (state.messages.isNotEmpty()) {
+                    if (slice.hasMessages) {
                         KiraCircleIconButton(
                             icon = KiraIconKind.PLUS,
                             contentDescriptionText = strings.newChat,
@@ -357,9 +411,9 @@ internal fun ChatTopControlsSection(
             }
         }
 
-        if (state.activeAutomations.isNotEmpty()) {
-            val primaryAuto = state.activeAutomations.first()
-            val extraCount = (state.activeAutomations.size - 1).coerceAtLeast(0)
+        if (slice.activeAutomations.isNotEmpty()) {
+            val primaryAuto = slice.activeAutomations.first()
+            val extraCount = (slice.activeAutomations.size - 1).coerceAtLeast(0)
             val autoTitle = if (extraCount > 0) "${primaryAuto.name} (+$extraCount)" else primaryAuto.name
             KiraActiveRoutinePill(
                 autoTitle = autoTitle,
@@ -371,7 +425,7 @@ internal fun ChatTopControlsSection(
             )
         }
 
-        state.issue?.let { issue ->
+        slice.issue?.let { issue ->
             Spacer(Modifier.height(4.dp))
             val action = when (issue) {
                 ChatIssue.STORE_UPDATE_REQUIRED -> null
@@ -390,7 +444,7 @@ internal fun ChatTopControlsSection(
             }
             KiraErrorBanner(
                 message = stringResource(issue.message),
-                detail = state.issueDetail,
+                detail = slice.issueDetail,
                 retryLabel = action?.first,
                 onRetry = action?.second,
                 modifier = Modifier.testTag("chat.error"),
@@ -402,7 +456,8 @@ internal fun ChatTopControlsSection(
 
 @Composable
 internal fun ChatEmptyWelcomeSection(
-    state: ChatScreenState,
+    chats: List<ChatListItemUi>,
+    isIncognito: Boolean,
     showRecentChats: Boolean,
     viewportMaxWidth: Dp,
     viewportMaxHeight: Dp,
@@ -410,7 +465,6 @@ internal fun ChatEmptyWelcomeSection(
     bottomDockHeight: Dp,
     scrollControls: Boolean,
     draftText: String,
-    shortcuts: List<PromptShortcut>,
     onSelectShortcut: (String) -> Unit,
     onSelectChat: (String) -> Unit,
     onOpenSearch: () -> Unit,
@@ -419,10 +473,16 @@ internal fun ChatEmptyWelcomeSection(
     modifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
+    val shortcuts = listOf(
+        PromptShortcut(stringResource(Res.string.shortcut_summarize), stringResource(Res.string.shortcut_summarize_prompt), KiraIconKind.SPARKLES),
+        PromptShortcut(stringResource(Res.string.shortcut_translate), stringResource(Res.string.shortcut_translate_prompt), KiraIconKind.TRANSLATE),
+        PromptShortcut(stringResource(Res.string.shortcut_agents), stringResource(Res.string.shortcut_agents_prompt), KiraIconKind.TERMINAL),
+        PromptShortcut(stringResource(Res.string.shortcut_today), stringResource(Res.string.shortcut_today_prompt), KiraIconKind.CLOCK),
+    )
     val maxVisibleRecents = if (viewportMaxWidth < 600.dp || viewportMaxHeight < 760.dp) 3 else 5
-    val visibleRecents = remember(state.chats, showRecentChats, state.isIncognito, maxVisibleRecents) {
-        if (showRecentChats && !state.isIncognito) {
-            state.chats.filter { it.hasMessages || it.pinned || effectiveThreadStatus(it) == "running" }.take(maxVisibleRecents)
+    val visibleRecents = remember(chats, showRecentChats, isIncognito, maxVisibleRecents) {
+        if (showRecentChats && !isIncognito) {
+            chats.filter { it.hasMessages || it.pinned || effectiveThreadStatus(it) == "running" }.take(maxVisibleRecents)
         } else {
             emptyList()
         }
@@ -652,10 +712,12 @@ internal fun ColumnScope.ChatMessageExtrasSection(
             modifier = Modifier.align(if (msg.isUser) Alignment.End else Alignment.Start).padding(top = 4.dp),
         )
     }
-    val canSaveScript = !msg.isUser &&
-        msg.stateLabel == null &&
-        onSaveMessageAsScript != null &&
-        ("```python" in msg.text || "```bash" in msg.text || "```sh" in msg.text || "```js" in msg.text || "```node" in msg.text || msg.text.startsWith("[[kira-schedule|"))
+    val hasSaveableScript = remember(msg.id, msg.text.length, msg.stateLabel, msg.isUser) {
+        !msg.isUser &&
+            msg.stateLabel == null &&
+            ("```python" in msg.text || "```bash" in msg.text || "```sh" in msg.text || "```js" in msg.text || "```node" in msg.text || msg.text.startsWith("[[kira-schedule|"))
+    }
+    val canSaveScript = hasSaveableScript && onSaveMessageAsScript != null
     if (canSaveScript) {
         Row(
             modifier = Modifier.padding(top = 6.dp),
@@ -728,7 +790,7 @@ internal fun ColumnScope.ChatMessageExtrasSection(
 
 @Composable
 internal fun ChatBottomOverlaysSection(
-    state: ChatScreenState,
+    slice: ChatBottomOverlaysSlice,
     viewportMaxHeight: Dp,
     keyboardVisible: Boolean,
     popoverMaxHeight: Dp,
@@ -756,7 +818,7 @@ internal fun ChatBottomOverlaysSection(
 ) {
     val colors = Kira.colors
     val strings = LocalKiraStrings.current
-    if (state.hasOfflineQueued) {
+    if (slice.hasOfflineQueued) {
         KiraActionBanner(
             text = stringResource(Res.string.chat_offline_queued_banner),
             actionLabel = strings.retry,
@@ -767,7 +829,7 @@ internal fun ChatBottomOverlaysSection(
     }
 
     if (viewportMaxHeight >= 320.dp) {
-        state.pendingApprovals.takeUnless { state.isIncognito && state.messages.isEmpty() }?.firstOrNull()?.let { pending ->
+        slice.pendingApprovals.takeUnless { slice.isIncognito && !slice.hasMessages }?.firstOrNull()?.let { pending ->
             Box(modifier = Modifier.heightIn(max = viewportMaxHeight * 0.34f).verticalScroll(rememberScrollState())) {
                 KiraApprovalCard(
                     effectId = pending.effectId,
@@ -788,7 +850,7 @@ internal fun ChatBottomOverlaysSection(
                     modifier = Modifier.padding(top = 6.dp).testTag("chat.inline.approval"),
                 )
             }
-        } ?: state.pendingMemoryConfirmations.takeUnless { state.isIncognito || keyboardVisible }?.firstOrNull()?.let { mem ->
+        } ?: slice.pendingMemoryConfirmations.takeUnless { slice.isIncognito || keyboardVisible }?.firstOrNull()?.let { mem ->
             KiraCard(
                 modifier = Modifier.padding(top = 6.dp).testTag("chat.inline.memory"),
                 containerColor = colors.surfaceElevated,
@@ -828,7 +890,7 @@ internal fun ChatBottomOverlaysSection(
         }
     }
 
-    state.queuedFollowUp?.takeIf { it.isNotBlank() }?.let { queued ->
+    slice.queuedFollowUp?.takeIf { it.isNotBlank() }?.let { queued ->
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -859,7 +921,7 @@ internal fun ChatBottomOverlaysSection(
         }
     }
 
-    state.pendingBrowserSecret?.let { secReq ->
+    slice.pendingBrowserSecret?.let { secReq ->
         ChatPendingBrowserSecretCard(
             secReq = secReq,
             popoverMaxHeight = popoverMaxHeight,
@@ -868,7 +930,7 @@ internal fun ChatBottomOverlaysSection(
         )
     }
 
-    state.liveBrowser?.let { liveSession ->
+    slice.liveBrowser?.let { liveSession ->
         KiraLiveBrowserBar(
             session = liveSession,
             onTakeControl = onBrowserTakeControl,
@@ -883,7 +945,7 @@ internal fun ChatBottomOverlaysSection(
     if (slashQuery != null) {
         ChatSlashCommandPopover(
             slashQuery = slashQuery,
-            skillSlashCommands = state.skillSlashCommands,
+            skillSlashCommands = slice.skillSlashCommands,
             popoverMaxHeight = popoverMaxHeight,
             onInsertSkill = { cmd ->
                 val inserted = "$cmd "
@@ -901,18 +963,18 @@ internal fun ChatBottomOverlaysSection(
     }
 
     PendingAttachmentsRow(
-        attachments = state.pendingAttachments,
-        busy = state.attachmentBusy,
-        destination = state.activeRouteLabel,
+        attachments = slice.pendingAttachments,
+        busy = slice.attachmentBusy,
+        destination = slice.activeRouteLabel,
         onRemove = onRemoveAttachment,
         modifier = Modifier.heightIn(max = attachmentTrayLimit).verticalScroll(rememberScrollState()).padding(top = 4.dp),
     )
 
     val mentionMatch = MENTION_TRIGGER_REGEX.find(draft.text)
-    if (slashQuery == null && mentionMatch != null && state.assistantMentions.isNotEmpty()) {
+    if (slashQuery == null && mentionMatch != null && slice.assistantMentions.isNotEmpty()) {
         ChatMentionPopover(
             query = mentionMatch.groupValues[1],
-            assistantMentions = state.assistantMentions,
+            assistantMentions = slice.assistantMentions,
             draftText = draft.text,
             onApplyMention = { updated ->
                 onUpdateDraft(TextFieldValue(updated, TextRange(updated.length)))
@@ -1028,11 +1090,13 @@ private fun ChatSlashCommandPopover(
         Triple("/voice", stringResource(Res.string.slash_voice_desc), "voice"),
         Triple("/settings", stringResource(Res.string.slash_settings_desc), "settings"),
     )
-    val skillCommands = skillSlashCommands.map { (slug, desc) ->
-        Triple("/$slug", desc.ifBlank { "/$slug" }, "skill:$slug")
+    val commands = remember(slashQuery, builtInCommands, skillSlashCommands) {
+        val skillCommands = skillSlashCommands.map { (slug, desc) ->
+            Triple("/$slug", desc.ifBlank { "/$slug" }, "skill:$slug")
+        }
+        (builtInCommands + skillCommands)
+            .filter { (cmd, _, _) -> cmd.startsWith(slashQuery, ignoreCase = true) }
     }
-    val commands = (builtInCommands + skillCommands)
-        .filter { (cmd, _, _) -> cmd.startsWith(slashQuery, ignoreCase = true) }
     if (commands.isEmpty()) return
     Column(
         modifier = Modifier
@@ -1152,7 +1216,7 @@ private fun ChatMentionPopover(
 
 @Composable
 internal fun ChatComposerSection(
-    state: ChatScreenState,
+    slice: ChatComposerSlice,
     draft: TextFieldValue,
     onDraftValueChange: (TextFieldValue) -> Unit,
     composerModifier: Modifier,
@@ -1165,39 +1229,48 @@ internal fun ChatComposerSection(
     onStop: () -> Unit,
 ) {
     val strings = LocalKiraStrings.current
-    if (state.voice.recording || state.voice.transcribing) {
-        VoiceRecordingBar(state.voice, voiceActions, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
+    if (slice.voice.recording || slice.voice.transcribing) {
+        VoiceRecordingBar(slice.voice, voiceActions, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
     } else {
-        val attachMenuItems = buildList {
-            onAttachCamera?.let {
-                add(
-                    KiraMenuItem(
-                        title = strings.attachCamera,
-                        icon = KiraIconKind.CAMERA,
-                        testTag = "chat.attach.camera",
-                        onClick = it,
-                    ),
-                )
-            }
-            onAttachPhotos?.let {
-                add(
-                    KiraMenuItem(
-                        title = strings.attachPhotos,
-                        icon = KiraIconKind.PHOTO,
-                        testTag = "chat.attach.photos",
-                        onClick = it,
-                    ),
-                )
-            }
-            onAttach?.let {
-                add(
-                    KiraMenuItem(
-                        title = strings.attachFiles,
-                        icon = KiraIconKind.DOCUMENT,
-                        testTag = "chat.attach.files",
-                        onClick = it,
-                    ),
-                )
+        val attachMenuItems = remember(
+            strings.attachCamera,
+            strings.attachPhotos,
+            strings.attachFiles,
+            onAttachCamera,
+            onAttachPhotos,
+            onAttach,
+        ) {
+            buildList {
+                onAttachCamera?.let {
+                    add(
+                        KiraMenuItem(
+                            title = strings.attachCamera,
+                            icon = KiraIconKind.CAMERA,
+                            testTag = "chat.attach.camera",
+                            onClick = it,
+                        ),
+                    )
+                }
+                onAttachPhotos?.let {
+                    add(
+                        KiraMenuItem(
+                            title = strings.attachPhotos,
+                            icon = KiraIconKind.PHOTO,
+                            testTag = "chat.attach.photos",
+                            onClick = it,
+                        ),
+                    )
+                }
+                onAttach?.let {
+                    add(
+                        KiraMenuItem(
+                            title = strings.attachFiles,
+                            icon = KiraIconKind.DOCUMENT,
+                            testTag = "chat.attach.files",
+                            onClick = it,
+                        ),
+                    )
+                }
             }
         }
         KiraComposerBox(
@@ -1213,13 +1286,13 @@ internal fun ChatComposerSection(
             onAttach = onAttach,
             attachMenuItems = attachMenuItems,
             recordLabel = stringResource(Res.string.chat_record_voice),
-            onRecord = voiceActions.takeIf { it !== VoiceMessageActions.None && state.pendingAttachments.isEmpty() }
+            onRecord = voiceActions.takeIf { it !== VoiceMessageActions.None && !slice.hasPendingAttachments }
                 ?.let { actions -> actions::startRecording },
-            streaming = state.streaming,
-            canSend = state.pendingAttachments.isNotEmpty() && !state.attachmentBusy,
+            streaming = slice.streaming,
+            canSend = slice.hasPendingAttachments && !slice.attachmentBusy,
             onSend = {
                 val text = draft.text.trim()
-                if (text.isNotEmpty() || (state.pendingAttachments.isNotEmpty() && !state.attachmentBusy)) {
+                if (text.isNotEmpty() || (slice.hasPendingAttachments && !slice.attachmentBusy)) {
                     onDraftValueChange(TextFieldValue())
                     onSend(text)
                 }

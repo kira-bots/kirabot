@@ -23,6 +23,10 @@ import dev.kira.domain.notifications.NotificationPermissionState
 import dev.kira.domain.notifications.NotificationPriority
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.notifications.ScheduledOsNotification
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** BroadcastReceiver invoked by [AlarmManager] when a scheduled Kira reminder fires (T-R1-NOTIF-01, Issue #10). */
 class KiraReminderReceiver : BroadcastReceiver() {
@@ -247,16 +251,23 @@ internal class ArmedAlarms(context: Context) {
         deviceProtected.getSharedPreferences(NAME, Context.MODE_PRIVATE)
     }
 
-    fun all(): List<Entry> = prefs.getStringSet(KEY, emptySet()).orEmpty().mapNotNull(::decode).sortedBy { it.triggerAtMillis }
-
-    fun replace(entries: List<Entry>) {
-        prefs.edit().putStringSet(KEY, entries.map(::encode).toSet()).commit()
+    fun all(): List<Entry> = prefsLock.withLock {
+        prefs.getStringSet(KEY, emptySet()).orEmpty().mapNotNull(::decode).sortedBy { it.triggerAtMillis }
     }
 
-    @Synchronized
+    fun replace(entries: List<Entry>) {
+        prefsLock.withLock {
+            prefs.edit().putStringSet(KEY, entries.map(::encode).toSet()).apply()
+        }
+    }
+
     fun remove(code: Int) {
-        val kept = all().filter { it.code != code }
-        replace(kept)
+        prefsLock.withLock {
+            val kept = prefs.getStringSet(KEY, emptySet()).orEmpty()
+                .mapNotNull(::decode)
+                .filter { it.code != code }
+            prefs.edit().putStringSet(KEY, kept.map(::encode).toSet()).apply()
+        }
     }
 
     private fun encode(e: Entry) = "${e.code}|${e.triggerAtMillis}|${if (e.exact) 1 else 0}|${e.deepLink}"
@@ -270,6 +281,7 @@ internal class ArmedAlarms(context: Context) {
     companion object {
         private const val NAME = "kira_armed_alarms"
         private const val KEY = "armed"
+        private val prefsLock = SimpleLock()
 
         @Volatile private var migrated = false
 
@@ -293,6 +305,7 @@ internal class ArmedAlarms(context: Context) {
 class AndroidLocalNotifier(private val context: Context) : LocalNotifierPort {
     private val appContext = context.applicationContext
     private val lock = SimpleLock()
+    private val scheduleMutex = Mutex()
     private val scheduledRequestCodes = mutableSetOf<Int>()
 
     override suspend fun permissionState(): NotificationPermissionState {
@@ -309,29 +322,40 @@ class AndroidLocalNotifier(private val context: Context) : LocalNotifierPort {
         return NotificationPermissionState.GRANTED
     }
 
-    override suspend fun replaceScheduled(items: List<ScheduledOsNotification>): Outcome<Int> {
-        val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            ?: return Outcome.Failure(KiraError.Storage("AlarmManager unavailable"))
-        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        nm?.let { KiraReminderReceiver.ensureChannel(appContext, it) }
+    override suspend fun replaceScheduled(items: List<ScheduledOsNotification>): Outcome<Int> =
+        scheduleMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                    ?: return@withContext Outcome.Failure(KiraError.Storage("AlarmManager unavailable"))
+                val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.let { KiraReminderReceiver.ensureChannel(appContext, it) }
 
-        cancelAll()
-        val capped = items.take(maxPendingSlots)
-        val newCodes = mutableSetOf<Int>()
-        val armed = mutableListOf<ArmedAlarms.Entry>()
-        for (item in capped) {
-            val code = item.id.hashCode()
-            armAlarm(am, item.triggerAtMillis, item.highPriority, pendingIntentFor(item, code))
-            newCodes += code
-            armed += ArmedAlarms.Entry(code, item.triggerAtMillis, item.highPriority, item.deepLink)
+                cancelAllLocked(am)
+                val capped = items.take(maxPendingSlots)
+                val newCodes = mutableSetOf<Int>()
+                val armed = mutableListOf<ArmedAlarms.Entry>()
+                for (item in capped) {
+                    val code = item.id.hashCode()
+                    armAlarm(am, item.triggerAtMillis, item.highPriority, pendingIntentFor(item, code))
+                    newCodes += code
+                    armed += ArmedAlarms.Entry(code, item.triggerAtMillis, item.highPriority, item.deepLink)
+                }
+                lock.withLock { scheduledRequestCodes.addAll(newCodes) }
+                ArmedAlarms(appContext).replace(armed)
+                Outcome.Success(capped.size)
+            }
         }
-        lock.withLock { scheduledRequestCodes.addAll(newCodes) }
-        ArmedAlarms(appContext).replace(armed)
-        return Outcome.Success(capped.size)
-    }
 
     override suspend fun cancelAll() {
-        val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        scheduleMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return@withContext
+                cancelAllLocked(am)
+            }
+        }
+    }
+
+    private fun cancelAllLocked(am: AlarmManager) {
         // The persisted codes too: after process death the in-memory set is empty, and an alarm armed before it
         // (for a reminder since completed or deleted) would otherwise still fire.
         val persisted = ArmedAlarms(appContext)

@@ -93,7 +93,9 @@ class KnowledgeIndex(
 
         if (embedder != null && vectorIndex != null) {
             for (chunk in cappedNew) {
-                val vec = runCatching { embedder(chunk.text) }.getOrNull() ?: continue
+                val vec = runCatching { embedder(chunk.text) }
+                    .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+                    .getOrNull() ?: continue
                 val quantized = Int8Quantizer.quantize(vec.second)
                 store.memories.upsertEmbedding(
                     ownerKind = OWNER_KIND,

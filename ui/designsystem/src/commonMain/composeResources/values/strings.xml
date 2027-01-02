@@ -1204,4 +1204,19 @@
     <string name="worklog_pending">Pending</string>
     <string name="worklog_warning">Warning</string>
     <string name="worklog_partial">Partial failure</string>
+    <string name="settings_autonomy_master_title">Full Autonomous Mode</string>
+    <string name="settings_autonomy_master_subtitle">Auto-approve Workspace shell exec, saved script runs &amp; patches, browser commits, pre-authorized webhooks, and 24/7 routine agents without repeat popups.</string>
+    <string name="settings_autonomy_granular_heading">Granular Workspace &amp; Tool Policies</string>
+    <string name="settings_autonomy_master_override_hint">Controlled by Full Autonomous Mode. Turn off the master switch above to customize individual policies.</string>
+    <string name="settings_autonomy_mode_full">Full</string>
+    <string name="settings_autonomy_mode_ask">Ask</string>
+    <string name="settings_autonomy_mode_readonly">Read-only</string>
+    <string name="settings_autonomy_policy_exec">Workspace Shell Exec (daemon.exec)</string>
+    <string name="settings_autonomy_policy_script_run">Saved Script Runs (kira_script_run)</string>
+    <string name="settings_autonomy_policy_script_patch">Script Edits &amp; Patches (dry_run always free)</string>
+    <string name="settings_autonomy_policy_browser">Full Browser Autonomy (browser_commit)</string>
+    <string name="settings_autonomy_policy_webhook">Pre-Authorized Webhooks &amp; Connectors</string>
+    <string name="settings_autonomy_policy_routine_agent">24/7 Headless Routine Agents</string>
+    <string name="machines_daemon_autonomy_on">Full Autonomy: On</string>
+    <string name="machines_daemon_autonomy_off">Full Autonomy: Off</string>
 </resources>

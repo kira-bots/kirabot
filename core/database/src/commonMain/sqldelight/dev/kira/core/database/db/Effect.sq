@@ -50,6 +50,7 @@ CREATE TABLE standing_rule (
     lineage_id TEXT NOT NULL,
     epoch INTEGER NOT NULL
 );
+CREATE INDEX standing_rule_by_space_tool ON standing_rule(space_id, tool, expires_at);
 
 insertEffect:
 INSERT INTO effect(id, space_id, run_id, kind, target, ceo_json, ceo_hash, state, client_request_id, attempt, last_error, supersedes, created_at, updated_at, lineage_id, epoch)

@@ -130,7 +130,8 @@ fun VoiceScreen(
     val colors = Kira.colors
     val normalizedState = state.sessionState.trim().lowercase()
     val isSpeaking = state.active && normalizedState.contains("speak")
-    val connecting = normalizedState.contains("connect")
+    val isReconnecting = normalizedState.contains("reconnect")
+    val connecting = !isReconnecting && normalizedState.contains("connect")
     val showExpandedTranscript = state.captionsText.isNotBlank() || (state.active && !connecting)
 
     val (headline, guidance, statusTone) = when {

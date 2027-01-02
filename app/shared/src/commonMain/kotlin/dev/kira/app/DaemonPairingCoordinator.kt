@@ -39,11 +39,14 @@ private const val PUSH_REGISTER_DEDUPE_TTL_MS = 6L * 60L * 60L * 1_000L
 internal class DaemonPairingCoordinator(
     private val controller: KiraAppController,
 ) {
+    private val nativePushRegisterMutex = Mutex()
     private val pushSyncMutex = Mutex()
     private val lastSyncedDaemonPush = mutableMapOf<String, Pair<String, Long>>()
     private var lastRegisteredNativePushTuple: Pair<String, Long>? = null
 
+    @Volatile
     private var latestDaemonRelease: DaemonReleaseInfo? = null
+    @Volatile
     private var lastDaemonReleaseCheckMs: Long = 0L
     private val updatingDaemonIds = mutableSetOf<String>()
     private val reconnectingDaemonIds = mutableSetOf<String>()
@@ -131,72 +134,75 @@ internal class DaemonPairingCoordinator(
         force: Boolean = false,
     ) {
         val nativeTuple = "$platform|$cleanToken|$sandbox|$appId|$relayUrl"
-        val nowMs = rt.clock.nowMillis()
-        val existingHandle = withContext(storeDispatcher) {
-            rt.store.settings.get("push_handle")?.trim().orEmpty()
-        }
-        val skipRelayRegister = !force && existingHandle.isNotEmpty() && pushSyncMutex.withLock {
-            val prev = lastRegisteredNativePushTuple
-            prev != null && prev.first == nativeTuple && (nowMs - prev.second) in 0L until PUSH_REGISTER_DEDUPE_TTL_MS
-        }
         val kid = "k1"
-        val keyRef = SecretRef("push.e2ee.$kid")
-        val keyBytes = runCatching { rt.secrets.get(keyRef) }.getOrNull()
-            ?.takeIf { it.size == 32 }
-            ?: dev.kira.core.common.SecureRandomSource.random.nextBytes(32).also { generated ->
-                runCatching { rt.secrets.put(keyRef, generated) }
+        val (pushHandle, keyBytes, keyB64) = nativePushRegisterMutex.withLock {
+            val nowMs = rt.clock.nowMillis()
+            val existingHandle = withContext(storeDispatcher) {
+                rt.store.settings.get("push_handle")?.trim().orEmpty()
             }
-        @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
-        val keyB64 = kotlin.io.encoding.Base64.encode(keyBytes)
-        val pushHandle = if (skipRelayRegister) {
-            existingHandle
-        } else {
-            val origin = dev.kira.security.net.Origin.parse(relayUrl) ?: return
-            rt.policy.replaceForPurposes(
-                setOf(dev.kira.security.net.EgressPurpose.PUSH_RELAY),
-                listOf(
-                    dev.kira.security.net.AllowedDestination(
-                        origin = origin,
-                        purposes = setOf(dev.kira.security.net.EgressPurpose.PUSH_RELAY),
-                        allowCleartext = origin.host == "127.0.0.1" || origin.host == "localhost",
-                        label = "Kira Push Relay",
-                    ),
-                ),
-            )
-            val transport = dev.kira.domain.notifications.RelayPushTransport(
-                egress = rt.broker,
-                relayBaseUrl = relayUrl,
-                clock = rt.clock,
-            )
-            val kind = if (platform.equals("fcm", ignoreCase = true)) {
-                dev.kira.domain.notifications.PushTransportKind.FCM
-            } else {
-                dev.kira.domain.notifications.PushTransportKind.APNS
+            val skipRelayRegister = !force && existingHandle.isNotEmpty() && pushSyncMutex.withLock {
+                val prev = lastRegisteredNativePushTuple
+                prev != null && prev.first == nativeTuple && (nowMs - prev.second) in 0L until PUSH_REGISTER_DEDUPE_TTL_MS
             }
-            val reg = when (
-                val r = transport.register(
-                    kind = kind,
-                    platformToken = cleanToken,
-                    appId = appId,
-                    keyId = kid,
-                    sandbox = sandbox,
-                )
-            ) {
-                is Outcome.Success -> r.value
-                is Outcome.Failure -> {
-                    val detail = r.error.detail ?: r.error.messageKey
-                    rt.logs.log(LogLevel.WARN, "push", "push relay register failed: $detail")
-                    KiraLog.w(LogCategory.NET, "Push", "push relay register failed: $detail")
-                    return
+            val keyRef = SecretRef("push.e2ee.$kid")
+            val loadedKey = runCatchingCancellable { rt.secrets.get(keyRef) }.getOrNull()
+                ?.takeIf { it.size == 32 }
+                ?: dev.kira.core.common.SecureRandomSource.random.nextBytes(32).also { generated ->
+                    runCatchingCancellable { rt.secrets.put(keyRef, generated) }
                 }
+            @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+            val encodedKey = kotlin.io.encoding.Base64.encode(loadedKey)
+            val handle = if (skipRelayRegister) {
+                existingHandle
+            } else {
+                val origin = dev.kira.security.net.Origin.parse(relayUrl) ?: return
+                rt.policy.replaceForPurposes(
+                    setOf(dev.kira.security.net.EgressPurpose.PUSH_RELAY),
+                    listOf(
+                        dev.kira.security.net.AllowedDestination(
+                            origin = origin,
+                            purposes = setOf(dev.kira.security.net.EgressPurpose.PUSH_RELAY),
+                            allowCleartext = origin.host == "127.0.0.1" || origin.host == "localhost",
+                            label = "Kira Push Relay",
+                        ),
+                    ),
+                )
+                val transport = dev.kira.domain.notifications.RelayPushTransport(
+                    egress = rt.broker,
+                    relayBaseUrl = relayUrl,
+                    clock = rt.clock,
+                )
+                val kind = if (platform.equals("fcm", ignoreCase = true)) {
+                    dev.kira.domain.notifications.PushTransportKind.FCM
+                } else {
+                    dev.kira.domain.notifications.PushTransportKind.APNS
+                }
+                val reg = when (
+                    val r = transport.register(
+                        kind = kind,
+                        platformToken = cleanToken,
+                        appId = appId,
+                        keyId = kid,
+                        sandbox = sandbox,
+                    )
+                ) {
+                    is Outcome.Success -> r.value
+                    is Outcome.Failure -> {
+                        val detail = r.error.detail ?: r.error.messageKey
+                        rt.logs.log(LogLevel.WARN, "push", "push relay register failed: $detail")
+                        KiraLog.w(LogCategory.NET, "Push", "push relay register failed: $detail")
+                        return
+                    }
+                }
+                withContext(storeDispatcher) {
+                    rt.store.settings.putQuiet("push_handle", reg.endpointOrHandle)
+                }
+                pushSyncMutex.withLock {
+                    lastRegisteredNativePushTuple = nativeTuple to rt.clock.nowMillis()
+                }
+                reg.endpointOrHandle
             }
-            withContext(storeDispatcher) {
-                rt.store.settings.putQuiet("push_handle", reg.endpointOrHandle)
-            }
-            pushSyncMutex.withLock {
-                lastRegisteredNativePushTuple = nativeTuple to rt.clock.nowMillis()
-            }
-            reg.endpointOrHandle
+            Triple(handle, loadedKey, encodedKey)
         }
         rt.syncPushExtensionState(pushHandle, kid, keyBytes, redactLockScreen)
         syncDaemonPushRegistrations(rt, relayUrl, pushHandle, kid, keyB64, force = force)
@@ -240,10 +246,10 @@ internal class DaemonPairingCoordinator(
                 rt.store.settings.put("notif.redact_lock_screen", if (enabled) "1" else "0")
                 rt.store.settings.get("push_handle")?.trim().orEmpty().ifBlank { null }
             }
-            val keyBytes = runCatching { rt.secrets.get(SecretRef("push.e2ee.k1")) }.getOrNull()
+            val keyBytes = runCatchingCancellable { rt.secrets.get(SecretRef("push.e2ee.k1")) }.getOrNull()
             rt.syncPushExtensionState(handle, "k1", keyBytes, enabled)
-            runCatching { rt.notificationReconciler.reconcile() }
-            runCatching { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
+            runCatchingCancellable { rt.notificationReconciler.reconcile() }
+            runCatchingCancellable { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
             controller.refreshAll()
         }
     }
@@ -256,8 +262,8 @@ internal class DaemonPairingCoordinator(
             withContext(storeDispatcher) {
                 rt.store.settings.put(QuietHoursPolicy.KEY_REMINDER_SOUND, normalized)
             }
-            runCatching { rt.notificationReconciler.reconcile() }
-            runCatching { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
+            runCatchingCancellable { rt.notificationReconciler.reconcile() }
+            runCatchingCancellable { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
             controller.refreshAll()
         }
     }
@@ -349,7 +355,7 @@ internal class DaemonPairingCoordinator(
             is Outcome.Success -> d.value
             is Outcome.Failure -> return null
         }
-        val keyBytes = runCatching { rt.secrets.get(SecretRef("push.e2ee.${decoded.kid}")) }.getOrNull()
+        val keyBytes = runCatchingCancellable { rt.secrets.get(SecretRef("push.e2ee.${decoded.kid}")) }.getOrNull()
             ?.takeIf { it.size == 32 }
             ?: return null
         val payload = when (
@@ -390,8 +396,8 @@ internal class DaemonPairingCoordinator(
     /** Invoked by iOS silent/background push wake to pull paired daemon events immediately even while app is backgrounded. */
     suspend fun pollDaemonsForBackgroundWake(): Boolean {
         val rt = controller.runtime ?: return false
-        runCatching { rt.daemonClient.reconnectTunnels() }
-        val delivered = runCatching { controller.pollDaemonEventsOnce(rt) }.getOrDefault(0)
+        runCatchingCancellable { rt.daemonClient.reconnectTunnels() }
+        val delivered = runCatchingCancellable { controller.pollDaemonEventsOnce(rt) }.getOrDefault(0)
         if (delivered > 0) controller.refreshAll()
         return delivered > 0
     }
@@ -411,7 +417,7 @@ internal class DaemonPairingCoordinator(
             return
         }
         val kid = "k1"
-        val keyBytes = runCatching { rt.secrets.get(SecretRef("push.e2ee.$kid")) }.getOrNull()
+        val keyBytes = runCatchingCancellable { rt.secrets.get(SecretRef("push.e2ee.$kid")) }.getOrNull()
             ?.takeIf { it.size == 32 } ?: return
         rt.syncPushExtensionState(pushHandle, kid, keyBytes, redact)
         @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
@@ -445,7 +451,7 @@ internal class DaemonPairingCoordinator(
                     continue
                 }
             }
-            val result = runCatching {
+            val result = runCatchingCancellable {
                 rt.daemonClient.registerPushSubscription(
                     daemonId = daemon.id,
                     relayUrl = relayUrl,
@@ -507,6 +513,7 @@ internal class DaemonPairingCoordinator(
 
     fun probeDaemonSshHostKey(host: String, port: Int) {
         val rt = controller.runtime ?: return
+        if (controller._ui.value.daemonSetup?.busy == true) return
         controller._ui.update { s -> s.copy(daemonSetup = s.daemonSetup?.copy(busy = true, errorMessage = null, statusMessage = null)) }
         controller.scope.launch {
             when (val res = rt.daemonSshBootstrap.probeHostKey(host, port)) {
@@ -542,6 +549,7 @@ internal class DaemonPairingCoordinator(
 
     fun installDaemonViaSsh(input: DaemonSshInstallInput) {
         val rt = controller.runtime ?: return
+        if (controller._ui.value.daemonSetup?.busy == true) return
         controller._ui.update { s -> s.copy(daemonSetup = s.daemonSetup?.copy(busy = true, errorMessage = null, statusMessage = "Installing & starting kira-daemon…")) }
         controller.scope.launch {
             val spec = SshConnectionSpec(
@@ -647,6 +655,7 @@ internal class DaemonPairingCoordinator(
 
     private fun claimParsedDaemonPairing(uri: DaemonPairingUri) {
         val rt = controller.runtime ?: return
+        if (controller._ui.value.daemonSetup?.busy == true) return
         controller._ui.update { s -> s.copy(daemonSetup = s.daemonSetup?.copy(busy = true, errorMessage = null, statusMessage = "Pairing securely…")) }
         controller.scope.launch {
             when (val res = rt.daemonClient.claimPairing(uri)) {
@@ -693,10 +702,10 @@ internal class DaemonPairingCoordinator(
             try {
                 val res = rt.daemonClient.forceReconnect(daemonId)
                 if (res is Outcome.Success) {
-                    runCatching { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
-                    runCatching { controller.pollDaemonEventsOnce(rt) }
+                    runCatchingCancellable { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
+                    runCatchingCancellable { controller.pollDaemonEventsOnce(rt) }
                     if (rt.clock.nowMillis() - lastDaemonReleaseCheckMs > 15L * 60_000L) {
-                        runCatching { checkLatestDaemonReleaseInternal(rt, daemonId, reportUpToDate = false) }
+                        runCatchingCancellable { checkLatestDaemonReleaseInternal(rt, daemonId, reportUpToDate = false) }
                     }
                 }
             } finally {
@@ -727,8 +736,8 @@ internal class DaemonPairingCoordinator(
                 )
                 if (res is Outcome.Success) {
                     rt.syncAllDestinations()
-                    runCatching { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
-                    runCatching { controller.pollDaemonEventsOnce(rt) }
+                    runCatchingCancellable { syncDaemonPushRegistrationsFromSaved(rt, force = true) }
+                    runCatchingCancellable { controller.pollDaemonEventsOnce(rt) }
                 }
             } finally {
                 controller.draftLock.withLock { reconnectingDaemonIds.remove(daemonId) }
@@ -805,11 +814,11 @@ internal class DaemonPairingCoordinator(
                         } else {
                             delay(1_500L)
                             var reconnectedVer = toVer
-                            repeat(6) {
+                            for (attempt in 0 until 6) {
                                 when (val h = rt.daemonClient.health(daemonId)) {
                                     is Outcome.Success -> {
                                         reconnectedVer = h.value.version.ifBlank { toVer }
-                                        return@repeat
+                                        break
                                     }
                                     is Outcome.Failure -> delay(1_500L)
                                 }

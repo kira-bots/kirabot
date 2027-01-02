@@ -52,13 +52,9 @@ class SpaceRepository internal constructor(private val store: KiraStore) {
         event(space.space_id, "space", id, if (archived) "archive" else "unarchive")
     }
 
-    /** Creates the "Personal" space when the store has none. Returns its id. */
+    /** Creates the "Personal" space when the store has no active space. Returns its id. */
     internal fun ensurePersonal(): String = store.write {
-        if (db.spaceQueries.countSpaces().executeAsOne() == 0L) {
-            create(PERSONAL_NAME).id
-        } else {
-            db.spaceQueries.listSpaces().executeAsList().first().id
-        }
+        db.spaceQueries.listSpaces().executeAsList().firstOrNull()?.id ?: create(PERSONAL_NAME).id
     }
 
     companion object {

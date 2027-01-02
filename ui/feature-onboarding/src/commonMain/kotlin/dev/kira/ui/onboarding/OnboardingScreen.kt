@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
@@ -23,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +42,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.designsystem.components.KiraButton
 import dev.kira.ui.designsystem.components.KiraButtonStyle
@@ -77,8 +80,11 @@ import dev.kira.ui.kit.theme.KiraMotion
 import dev.kira.ui.kit.theme.KiraSpacing
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
+
+private val ProviderChipShape = RoundedCornerShape(14.dp)
 
 /**
  * Calm, refined skippable onboarding experience on a neutral surface (T-R1-UI-11)
@@ -106,6 +112,9 @@ fun OnboardingScreen(
     var apiKey by remember { mutableStateOf("") }
     var connecting by remember { mutableStateOf(false) }
     var connectError by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        onDispose { apiKey = "" }
+    }
     val quickProviders = remember {
         listOf(
             "openai" to "OpenAI",
@@ -122,6 +131,7 @@ fun OnboardingScreen(
             .fillMaxSize()
             .background(KiraLayers.canvas)
             .safeDrawingPadding()
+            .imePadding()
             .padding(horizontal = KiraSpacing.l)
             .testTag("onboarding.root"),
     ) {
@@ -247,6 +257,7 @@ fun OnboardingScreen(
                                     OnboardingProviderChip(
                                         label = label,
                                         selected = selectedProvider == id,
+                                        enabled = !connecting,
                                         onClick = {
                                             selectedProvider = id
                                             connectError = false
@@ -264,6 +275,8 @@ fun OnboardingScreen(
                                 placeholder = stringResource(Res.string.onboarding_quick_key_placeholder),
                                 password = true,
                                 singleLine = true,
+                                enabled = !connecting,
+                                textDirection = TextDirection.Ltr,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .border(
@@ -308,12 +321,28 @@ fun OnboardingScreen(
                                 onStepChanged(step)
                             }
                             hasQuickKey -> {
-                                connecting = true
-                                connectError = false
-                                scope.launch {
-                                    val ok = onQuickConnect.invoke(selectedProvider, apiKey.trim())
-                                    connecting = false
-                                    if (ok) onComplete() else connectError = true
+                                if (!connecting) {
+                                    connecting = true
+                                    connectError = false
+                                    val trimmedKey = apiKey.trim()
+                                    scope.launch {
+                                        var ok = false
+                                        try {
+                                            ok = onQuickConnect.invoke(selectedProvider, trimmedKey)
+                                        } catch (ce: CancellationException) {
+                                            throw ce
+                                        } catch (_: Exception) {
+                                            ok = false
+                                        } finally {
+                                            connecting = false
+                                        }
+                                        if (ok) {
+                                            apiKey = ""
+                                            onComplete()
+                                        } else {
+                                            connectError = true
+                                        }
+                                    }
                                 }
                             }
                             else -> onSetUpModel()
@@ -337,11 +366,11 @@ fun OnboardingScreen(
 private fun OnboardingProviderChip(
     label: String,
     selected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
-    val shape = RoundedCornerShape(14.dp)
     val bg by animateColorAsState(
         targetValue = if (selected) colors.navPill else colors.surfaceVariant,
         animationSpec = tween(KiraMotion.SHORT_MS, easing = KiraMotion.EasingStandard),
@@ -354,16 +383,16 @@ private fun OnboardingProviderChip(
     )
     Box(
         modifier = modifier
-            .kiraActionSemantics(label, Role.Button, selectedState = selected, onClick = onClick)
-            .kiraClickable(shape = shape, role = Role.Button, onClick = onClick)
+            .kiraActionSemantics(label, Role.Button, selectedState = selected, enabled = enabled, onClick = onClick)
+            .kiraClickable(shape = ProviderChipShape, role = Role.Button, enabled = enabled, onClick = onClick)
             .heightIn(min = 48.dp)
             .padding(vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             modifier = Modifier
-                .clip(shape)
-                .background(bg, shape)
+                .clip(ProviderChipShape)
+                .background(bg, ProviderChipShape)
                 .then(
                     if (selected) {
                         Modifier
@@ -371,7 +400,7 @@ private fun OnboardingProviderChip(
                         Modifier.border(
                             width = 1.dp,
                             color = colors.outline.copy(alpha = 0.35f),
-                            shape = shape,
+                            shape = ProviderChipShape,
                         )
                     },
                 )
@@ -382,7 +411,7 @@ private fun OnboardingProviderChip(
             Text(
                 text = label,
                 style = Kira.typography.caption.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-                color = fg,
+                color = fg.copy(alpha = if (enabled) 1f else 0.55f),
                 modifier = Modifier.clearAndSetSemantics {},
             )
         }

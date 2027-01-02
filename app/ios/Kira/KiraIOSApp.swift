@@ -10,7 +10,7 @@ import KiraShared
 struct KiraIOSApp: App {
     @UIApplicationDelegateAdaptor(KiraPushAppDelegate.self) private var appDelegate
     @State private var surfaceGeneration: Int = 0
-    @State private var wasInBackground: Bool = false
+    @State private var backgroundEnteredAt: Date? = nil
     @State private var memoryWarningInBackground: Bool = false
 
     init() {
@@ -31,7 +31,9 @@ struct KiraIOSApp: App {
                     MainViewControllerKt.onSceneWillResignActive()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-                    wasInBackground = true
+                    if backgroundEnteredAt == nil {
+                        backgroundEnteredAt = Date()
+                    }
                     MainViewControllerKt.onSceneWillResignActive()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
@@ -40,14 +42,15 @@ struct KiraIOSApp: App {
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-                    // iOS can purge Skia Metal's volatile glyph/texture atlas on ANY background cycle
-                    // (including brief notification wakes < 15s, causing empty bubbles with missing text/icons).
-                    // Rebuild ComposeRoot strictly AFTER reaching `.active` on EVERY return from background
-                    // while Koin's KiraAppController & KiraShellNavigationMemory preserve route, scroll & drafts,
-                    // then flush queued notification deep links on the next main-runloop tick.
-                    if wasInBackground || memoryWarningInBackground {
-                        wasInBackground = false
-                        memoryWarningInBackground = false
+                    // Only rebuild the Metal/Compose surface when a memory warning occurred in the
+                    // background or after a prolonged suspension (>= 30s) where iOS may have purged
+                    // volatile Metal textures. Brief app switches (e.g., copying an API key, OAuth,
+                    // Face ID, or system sheets) preserve in-flight sheet drafts and Compose state.
+                    let bgDuration = backgroundEnteredAt.map { Date().timeIntervalSince($0) } ?? 0
+                    let shouldRebuildSurface = memoryWarningInBackground || bgDuration >= 30.0
+                    backgroundEnteredAt = nil
+                    memoryWarningInBackground = false
+                    if shouldRebuildSurface {
                         MainViewControllerKt.prepareForSurfaceRebuild()
                         surfaceGeneration &+= 1
                     }
@@ -215,6 +218,15 @@ private final class SwiftPinnedExchange: @unchecked Sendable {
     private var responseData = Data()
     private var sentRequest = false
     private var finished = false
+    private var requestIsHead = false
+    private var headersParsed = false
+    private var headerEndIndex = 0
+    private var expectedContentLength: Int? = nil
+    private var isChunked = false
+    private var expectsNoBody = false
+
+    private static let headerDelimiter = Data([0x0D, 0x0A, 0x0D, 0x0A])
+    private static let crlf = Data([0x0D, 0x0A])
 
     init(
         requestId: String,
@@ -245,14 +257,16 @@ private final class SwiftPinnedExchange: @unchecked Sendable {
             finish(data: nil, error: "invalid request encoding")
             return
         }
+        self.requestIsHead = requestData.starts(with: Data("HEAD ".utf8))
         guard let nwPort = NWEndpoint.Port(port) else {
             finish(data: nil, error: "CONNECT:invalid port")
             return
         }
+        let cleanedAddress = address.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         let host: NWEndpoint.Host
-        if let v4 = IPv4Address(address) {
+        if let v4 = IPv4Address(cleanedAddress) {
             host = .ipv4(v4)
-        } else if let v6 = IPv6Address(address) {
+        } else if let v6 = IPv6Address(cleanedAddress) {
             host = .ipv6(v6)
         } else {
             finish(data: nil, error: "CONNECT:not a literal IP address")
@@ -328,14 +342,14 @@ private final class SwiftPinnedExchange: @unchecked Sendable {
                         self.waitingWork = work
                         self.queue.asyncAfter(deadline: .now() + .milliseconds(graceMs), execute: work)
                     }
-                } else if !self.responseData.isEmpty {
+                } else if self.isHttpResponseComplete() {
                     self.finish(data: self.responseData, error: nil)
                 } else {
                     self.lastWaitingError = error.localizedDescription
                     if self.waitingWork == nil {
                         let work = DispatchWorkItem { [weak self] in
                             guard let self, !self.finished else { return }
-                            if !self.responseData.isEmpty {
+                            if self.isHttpResponseComplete() {
                                 self.finish(data: self.responseData, error: nil)
                             } else {
                                 let reason = self.lastWaitingError ?? error.localizedDescription
@@ -349,13 +363,13 @@ private final class SwiftPinnedExchange: @unchecked Sendable {
             case .failed(let error):
                 if !self.sentRequest {
                     self.finish(data: nil, error: "CONNECT:connect failed: \(error.localizedDescription)")
-                } else if !self.responseData.isEmpty {
+                } else if self.isHttpResponseComplete() {
                     self.finish(data: self.responseData, error: nil)
                 } else {
                     self.finish(data: nil, error: "connection failed: \(error.localizedDescription)")
                 }
             case .cancelled:
-                if !self.responseData.isEmpty {
+                if self.isHttpResponseComplete() {
                     self.finish(data: self.responseData, error: nil)
                 } else {
                     self.finish(data: nil, error: "connection cancelled")
@@ -365,6 +379,103 @@ private final class SwiftPinnedExchange: @unchecked Sendable {
             }
         }
         conn.start(queue: queue)
+    }
+
+    private func parseHeadersIfAvailable() {
+        guard !headersParsed else { return }
+        guard let range = responseData.range(of: Self.headerDelimiter) else { return }
+        headersParsed = true
+        headerEndIndex = range.upperBound
+        let headerBytes = responseData.subdata(in: 0..<range.lowerBound)
+        let headerText = String(data: headerBytes, encoding: .isoLatin1) ?? ""
+        let lines = headerText.components(separatedBy: "\r\n")
+        if let statusLine = lines.first {
+            let parts = statusLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            if parts.count >= 2, let code = Int(parts[1]) {
+                if requestIsHead || (100...199).contains(code) || code == 204 || code == 304 {
+                    expectsNoBody = true
+                }
+            }
+        }
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if name == "transfer-encoding" {
+                if value.lowercased().contains("chunked") {
+                    isChunked = true
+                    expectedContentLength = nil
+                }
+            } else if name == "content-length" && !isChunked {
+                if let len = Int(value), len >= 0 {
+                    expectedContentLength = len
+                }
+            }
+        }
+    }
+
+    /// Returns true once HTTP/1.1 framing proves the response is complete (no-body status, Content-Length,
+    /// or terminal chunked frame), allowing keep-alive responses to finish immediately without waiting for TCP FIN.
+    private func isHttpResponseComplete() -> Bool {
+        parseHeadersIfAvailable()
+        guard headersParsed else { return false }
+        if expectsNoBody { return true }
+        if isChunked {
+            return isChunkedBodyComplete(from: headerEndIndex)
+        }
+        if let expected = expectedContentLength {
+            return (responseData.count - headerEndIndex) >= expected
+        }
+        return false
+    }
+
+    /// True if connection EOF (`isComplete`) terminates a valid HTTP/1.1 response (either framing completed or
+    /// close-delimited body without Content-Length/chunked framing).
+    private func isHttpResponseCompleteOnEof() -> Bool {
+        parseHeadersIfAvailable()
+        guard headersParsed else { return false }
+        if expectsNoBody { return true }
+        if isChunked { return isChunkedBodyComplete(from: headerEndIndex) }
+        if let expected = expectedContentLength {
+            return (responseData.count - headerEndIndex) >= expected
+        }
+        return true
+    }
+
+    private func isChunkedBodyComplete(from start: Int) -> Bool {
+        var pos = start
+        let total = responseData.count
+        while pos < total {
+            guard let lineRange = responseData.range(of: Self.crlf, in: pos..<total) else {
+                return false
+            }
+            let sizeSlice = responseData.subdata(in: pos..<lineRange.lowerBound)
+            guard let sizeLine = String(data: sizeSlice, encoding: .ascii) else { return false }
+            let hexPart = sizeLine.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            guard !hexPart.isEmpty, let chunkSize = Int(hexPart, radix: 16), chunkSize >= 0 else {
+                return false
+            }
+            let afterSizeLine = lineRange.upperBound
+            if chunkSize == 0 {
+                // Empty trailer ends immediately with \r\n; non-empty trailers end with \r\n\r\n.
+                if afterSizeLine + 2 <= total &&
+                    responseData[afterSizeLine] == 0x0D &&
+                    responseData[afterSizeLine + 1] == 0x0A {
+                    return true
+                }
+                if responseData.range(of: Self.headerDelimiter, in: afterSizeLine..<total) != nil {
+                    return true
+                }
+                return false
+            }
+            let nextPos = afterSizeLine + chunkSize + 2
+            if nextPos > total {
+                return false
+            }
+            pos = nextPos
+        }
+        return false
     }
 
     private func receiveNext(_ conn: NWConnection) {
@@ -383,20 +494,28 @@ private final class SwiftPinnedExchange: @unchecked Sendable {
                     }
                 }
             }
-            if isComplete {
+            if self.isHttpResponseComplete() {
                 self.finish(data: self.responseData, error: nil)
                 return
             }
-            if let error {
-                if !self.responseData.isEmpty {
+            if isComplete {
+                if self.isHttpResponseCompleteOnEof() {
                     self.finish(data: self.responseData, error: nil)
                 } else {
-                    self.finish(data: nil, error: "receive failed: \(error.localizedDescription)")
+                    self.finish(data: nil, error: "truncated HTTP response")
                 }
                 return
             }
+            if let error {
+                self.finish(data: nil, error: "receive failed: \(error.localizedDescription)")
+                return
+            }
             if data == nil {
-                self.finish(data: self.responseData, error: nil)
+                if self.isHttpResponseCompleteOnEof() {
+                    self.finish(data: self.responseData, error: nil)
+                } else {
+                    self.finish(data: nil, error: "truncated HTTP response")
+                }
                 return
             }
             self.receiveNext(conn)
@@ -426,9 +545,10 @@ private final class SwiftPinnedExchange: @unchecked Sendable {
         connection?.cancel()
         connection = nil
         onCleanup(requestId)
-        let b64 = data?.base64EncodedString()
+        let responsePayload = data
         let callback = onComplete
         DispatchQueue.global(qos: .userInitiated).async {
+            let b64 = responsePayload?.base64EncodedString()
             callback(b64, error)
         }
     }

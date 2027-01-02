@@ -263,6 +263,7 @@ fun KiraSegmentedControl(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     optionTagPrefix: String? = null,
+    enabled: Boolean = true,
 ) {
     if (options.isEmpty()) return
     val measurer = rememberTextMeasurer()
@@ -276,8 +277,8 @@ fun KiraSegmentedControl(
     val palette = selectionColors()
     BoxWithConstraints(
         modifier
-            .background(palette.track, SegmentedOuterShape)
-            .border(1.dp, palette.line, SegmentedOuterShape)
+            .background(palette.track.copy(alpha = if (enabled) 1f else 0.55f), SegmentedOuterShape)
+            .border(1.dp, palette.line.copy(alpha = if (enabled) 1f else 0.55f), SegmentedOuterShape)
             .padding(3.dp),
     ) {
         val available = maxWidth - 3.dp * (options.size - 1)
@@ -290,6 +291,7 @@ fun KiraSegmentedControl(
                         selected = idx == selectedIndex,
                         palette = palette,
                         tag = optionTagPrefix?.let { "$it.$idx" },
+                        enabled = enabled,
                         onClick = { onSelect(idx) },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -307,6 +309,7 @@ fun KiraSegmentedControl(
                         selected = idx == selectedIndex,
                         palette = palette,
                         tag = optionTagPrefix?.let { "$it.$idx" },
+                        enabled = enabled,
                         onClick = { onSelect(idx) },
                         modifier = Modifier.weight(weight),
                     )
@@ -322,25 +325,28 @@ private fun SegmentedOptionCell(
     selected: Boolean,
     palette: SelectionColors,
     tag: String?,
+    enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tagMod = if (tag != null) Modifier.testTag(tag) else Modifier
+    val textColor = (if (selected) palette.onAccent else palette.muted).copy(alpha = if (enabled) 1f else 0.55f)
     Box(
         modifier = modifier
             .then(tagMod)
-            .kiraActionSemantics(label, Role.Tab, selectedState = selected, onClick = onClick)
+            .kiraActionSemantics(label, Role.Tab, selectedState = selected, enabled = enabled, onClick = onClick)
             .kiraClickable(
                 shape = SegmentedInnerShape,
                 role = Role.Tab,
+                enabled = enabled,
                 onClick = onClick,
             )
             .heightIn(min = 48.dp)
             .then(
                 if (selected) {
                     Modifier
-                        .background(palette.accentBg, SegmentedInnerShape)
-                        .border(0.75.dp, palette.accentBorder, SegmentedInnerShape)
+                        .background(palette.accentBg.copy(alpha = if (enabled) 1f else 0.55f), SegmentedInnerShape)
+                        .border(0.75.dp, palette.accentBorder.copy(alpha = if (enabled) 1f else 0.50f), SegmentedInnerShape)
                 } else {
                     Modifier
                 },
@@ -351,7 +357,7 @@ private fun SegmentedOptionCell(
         Text(
             text = label,
             style = Kira.typography.caption.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-            color = if (selected) palette.onAccent else palette.muted,
+            color = textColor,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
         )

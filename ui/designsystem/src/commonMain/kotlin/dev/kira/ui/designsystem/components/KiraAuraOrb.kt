@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,11 +22,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -88,7 +89,7 @@ fun KiraVoiceVisualizer(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = if (active) 1300 else 3600, easing = KiraMotion.EasingStandard),
+                animation = tween(durationMillis = 1300, easing = KiraMotion.EasingStandard),
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "voice-pulse",
@@ -109,92 +110,111 @@ fun KiraVoiceVisualizer(
 
     val outerSize = size * 1.50f
     Box(modifier = modifier.size(outerSize), contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            if (this.size.minDimension <= 0f) return@Canvas
-            val pulse = pulseState?.value ?: 0.5f
-            val wavePhase = wavePhaseState?.value ?: 0f
-            val cx = this.size.width / 2f
-            val cy = this.size.height / 2f
-            val center = Offset(cx, cy)
-            val baseR = size.toPx() / 2f
-            val coreR = baseR * (1f + if (active) pulse * 0.05f else 0f)
-
-            if (active) {
-                drawCircle(
-                    brush = Brush.radialGradient(
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val minDim = this.size.minDimension
+                    val cx = this.size.width / 2f
+                    val cy = this.size.height / 2f
+                    val center = Offset(cx, cy)
+                    val baseR = size.toPx() / 2f
+                    val haloBrush = Brush.radialGradient(
                         colors = listOf(colors.navPill.copy(alpha = 0.30f), Color.Transparent),
                         center = center,
-                        radius = coreR * 1.52f,
-                    ),
-                    radius = coreR * 1.52f,
-                    center = center,
-                )
-                for (idx in VoiceRingScales.indices) {
-                    drawCircle(
-                        color = colors.primary.copy(alpha = 0.24f - idx * 0.09f),
-                        radius = coreR * VoiceRingScales[idx],
-                        center = center,
-                        style = Stroke(width = 1.dp.toPx()),
+                        radius = (baseR * 1.52f).coerceAtLeast(1f),
                     )
-                }
-                val coreColors = listOf(
-                    OrbHighlightColor,
-                    colors.navPill,
-                    OrbDepthColor,
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = coreColors,
-                        center = Offset(cx - coreR * 0.22f, cy - coreR * 0.22f),
-                        radius = coreR * 1.35f,
-                    ),
-                    radius = coreR,
-                    center = center,
-                )
-            } else {
-                drawCircle(
-                    color = colors.surfaceVariant,
-                    radius = coreR,
-                    center = center,
-                )
-                drawCircle(
-                    color = colors.borderSubtle,
-                    radius = coreR * 1.16f,
-                    center = center,
-                    style = Stroke(width = 1.dp.toPx()),
-                )
-                drawCircle(
-                    color = colors.navPill.copy(alpha = 0.45f),
-                    radius = coreR,
-                    center = center,
-                    style = Stroke(width = 1.5.dp.toPx()),
-                )
-            }
+                    val coreBrush = Brush.radialGradient(
+                        colors = listOf(OrbHighlightColor, colors.navPill, OrbDepthColor),
+                        center = Offset(cx - baseR * 0.22f, cy - baseR * 0.22f),
+                        radius = (baseR * 1.35f).coerceAtLeast(1f),
+                    )
+                    val ringStroke = Stroke(width = 1.dp.toPx())
+                    val idleRimStroke = Stroke(width = 1.5.dp.toPx())
+                    val ringColors = Array(VoiceRingScales.size) { idx ->
+                        colors.primary.copy(alpha = 0.24f - idx * 0.09f)
+                    }
+                    val idleCoreColor = colors.surfaceVariant
+                    val idleOuterRingColor = colors.borderSubtle
+                    val idleRimColor = colors.navPill.copy(alpha = 0.45f)
+                    val barColor = if (active) Color.White.copy(alpha = 0.96f) else colors.primary.copy(alpha = 0.82f)
+                    val minStroke = 2.dp.toPx()
+                    val maxStroke = 3.6.dp.toPx()
+                    val minHalfH = 2.5.dp.toPx()
 
-            val barCount = VoiceBarProfile.size
-            val span = coreR * 0.96f
-            val step = span / (barCount - 1)
-            val startX = cx - span / 2f
-            val strokeW = (coreR * 0.072f).coerceIn(2.dp.toPx(), 3.6.dp.toPx())
-            val barColor = if (active) Color.White else colors.primary
+                    onDrawBehind {
+                        if (minDim <= 0f) return@onDrawBehind
+                        val pulse = pulseState?.value ?: 0.5f
+                        val wavePhase = wavePhaseState?.value ?: 0f
+                        val pulseScale = 1f + if (active) pulse * 0.05f else 0f
+                        val coreR = baseR * pulseScale
 
-            for (i in 0 until barCount) {
-                val x = startX + i * step
-                val amp = if (active) {
-                    0.50f + 0.50f * ((sin(wavePhase + i * 0.85f) + 1f) / 2f)
-                } else {
-                    0.36f
-                }
-                val halfH = (coreR * 0.44f * VoiceBarProfile[i] * amp).coerceAtLeast(2.5.dp.toPx())
-                drawLine(
-                    color = barColor.copy(alpha = if (active) 0.96f else 0.82f),
-                    start = Offset(x, cy - halfH),
-                    end = Offset(x, cy + halfH),
-                    strokeWidth = strokeW,
-                    cap = StrokeCap.Round,
-                )
-            }
-        }
+                        if (active) {
+                            scale(scale = pulseScale, pivot = center) {
+                                drawCircle(
+                                    brush = haloBrush,
+                                    radius = baseR * 1.52f,
+                                    center = center,
+                                )
+                                for (idx in VoiceRingScales.indices) {
+                                    drawCircle(
+                                        color = ringColors[idx],
+                                        radius = baseR * VoiceRingScales[idx],
+                                        center = center,
+                                        style = ringStroke,
+                                    )
+                                }
+                                drawCircle(
+                                    brush = coreBrush,
+                                    radius = baseR,
+                                    center = center,
+                                )
+                            }
+                        } else {
+                            drawCircle(
+                                color = idleCoreColor,
+                                radius = coreR,
+                                center = center,
+                            )
+                            drawCircle(
+                                color = idleOuterRingColor,
+                                radius = coreR * 1.16f,
+                                center = center,
+                                style = ringStroke,
+                            )
+                            drawCircle(
+                                color = idleRimColor,
+                                radius = coreR,
+                                center = center,
+                                style = idleRimStroke,
+                            )
+                        }
+
+                        val barCount = VoiceBarProfile.size
+                        val span = coreR * 0.96f
+                        val step = span / (barCount - 1)
+                        val startX = cx - span / 2f
+                        val strokeW = (coreR * 0.072f).coerceIn(minStroke, maxStroke)
+
+                        for (i in 0 until barCount) {
+                            val x = startX + i * step
+                            val amp = if (active) {
+                                0.50f + 0.50f * ((sin(wavePhase + i * 0.85f) + 1f) / 2f)
+                            } else {
+                                0.36f
+                            }
+                            val halfH = (coreR * 0.44f * VoiceBarProfile[i] * amp).coerceAtLeast(minHalfH)
+                            drawLine(
+                                color = barColor,
+                                start = Offset(x, cy - halfH),
+                                end = Offset(x, cy + halfH),
+                                strokeWidth = strokeW,
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                    }
+                },
+        )
     }
 }
 

@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class KiraJdbcSqliteDriver(
     private val url: String,
     private val properties: Properties,
-) : JdbcDriver(), WriteTransactions {
+) : JdbcDriver(), WriteTransactions, ConcurrentReadSnapshot {
     private val transactions = ThreadLocal<ConnectionManager.Transaction>()
     private val connections = ThreadLocal<Connection>()
     private val writing = ThreadLocal<Boolean>()

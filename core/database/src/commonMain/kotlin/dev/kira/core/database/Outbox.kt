@@ -2,7 +2,9 @@ package dev.kira.core.database
 
 import dev.kira.core.database.db.Outbox
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** A job handed to an [OutboxHandler]. [attempt] starts at 1. */
@@ -63,9 +65,21 @@ class OutboxWorker(
                 store.writeQuiet { db.outboxQueries.completeJob(now = now, id = row.id) }
                 done++
             } catch (e: CancellationException) {
-                // Leave it for the next start: startup recovery returns running jobs to pending.
+                // Return the cancelled job to pending immediately so a restarted worker in the same process can pick it up.
+                withContext(NonCancellable) {
+                    runCatching {
+                        store.writeQuiet {
+                            db.outboxQueries.retryJob(
+                                next_attempt_at = now,
+                                last_error = "cancelled",
+                                now = now,
+                                id = row.id,
+                            )
+                        }
+                    }
+                }
                 throw e
-            } catch (e: Throwable) {
+            } catch (e: Exception) {
                 val error = e::class.simpleName ?: "error"
                 store.writeQuiet {
                     if (job.attempt >= maxAttempts) {

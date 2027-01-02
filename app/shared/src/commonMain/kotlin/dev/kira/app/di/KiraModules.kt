@@ -8,6 +8,7 @@ import dev.kira.app.McpConnectFlow
 import dev.kira.app.T3PairingFlow
 import dev.kira.app.chatAttachmentUploadExecutor
 import dev.kira.app.registerChatAttachmentTools
+import dev.kira.app.runCatchingCancellable
 import dev.kira.core.common.KiraClock
 import dev.kira.core.common.SimpleLock
 import dev.kira.core.common.UlidFactory
@@ -553,14 +554,14 @@ class KiraRuntime(
                 notificationReconciler.reconcile()
                 reminderService.sweepMissed()
                 for (space in store.spaces.list()) {
-                    runCatching { nudgeService.offerCommitmentNudges(SpaceId(space.id)) }
+                    runCatchingCancellable { nudgeService.offerCommitmentNudges(SpaceId(space.id)) }
                 }
             }
             BackgroundJobKind.T3_POLL -> {
                 if (t3Monitor.hasWatches()) {
                     t3Monitor.pollWatchedMachines()
                 }
-                runCatching { onDaemonWake?.invoke() }
+                runCatchingCancellable { onDaemonWake?.invoke() }
             }
             BackgroundJobKind.TRASH_PURGE -> {
                 conversationManagement.purgeExpiredTrash()
@@ -1149,7 +1150,7 @@ class KiraRuntime(
                     val summary = StringBuilder()
                     val citations = mutableListOf<Pair<String?, String>>()
                     var usage: TokenUsage? = null
-                    runCatching {
+                    runCatchingCancellable {
                         port.stream(req).collect { ev ->
                             when (ev) {
                                 is InferenceEvent.TextDelta -> summary.append(ev.text)
@@ -1161,7 +1162,7 @@ class KiraRuntime(
                     }
                     val latencyMs = started.elapsedNow().inWholeMilliseconds
                     if (usage != null) {
-                        runCatching {
+                        runCatchingCancellable {
                             usageSink.record(
                                 BackgroundCall(
                                     purpose = "web_search",
@@ -1246,17 +1247,17 @@ class KiraRuntime(
             val scheduleLocalDaemonWake: suspend (String, String, Long) -> Unit = { _, _, triggerAtMs ->
                 // Trigger an on-time daemon event check when a short one-shot schedule matures (without
                 // clobbering existing reminder slots managed by NotificationReconciler).
-                runCatching { runtimeRef.onDaemonScheduleDeadline?.invoke(triggerAtMs) }
+                runCatchingCancellable { runtimeRef.onDaemonScheduleDeadline?.invoke(triggerAtMs) }
                 val delayMs = (triggerAtMs - clock.nowMillis() + 2_200L).coerceIn(1_000L, 60L * 60L * 1_000L)
                 scope.launch(Dispatchers.Default) {
                     kotlinx.coroutines.delay(delayMs)
-                    val wake = runCatching { runtimeRef.onDaemonWake }.getOrNull()
+                    val wake = runCatchingCancellable { runtimeRef.onDaemonWake }.getOrNull()
                     if (wake != null) {
-                        runCatching { wake() }
+                        runCatchingCancellable { wake() }
                         kotlinx.coroutines.delay(3_000L)
-                        runCatching { wake() }
+                        runCatchingCancellable { wake() }
                     }
-                    runCatching { notificationReconciler.reconcile() }
+                    runCatchingCancellable { notificationReconciler.reconcile() }
                 }
             }
             effectDispatcher.registerExecutor(KIND_DAEMON_EXEC, daemonExecEffectExecutor(daemonClient))
@@ -1296,6 +1297,7 @@ class KiraRuntime(
             val relayDepthLock = dev.kira.core.common.SimpleLock()
             var activeRelayDepth = 0
             val activeRelayChats = mutableSetOf<String>()
+            val relayDepthByChat = mutableMapOf<String, Int>()
             val toolRegistry = ToolRegistry()
             registerNativeTools(
                 toolRegistry,
@@ -1314,12 +1316,21 @@ class KiraRuntime(
                 clock = clock,
                 onThreadSpawned = { ev -> spawnedKiraThreadsFlow.tryEmit(ev) },
                 agentRelay = agentRelay@{ req ->
+                    var assignedDepth = 0
                     val entered = relayDepthLock.withLock {
-                        if (activeRelayDepth >= MAX_AGENT_RELAY_DEPTH || req.targetChatId.value in activeRelayChats) {
+                        val parentDepth = relayDepthByChat[req.sourceChatId.value] ?: 0
+                        val nextDepth = maxOf(activeRelayDepth, parentDepth) + 1
+                        if (
+                            req.sourceChatId == req.targetChatId ||
+                            nextDepth > MAX_AGENT_RELAY_DEPTH ||
+                            req.targetChatId.value in activeRelayChats
+                        ) {
                             false
                         } else {
+                            assignedDepth = nextDepth
                             activeRelayDepth++
                             activeRelayChats += req.targetChatId.value
+                            relayDepthByChat[req.targetChatId.value] = nextDepth
                             true
                         }
                     }
@@ -1329,11 +1340,12 @@ class KiraRuntime(
                             error = "Agent relay blocked by loop-depth guardrail (max depth $MAX_AGENT_RELAY_DEPTH).",
                         )
                     }
+                    var releaseDeferredToAsyncTurn = false
                     try {
                         val engine = runtimeRef.conversationEngine
                         val modeTag = if (req.synchronous) "ask" else "send"
                         val cleanTitle = req.sourceTitle.replace("|", "/").replace("]]", "").take(60)
-                        val wrappedPrompt = "[[kira-handoff|from=$cleanTitle|from_id=${req.sourceChatId.value}|mode=$modeTag]]\n${req.message}"
+                        val wrappedPrompt = "[[kira-handoff|from=$cleanTitle|from_id=${req.sourceChatId.value}|mode=$modeTag|relay_depth=$assignedDepth]]\n${req.message}"
                         val sendRes = engine.send(
                             spaceId = req.spaceId,
                             chatId = req.targetChatId,
@@ -1349,6 +1361,26 @@ class KiraRuntime(
                             )
                         }
                         if (!req.synchronous) {
+                            // Keep relay depth & target chat guard active until the async target turn completes
+                            // so async ping-pong chains cannot bypass MAX_AGENT_RELAY_DEPTH.
+                            releaseDeferredToAsyncTurn = true
+                            val holdDepth = assignedDepth
+                            val watchTimeoutMs = req.timeoutMillis.coerceAtLeast(60_000L)
+                            scope.launch(Dispatchers.Default) {
+                                try {
+                                    kotlinx.coroutines.withTimeoutOrNull(watchTimeoutMs) {
+                                        engine.awaitTurn(req.targetChatId)
+                                    }
+                                } finally {
+                                    relayDepthLock.withLock {
+                                        activeRelayDepth = (activeRelayDepth - 1).coerceAtLeast(0)
+                                        activeRelayChats -= req.targetChatId.value
+                                        if (relayDepthByChat[req.targetChatId.value] == holdDepth) {
+                                            relayDepthByChat.remove(req.targetChatId.value)
+                                        }
+                                    }
+                                }
+                            }
                             return@agentRelay KiraThreadRelayResult(
                                 delivered = true,
                                 targetStatus = "running",
@@ -1372,9 +1404,14 @@ class KiraRuntime(
                             targetStatus = if (finished) latestReply?.state ?: "complete" else "running",
                         )
                     } finally {
-                        relayDepthLock.withLock {
-                            activeRelayDepth = (activeRelayDepth - 1).coerceAtLeast(0)
-                            activeRelayChats -= req.targetChatId.value
+                        if (!releaseDeferredToAsyncTurn) {
+                            relayDepthLock.withLock {
+                                activeRelayDepth = (activeRelayDepth - 1).coerceAtLeast(0)
+                                activeRelayChats -= req.targetChatId.value
+                                if (relayDepthByChat[req.targetChatId.value] == assignedDepth) {
+                                    relayDepthByChat.remove(req.targetChatId.value)
+                                }
+                            }
                         }
                     }
                 },

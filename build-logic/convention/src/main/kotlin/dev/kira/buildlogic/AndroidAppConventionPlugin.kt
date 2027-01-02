@@ -5,6 +5,7 @@ import org.gradle.api.JavaVersion
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.kotlin.dsl.configure
+import org.jetbrains.kotlin.compose.compiler.gradle.ComposeCompilerGradlePluginExtension
 
 /** The Android application shell. AGP 9 compiles Kotlin itself, so no Kotlin Android plugin is applied. */
 class AndroidAppConventionPlugin : Plugin<Project> {
@@ -12,6 +13,10 @@ class AndroidAppConventionPlugin : Plugin<Project> {
         pluginManager.apply("com.android.application")
         pluginManager.apply("org.jetbrains.kotlin.plugin.compose")
         pluginManager.apply("kira.quality")
+
+        extensions.configure<ComposeCompilerGradlePluginExtension> {
+            stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("compose_stability.conf"))
+        }
 
         val catalog = libs
         extensions.configure<ApplicationExtension> {

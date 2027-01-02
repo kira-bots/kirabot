@@ -12,3 +12,11 @@ package dev.kira.core.database
 internal interface WriteTransactions {
     fun <T> asWriter(block: () -> T): T
 }
+
+/**
+ * Marker for drivers whose `transactionWithResult` starts a `BEGIN DEFERRED` read-only snapshot without
+ * acquiring the exclusive write lock (e.g., the desktop JDBC pool when outside [WriteTransactions.asWriter]).
+ * Android and iOS drivers acquire the writer connection/lock for explicit transactions, so [KiraStore.readSnapshot]
+ * uses concurrent WAL readers directly on those platforms.
+ */
+internal interface ConcurrentReadSnapshot

@@ -470,6 +470,7 @@ class VoiceSessionManager(
             Triple(target?.first, target?.second ?: 0L, turnGeneration)
         }
         runCatching { transport.cancelResponse() }
+            .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
         if (item != null) {
             transport.truncateAssistantItem(item, played)
         }

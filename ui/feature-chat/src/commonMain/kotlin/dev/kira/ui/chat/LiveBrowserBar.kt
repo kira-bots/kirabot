@@ -61,6 +61,55 @@ fun KiraLiveBrowserBar(
     val targetDaemonFmtText = session.daemonLabel?.takeIf { it.isNotBlank() }?.let { label ->
         stringResource(Res.string.browser_target_daemon_fmt, label)
     }
+    val statusLoading = stringResource(Res.string.browser_status_loading)
+    val statusBrowsing = stringResource(Res.string.browser_status_browsing)
+    val statusWaitingApproval = stringResource(Res.string.browser_status_waiting_approval)
+    val statusUserControl = stringResource(Res.string.browser_status_user_control)
+    val statusError = stringResource(Res.string.browser_status_error)
+    val targetPhone = stringResource(Res.string.browser_target_phone)
+    val targetDaemon = stringResource(Res.string.browser_target_daemon)
+    val closeSession = stringResource(Res.string.browser_close_session)
+    val syncToWorkspace = stringResource(Res.string.browser_sync_to_workspace)
+    val syncingToWorkspace = stringResource(Res.string.browser_sync_syncing)
+    val syncToWorkspaceCd = stringResource(Res.string.browser_sync_to_workspace_cd)
+    val takeoverUnavailable = stringResource(Res.string.browser_takeover_unavailable)
+    val browserStrings = remember(
+        strings.liveBrowserTitle,
+        strings.browserTakeControl,
+        strings.browserReturnToKira,
+        statusLoading,
+        statusBrowsing,
+        statusWaitingApproval,
+        statusUserControl,
+        statusError,
+        targetPhone,
+        targetDaemon,
+        targetDaemonFmtText,
+        closeSession,
+        syncToWorkspace,
+        syncingToWorkspace,
+        syncToWorkspaceCd,
+        takeoverUnavailable,
+    ) {
+        BrowserUiStrings(
+            liveBrowserTitle = strings.liveBrowserTitle,
+            statusLoading = statusLoading,
+            statusBrowsing = statusBrowsing,
+            statusWaitingApproval = statusWaitingApproval,
+            statusUserControl = statusUserControl,
+            statusError = statusError,
+            targetPhone = targetPhone,
+            targetDaemon = targetDaemon,
+            targetDaemonFmt = { label -> targetDaemonFmtText ?: label },
+            takeControl = strings.browserTakeControl,
+            returnControl = strings.browserReturnToKira,
+            closeSession = closeSession,
+            syncToWorkspace = syncToWorkspace,
+            syncingToWorkspace = syncingToWorkspace,
+            syncToWorkspaceCd = syncToWorkspaceCd,
+            takeoverUnavailable = takeoverUnavailable,
+        )
+    }
     dev.kira.browser.ui.LiveBrowserBar(
         session = session,
         onTakeControl = onTakeControl,
@@ -69,23 +118,6 @@ fun KiraLiveBrowserBar(
         onSyncToWorkspace = onSyncToWorkspace,
         modifier = modifier,
         colors = browserColors,
-        strings = BrowserUiStrings(
-            liveBrowserTitle = strings.liveBrowserTitle,
-            statusLoading = stringResource(Res.string.browser_status_loading),
-            statusBrowsing = stringResource(Res.string.browser_status_browsing),
-            statusWaitingApproval = stringResource(Res.string.browser_status_waiting_approval),
-            statusUserControl = stringResource(Res.string.browser_status_user_control),
-            statusError = stringResource(Res.string.browser_status_error),
-            targetPhone = stringResource(Res.string.browser_target_phone),
-            targetDaemon = stringResource(Res.string.browser_target_daemon),
-            targetDaemonFmt = { label -> targetDaemonFmtText ?: label },
-            takeControl = strings.browserTakeControl,
-            returnControl = strings.browserReturnToKira,
-            closeSession = stringResource(Res.string.browser_close_session),
-            syncToWorkspace = stringResource(Res.string.browser_sync_to_workspace),
-            syncingToWorkspace = stringResource(Res.string.browser_sync_syncing),
-            syncToWorkspaceCd = stringResource(Res.string.browser_sync_to_workspace_cd),
-            takeoverUnavailable = stringResource(Res.string.browser_takeover_unavailable),
-        ),
+        strings = browserStrings,
     )
 }

@@ -474,12 +474,51 @@ class MemoryService(
         if (!visibleIn(spaceId, existing.space_id, existing.scope)) {
             return@withContext Outcome.Failure(KiraError.Policy("memory $id does not belong to space ${spaceId.value}"))
         }
-        runCatching {
-            store.memories.updateValue(id, cleanVal, cleanDisplay, confidence = existing.confidence, byActor = "auto", reason = "updated via tool").toDomain()
-        }.fold(
-            onSuccess = { Outcome.Success(it) },
-            onFailure = { Outcome.Failure(KiraError.Storage(it::class.simpleName)) },
-        )
+        val localSensitive = SensitivityClassifier.isSensitive(existing.subject, existing.predicate, cleanVal, cleanDisplay)
+        val effectiveSensitivity = if (localSensitive || existing.sensitivity == MemorySensitivity.SENSITIVE.wire) {
+            MemorySensitivity.SENSITIVE.wire
+        } else {
+            existing.sensitivity
+        }
+        try {
+            val requiresConfirmation = existing.status == MemoryStatus.ACTIVE.wire ||
+                existing.origin == MemoryOrigin.EXPLICIT.wire ||
+                existing.pinned != 0L ||
+                localSensitive
+            val updated = if (requiresConfirmation) {
+                store.memories.create(
+                    spaceId = existing.space_id,
+                    scope = existing.scope,
+                    type = existing.type,
+                    subject = existing.subject,
+                    predicate = existing.predicate,
+                    valueText = cleanVal,
+                    displayText = cleanDisplay,
+                    language = existing.language,
+                    confidence = 0.8,
+                    sensitivity = effectiveSensitivity,
+                    status = MemoryStatus.PENDING_CONFIRMATION.wire,
+                    origin = MemoryOrigin.AUTO.wire,
+                    pinned = false,
+                    reason = "proposed update via tool",
+                    replacesId = if (existing.status == MemoryStatus.ACTIVE.wire) existing.id else null,
+                ).toDomain()
+            } else {
+                store.memories.updateValue(
+                    id = id,
+                    valueText = cleanVal,
+                    displayText = cleanDisplay,
+                    confidence = existing.confidence,
+                    byActor = "auto",
+                    reason = "updated via tool",
+                ).toDomain()
+            }
+            Outcome.Success(updated)
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Outcome.Failure(KiraError.Storage(e::class.simpleName))
+        }
     }
 
     suspend fun forgetBySubject(spaceId: SpaceId, subject: String): Outcome<Int> = withContext(io) {

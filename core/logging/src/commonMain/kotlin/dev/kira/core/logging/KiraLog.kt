@@ -233,11 +233,15 @@ object KiraLog {
      */
     suspend fun flush(timeoutMs: Long = 2_000L) {
         if (!writerStarted) {
-            runCatching { diskRing?.flush() }
+            withContext(Dispatchers.IO) {
+                runCatching { diskRing?.flush() }
+            }
             return
         }
         val ack = CompletableDeferred<Unit>()
-        channel.trySend(LogSignal.Flush(ack))
+        if (!channel.trySend(LogSignal.Flush(ack)).isSuccess) {
+            return
+        }
         // Switch off any TestDispatcher virtual clock so real IO writer completes cleanly in runTest.
         withContext(Dispatchers.Default) {
             withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
@@ -289,53 +293,59 @@ object KiraLog {
     private suspend fun writerLoop() {
         var dirtyDisk = false
         var lastFlushMs = clock.nowMillis()
-        while (true) {
-            val signal: LogSignal? = if (dirtyDisk) {
-                val elapsed = clock.nowMillis() - lastFlushMs
-                val remaining = (DISK_FLUSH_INTERVAL_MS - elapsed).coerceAtLeast(1L)
-                withTimeoutOrNull(remaining) { channel.receive() }
-            } else {
-                channel.receive()
-            }
-
-            if (signal == null) {
-                runCatching { diskRing?.flush() }
-                dirtyDisk = false
-                lastFlushMs = clock.nowMillis()
-                drainOverflowFlushes()
-                continue
-            }
-
-            when (signal) {
-                is LogSignal.Entry -> {
-                    processEntry(signal)
-                    val disk = diskRing
-                    if (disk != null) {
-                        val now = clock.nowMillis()
-                        if (
-                            signal.level == LogLevel.WARN ||
-                            signal.level == LogLevel.ERROR ||
-                            (now - lastFlushMs) >= DISK_FLUSH_INTERVAL_MS
-                        ) {
-                            runCatching { disk.flush() }
-                            dirtyDisk = false
-                            lastFlushMs = now
-                        } else {
-                            dirtyDisk = true
-                        }
-                    }
+        try {
+            while (true) {
+                val signal: LogSignal? = if (dirtyDisk) {
+                    val elapsed = clock.nowMillis() - lastFlushMs
+                    val remaining = (DISK_FLUSH_INTERVAL_MS - elapsed).coerceAtLeast(1L)
+                    withTimeoutOrNull(remaining) { channel.receive() }
+                } else {
+                    channel.receive()
                 }
-                is LogSignal.Flush -> {
+
+                if (signal == null) {
                     runCatching { diskRing?.flush() }
                     dirtyDisk = false
                     lastFlushMs = clock.nowMillis()
-                    signal.ack.complete(Unit)
+                    drainOverflowFlushes()
+                    continue
+                }
+
+                when (signal) {
+                    is LogSignal.Entry -> {
+                        processEntry(signal)
+                        val disk = diskRing
+                        if (disk != null) {
+                            val now = clock.nowMillis()
+                            if (
+                                signal.level == LogLevel.WARN ||
+                                signal.level == LogLevel.ERROR ||
+                                (now - lastFlushMs) >= DISK_FLUSH_INTERVAL_MS
+                            ) {
+                                runCatching { disk.flush() }
+                                dirtyDisk = false
+                                lastFlushMs = now
+                            } else {
+                                dirtyDisk = true
+                            }
+                        }
+                    }
+                    is LogSignal.Flush -> {
+                        runCatching { diskRing?.flush() }
+                        dirtyDisk = false
+                        lastFlushMs = clock.nowMillis()
+                        signal.ack.complete(Unit)
+                        drainOverflowFlushes()
+                    }
+                }
+
+                if (channel.isEmpty) {
                     drainOverflowFlushes()
                 }
             }
-
-            if (channel.isEmpty) {
-                drainOverflowFlushes()
+        } finally {
+            lifecycleLock.withLock {
+                writerStarted = false
             }
         }
     }

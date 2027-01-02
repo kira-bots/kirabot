@@ -233,7 +233,9 @@ class MemorySearchTool(
         if (query.isEmpty()) return ToolOutcome.Error("invalid_args", "query is required")
         val includeSuperseded = args["include_superseded"]?.jsonPrimitive?.booleanOrNull ?: false
         val queryEmbedding = queryEmbedder?.let { embedder ->
-            runCatching { withTimeoutOrNull(1_000L) { embedder(query, ctx.spaceId) } }.getOrNull()
+            runCatching { withTimeoutOrNull(1_000L) { embedder(query, ctx.spaceId) } }
+                .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+                .getOrNull()
         }
         val hits = retriever.retrieve(
             ctx.spaceId,
@@ -408,7 +410,11 @@ class MemoryDeleteTool(
         val targetId = if (rawId.isNotEmpty()) {
             rawId
         } else if (query.isNotEmpty()) {
-            val emb = queryEmbedder?.let { e -> runCatching { withTimeoutOrNull(1_000L) { e(query, ctx.spaceId) } }.getOrNull() }
+            val emb = queryEmbedder?.let { e ->
+                runCatching { withTimeoutOrNull(1_000L) { e(query, ctx.spaceId) } }
+                    .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+                    .getOrNull()
+            }
             val hits = retriever.retrieve(ctx.spaceId, query, queryEmbedding = emb, matchAnyTerm = true)
             when {
                 hits.isEmpty() -> return ToolOutcome.Error("not_found", "No saved memory matched \"$query\".")
@@ -813,7 +819,9 @@ class WebSearchTool(
         coroutineScope {
             val encoded = encodeQueryParam(query)
             val hasArabic = query.any { it in '\u0600'..'\u06FF' }
-            val byok = runCatching { byokConfigProvider?.invoke() }.getOrNull()
+            val byok = runCatching { byokConfigProvider?.invoke() }
+                .onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+                .getOrNull()
             val isSearxng = byok != null &&
                 byok.provider.trim().equals("searxng", ignoreCase = true) &&
                 !byok.baseUrl.isNullOrBlank()
@@ -822,9 +830,10 @@ class WebSearchTool(
                 val res = runCatching {
                     withTimeoutOrNull(10_000L) { searchSearxng(byok, encoded, hasArabic, limit) }
                         ?: SearchOutcome(emptyList(), "SearXNG request timed out.")
-                }.getOrElse { err ->
-                    SearchOutcome(emptyList(), "SearXNG request failed: ${err.message ?: err::class.simpleName}")
-                }
+                }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+                    .getOrElse { err ->
+                        SearchOutcome(emptyList(), "SearXNG request failed: ${err.message ?: err::class.simpleName}")
+                    }
                 return@coroutineScope res.copy(
                     items = res.items.distinctBy { canonicalDedupKey(it) }.take(limit),
                 )
@@ -838,13 +847,15 @@ class WebSearchTool(
                     runCatching {
                         withTimeoutOrNull(8_000L) { searchSearxng(byok, encoded, hasArabic, limit) }
                             ?: SearchOutcome(emptyList())
-                    }.getOrDefault(SearchOutcome(emptyList()))
+                    }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+                        .getOrDefault(SearchOutcome(emptyList()))
                 } else if (byok.apiKey.isBlank()) {
                     SearchOutcome(emptyList())
                 } else {
                     val items = runCatching {
                         withTimeoutOrNull(8_000L) { searchByok(reader, byok, query, encoded, limit) }.orEmpty()
-                    }.getOrDefault(emptyList())
+                    }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+                        .getOrDefault(emptyList())
                     SearchOutcome(items)
                 }
             }
@@ -902,13 +913,15 @@ class WebSearchTool(
                     } finally {
                         ddgSemaphore.release()
                     }
-                }.getOrDefault(emptyList())
+                }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+                    .getOrDefault(emptyList())
             }
             val googleGroundingJob = async {
                 val provider = googleGroundingProvider ?: return@async emptyList()
                 runCatching {
                     withTimeoutOrNull(10_000L) { provider(query, spaceId, chatId, triggerMessageId) }.orEmpty()
-                }.getOrDefault(emptyList())
+                }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+                    .getOrDefault(emptyList())
             }
             val bingWebJob = async {
                 // Bing Web RSS returns 0 items for setlang=ar and unrelated English results without it; use only for non-Arabic queries.
@@ -923,7 +936,8 @@ class WebSearchTool(
                     } as? NetOutcome.Success ?: return@runCatching emptyList()
                     if (res.value.status !in 200..299) return@runCatching emptyList()
                     parseBingWebRss(res.value.body.decodeToString(), maxItems = limit.coerceAtMost(6))
-                }.getOrDefault(emptyList())
+                }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+                    .getOrDefault(emptyList())
             }
             val ddgInstantJob = async {
                 runCatching {
@@ -932,7 +946,8 @@ class WebSearchTool(
                         reader.read(url, headers = mapOf("User-Agent" to SERP_USER_AGENT))
                     } as? NetOutcome.Success ?: return@runCatching emptyList()
                     parseDuckDuckGo(res.value.body.decodeToString())
-                }.getOrDefault(emptyList())
+                }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+                    .getOrDefault(emptyList())
             }
             val newsJob = async {
                 runCatching {
@@ -949,7 +964,8 @@ class WebSearchTool(
                         )
                     } as? NetOutcome.Success ?: return@runCatching emptyList()
                     parseGoogleNewsRss(res.value.body.decodeToString(), maxItems = limit.coerceAtMost(4))
-                }.getOrDefault(emptyList())
+                }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+                    .getOrDefault(emptyList())
             }
             val wikiJob = async {
                 runCatching {
@@ -959,7 +975,8 @@ class WebSearchTool(
                         reader.read(url, headers = mapOf("User-Agent" to "KiraBot/1.0 (https://github.com/kira-bots/kirabot)"))
                     } as? NetOutcome.Success ?: return@runCatching emptyList()
                     parseWikipedia(res.value.body.decodeToString(), lang)
-                }.getOrDefault(emptyList())
+                }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
+                    .getOrDefault(emptyList())
             }
 
             // Priority order: BYOK open-web API -> DuckDuckGo Lite full-web SERP -> Google Grounding -> Bing Web SERP -> Instant Answers -> News -> Wikipedia.

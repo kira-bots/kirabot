@@ -10,12 +10,16 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.get
 import kotlinx.cinterop.set
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import platform.AVFAudio.AVAudioEngine
 import platform.AVFAudio.AVAudioEngineConfigurationChangeNotification
 import platform.AVFAudio.AVAudioFormat
@@ -58,6 +62,7 @@ import platform.darwin.dispatch_queue_create
 class IosAudioIO : AudioIOPort {
     private val lock = SimpleLock()
     private val sessionLock = SimpleLock()
+    private val playbackMutex = Mutex()
     private val completionQueue = dispatch_queue_create("dev.kira.audio.completion", null)
     private val _route = MutableStateFlow(AudioRoute.BUILT_IN_SPEAKER)
     override val route: StateFlow<AudioRoute> = _route.asStateFlow()
@@ -293,19 +298,23 @@ class IosAudioIO : AudioIOPort {
         var hwFormat = inputNode.outputFormatForBus(0u)
         if (hwFormat.sampleRate <= 0.0 || hwFormat.channelCount == 0u) {
             var deferredToComplete: CompletableDeferred<Unit>? = null
-            lock.withLock {
+            // Stop and reset AVAudioEngine outside `lock` (serialized by `sessionLock`) so CoreAudio
+            // callbacks cannot deadlock against `lock`.
+            sessionLock.withLock {
                 if (engine.running) engine.stop()
-                playbackTracker.onStopped()
-                deferredToComplete = playbackIdleDeferred
-                playbackIdleDeferred = null
-                lifecycle.markPlaybackStoppedLocked()
                 engine.reset()
-                attached = false
-                voiceProcessingActive = false
-                playerFormat = null
-                tapInstalled = false
-                removeSessionObserversLocked()
-                lifecycle.invalidateSessionLocked()
+                lock.withLock {
+                    playbackTracker.onStopped()
+                    deferredToComplete = playbackIdleDeferred
+                    playbackIdleDeferred = null
+                    lifecycle.markPlaybackStoppedLocked()
+                    attached = false
+                    voiceProcessingActive = false
+                    playerFormat = null
+                    tapInstalled = false
+                    removeSessionObserversLocked()
+                    lifecycle.invalidateSessionLocked()
+                }
             }
             deferredToComplete?.complete(Unit)
             if (!ensureSessionConfigured()) {
@@ -407,76 +416,78 @@ class IosAudioIO : AudioIOPort {
         awaitClose { stopCapture() }
     }
 
-    override suspend fun playPcm(frame: PcmFrame) {
-        if (frame.pcm16Le.size < 2) return
-        if (!ensureSessionConfigured()) return
-        val pcm24k = if (frame.sampleRateHz == PLAYER_SAMPLE_RATE_HZ) {
-            frame.pcm16Le
-        } else {
-            PcmResampler.resampleMonoPcm16(frame.pcm16Le, frame.sampleRateHz, PLAYER_SAMPLE_RATE_HZ)
-        }
-        val sampleCount = pcm24k.size / 2
-        if (sampleCount <= 0) {
-            releaseSessionIfIdle()
-            return
-        }
-        val durMs = frame.durationMillis.coerceAtLeast(1L)
-
-        // Check if player clock needs resetting outside the lock so playerNode.stop() never blocks
-        // while holding lock (completion callbacks dispatch asynchronously to completionQueue).
-        val needsClockReset = lock.withLock { playbackTracker.isIdle && playerNode.playing }
-        if (needsClockReset) {
-            playerNode.stop()
-        }
-
-        var scheduledBuffer = false
-        lock.withLock {
-            val format = ensurePlayerAttachedLocked()
-            if (!startEngineIfNeededLocked("playPcm")) return@withLock
-            if (playerNode.engine == null || !engine.running) {
-                KiraLog.w("IosAudioIO", "skipping playPcm: playerNode detached or engine stopped")
+    override suspend fun playPcm(frame: PcmFrame) = withContext(Dispatchers.Default) {
+        if (frame.pcm16Le.size < 2) return@withContext
+        playbackMutex.withLock {
+            if (!ensureSessionConfigured()) return@withLock
+            val pcm24k = if (frame.sampleRateHz == PLAYER_SAMPLE_RATE_HZ) {
+                frame.pcm16Le
+            } else {
+                PcmResampler.resampleMonoPcm16(frame.pcm16Le, frame.sampleRateHz, PLAYER_SAMPLE_RATE_HZ)
+            }
+            val sampleCount = pcm24k.size / 2
+            if (sampleCount <= 0) {
+                releaseSessionIfIdle()
                 return@withLock
             }
-            val buffer = AVAudioPCMBuffer(pCMFormat = format, frameCapacity = sampleCount.toUInt())
-            buffer.frameLength = sampleCount.toUInt()
-            val dst = buffer.floatChannelData?.get(0) ?: return@withLock
-            for (i in 0 until sampleCount) {
-                val lo = pcm24k[i * 2].toInt() and 0xFF
-                val hi = pcm24k[i * 2 + 1].toInt()
-                val sample = ((hi shl 8) or lo).toShort()
-                dst[i] = (sample.toFloat() / 32768f).coerceIn(-1f, 1f)
+            val durMs = frame.durationMillis.coerceAtLeast(1L)
+
+            // Check if player clock needs resetting outside the lock so playerNode.stop() never blocks
+            // while holding lock (completion callbacks dispatch asynchronously to completionQueue).
+            val needsClockReset = lock.withLock { playbackTracker.isIdle && playerNode.playing }
+            if (needsClockReset) {
+                playerNode.stop()
             }
-            lifecycle.markPlaybackStartedLocked()
-            scheduledBuffer = true
-            val scheduled = playbackTracker.onScheduled(durMs)
-            if (playbackIdleDeferred == null || playbackIdleDeferred?.isCompleted == true) {
-                playbackIdleDeferred = CompletableDeferred()
-            }
-            playerNode.scheduleBuffer(buffer) {
-                // Hop immediately off AVFAudio's internal audio thread to prevent CoreAudio deadlocks.
-                dispatch_async(completionQueue) {
-                    var finishedDeferred: CompletableDeferred<Unit>? = null
-                    lock.withLock {
-                        playbackTracker.onBufferCompleted(scheduled.generation, durMs)
-                        if (playbackTracker.isIdle) {
-                            finishedDeferred = playbackIdleDeferred
-                            playbackIdleDeferred = null
-                            lifecycle.markPlaybackStoppedLocked()
+
+            var scheduledBuffer = false
+            lock.withLock {
+                val format = ensurePlayerAttachedLocked()
+                if (!startEngineIfNeededLocked("playPcm")) return@withLock
+                if (playerNode.engine == null || !engine.running) {
+                    KiraLog.w("IosAudioIO", "skipping playPcm: playerNode detached or engine stopped")
+                    return@withLock
+                }
+                val buffer = AVAudioPCMBuffer(pCMFormat = format, frameCapacity = sampleCount.toUInt())
+                buffer.frameLength = sampleCount.toUInt()
+                val dst = buffer.floatChannelData?.get(0) ?: return@withLock
+                for (i in 0 until sampleCount) {
+                    val lo = pcm24k[i * 2].toInt() and 0xFF
+                    val hi = pcm24k[i * 2 + 1].toInt()
+                    val sample = ((hi shl 8) or lo).toShort()
+                    dst[i] = (sample.toFloat() / 32768f).coerceIn(-1f, 1f)
+                }
+                lifecycle.markPlaybackStartedLocked()
+                scheduledBuffer = true
+                val scheduled = playbackTracker.onScheduled(durMs)
+                if (playbackIdleDeferred == null || playbackIdleDeferred?.isCompleted == true) {
+                    playbackIdleDeferred = CompletableDeferred()
+                }
+                playerNode.scheduleBuffer(buffer) {
+                    // Hop immediately off AVFAudio's internal audio thread to prevent CoreAudio deadlocks.
+                    dispatch_async(completionQueue) {
+                        var finishedDeferred: CompletableDeferred<Unit>? = null
+                        lock.withLock {
+                            playbackTracker.onBufferCompleted(scheduled.generation, durMs)
+                            if (playbackTracker.isIdle) {
+                                finishedDeferred = playbackIdleDeferred
+                                playbackIdleDeferred = null
+                                lifecycle.markPlaybackStoppedLocked()
+                            }
+                        }
+                        finishedDeferred?.complete(Unit)
+                    }
+                }
+                if (!playerNode.playing && attached && playerNode.engine != null) {
+                    if (engine.running || startEngineIfNeededLocked("playPcm.resume")) {
+                        if (engine.running && playerNode.engine != null) {
+                            playerNode.play()
                         }
                     }
-                    finishedDeferred?.complete(Unit)
                 }
             }
-            if (!playerNode.playing && attached && playerNode.engine != null) {
-                if (engine.running || startEngineIfNeededLocked("playPcm.resume")) {
-                    if (engine.running && playerNode.engine != null) {
-                        playerNode.play()
-                    }
-                }
+            if (!scheduledBuffer) {
+                releaseSessionIfIdle()
             }
-        }
-        if (!scheduledBuffer) {
-            releaseSessionIfIdle()
         }
     }
 

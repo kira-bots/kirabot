@@ -17,6 +17,7 @@ CREATE TABLE run (
     epoch INTEGER NOT NULL
 );
 CREATE INDEX run_by_chat ON run(chat_id, created_at);
+CREATE INDEX run_by_active_state ON run(state) WHERE state IN ('running', 'waiting_approval');
 
 CREATE TABLE tool_call (
     id TEXT NOT NULL PRIMARY KEY,
@@ -33,6 +34,8 @@ CREATE TABLE tool_call (
     lineage_id TEXT NOT NULL,
     epoch INTEGER NOT NULL
 );
+CREATE INDEX tool_call_by_run ON tool_call(run_id, created_at, id);
+CREATE INDEX tool_call_by_active_status ON tool_call(status) WHERE status IN ('pending', 'running');
 
 insertRun:
 INSERT INTO run(id, space_id, chat_id, trigger_message_id, state, created_at, updated_at, lineage_id, epoch)

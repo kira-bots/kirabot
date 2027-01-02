@@ -117,17 +117,17 @@ ORDER BY pinned DESC, use_count DESC, updated_at DESC;
 
 listTrashedMemoriesInSharedSpace:
 SELECT * FROM memory_item
-WHERE (scope = 'personal' OR space_id = :space_id) AND COALESCE(deleted_at, 0) > 0
+WHERE (scope = 'personal' OR space_id = :space_id) AND deleted_at IS NOT NULL
 ORDER BY deleted_at DESC, id DESC;
 
 listTrashedMemoriesInIsolatedSpace:
 SELECT * FROM memory_item
-WHERE scope = 'space' AND space_id = :space_id AND COALESCE(deleted_at, 0) > 0
+WHERE scope = 'space' AND space_id = :space_id AND deleted_at IS NOT NULL
 ORDER BY deleted_at DESC, id DESC;
 
 listExpiredTrashedMemories:
 SELECT * FROM memory_item
-WHERE COALESCE(deleted_at, 0) > 0 AND deleted_at <= :cutoff;
+WHERE deleted_at IS NOT NULL AND deleted_at <= :cutoff;
 
 listAllMemories:
 SELECT * FROM memory_item WHERE deleted_at IS NULL ORDER BY recorded_at ASC, id ASC;

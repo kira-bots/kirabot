@@ -257,9 +257,10 @@ fun KiraApp(
         }
     }
     val ui by (controller?.ui?.collectAsState() ?: remember { mutableStateOf(KiraUiSnapshot()) })
-    var navigation by remember(controller) {
+    val navigationState = remember(controller) {
         mutableStateOf(KiraShellNavigationMemory.consumeFor(controller))
     }
+    var navigation by navigationState
     LaunchedEffect(controller, navigation) {
         if (controller != null) {
             KiraShellNavigationMemory.owner = controller
@@ -267,11 +268,19 @@ fun KiraApp(
         }
     }
     val route = navigation.current
-    val navigate: (KiraRoute) -> Unit = { target ->
-        if (target != navigation.current) {
-            KiraLog.trace(LogCategory.UI, "Nav", "open_${target::class.simpleName}")
+    val navigate: (KiraRoute) -> Unit = remember(navigationState) {
+        { target ->
+            val current = navigationState.value
+            if (target != current.current) {
+                KiraLog.trace(LogCategory.UI, "Nav", "open_${target::class.simpleName}")
+            }
+            navigationState.value = current.open(target)
         }
-        navigation = navigation.open(target)
+    }
+    val openSubscreen: (KiraRoute) -> Unit = remember(navigationState) {
+        { target ->
+            navigationState.value = navigationState.value.openSubscreen(target)
+        }
     }
     val modalCount = remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
@@ -609,6 +618,7 @@ fun KiraApp(
                                     is KiraRoute.Chat -> ChatScreen(
                                         // A store that can't open is explained in the user's language; Retry reopens it.
                                         state = ui.chat,
+                                        liveOverlayFlow = controller?.liveStreamingOverlay,
                                         onSelectSpace = remember(controller) { { id -> controller?.selectSpace(id) } },
                                         onSelectChat = remember(controller) { { id -> controller?.selectChat(id) } },
                                         onNewChat = remember(controller) { { controller?.createNewChat() } },
@@ -617,10 +627,10 @@ fun KiraApp(
                                         onRetry = remember(controller, ui.storeIssue) {
                                             { if (ui.storeIssue != null) controller?.retryStart() else controller?.retryLastTurn() }
                                         },
-                                        onOpenVoice = { navigate(KiraRoute.Voice) },
+                                        onOpenVoice = remember(navigate) { { navigate(KiraRoute.Voice) } },
                                         onRecoverStore = remember(controller) { controller?.let { c -> { c.openStoreRecovery() } } },
-                                        onOpenSettings = { navigation = navigation.openSubscreen(KiraRoute.Settings) },
-                                        onOpenSearch = { navigate(KiraRoute.Search()) },
+                                        onOpenSettings = remember(openSubscreen) { { openSubscreen(KiraRoute.Settings) } },
+                                        onOpenSearch = remember(navigate) { { navigate(KiraRoute.Search()) } },
                                         onAttach = remember(controller, effectivePickers) {
                                             effectivePickers?.pickFiles?.takeIf { controller != null }?.let { pick ->
                                                 { launchAttachmentPicker(pick) }
@@ -638,18 +648,20 @@ fun KiraApp(
                                         },
                                         onOpenAppSettings = openAppSettings,
                                         onRemoveAttachment = remember(controller) { { id -> controller?.removePendingAttachment(id) } },
-                                        onOpenThread = { threadId ->
-                                            controller?.selectChat(threadId)
-                                            navigate(KiraRoute.Chat(threadId))
+                                        onOpenThread = remember(controller, navigate) {
+                                            { threadId ->
+                                                controller?.selectChat(threadId)
+                                                navigate(KiraRoute.Chat(threadId))
+                                            }
                                         },
                                         onKeepThreadInMain = remember(controller) { { threadId -> controller?.keepThreadInMain(threadId) } },
-                                        onBackToHome = if (controller != null) {
-                                            {
-                                                controller.openParentChat()
-                                                navigate(KiraRoute.Chat())
+                                        onBackToHome = remember(controller, navigate) {
+                                            controller?.let { c ->
+                                                {
+                                                    c.openParentChat()
+                                                    navigate(KiraRoute.Chat())
+                                                }
                                             }
-                                        } else {
-                                            null
                                         },
                                         onSharedTextUsed = remember(controller) { { controller?.consumeSharedText() } },
                                         voiceActions = voiceActions,
@@ -689,17 +701,19 @@ fun KiraApp(
                                         onDenyEffect = remember(controller) { { id -> controller?.denyEffect(id) } },
                                         onConfirmMemory = remember(controller) { { id -> controller?.confirmMemory(id) } },
                                         onForgetMemory = remember(controller) { { id -> controller?.forgetMemory(id) } },
-                                        onSlashNavigate = { action ->
-                                            when (action) {
-                                                "new" -> controller?.createNewChat()
-                                                "private" -> controller?.createNewPrivateChat()
-                                                "assistants" -> showAssistantsSheet = true
-                                                "memory" -> navigate(KiraRoute.Memory)
-                                                "mcp" -> navigate(KiraRoute.Mcp)
-                                                "t3" -> navigate(KiraRoute.Machines())
-                                                "browser" -> controller?.openLiveBrowser()
-                                                "voice" -> navigate(KiraRoute.Voice)
-                                                "settings" -> navigation = navigation.openSubscreen(KiraRoute.Settings)
+                                        onSlashNavigate = remember(controller, navigate, openSubscreen) {
+                                            { action ->
+                                                when (action) {
+                                                    "new" -> controller?.createNewChat()
+                                                    "private" -> controller?.createNewPrivateChat()
+                                                    "assistants" -> showAssistantsSheet = true
+                                                    "memory" -> navigate(KiraRoute.Memory)
+                                                    "mcp" -> navigate(KiraRoute.Mcp)
+                                                    "t3" -> navigate(KiraRoute.Machines())
+                                                    "browser" -> controller?.openLiveBrowser()
+                                                    "voice" -> navigate(KiraRoute.Voice)
+                                                    "settings" -> openSubscreen(KiraRoute.Settings)
+                                                }
                                             }
                                         },
                                         resolveCitation = remember(controller) { { cite -> controller?.resolveCitation(cite) } },
@@ -720,38 +734,40 @@ fun KiraApp(
                                         onOpenAutomations = remember(controller) { { controller?.openAutomationsHub() } },
                                         onStopChatAutomation = remember(controller) { { did, rid -> controller?.toggleDaemonRoutineEnabled(did, rid, false) } },
                                         onSaveMessageAsScript = remember(controller) { { msg -> controller?.openSaveScriptFromMessage(msg) } },
-                                        onRichUiAction = { actionType, payload, label ->
-                                            val normalized = actionType.trim().lowercase()
-                                            when (normalized) {
-                                                "open_url", "url" -> {
-                                                    if (payload.startsWith("https://") || payload.startsWith("http://")) {
-                                                        runCatching { uriHandler.openUri(payload) }
+                                        onRichUiAction = remember(controller, uriHandler, rootClipboard, navigate) {
+                                            { actionType, payload, label ->
+                                                val normalized = actionType.trim().lowercase()
+                                                when (normalized) {
+                                                    "open_url", "url" -> {
+                                                        if (payload.startsWith("https://") || payload.startsWith("http://")) {
+                                                            runCatching { uriHandler.openUri(payload) }
+                                                        }
                                                     }
-                                                }
-                                                "copy" -> {
-                                                    if (payload.isNotBlank()) {
-                                                        rootClipboard.setText(androidx.compose.ui.text.AnnotatedString(payload))
+                                                    "copy" -> {
+                                                        if (payload.isNotBlank()) {
+                                                            rootClipboard.setText(androidx.compose.ui.text.AnnotatedString(payload))
+                                                        }
                                                     }
-                                                }
-                                                "open_sheet", "navigate", "open_route" -> when (payload.trim().lowercase()) {
-                                                    "automations", "scripts" -> controller?.openAutomationsHub()
-                                                    "settings" -> navigate(KiraRoute.Settings)
-                                                    "memory" -> navigate(KiraRoute.Memory)
-                                                    "workspaces", "machines" -> navigate(KiraRoute.Machines())
-                                                    "chats" -> navigate(KiraRoute.Chats)
+                                                    "open_sheet", "navigate", "open_route" -> when (payload.trim().lowercase()) {
+                                                        "automations", "scripts" -> controller?.openAutomationsHub()
+                                                        "settings" -> navigate(KiraRoute.Settings)
+                                                        "memory" -> navigate(KiraRoute.Memory)
+                                                        "workspaces", "machines" -> navigate(KiraRoute.Machines())
+                                                        "chats" -> navigate(KiraRoute.Chats)
+                                                        else -> Unit
+                                                    }
+                                                    "routine_action" -> {
+                                                        // Open Automations control center instead of sending an unintended chat prompt (P1-28).
+                                                        controller?.openAutomationsHub()
+                                                    }
+                                                    "send_prompt", "prompt", "reply" -> {
+                                                        val promptText = payload.trim().ifEmpty { label.trim() }
+                                                        if (promptText.isNotEmpty()) {
+                                                            controller?.sendMessageAsync(promptText)
+                                                        }
+                                                    }
                                                     else -> Unit
                                                 }
-                                                "routine_action" -> {
-                                                    // Open Automations control center instead of sending an unintended chat prompt (P1-28).
-                                                    controller?.openAutomationsHub()
-                                                }
-                                                "send_prompt", "prompt", "reply" -> {
-                                                    val promptText = payload.trim().ifEmpty { label.trim() }
-                                                    if (promptText.isNotEmpty()) {
-                                                        attachScope.launch { controller?.sendMessage(promptText) }
-                                                    }
-                                                }
-                                                else -> Unit
                                             }
                                         },
                                         onExportBugReportSlice = remember(controller, fileSaver) {
@@ -1718,9 +1734,8 @@ fun KiraApp(
                         .zIndex(20f)
                         .background(KiraLayers.canvas),
                 ) {
-                    RemoteBrowserCanvas(
-                        state = remoteBrowser,
-                        callbacks = object : RemoteBrowserCallbacks {
+                    val remoteBrowserCallbacks = remember(controller) {
+                        object : RemoteBrowserCallbacks {
                             override fun onTap(cssX: Double, cssY: Double) {
                                 controller?.remoteBrowserTap(cssX, cssY)
                             }
@@ -1748,7 +1763,11 @@ fun KiraApp(
                             override fun onDoneHandBack() {
                                 controller?.returnBrowserControl()
                             }
-                        },
+                        }
+                    }
+                    RemoteBrowserCanvas(
+                        state = remoteBrowser,
+                        callbacks = remoteBrowserCallbacks,
                     )
                 }
             }

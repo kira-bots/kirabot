@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -240,7 +241,6 @@ fun DaemonSetupSheet(
     var sshAuthKind by rememberSaveable { mutableStateOf(DaemonSshAuthKind.SSH_KEY) }
     var sshPrivateKey by remember { mutableStateOf("") }
     var sshPassword by remember { mutableStateOf("") }
-    var tofuConfirmed by remember { mutableStateOf(false) }
 
     // Tailscale tab state
     var tsHost by rememberSaveable { mutableStateOf("") }
@@ -254,13 +254,22 @@ fun DaemonSetupSheet(
     // Copy feedback state
     var copiedBlock by remember { mutableStateOf<String?>(null) }
 
-    // Reset TOFU confirmation whenever host/port changes away from the probed fingerprint.
+    // Reset TOFU confirmation whenever host/port/fingerprint changes without mutating state in composition.
     val parsedSshPort = sshPort.trim().toIntOrNull() ?: 22
     val matchingFingerprint = state.probedHostKey?.takeIf {
         it.host.equals(sshHost.trim(), ignoreCase = true) && it.port == parsedSshPort
     }
-    if (matchingFingerprint == null && tofuConfirmed) {
-        tofuConfirmed = false
+    var tofuConfirmed by remember(matchingFingerprint?.sha256Fingerprint, sshHost.trim(), parsedSshPort) {
+        mutableStateOf(false)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            sshPrivateKey = ""
+            sshPassword = ""
+            tsNonceOrUrl = ""
+            pairingUrl = ""
+        }
     }
 
     val focusManager = LocalFocusManager.current

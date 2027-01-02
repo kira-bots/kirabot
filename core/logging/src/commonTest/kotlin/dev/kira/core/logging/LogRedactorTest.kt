@@ -91,4 +91,73 @@ class LogRedactorTest {
         assertFalse(LogRedactor.isSensitiveKey("tokensIn"))
         assertFalse(LogRedactor.isSensitiveKey("durationMs"))
     }
+
+    @Test fun normalizesCamelCaseAndPrefixedSensitiveKeys() {
+        val sensitiveKeys = listOf(
+            "accessToken",
+            "refreshToken",
+            "apiKey",
+            "sshPassword",
+            "clientSecret",
+            "openai_api_key",
+            "auth_token",
+            "id_token",
+            "session_token",
+            "sessionId",
+            "db_password",
+            "webhook_secret",
+            "encryption_key",
+            "master_key",
+            "signing_key",
+            "proxy-authorization",
+            "x-auth-token",
+            "pairingCode",
+            "privateKey",
+            "credential",
+        )
+        for (key in sensitiveKeys) {
+            assertTrue(LogRedactor.isSensitiveKey(key), "Expected sensitive key: $key")
+        }
+
+        val safeKeys = listOf(
+            "tokensIn",
+            "tokensOut",
+            "tokensCached",
+            "maxTokens",
+            "promptTokens",
+            "completionTokens",
+            "tokenCount",
+            "durationMs",
+            "dedupeKey",
+            "cacheKey",
+            "status",
+        )
+        for (key in safeKeys) {
+            assertFalse(LogRedactor.isSensitiveKey(key), "False positive on safe key: $key")
+        }
+    }
+
+    @Test fun redactsExpandedUrlsHeadersFragmentsJsonAndProviderSecrets() {
+        val samples = listOf(
+            "proxy http://admin:hunter2secret@10.0.0.1:8080/api" to "hunter2secret",
+            "redirect https://app.example/cb#access_token=oauth_frag_tok_123&id_token=id_frag_456" to "oauth_frag_tok_123",
+            """{"access_token":"opaque_tok_987","apiKey":"custom_key_654"}""" to "opaque_tok_987",
+            """password="correct horse battery staple" user=alice""" to "battery staple",
+            "Authorization: Token custom_scheme_tok_555" to "custom_scheme_tok_555",
+            "Proxy-Authorization: Basic dXNlcjpwYXNzMTIz" to "dXNlcjpwYXNzMTIz",
+            """{"pairing_code":"ABCD-9876"}""" to "ABCD-9876",
+            "Cookie: name=O'Brien; sid=cookie_after_apostrophe_99" to "cookie_after_apostrophe_99",
+            "AWS STS " + tok("AS", "IA", "IOSFODNN7EXAMPLE") to tok("AS", "IA", "IOSFODNN7EXAMPLE"),
+            "Stripe " + tok("sk_", "live_", "1234567890abcdef1234") to tok("sk_", "live_", "1234567890abcdef1234"),
+            "GH PAT " + tok("github_", "pat_", "11ABCDEF1234567890_abcdef123456") to tok("github_", "pat_", "11ABCDEF1234567890_abcdef123456"),
+            "Truncated " + tok("-----BEGIN ", "PRIVATE KEY----- MIIEvQIBADANBgkqhkiG9w0") to "MIIEvQIBADANBgkqhkiG9w0",
+        )
+        for ((sample, secret) in samples) {
+            assertTrue(LogRedactor.containsSensitivePattern(sample), "Expected match in: $sample")
+            val redacted = LogRedactor.redact(sample)
+            assertFalse(secret in redacted, "Secret '$secret' leaked in: $redacted")
+            assertFalse(LogRedactor.containsSensitivePattern(redacted), "Sensitive pattern remained in: $redacted")
+            assertEquals(redacted, LogRedactor.redact(redacted), "Redaction not idempotent for: $sample")
+        }
+    }
 }

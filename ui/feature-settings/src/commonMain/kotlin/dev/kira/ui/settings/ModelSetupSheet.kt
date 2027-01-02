@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +63,7 @@ import dev.kira.ui.designsystem.resources.save_provider
 import dev.kira.ui.designsystem.resources.server_base_url
 import dev.kira.ui.designsystem.resources.your_api_key_is_stored_in
 import dev.kira.ui.kit.theme.Kira
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
@@ -114,6 +116,10 @@ fun ModelSetupSheet(
     var failed by remember { mutableStateOf(false) }
     val compatible = provider == ModelProvider.COMPATIBLE
     val canSave = modelId.isNotBlank() && (if (compatible) endpoint.isNotBlank() else apiKey.isNotBlank())
+
+    DisposableEffect(Unit) {
+        onDispose { apiKey = "" }
+    }
 
     KiraSheet(
         onDismiss = { if (!saving) onDismiss() },
@@ -191,21 +197,23 @@ fun ModelSetupSheet(
                         size = 16.dp,
                     )
                 }
-                KiraMenu(
-                    expanded = showProviders,
-                    onDismiss = { showProviders = false },
-                    items = ModelProvider.entries.map { item ->
-                        KiraMenuItem(item.label, testTag = "model.provider.${item.name.lowercase()}", onClick = {
-                            provider = item
-                            endpoint = ""
-                            apiKey = ""
-                            modelId = if (item == ModelProvider.OPENCODE_GO) "deepseek-v4.1-flash" else ""
-                            liveModelId = ""
-                            transcriptionModelId = ""
-                            failed = false
-                        })
-                    },
-                )
+                if (showProviders) {
+                    KiraMenu(
+                        expanded = true,
+                        onDismiss = { showProviders = false },
+                        items = ModelProvider.entries.map { item ->
+                            KiraMenuItem(item.label, testTag = "model.provider.${item.name.lowercase()}", onClick = {
+                                provider = item
+                                endpoint = ""
+                                apiKey = ""
+                                modelId = if (item == ModelProvider.OPENCODE_GO) "deepseek-v4.1-flash" else ""
+                                liveModelId = ""
+                                transcriptionModelId = ""
+                                failed = false
+                            })
+                        },
+                    )
+                }
             }
             if (compatible) {
                 KiraTextField(
@@ -276,22 +284,39 @@ fun ModelSetupSheet(
             Spacer(Modifier.height(2.dp))
             KiraButton(
                 text = stringResource(Res.string.save_provider),
-                enabled = canSave,
+                enabled = canSave && !saving,
                 busy = saving,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp).testTag("model.save"),
                 onClick = {
-                    saving = true
-                    failed = false
-                    scope.launch {
-                        val saved = onSave(ModelSetupInput(
-                                provider, endpoint.trim(), apiKey, modelId.trim(), liveModelId.trim(), transcriptionModelId.trim(),
-                            ))
-                        saving = false
-                        if (saved) {
-                            apiKey = ""
-                            close()
-                        } else {
-                            failed = true
+                    if (!saving) {
+                        saving = true
+                        failed = false
+                        scope.launch {
+                            var saved = false
+                            try {
+                                saved = onSave(
+                                    ModelSetupInput(
+                                        provider,
+                                        endpoint.trim(),
+                                        apiKey,
+                                        modelId.trim(),
+                                        liveModelId.trim(),
+                                        transcriptionModelId.trim(),
+                                    ),
+                                )
+                                if (saved) {
+                                    apiKey = ""
+                                    close()
+                                } else {
+                                    failed = true
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                                failed = true
+                            } finally {
+                                if (!saved) saving = false
+                            }
                         }
                     }
                 },

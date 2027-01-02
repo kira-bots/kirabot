@@ -1,8 +1,12 @@
 package dev.kira.app.di
 
 import dev.kira.platform.pdf.PdfExtractor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * The text of a PDF attachment, extracted on the device (T-R1-CORE-02, Issue #134), for a model that cannot read the
@@ -16,15 +20,45 @@ import kotlinx.coroutines.sync.withLock
 internal class PdfTextCache(private val capacity: Int = 8) {
     private val lock = Mutex()
     private val recent = LinkedHashMap<String, String?>()
+    private val inFlight = HashMap<String, CompletableDeferred<String?>>()
 
-    suspend fun textOf(sha256: String, bytes: ByteArray): String? = lock.withLock {
-        if (recent.containsKey(sha256)) {
-            return@withLock recent.remove(sha256).also { recent[sha256] = it }
+    suspend fun textOf(sha256: String, bytes: ByteArray): String? {
+        var owner: CompletableDeferred<String?>? = null
+        val waiter: CompletableDeferred<String?> = lock.withLock {
+            if (recent.containsKey(sha256)) {
+                val hit = recent.remove(sha256)
+                recent[sha256] = hit
+                return hit
+            }
+            inFlight[sha256] ?: CompletableDeferred<String?>().also { created ->
+                inFlight[sha256] = created
+                owner = created
+            }
         }
-        val text = extract(bytes)
-        recent[sha256] = text
-        while (recent.size > capacity) recent.remove(recent.keys.first())
-        text
+        val mine = owner ?: return waiter.await()
+        return try {
+            val text = withContext(Dispatchers.Default) { extract(bytes) }
+            lock.withLock {
+                if (inFlight[sha256] === mine) inFlight.remove(sha256)
+                recent.remove(sha256)
+                recent[sha256] = text
+                while (recent.size > capacity) recent.remove(recent.keys.first())
+            }
+            mine.complete(text)
+            text
+        } catch (ce: CancellationException) {
+            lock.withLock {
+                if (inFlight[sha256] === mine) inFlight.remove(sha256)
+            }
+            mine.cancel(ce)
+            throw ce
+        } catch (t: Throwable) {
+            lock.withLock {
+                if (inFlight[sha256] === mine) inFlight.remove(sha256)
+            }
+            mine.completeExceptionally(t)
+            throw t
+        }
     }
 
     companion object {

@@ -183,6 +183,7 @@ class KiraStoreOpener(
                 return StoreOpenResult.NewerSchema(version, schema.version)
             }
             val db = KiraDatabase(open)
+            ensurePerformanceIndexes(open)
             val identity = recordMeta(db, migratedFrom != null || created)
             val store = KiraStore(open, db, identity, clock, ids, report = null, onSlowQuery = onSlowQuery)
             store.spaces.ensurePersonal()
@@ -212,11 +213,37 @@ class KiraStoreOpener(
         identity
     }
 
+    /**
+     * Ensures secondary indexes exist on already-upgraded v6 stores (zero writes when already present).
+     */
+    private fun ensurePerformanceIndexes(driver: SqlDriver) {
+        val present = driver.queryString(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'mcp_tool_policy_by_server_tool'",
+        )?.toLongOrNull() ?: 0L
+        if (present > 0L) return
+        for (ddl in PERFORMANCE_INDEX_DDL) {
+            driver.execute(null, ddl, 0)
+        }
+    }
+
     companion object {
         const val DEFAULT_NAME = "kira.db"
 
         /** Marks a copy of a store whose key was lost, kept beside the new store (#128). */
         const val UNREADABLE_INFIX = ".unreadable-"
         private const val DONE_JOB_RETENTION_MILLIS = 7L * 24 * 60 * 60 * 1000
+        private val PERFORMANCE_INDEX_DDL = listOf(
+            "CREATE INDEX IF NOT EXISTS run_by_active_state ON run(state) WHERE state IN ('running', 'waiting_approval')",
+            "CREATE INDEX IF NOT EXISTS tool_call_by_run ON tool_call(run_id, created_at, id)",
+            "CREATE INDEX IF NOT EXISTS tool_call_by_active_status ON tool_call(status) WHERE status IN ('pending', 'running')",
+            "CREATE INDEX IF NOT EXISTS usage_record_by_time ON usage_record(created_at DESC, id DESC)",
+            "CREATE INDEX IF NOT EXISTS usage_record_by_trigger ON usage_record(trigger_message_id, created_at, id) WHERE trigger_message_id IS NOT NULL",
+            "CREATE INDEX IF NOT EXISTS message_by_parent ON message(parent_id) WHERE parent_id IS NOT NULL",
+            "CREATE INDEX IF NOT EXISTS message_part_by_ref ON message_part(space_id, ref, kind) WHERE ref IS NOT NULL",
+            "CREATE INDEX IF NOT EXISTS attachment_by_sha256 ON attachment(sha256)",
+            "CREATE INDEX IF NOT EXISTS standing_rule_by_space_tool ON standing_rule(space_id, tool, expires_at)",
+            "CREATE INDEX IF NOT EXISTS notification_log_by_scheduled ON notification_log(scheduled_at DESC)",
+            "CREATE INDEX IF NOT EXISTS mcp_tool_policy_by_server_tool ON mcp_tool_policy(server_id, tool_name)",
+        )
     }
 }

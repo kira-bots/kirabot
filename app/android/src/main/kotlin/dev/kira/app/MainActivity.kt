@@ -53,8 +53,11 @@ import java.io.InputStream
 import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
@@ -451,8 +454,21 @@ class MainActivity : FragmentActivity() {
     private fun handleShareIntent(intent: Intent?, bridge: ShareIntakeBridge) {
         if (intent?.action != Intent.ACTION_SEND && intent?.action != Intent.ACTION_SEND_MULTIPLE) return
         val context = applicationContext
-        Thread({ bridge.submitAll(AndroidShareIntake.parseIntent(context, intent)) }, "kira-share-in").start()
+        shareIntakeScope.launch {
+            val items = try {
+                AndroidShareIntake.parseIntentAsync(context, intent)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (items.isNotEmpty()) {
+                bridge.submitAll(items)
+            }
+        }
     }
+
+    private val shareIntakeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun InputStream.readAtMost(limit: Int): ByteArray {
         val out = ByteArrayOutputStream()

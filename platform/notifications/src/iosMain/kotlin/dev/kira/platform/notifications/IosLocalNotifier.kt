@@ -9,6 +9,8 @@ import dev.kira.domain.notifications.NotificationPriority
 import dev.kira.domain.notifications.QuietHoursPolicy
 import dev.kira.domain.notifications.ScheduledOsNotification
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import platform.UserNotifications.UNAuthorizationStatusAuthorized
 import platform.UserNotifications.UNAuthorizationStatusDenied
 import platform.UserNotifications.UNAuthorizationStatusProvisional
@@ -26,6 +28,7 @@ class IosLocalNotifier(
     private val clock: KiraClock = KiraClock.System,
 ) : LocalNotifierPort {
     private val center get() = UNUserNotificationCenter.currentNotificationCenter()
+    private val scheduleMutex = Mutex()
 
     private fun buildContent(item: ScheduledOsNotification): UNMutableNotificationContent =
         UNMutableNotificationContent().apply {
@@ -82,9 +85,25 @@ class IosLocalNotifier(
         }
     }
 
-    override suspend fun replaceScheduled(items: List<ScheduledOsNotification>): Outcome<Int> {
-        center.removeAllPendingNotificationRequests()
+    override suspend fun replaceScheduled(items: List<ScheduledOsNotification>): Outcome<Int> = scheduleMutex.withLock {
         val capped = items.take(maxPendingSlots)
+        val desiredIds = capped.mapTo(HashSet(capped.size)) { it.id }
+        // Query currently pending identifiers and remove ONLY obsolete IDs rather than calling async
+        // removeAllPendingNotificationRequests() (which races on Apple's internal XPC queue and can
+        // silently wipe requests added immediately afterward). Existing IDs are replaced atomically
+        // by addNotificationRequest below.
+        val existingIds = suspendCancellableCoroutine<List<String>> { cont ->
+            center.getPendingNotificationRequestsWithCompletionHandler { list ->
+                val ids = list.orEmpty().mapNotNull { entry ->
+                    (entry as? UNNotificationRequest)?.identifier
+                }
+                if (cont.isActive) cont.resume(ids)
+            }
+        }
+        val staleIds = existingIds.filter { it !in desiredIds }
+        if (staleIds.isNotEmpty()) {
+            center.removePendingNotificationRequestsWithIdentifiers(staleIds)
+        }
         val now = clock.nowMillis()
         var added = 0
         for (item in capped) {
@@ -97,13 +116,13 @@ class IosLocalNotifier(
                     if (cont.isActive) cont.resume(nsError?.localizedDescription)
                 }
             }
-            if (err != null) return Outcome.Failure(KiraError.Storage("UNUserNotificationCenter error: $err"))
+            if (err != null) return@withLock Outcome.Failure(KiraError.Storage("UNUserNotificationCenter error: $err"))
             added++
         }
-        return Outcome.Success(added)
+        Outcome.Success(added)
     }
 
-    override suspend fun cancelAll() {
+    override suspend fun cancelAll() = scheduleMutex.withLock {
         center.removeAllPendingNotificationRequests()
     }
 

@@ -418,7 +418,13 @@ class RestoreScope internal constructor(private val scope: WriteScope) {
             epoch = identity.epoch,
         )
         if (extractedTextRef != null) {
-            db.messageQueries.setAttachmentExtractedText(extractedTextRef, pages, now, cleanSha)
+            db.messageQueries.setAttachmentExtractedText(
+                extracted_text_ref = extractedTextRef,
+                pages = pages,
+                now = now,
+                space_id = spaceId,
+                sha256 = cleanSha,
+            )
         }
     }
 

@@ -451,7 +451,13 @@ class AttachmentStore(
                         epoch = identity.epoch,
                     )
                     if (extractedText != null) {
-                        db.messageQueries.setAttachmentExtractedText(extractedText, pages?.toLong(), clock.nowMillis(), sha256)
+                        db.messageQueries.setAttachmentExtractedText(
+                            extracted_text_ref = extractedText,
+                            pages = pages?.toLong(),
+                            now = clock.nowMillis(),
+                            space_id = spaceId,
+                            sha256 = sha256,
+                        )
                     }
                     event(spaceId, "attachment", sha256, "create", buildJsonObject {
                         put("mime", mimeType)

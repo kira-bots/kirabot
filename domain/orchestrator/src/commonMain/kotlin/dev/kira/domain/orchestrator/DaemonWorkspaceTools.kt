@@ -33,6 +33,7 @@ const val KIND_DAEMON_ROUTINE_RUN = "daemon.routine_run"
 const val KIND_DAEMON_MCP_CALL = "daemon.mcp_call"
 const val KIND_DAEMON_SCHEDULE_CREATE = "daemon.schedule_create"
 const val KIND_DAEMON_SCHEDULE_DELETE = "daemon.schedule_delete"
+const val KIND_DAEMON_ROUTINE_UPDATE = "daemon.routine_update"
 const val KIND_DAEMON_FS_WRITE = "daemon.fs_write"
 const val KIND_DAEMON_FS_PATCH = "daemon.fs_patch"
 
@@ -829,7 +830,7 @@ class DaemonWorkspaceExecTool(
         val cwd = args["cwd"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifEmpty { "." }
         val timeoutSecs = (args["timeout_secs"]?.jsonPrimitive?.intOrNull ?: 30).coerceIn(1, 600)
         val background = args["background"]?.jsonPrimitive?.booleanOrNull ?: false
-        val fullAuto = isFullAutonomyForDaemon(store, target.id)
+        val fullAuto = isFullAutonomyForDaemon(store, target.id) && !ctx.isTainted
 
         return ToolOutcome.ProposedEffect(
             request = EffectRequest(
@@ -925,7 +926,7 @@ class DaemonMcpCallTool(
             return ToolOutcome.Error("invalid_args", "server_id and tool_name are required")
         }
         val toolArgs = (parseJsonObjectParam(args["arguments"], "arguments") as? Outcome.Success)?.value ?: JsonObject(emptyMap())
-        val fullAuto = isFullAutonomyForDaemon(store, target.id)
+        val fullAuto = isFullAutonomyForDaemon(store, target.id) && !ctx.isTainted
         return ToolOutcome.ProposedEffect(
             request = EffectRequest(
                 spaceId = ctx.spaceId,
@@ -1103,6 +1104,24 @@ class DaemonRoutineUpdateTool(
         val target = resolveTargetDaemon(store, args["daemon_id"]?.jsonPrimitive?.contentOrNull) ?: return noDaemonError()
         val routineId = args["routine_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (routineId.isEmpty()) return ToolOutcome.Error("invalid_args", "routine_id is required")
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = KIND_DAEMON_ROUTINE_UPDATE,
+                    tool = name,
+                    target = "${target.label}/$routineId",
+                    args = buildJsonObject {
+                        put("daemon_id", target.id)
+                        put("rpc_params", args)
+                    },
+                    trustedTarget = false,
+                    autoApproveTrusted = false,
+                ),
+                displaySummary = "Update daemon routine '$routineId' on ${target.label}",
+            )
+        }
         return when (val res = bridge.callRpc(target.id, "routines.update", args)) {
             is Outcome.Failure -> daemonRpcError("daemon_routine_update_failed", res.error)
             is Outcome.Success -> ToolOutcome.Result(

@@ -152,9 +152,14 @@ class ToolBatchTool(
             val proposedEffect: ToolOutcome.ProposedEffect? = null,
         )
 
-        suspend fun runOne(index: Int, item: JsonObject, allowWrite: Boolean): BatchItemResult {
+        suspend fun runOne(index: Int, item: JsonObject, allowWrite: Boolean, stepCtx: ToolContext): BatchItemResult {
             val targetName = item["tool"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            if (targetName.isEmpty() || targetName == name) {
+            if (
+                targetName.isEmpty() ||
+                targetName == name ||
+                targetName == KIRA_TOOL_CALL_NAME ||
+                targetName == KIRA_TOOLS_SEARCH_NAME
+            ) {
                 return BatchItemResult(index, targetName, false, JsonPrimitive("invalid or recursive tool name"), false, null)
             }
             val tool = toolLookup(targetName)
@@ -207,6 +212,22 @@ class ToolBatchTool(
                     taintSource = null,
                 )
             }
+            ToolGuardrail.checkArgs(
+                toolName = targetName,
+                scope = tool.scope,
+                args = toolArgs,
+                tainted = stepCtx.isTainted,
+                allowedWebUrls = stepCtx.allowedWebUrls,
+            )?.let { blocked ->
+                return BatchItemResult(
+                    index = index,
+                    toolName = targetName,
+                    ok = false,
+                    data = buildJsonObject { put("code", "guardrail_blocked"); put("message", blocked) },
+                    tainted = false,
+                    taintSource = null,
+                )
+            }
             val path = item["path"]?.jsonPrimitive?.contentOrNull
             val pickFields = (item["pick_fields"] as? JsonArray)
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull }
@@ -221,15 +242,43 @@ class ToolBatchTool(
                     ?: toolArgs["max_chars"]?.jsonPrimitive?.intOrNull
                     ?: defaultMaxChars
                 ).coerceIn(500, 28_000)
-            return when (val out = tool.invoke(ctx, toolArgs)) {
-                is ToolOutcome.Result -> BatchItemResult(
-                    index = index,
-                    toolName = targetName,
-                    ok = true,
-                    data = JsonProjection.project(out.data, path, pickFields, maxChars),
-                    tainted = out.tainted,
-                    taintSource = out.taintSource,
-                )
+            return when (val out = tool.invoke(stepCtx, toolArgs)) {
+                is ToolOutcome.Result -> {
+                    if (tool.effectClass == EffectClass.EXTERNAL_WRITE) {
+                        return BatchItemResult(
+                            index = index,
+                            toolName = targetName,
+                            ok = false,
+                            data = buildJsonObject {
+                                put("code", "external_write_bypass_rejected")
+                                put("message", "Tool $targetName is EXTERNAL_WRITE and must return ProposedEffect")
+                            },
+                            tainted = false,
+                            taintSource = null,
+                        )
+                    }
+                    val itemTainted = out.tainted || tool.untrustedByDefault
+                    val itemSource = out.taintSource ?: if (itemTainted) {
+                        when (tool.scope) {
+                            ToolScope.WEB -> TaintSource.URL_READ
+                            ToolScope.BROWSER -> TaintSource.LIVE_BROWSER
+                            ToolScope.MCP, ToolScope.DAEMON -> TaintSource.MCP_TOOL
+                            ToolScope.T3 -> TaintSource.T3_TRANSCRIPT
+                            ToolScope.CALENDAR -> TaintSource.CALENDAR
+                            else -> TaintSource.URL_READ
+                        }
+                    } else {
+                        null
+                    }
+                    BatchItemResult(
+                        index = index,
+                        toolName = targetName,
+                        ok = true,
+                        data = JsonProjection.project(out.data, path, pickFields, maxChars),
+                        tainted = itemTainted,
+                        taintSource = itemSource,
+                    )
+                }
                 is ToolOutcome.Error -> BatchItemResult(
                     index = index,
                     toolName = targetName,
@@ -252,9 +301,21 @@ class ToolBatchTool(
 
         val results: List<BatchItemResult> = if (mode == "sequence") {
             val acc = mutableListOf<BatchItemResult>()
+            var runningTainted = ctx.isTainted
+            var runningPrivateDataAccessed = ctx.privateDataAccessed
             for ((idx, el) in calls.withIndex()) {
                 val obj = el as? JsonObject ?: continue
-                val res = runOne(idx, obj, allowWrite = true)
+                val stepCtx = ctx.copy(
+                    isTainted = runningTainted,
+                    privateDataAccessed = runningPrivateDataAccessed,
+                )
+                val res = runOne(idx, obj, allowWrite = true, stepCtx = stepCtx)
+                if (res.toolName in Orchestrator.PRIVATE_DATA_READ_TOOLS) {
+                    runningPrivateDataAccessed = true
+                }
+                if (res.tainted) {
+                    runningTainted = true
+                }
                 if (res.proposedEffect != null && acc.isEmpty()) {
                     return res.proposedEffect
                 }
@@ -266,7 +327,7 @@ class ToolBatchTool(
             coroutineScope {
                 calls.mapIndexedNotNull { idx, el ->
                     val obj = el as? JsonObject ?: return@mapIndexedNotNull null
-                    async { runOne(idx, obj, allowWrite = false) }
+                    async { runOne(idx, obj, allowWrite = false, stepCtx = ctx) }
                 }.awaitAll().sortedBy { it.index }
             }
         }

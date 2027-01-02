@@ -17,15 +17,33 @@ data class LogEntry(
  * leaves a caller or enters the diagnostics ring buffer (T-R1-SEC-02, AT-DIAG-02).
  */
 object LogRedactor {
+    private const val KV_SECRET_KEY_PATTERN =
+        "(?:x-api-key|x-goog-api-key|x-auth-token|x-kira-signature|x-kira-debug-token|" +
+            "password|passwd|passphrase|ssh_password|sshPassword|db_password|dbPassword|" +
+            "secret|secret_key|secretKey|secret_key_hex|secretKeyHex|secret_value|secretValue|" +
+            "client_secret|clientSecret|webhook_secret|webhookSecret|" +
+            "api_key|apiKey|apikey|openai_api_key|anthropic_api_key|gemini_api_key|" +
+            "access_token|accessToken|refresh_token|refreshToken|id_token|idToken|" +
+            "session_token|sessionToken|auth_token|authToken|bearer_token|bearerToken|token|" +
+            "private_key|privateKey|encryption_key|encryptionKey|master_key|masterKey|signing_key|signingKey|" +
+            "pairingNonce|pairing_nonce|credential)"
+
     private val RULES: List<Pair<Regex, String>> = listOf(
-        // PEM private key blocks
-        Regex("""-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----""") to "[REDACTED:PRIVATE_KEY]",
-        // JWTs
-        Regex("""\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b""") to "[REDACTED:JWT]",
-        // Authorization Bearer / Basic headers
+        // PEM private key blocks (complete and truncated/escaped, including PGP)
+        Regex("""-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----""") to "[REDACTED:PRIVATE_KEY]",
+        Regex("""-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[^\r\n"']*""") to "[REDACTED:PRIVATE_KEY]",
+        // JWTs and 5-part JWEs
+        Regex("""\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})?=*\b""") to "[REDACTED:JWT]",
+        // Embedded URL basic-auth credentials (https://user:pass@host)
+        Regex("""(?i)\b(https?|wss?|ftp|ssh)://([^:@/\s"'<>]+):(?!\[REDACTED\b)([^@/\s"'<>]+)@""") to "$1://$2:[REDACTED:CREDENTIAL]@",
+        // Authorization / Proxy-Authorization headers (quoted and unquoted, any scheme)
+        Regex("""(?i)\b(proxy-authorization|authorization)["']?[ \t]*[:=][ \t]*"(?!\[REDACTED\b)(?:[^"\\\r\n]|\\.)+"""") to "$1=[REDACTED]",
+        Regex("""(?i)\b(proxy-authorization|authorization)["']?[ \t]*[:=][ \t]*'(?!\[REDACTED\b)(?:[^'\\\r\n]|\\.)+'""") to "$1=[REDACTED]",
+        Regex("""(?i)\b(proxy-authorization|authorization)[ \t]*[:=][ \t]*(?!\[REDACTED\b)(?:(?:bearer|basic|token|apikey|digest|aws4-hmac-sha256)[ \t]+)?[^\s,"';}\])]+""") to "$1=[REDACTED]",
+        // Standalone Authorization Bearer / Basic headers
         Regex("""(?i)\b(bearer|basic)[ \t]+(?!\[REDACTED\b)[A-Za-z0-9._~+/=-]{8,}""") to "$1 [REDACTED:TOKEN]",
         // Provider & platform API keys / OAuth tokens (Issue #31)
-        Regex("""\bsk-(?:ant-|proj-|or-v1-)?[A-Za-z0-9_-]{12,}\b""") to "[REDACTED:API_KEY]",
+        Regex("""\b(?:sk-(?:ant-|proj-|or-v1-)?|sk_(?:live|test)_|rk_(?:live|test)_)[A-Za-z0-9_-]{12,}\b""") to "[REDACTED:API_KEY]",
         Regex("""\bAIza[0-9A-Za-z_-]{20,}\b""") to "[REDACTED:API_KEY]",
         Regex("""\bya29\.[A-Za-z0-9._-]{16,}""") to "[REDACTED:OAUTH_TOKEN]",
         Regex("""(?:^|(?<=[\s:=,"']))1//[A-Za-z0-9._-]{16,}""") to "[REDACTED:REFRESH_TOKEN]",
@@ -33,19 +51,22 @@ object LogRedactor {
         Regex("""\bxai-[A-Za-z0-9_-]{16,}\b""") to "[REDACTED:API_KEY]",
         Regex("""\bhf_[A-Za-z0-9]{16,}\b""") to "[REDACTED:API_KEY]",
         Regex("""\bxox[abprs]-[A-Za-z0-9-]{10,}\b""") to "[REDACTED:TOKEN]",
-        Regex("""\bAKIA[0-9A-Z]{16}\b""") to "[REDACTED:AWS_KEY]",
-        Regex("""\bgh[pousr]_[A-Za-z0-9]{16,}\b""") to "[REDACTED:TOKEN]",
+        Regex("""\b(?:AKIA|ASIA)[0-9A-Z]{16}\b""") to "[REDACTED:AWS_KEY]",
+        Regex("""\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{22,})\b""") to "[REDACTED:TOKEN]",
         Regex("""\bek_[A-Za-z0-9_-]{12,}\b""") to "[REDACTED:EPHEMERAL_KEY]",
+        Regex("""\b\d{8,10}:[A-Za-z0-9_-]{35}\b""") to "[REDACTED:TOKEN]",
         // Cookie / Set-Cookie headers (quoted JSON/kv values and raw HTTP header values)
-        Regex("""(?i)\b(set-cookie|cookie)["']?[ \t]*[:=][ \t]*"(?!\[REDACTED\b)[^"\r\n]+"""") to "$1=[REDACTED:COOKIE]",
-        Regex("""(?i)\b(set-cookie|cookie)["']?[ \t]*[:=][ \t]*'(?!\[REDACTED\b)[^'\r\n]+'""") to "$1=[REDACTED:COOKIE]",
-        Regex("""(?i)\b(set-cookie|cookie)[ \t]*[:=][ \t]*(?!\[REDACTED\b)[^\r\n"']+""") to "$1=[REDACTED:COOKIE]",
-        // Query-string secrets (including kira://pair?nonce=...)
-        Regex("""(?i)([?&](?:api_?key|token|access_token|refresh_token|secret|password|code|nonce)=)(?!\[REDACTED\b)[^&\s"'`}\])]+""") to "$1[REDACTED]",
-        // Key-value / header secrets
-        Regex("""(?i)\b(x-api-key|x-goog-api-key|x-kira-signature|x-kira-debug-token|authorization|password|passphrase|secret_key|secret_key_hex|secretKeyHex|secret_value|client_secret|ssh_password|bearer_token|pairingNonce|pairing_nonce)["']?[ \t]*[:=][ \t]*["']?(?!\[REDACTED\b)[^\s,"';}\])]+["']?""") to "$1=[REDACTED]",
-        // Pairing codes (6-12 alphanumeric grouped with hyphen, e.g. ABCD-1234 or 123-456)
-        Regex("""(?i)\b(pairing[_\s-]?code[ \t]*[:=][ \t]*)(?!\[REDACTED\b)[A-Z0-9-]{6,16}\b""") to "$1[REDACTED:PAIRING_CODE]",
+        Regex("""(?i)\b(set-cookie|cookie)["']?[ \t]*[:=][ \t]*"(?!\[REDACTED\b)(?:[^"\\\r\n]|\\.)+"""") to "$1=[REDACTED:COOKIE]",
+        Regex("""(?i)\b(set-cookie|cookie)["']?[ \t]*[:=][ \t]*'(?!\[REDACTED\b)(?:[^'\\\r\n]|\\.)+'""") to "$1=[REDACTED:COOKIE]",
+        Regex("""(?i)\b(set-cookie|cookie)[ \t]*[:=][ \t]*(?!\[REDACTED\b)[^\r\n"]+""") to "$1=[REDACTED:COOKIE]",
+        // Query-string & OAuth fragment secrets (including kira://pair?nonce=... and #access_token=...)
+        Regex("""(?i)([?&#](?:api_?key|token|access_token|refresh_token|id_token|session_token|session_id|secret|client_secret|password|code|nonce|sig|signature|auth|x-amz-signature|x-amz-security-token|x-amz-credential)=)(?!\[REDACTED\b)[^&#\s"'`}\])]+""") to "$1[REDACTED]",
+        // Key-value / header secrets (multi-word quoted and unquoted)
+        Regex("""(?i)\b($KV_SECRET_KEY_PATTERN)["']?[ \t]*[:=][ \t]*"(?!\[REDACTED\b)(?:[^"\\\r\n]|\\.)+"""") to "$1=[REDACTED]",
+        Regex("""(?i)\b($KV_SECRET_KEY_PATTERN)["']?[ \t]*[:=][ \t]*'(?!\[REDACTED\b)(?:[^'\\\r\n]|\\.)+'""") to "$1=[REDACTED]",
+        Regex("""(?i)\b($KV_SECRET_KEY_PATTERN)["']?[ \t]*[:=][ \t]*(?!\[REDACTED\b)(?!["'])[^\s,"';}\])]+""") to "$1=[REDACTED]",
+        // Pairing codes (6-16 alphanumeric grouped with hyphen, plain or JSON-quoted)
+        Regex("""(?i)\b(pairing[_\s-]?code)["']?[ \t]*[:=][ \t]*["']?(?!\[REDACTED\b)[A-Z0-9-]{6,16}\b["']?""") to "$1=[REDACTED:PAIRING_CODE]",
         // Email addresses
         Regex("""\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b""") to "[REDACTED:EMAIL]",
         // Phone numbers (international E.164 and formatted national numbers)
@@ -53,35 +74,43 @@ object LogRedactor {
         Regex("""(?<!\w)\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\w)""") to "[REDACTED:PHONE]",
     )
 
-    private val SENSITIVE_KEYS: Set<String> = setOf(
-        "x-api-key",
-        "x-goog-api-key",
-        "x-kira-signature",
-        "x-kira-debug-token",
-        "authorization",
+    private val SAFE_NON_SECRET_KEYS: Set<String> = setOf(
+        "tokensin",
+        "tokensout",
+        "tokenscached",
+        "tokenscachewrite",
+        "tokensreasoning",
+        "maxtokens",
+        "prompttokens",
+        "completiontokens",
+        "totaltokens",
+        "tokencount",
+        "tokenlimit",
+        "tokenbudget",
+        "durationms",
+        "durms",
+    )
+
+    private val SENSITIVE_KEY_STEMS: List<String> = listOf(
         "password",
+        "passwd",
         "passphrase",
         "secret",
-        "secret_key",
-        "secret_key_hex",
-        "secretkeyhex",
-        "secret_value",
-        "client_secret",
-        "ssh_password",
-        "bearer_token",
-        "access_token",
-        "refresh_token",
-        "api_key",
-        "apikey",
         "token",
-        "nonce",
-        "pairingnonce",
-        "pairing_nonce",
-        "pairing_code",
-        "pairingcode",
+        "apikey",
+        "privatekey",
+        "encryptionkey",
+        "masterkey",
+        "signingkey",
+        "storekey",
         "cookie",
-        "set-cookie",
-        "private_key",
+        "authorization",
+        "signature",
+        "nonce",
+        "pairingcode",
+        "credential",
+        "jwt",
+        "sessionid",
     )
 
     fun redact(input: String): String {
@@ -93,8 +122,24 @@ object LogRedactor {
         return out
     }
 
-    /** Returns true when a structured log [key] names a secret/credential whose value must always be redacted. */
-    fun isSensitiveKey(key: String): Boolean = key.trim().lowercase() in SENSITIVE_KEYS
+    /**
+     * Returns true when a structured log [key] names a secret/credential whose value must always be redacted.
+     * Normalizes camelCase, snake_case, kebab-case, and prefixed/suffixed variants while exempting token counters.
+     */
+    fun isSensitiveKey(key: String): Boolean {
+        val norm = normalizeKey(key)
+        if (norm.isEmpty() || norm in SAFE_NON_SECRET_KEYS) return false
+        return SENSITIVE_KEY_STEMS.any { stem -> stem in norm }
+    }
+
+    private fun normalizeKey(key: String): String = buildString(key.length) {
+        for (i in 0 until key.length) {
+            val ch = key[i]
+            if (ch != '-' && ch != '_' && ch != '.' && !ch.isWhitespace()) {
+                append(ch.lowercaseChar())
+            }
+        }
+    }
 
     /**
      * Returns true when [text] still matches any secret/PII pattern (used as a fail-closed gate

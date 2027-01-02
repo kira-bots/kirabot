@@ -145,12 +145,13 @@ internal fun MessageActionHost(
     val next = if (hasVersions) message.versions.getOrNull(index + 1) else null
     val previousLabel = stringResource(Res.string.chat_previous_version)
     val nextLabel = stringResource(Res.string.chat_next_version)
-    val canCopy = message.text.isNotBlank() && message.stateLabel != "streaming"
+    val isMessageStreaming = isStreamingMessageState(message.stateLabel)
+    val canCopy = message.text.isNotBlank() && !isMessageStreaming
     val canReadAloud = !message.isUser && canCopy && onReadAloud != null
     val readAloudLabel = stringResource(if (readingAloud) Res.string.chat_stop_reading else Res.string.chat_read_aloud)
     val deleteLabel = stringResource(Res.string.chat_delete_message)
     val canModify = enabled && message.canModify
-    val canDelete = enabled && onDelete != null && message.stateLabel != "streaming"
+    val canDelete = enabled && onDelete != null && !isMessageStreaming
     val deleteMessage: () -> Unit = { onExpandedChange(false); onDelete?.invoke() }
     val accessibleActions = buildList {
         if (canCopy) add(CustomAccessibilityAction(copy) { copyText(); true })

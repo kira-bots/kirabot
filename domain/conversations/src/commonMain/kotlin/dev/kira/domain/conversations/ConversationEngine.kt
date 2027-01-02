@@ -1440,7 +1440,9 @@ class ConversationEngine(
         }
         val trimmedHistory = assembled.historyMessages
         val activeToolTokens = toolTokenEstimator?.let { est ->
-            runCatching { est(spaceId, chatId, userText) }.getOrDefault(0L)
+            runCatching { est(spaceId, chatId, userText) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(0L)
         } ?: 0L
         val estTokens = estimatePromptTokens(finalSystemPrompt, trimmedHistory, activeToolTokens)
         if (dev.kira.core.logging.KiraLog.deepDebugEnabled) {
@@ -1505,7 +1507,8 @@ class ConversationEngine(
                 withTimeoutOrNull(COMPACTION_TIMEOUT_MS) {
                     compactor.invoke(spaceId, chatId, previousSummary, newlyEvicted)
                 }
-            }.getOrNull()?.trim()?.take(MAX_COMPACTED_SUMMARY_CHARS)?.takeIf { it.isNotBlank() }
+            }.onFailure { if (it is CancellationException) throw it }
+                .getOrNull()?.trim()?.take(MAX_COMPACTED_SUMMARY_CHARS)?.takeIf { it.isNotBlank() }
         } else {
             null
         }
@@ -1694,7 +1697,9 @@ class ConversationEngine(
         }
         // Fetch any extra query embeddings concurrently while reusing any prefetched user-query embedding.
         val userHitsFromPrefetchedEmb = if (prefetchedUserEmbedding != null && trimmedUserText.isNotEmpty()) {
-            val emb = runCatching { prefetchedUserEmbedding.await() }.getOrNull()
+            val emb = runCatching { prefetchedUserEmbedding.await() }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
             memRetriever.retrieve(spaceId, trimmedUserText, emb, matchAnyTerm = true)
         } else {
             emptyList()
@@ -2104,7 +2109,9 @@ class ConversationEngine(
                                         @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
                                         val bytes = runCatching { kotlin.io.encoding.Base64.decode(event.base64Data) }.getOrNull()
                                         if (bytes != null && bytes.isNotEmpty()) {
-                                            val sha = runCatching { saver(spaceId, event.mimeType, bytes) }.getOrNull()
+                                            val sha = runCatching { saver(spaceId, event.mimeType, bytes) }
+                                                .onFailure { if (it is CancellationException) throw it }
+                                                .getOrNull()
                                             if (!sha.isNullOrBlank()) {
                                                 generatedImagesInTurn++
                                                 val ext = when {

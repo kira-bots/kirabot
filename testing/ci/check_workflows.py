@@ -27,7 +27,8 @@ import sys
 USES = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([^'\"\s#]+)", re.M)
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 SHA40 = re.compile(r"^[0-9a-f]{40}$")
-SECRET = re.compile(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)")
+SECRET = re.compile(r"secrets(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]\])")
+SECRETS_INHERIT = re.compile(r"^\s*secrets:\s*['\"]?inherit['\"]?\s*(?:#.*)?$", re.M)
 WORKFLOW_RUN_HEAD_REF = re.compile(r"workflow_run\.head_(?:sha|branch)")
 WRITABLE_CACHE_USE = re.compile(r"^actions/cache(?:/save)?@")
 SETUP_GRADLE_USE = re.compile(r"^gradle/actions/setup-gradle@")
@@ -45,16 +46,25 @@ def triggers(text: str) -> set[str]:
     m = re.search(r"^on:\s*(.*)$", text, re.M)
     if not m:
         return found
-    inline = m.group(1).strip()
+    inline = m.group(1).split("#", 1)[0].strip()
     if inline:
         found.update(re.findall(r"[a-z_]+", inline))
     lines = text[m.end():].splitlines()
+    block_indent: int | None = None
     for line in lines:
-        if line and not line[0].isspace():
+        raw = line.split("#", 1)[0]
+        if not raw.strip():
+            continue
+        if not raw[0].isspace():
             break
-        key = re.match(r"^  ([a-z_]+):", line)
-        if key:
-            found.add(key.group(1))
+        stripped = raw.lstrip(" ")
+        indent = len(raw) - len(stripped)
+        if block_indent is None:
+            block_indent = indent
+        if indent == block_indent:
+            key = re.match(r"^(?:-\s+)?([a-z_]+)(?::|\s*$)", stripped)
+            if key:
+                found.add(key.group(1))
     return found
 
 
@@ -97,12 +107,20 @@ def has_main_push_guard(step_block: str) -> bool:
     m = re.search(r"^\s*(?:-\s*)?if:\s*(.+)$", step_block, re.M)
     if not m:
         return False
-    cond = m.group(1)
-    if "!(" in cond or "!=" in cond:
+    cond = m.group(1).split("#", 1)[0].strip()
+    if "!(" in cond or "!=" in cond or "||" in cond:
         return False
     return ("github.event_name == 'push'" in cond or 'github.event_name == "push"' in cond) and (
         "refs/heads/main" in cond
     )
+
+
+SAFE_GRADLE_CACHE_READONLY_PATTERNS = (
+    re.compile(r"^!\(\s*github\.event_name\s*==\s*['\"]push['\"]\s*&&\s*github\.ref\s*==\s*['\"]refs/heads/main['\"]\s*\)$"),
+    re.compile(r"^!\(\s*github\.ref\s*==\s*['\"]refs/heads/main['\"]\s*&&\s*github\.event_name\s*==\s*['\"]push['\"]\s*\)$"),
+    re.compile(r"^github\.event_name\s*!=\s*['\"]push['\"]\s*\|\|\s*github\.ref\s*!=\s*['\"]refs/heads/main['\"]$"),
+    re.compile(r"^github\.ref\s*!=\s*['\"]refs/heads/main['\"]\s*\|\|\s*github\.event_name\s*!=\s*['\"]push['\"]$"),
+)
 
 
 def has_safe_gradle_cache_readonly(step_block: str) -> bool:
@@ -114,7 +132,14 @@ def has_safe_gradle_cache_readonly(step_block: str) -> bool:
         return True
     if val.lower() == "false":
         return False
-    return "refs/heads/main" in val and ("!=" in val or "!(" in val)
+    expr_match = re.fullmatch(r"\$\{\{\s*(.+?)\s*\}\}", val)
+    if not expr_match:
+        return False
+    expr = expr_match.group(1).strip()
+    return any(p.fullmatch(expr) for p in SAFE_GRADLE_CACHE_READONLY_PATTERNS)
+
+
+INLINE_WRITE_PERM = re.compile(r"\b([a-z-]+)\s*:\s*['\"]?write['\"]?")
 
 
 def has_write_permissions(text: str) -> list[str]:
@@ -122,6 +147,7 @@ def has_write_permissions(text: str) -> list[str]:
     found: list[str] = []
     lines = text.splitlines()
     in_perms = False
+    in_flow_perms = False
     perms_indent = 0
     for line in lines:
         raw_no_comment = line.split("#", 1)[0]
@@ -129,20 +155,36 @@ def has_write_permissions(text: str) -> list[str]:
         if not stripped:
             continue
         indent = len(raw_no_comment) - len(stripped)
-        if in_perms and indent <= perms_indent:
+        if in_perms and not in_flow_perms and indent <= perms_indent:
             in_perms = False
         if re.match(r"^permissions:\s*(.*)$", stripped):
-            rest = stripped.split(":", 1)[1].strip().strip("'\"")
-            if rest == "write-all":
+            rest = stripped.split(":", 1)[1].strip()
+            rest_unquoted = rest.strip("'\"")
+            if rest_unquoted == "write-all":
                 found.append("write-all")
-            elif rest == "" or rest == "{":
+            elif rest.startswith("{"):
+                for m in INLINE_WRITE_PERM.finditer(rest):
+                    found.append(f"{m.group(1)}: write")
+                if "}" not in rest:
+                    in_perms = True
+                    in_flow_perms = True
+                    perms_indent = indent
+            elif rest == "":
                 in_perms = True
+                in_flow_perms = False
                 perms_indent = indent
             continue
         if in_perms:
-            m = re.match(r"^([a-z-]+):\s*['\"]?([a-z-]+)['\"]?\s*$", stripped)
-            if m and m.group(2) == "write":
-                found.append(f"{m.group(1)}: write")
+            if in_flow_perms:
+                for m in INLINE_WRITE_PERM.finditer(stripped):
+                    found.append(f"{m.group(1)}: write")
+                if "}" in stripped:
+                    in_perms = False
+                    in_flow_perms = False
+            else:
+                m = re.match(r"^([a-z-]+):\s*['\"]?([a-z-]+)['\"]?\s*$", stripped)
+                if m and m.group(2) == "write":
+                    found.append(f"{m.group(1)}: write")
     return found
 
 
@@ -164,8 +206,11 @@ def check(name: str, text: str) -> list[str]:
     if not re.search(r"^permissions:", text, re.M):
         problems.append(f"{name}: missing top-level permissions")
     if on & {"pull_request", "merge_group"}:
-        for secret in sorted(set(SECRET.findall(text)) - {"GITHUB_TOKEN"}):
+        referenced_secrets = {g1 or g2 for g1, g2 in SECRET.findall(text)}
+        for secret in sorted(referenced_secrets - {"GITHUB_TOKEN"}):
             problems.append(f"{name}: PR-triggered workflow references secrets.{secret}")
+        if SECRETS_INHERIT.search(text):
+            problems.append(f"{name}: PR-triggered workflow uses `secrets: inherit`")
         for perm in has_write_permissions(text):
             problems.append(f"{name}: PR/merge_group workflow requests write permission ({perm})")
     if "workflow_run" in on and WORKFLOW_RUN_HEAD_REF.search(text):
@@ -272,6 +317,10 @@ def self_test() -> None:
         "on:\n  push:\njobs: {}\n": "permissions",
         "on:\n  pull_request:\npermissions: {}\nenv:\n  K: ${{ secrets.OPENAI_KEY }}\n": "secrets.OPENAI_KEY",
         "on:\n  pull_request:\npermissions:\n  contents: write\njobs: {}\n": "write permission",
+        "on:\n  pull_request:\npermissions: { contents: write }\njobs: {}\n": "write permission",
+        "on:\n  pull_request:\npermissions: { contents: read, id-token: write }\njobs: {}\n": "write permission",
+        "on:\n    pull_request:\npermissions: {}\nenv:\n  K: ${{ secrets['OPENAI_KEY'] }}\n": "secrets.OPENAI_KEY",
+        "on:\n  - pull_request\npermissions: {}\njobs:\n  call:\n    secrets: inherit\n": "secrets: inherit",
         "on:\n  merge_group:\npermissions: write-all\njobs: {}\n": "write permission",
         "on:\n  push:\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: docker://alpine:3\n": "digest",
         "on:\n  push:\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps: []\n": "allowlist",
@@ -289,6 +338,22 @@ def self_test() -> None:
             f"      - uses: gradle/actions/setup-gradle@{sha}\n"
             "        with:\n          cache-read-only: false\n"
         ): "cache-read-only",
+        (
+            "on:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n"
+            f"      - uses: gradle/actions/setup-gradle@{sha}\n"
+            "        with:\n          cache-read-only: ${{ github.ref != 'refs/heads/main' }}\n"
+        ): "cache-read-only",
+        (
+            "on:\n  workflow_run:\n    workflows: [compile-check]\n    types: [completed]\n"
+            "permissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n"
+            f"      - uses: gradle/actions/setup-gradle@{sha}\n"
+            "        with:\n          cache-read-only: ${{ !(github.event_name == 'push' || github.ref == 'refs/heads/main') }}\n"
+        ): "cache-read-only",
+        (
+            "on:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n"
+            "      - if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' || true }}\n"
+            f"        uses: actions/cache@{sha}\n"
+        ): "unguarded writable cache",
         (
             "on:\n  workflow_run:\n    workflows: [compile-check]\n    types: [completed]\n"
             "permissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n"

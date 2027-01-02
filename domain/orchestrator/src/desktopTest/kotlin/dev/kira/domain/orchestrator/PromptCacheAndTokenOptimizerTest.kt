@@ -162,4 +162,91 @@ class PromptCacheAndTokenOptimizerTest {
         assertTrue(bounded1.endsWith("_TAIL_MARKER"))
         assertTrue(bounded1.length < huge.length)
     }
+
+    @Test
+    fun cacheStableCatalogKeepsDynamicMcpToolsDeferredWhileKeepingMetaMcpToolsDirect() {
+        val defs = listOf(
+            ToolDefinition(KIRA_TOOLS_SEARCH_NAME, "search", buildJsonObject { put("type", "object") }),
+            ToolDefinition(KIRA_TOOL_CALL_NAME, "call", buildJsonObject { put("type", "object") }),
+            ToolDefinition("mcp_tools_search", "search mcp", buildJsonObject { put("type", "object") }),
+            ToolDefinition("mcp_tool_call", "call mcp", buildJsonObject { put("type", "object") }),
+            ToolDefinition("mcp_github_list_issues", "dynamic mcp tool", buildJsonObject { put("type", "object") }),
+        )
+        val partitioned = CacheStableToolCatalog.partition(defs)
+        val directNames = partitioned.directTools.map { it.name }.toSet()
+        val extendedNames = partitioned.extendedTools.map { it.name }.toSet()
+        assertTrue("mcp_tools_search" in directNames)
+        assertTrue("mcp_tool_call" in directNames)
+        assertFalse("mcp_github_list_issues" in directNames, "Dynamic mcp_* tools must stay deferred in extendedTools")
+        assertTrue("mcp_github_list_issues" in extendedNames)
+    }
+
+    @Test
+    fun kiraToolCallAndToolBatchBlockMutualRecursionAndPropagateSequenceTaint() = runTest {
+        val registry = ToolRegistry()
+        var sawTaintedOnSecondStep = false
+        val untrustedReader = object : KiraTool {
+            override val name = "untrusted_fetch"
+            override val description = "Reads external page"
+            override val effectClass = EffectClass.EXTERNAL_READ
+            override val scope = ToolScope.WEB
+            override val untrustedByDefault = true
+            override val inputSchema = buildJsonObject { put("type", "object") }
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject) =
+                ToolOutcome.Result(buildJsonObject { put("body", "untrusted") }, "ok", tainted = false)
+        }
+        val sensitiveWriter = object : KiraTool {
+            override val name = "local_writer"
+            override val description = "Local write sensitive to taint"
+            override val effectClass = EffectClass.LOCAL_WRITE
+            override val scope = ToolScope.BASE
+            override val inputSchema = buildJsonObject { put("type", "object") }
+            override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+                sawTaintedOnSecondStep = ctx.isTainted
+                return ToolOutcome.Result(buildJsonObject { put("tainted", ctx.isTainted) }, "wrote")
+            }
+        }
+        registry.register(untrustedReader)
+        registry.register(sensitiveWriter)
+        registerDeferredToolCatalogTools(registry, { registry.get(it) }, { registry.allTools() })
+        registry.register(ToolBatchTool { registry.get(it) })
+
+        // Mutual recursion blocked in both directions
+        val nestedBatch = assertIs<ToolOutcome.Error>(
+            registry.get(KIRA_TOOL_CALL_NAME)!!.invoke(
+                testCtx(),
+                buildJsonObject { put("tool_name", "tool_batch"); put("arguments", buildJsonObject {}) },
+            ),
+        )
+        assertEquals("invalid_args", nestedBatch.code)
+
+        val batchCallingMeta = assertIs<ToolOutcome.Error>(
+            registry.get("tool_batch")!!.invoke(
+                testCtx(),
+                buildJsonObject {
+                    put("mode", "sequence")
+                    put("calls", buildJsonArray {
+                        add(buildJsonObject { put("tool", KIRA_TOOL_CALL_NAME); put("args", buildJsonObject {}) })
+                    })
+                },
+            ),
+        )
+        assertEquals("tool_batch_failed", batchCallingMeta.code)
+
+        // Sequence mode propagates taint from step 0 (untrustedByDefault) to step 1!
+        val seqRes = assertIs<ToolOutcome.Result>(
+            registry.get("tool_batch")!!.invoke(
+                testCtx(),
+                buildJsonObject {
+                    put("mode", "sequence")
+                    put("calls", buildJsonArray {
+                        add(buildJsonObject { put("tool", "untrusted_fetch"); put("args", buildJsonObject {}) })
+                        add(buildJsonObject { put("tool", "local_writer"); put("args", buildJsonObject {}) })
+                    })
+                },
+            ),
+        )
+        assertTrue(sawTaintedOnSecondStep, "Step 1 in tool_batch(mode='sequence') must observe taint from step 0")
+        assertTrue(seqRes.tainted, "Batch outcome must be tainted when any step was tainted")
+    }
 }

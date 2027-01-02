@@ -753,6 +753,21 @@ class CalendarCreateTool(
         val title = args["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val startMs = args["start_ms"]?.jsonPrimitive?.longOrNull ?: args["startMs"]?.jsonPrimitive?.longOrNull
         if (title.isEmpty() || startMs == null) return ToolOutcome.Error("invalid_args", "title and start_ms are required")
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = "local.calendar_create",
+                    tool = name,
+                    target = "${ctx.spaceId.value}/$title",
+                    args = args,
+                    trustedTarget = false,
+                    autoApproveTrusted = false,
+                ),
+                displaySummary = "Create calendar event \"$title\"",
+            )
+        }
         val endMs = args["end_ms"]?.jsonPrimitive?.longOrNull ?: args["endMs"]?.jsonPrimitive?.longOrNull ?: (startMs + 3_600_000L)
         val allDay = args["all_day"]?.jsonPrimitive?.booleanOrNull ?: args["allDay"]?.jsonPrimitive?.booleanOrNull ?: false
         val location = args["location"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
@@ -801,6 +816,21 @@ class CalendarUpdateTool(
         if (!calendar.isSupported) return ToolOutcome.Error("calendar_unavailable", "Device calendar is not available on this platform")
         val eventId = (args["event_id"] ?: args["eventId"] ?: args["id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (eventId.isEmpty()) return ToolOutcome.Error("invalid_args", "event_id is required")
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = "local.calendar_update",
+                    tool = name,
+                    target = "${ctx.spaceId.value}/$eventId",
+                    args = args,
+                    trustedTarget = false,
+                    autoApproveTrusted = false,
+                ),
+                displaySummary = "Update calendar event $eventId",
+            )
+        }
         return when (
             val res = calendar.updateEvent(
                 eventId = eventId,
@@ -847,6 +877,21 @@ class CalendarDeleteTool(
         if (!calendar.isSupported) return ToolOutcome.Error("calendar_unavailable", "Device calendar is not available on this platform")
         val eventId = (args["event_id"] ?: args["eventId"] ?: args["id"])?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (eventId.isEmpty()) return ToolOutcome.Error("invalid_args", "event_id is required")
+        if (ctx.isTainted) {
+            return ToolOutcome.ProposedEffect(
+                request = EffectRequest(
+                    spaceId = ctx.spaceId,
+                    runId = ctx.runId,
+                    kind = "local.calendar_delete",
+                    tool = name,
+                    target = "${ctx.spaceId.value}/$eventId",
+                    args = args,
+                    trustedTarget = false,
+                    autoApproveTrusted = false,
+                ),
+                displaySummary = "Delete calendar event $eventId",
+            )
+        }
         return when (val res = calendar.deleteEvent(eventId)) {
             is Outcome.Failure -> ToolOutcome.Error("calendar_delete_failed", res.error.detail ?: "Failed to delete calendar event")
             is Outcome.Success -> ToolOutcome.Result(

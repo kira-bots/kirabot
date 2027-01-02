@@ -145,9 +145,10 @@ internal fun workLogTone(status: String): KiraPillTone = when (status.trim().low
 }
 
 @Composable
-private fun WorkLogDot(tone: KiraPillTone, color: Color, modifier: Modifier = Modifier) {
+private fun WorkLogDot(animating: Boolean, color: Color, modifier: Modifier = Modifier) {
     // Defer opacity read to the draw phase via graphicsLayer {} so pulsing dots trigger zero recompositions.
-    val opacityState: State<Float>? = if (tone == KiraPillTone.ACCENT && !LocalKiraReducedMotion.current) {
+    // Never run infinite animations when idle/non-streaming (prevents battery drain & iOS AXe stalls).
+    val opacityState: State<Float>? = if (animating && !LocalKiraReducedMotion.current) {
         rememberInfiniteTransition(label = "tool").animateFloat(
             initialValue = 0.38f,
             targetValue = 1f,
@@ -183,7 +184,7 @@ fun KiraWorkLogAccordion(
     if (reasoningSummary.isNullOrBlank() && toolCalls.isEmpty()) return
     val clipboard = LocalClipboardManager.current
     var expanded by remember(messageId) { mutableStateOf(false) }
-    var expandedToolIdx by remember(messageId) { mutableStateOf<Int?>(null) }
+    var expandedToolId by remember(messageId) { mutableStateOf<String?>(null) }
     val colors = Kira.colors
     val toggle = {
         if (expanded) onReasoningCollapse() else onReasoningExpand()
@@ -292,9 +293,10 @@ fun KiraWorkLogAccordion(
                         WorkLogToolRow(
                             messageId = messageId,
                             tc = tc,
+                            streaming = streaming,
                             untrustedHint = untrustedHint,
-                            rowExpanded = expandedToolIdx == idx,
-                            onToggle = { expandedToolIdx = if (expandedToolIdx == idx) null else idx },
+                            rowExpanded = expandedToolId == tc.id,
+                            onToggle = { expandedToolId = if (expandedToolId == tc.id) null else tc.id },
                         )
                     }
                 }
@@ -307,6 +309,7 @@ fun KiraWorkLogAccordion(
 private fun WorkLogToolRow(
     messageId: String,
     tc: WorkLogToolItem,
+    streaming: Boolean,
     untrustedHint: String,
     rowExpanded: Boolean,
     onToggle: () -> Unit,
@@ -353,7 +356,11 @@ private fun WorkLogToolRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            WorkLogDot(tone, statusColor, Modifier.testTag("chat.msg.$messageId.tool.${tc.id}.dot"))
+            WorkLogDot(
+                animating = streaming && tone == KiraPillTone.ACCENT,
+                color = statusColor,
+                modifier = Modifier.testTag("chat.msg.$messageId.tool.${tc.id}.dot"),
+            )
             KiraVectorIcon(
                 kind = friendlyToolIcon(tc.tool),
                 tint = colors.onSurfaceVariant,

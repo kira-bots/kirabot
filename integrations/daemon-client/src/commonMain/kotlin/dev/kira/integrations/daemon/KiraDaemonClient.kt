@@ -477,7 +477,12 @@ class KiraDaemonClient(
                 if (stale != null) runCatching { sshTransport.stopTunnel(stale.tunnelId) }
                 resolveActiveEndpoint(daemon)
             }
-            runCatching { health(daemon.id) }
+            try {
+                health(daemon.id)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -1618,12 +1623,15 @@ class KiraDaemonClient(
             probeDirectFirst = false,
             idempotent = false,
         )
-        if (second is Outcome.Success) return second
+        if (second is Outcome.Success) {
+            clearOfflineBackoff(daemon.id)
+            return second
+        }
         // One final retry with longer backoff for NAT / cellular-handoff tunnel re-establishment.
         if (isTransportConnectivityError((second as Outcome.Failure).error) && loadTunnelConfig(daemon.id) != null) {
             invalidateTunnel(daemon.id)
             kotlinx.coroutines.delay(850L)
-            return executeDaemonHttpOnce(
+            val third = executeDaemonHttpOnce(
                 daemon = daemon,
                 method = method,
                 pathAndQuery = pathAndQuery,
@@ -1632,6 +1640,10 @@ class KiraDaemonClient(
                 probeDirectFirst = false,
                 idempotent = false,
             )
+            if (third is Outcome.Success) {
+                clearOfflineBackoff(daemon.id)
+            }
+            return third
         }
         return second
     }
@@ -1689,6 +1701,12 @@ class KiraDaemonClient(
                 return relayed
             }
             if (!hasSeparateDirect) return relayed
+            // Never fall through to direct/SSH after an ambiguous relay failure on a non-idempotent POST
+            // (e.g. network drop or 504 timeout after the daemon already executed the mutation). Only allow
+            // fallback when the relay definitively proved the daemon never received it (`daemon_offline`).
+            if (!idempotent && relayed is Outcome.Failure && !isRelayDaemonOfflineError(relayed.error)) {
+                return relayed
+            }
             // Never dial legacy/rotated SSH tunnel credentials on transient relay 429/503/504 or network drops
             // when this daemon is actually bound to a Kira Link Relay.
             if (relayed is Outcome.Failure &&
@@ -2097,13 +2115,18 @@ class KiraDaemonClient(
         private val EFFECT_ID_REGEX = Regex("^[A-Za-z0-9._-]{1,128}$")
         private val IDEMPOTENT_RPC_METHODS = setOf(
             "host.info",
+            "host.snapshot",
+            "autonomy.get",
             "mcp.list_tools",
             "turn.poll",
             "turn.auth_status",
             "sync.chat_pull",
+            "sync.domains_pull",
+            "sync.threads_pull",
             "scripts.list",
             "schedules.list",
             "schedules.runs",
+            "triggers.list",
             "browser.snapshot",
             "fs.list",
             "fs.read",

@@ -32,18 +32,29 @@ class DesktopAudioIO : AudioIOPort {
     override val micActive: StateFlow<Boolean> = _micActive.asStateFlow()
 
     @Volatile private var capturing = false
+    private var captureLoopRunning = false
     private var captureLine: TargetDataLine? = null
     private var playbackLine: SourceDataLine? = null
     private var playbackRateHz: Int = 0
+    private var activeWriteCount: Int = 0
+    private var playbackGeneration: Long = 0L
+    private val pendingCloseLines = mutableListOf<SourceDataLine>()
     private var completedLineMillis: Long = 0L
     private var lineBaselineFrames: Long = 0L
     private var queuedPlaybackMillis: Long = 0L
 
     // Closes SourceDataLine when both capture and playback are idle to prevent mixer line leaks (#102).
+    // Defers native close while any write()/drain() is actively on-stack.
     private val owners = AudioOwners {
-        runCatching { playbackLine?.stop() }
-        runCatching { playbackLine?.flush() }
-        runCatching { playbackLine?.close() }
+        playbackLine?.let { line ->
+            runCatching { line.stop() }
+            runCatching { line.flush() }
+            if (activeWriteCount > 0) {
+                pendingCloseLines += line
+            } else {
+                runCatching { line.close() }
+            }
+        }
         playbackLine = null
         playbackRateHz = 0
         completedLineMillis = 0L
@@ -67,10 +78,20 @@ class DesktopAudioIO : AudioIOPort {
             }
         }
         val activeLine = line ?: return@flow
-        lock.withLock {
-            captureLine = activeLine
-            capturing = true
-            owners.captureStarted()
+        val claimed = lock.withLock {
+            if (captureLoopRunning || captureLine != null) {
+                false
+            } else {
+                captureLine = activeLine
+                capturing = true
+                captureLoopRunning = true
+                owners.captureStarted()
+                true
+            }
+        }
+        if (!claimed) {
+            runCatching { activeLine.close() }
+            return@flow
         }
         _micActive.value = true
         val chunkBytes = ((chosenRate * 2) * 20 / 1000).coerceAtLeast(320)
@@ -85,23 +106,80 @@ class DesktopAudioIO : AudioIOPort {
                     val out = if (chosenRate == sampleRateHz) raw else PcmResampler.resampleMonoPcm16(raw, chosenRate, sampleRateHz)
                     emit(PcmFrame(sampleRateHz, 1, out, ts))
                     ts += (out.size.toLong() * 1000L) / (sampleRateHz.toLong() * 2L)
+                } else {
+                    break
                 }
             }
         } finally {
-            stopCapture()
+            capturing = false
+            _micActive.value = false
+            val lineToClose = lock.withLock {
+                captureLoopRunning = false
+                val l = captureLine
+                captureLine = null
+                owners.captureStopped()
+                l
+            }
+            runCatching { lineToClose?.stop() }
+            runCatching { lineToClose?.close() }
         }
     }.flowOn(Dispatchers.IO)
 
     override suspend fun playPcm(frame: PcmFrame) = withContext(Dispatchers.IO) {
         if (frame.pcm16Le.isEmpty()) return@withContext
-        val line = ensurePlaybackLine(frame.sampleRateHz) ?: return@withContext
-        if (!line.isRunning) line.start()
-        val written = runCatching { line.write(frame.pcm16Le, 0, frame.pcm16Le.size) }.getOrDefault(0)
-        if (written > 0 && frame.sampleRateHz > 0 && frame.channels > 0) {
-            val durMs = (written.toLong() * 1000L) / (frame.sampleRateHz.toLong() * frame.channels.toLong() * 2L)
-            lock.withLock { queuedPlaybackMillis += durMs }
+        val (line, gen) = acquirePlaybackLineForWrite(frame.sampleRateHz) ?: return@withContext
+        var written = 0
+        try {
+            if (line.isOpen) {
+                if (!line.isRunning) line.start()
+                written = runCatching { line.write(frame.pcm16Le, 0, frame.pcm16Le.size) }.getOrDefault(0)
+            }
+        } finally {
+            val toClose = lock.withLock {
+                if (written > 0 && frame.sampleRateHz > 0 && frame.channels > 0 && playbackGeneration == gen) {
+                    val durMs = (written.toLong() * 1000L) / (frame.sampleRateHz.toLong() * frame.channels.toLong() * 2L)
+                    queuedPlaybackMillis += durMs
+                }
+                activeWriteCount = (activeWriteCount - 1).coerceAtLeast(0)
+                if (activeWriteCount == 0 && pendingCloseLines.isNotEmpty()) {
+                    pendingCloseLines.toList().also { pendingCloseLines.clear() }
+                } else {
+                    emptyList()
+                }
+            }
+            toClose.forEach { runCatching { it.close() } }
         }
         Unit
+    }
+
+    override suspend fun awaitPlaybackComplete() = withContext(Dispatchers.IO) {
+        val line = lock.withLock {
+            val l = playbackLine
+            if (l != null && l.isOpen) {
+                activeWriteCount++
+                l
+            } else {
+                null
+            }
+        } ?: return@withContext
+        try {
+            runCatching { line.drain() }
+        } finally {
+            val toClose = lock.withLock {
+                activeWriteCount = (activeWriteCount - 1).coerceAtLeast(0)
+                if (activeWriteCount == 0) {
+                    owners.playbackStopped()
+                    if (pendingCloseLines.isNotEmpty()) {
+                        pendingCloseLines.toList().also { pendingCloseLines.clear() }
+                    } else {
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
+            }
+            toClose.forEach { runCatching { it.close() } }
+        }
     }
 
     override fun playedPlaybackMillis(): Long = lock.withLock {
@@ -110,7 +188,8 @@ class DesktopAudioIO : AudioIOPort {
     }
 
     override fun stopPlaybackNow() {
-        lock.withLock {
+        val toClose = lock.withLock {
+            playbackGeneration++
             playbackLine?.let { line ->
                 runCatching { line.stop() }
                 runCatching { line.flush() }
@@ -119,7 +198,13 @@ class DesktopAudioIO : AudioIOPort {
             completedLineMillis = 0L
             queuedPlaybackMillis = 0L
             owners.playbackStopped()
+            if (activeWriteCount == 0 && pendingCloseLines.isNotEmpty()) {
+                pendingCloseLines.toList().also { pendingCloseLines.clear() }
+            } else {
+                emptyList()
+            }
         }
+        toClose.forEach { runCatching { it.close() } }
     }
 
     private fun currentLinePlayedMillisLocked(): Long {
@@ -133,38 +218,60 @@ class DesktopAudioIO : AudioIOPort {
     override fun stopCapture() {
         capturing = false
         _micActive.value = false
+        var lineToStop: TargetDataLine? = null
+        var lineToClose: TargetDataLine? = null
         lock.withLock {
-            runCatching { captureLine?.stop() }
-            runCatching { captureLine?.close() }
-            captureLine = null
-            owners.captureStopped()
+            if (captureLoopRunning) {
+                // Stop only so activeLine.read() unblocks cleanly; startCapture's finally closes it.
+                lineToStop = captureLine
+            } else {
+                lineToClose = captureLine
+                captureLine = null
+                owners.captureStopped()
+            }
         }
+        runCatching { lineToStop?.stop() }
+        runCatching { lineToClose?.stop() }
+        runCatching { lineToClose?.close() }
     }
 
-    private fun ensurePlaybackLine(sampleRateHz: Int): SourceDataLine? = lock.withLock {
-        val existing = playbackLine
-        if (existing != null && playbackRateHz == sampleRateHz && existing.isOpen) {
-            owners.playbackStarted()
-            return@withLock existing
+    private fun acquirePlaybackLineForWrite(sampleRateHz: Int): Pair<SourceDataLine, Long>? {
+        var replacedLine: SourceDataLine? = null
+        val result = lock.withLock {
+            val existing = playbackLine
+            if (existing != null && playbackRateHz == sampleRateHz && existing.isOpen) {
+                owners.playbackStarted()
+                activeWriteCount++
+                return@withLock existing to playbackGeneration
+            }
+            if (existing != null) {
+                completedLineMillis += currentLinePlayedMillisLocked()
+                lineBaselineFrames = 0L
+                if (activeWriteCount > 0) {
+                    pendingCloseLines += existing
+                } else {
+                    replacedLine = existing
+                }
+            }
+            val format = AudioFormat(sampleRateHz.toFloat(), 16, 1, true, false)
+            val info = DataLine.Info(SourceDataLine::class.java, format)
+            if (!AudioSystem.isLineSupported(info)) {
+                playbackLine = null
+                playbackRateHz = 0
+                return@withLock null
+            }
+            val created = runCatching { (AudioSystem.getLine(info) as SourceDataLine).apply { open(format); start() } }.getOrNull()
+            playbackLine = created
+            playbackRateHz = if (created != null) sampleRateHz else 0
+            if (created != null) {
+                owners.playbackStarted()
+                activeWriteCount++
+                created to playbackGeneration
+            } else {
+                null
+            }
         }
-        if (existing != null) {
-            completedLineMillis += currentLinePlayedMillisLocked()
-            lineBaselineFrames = 0L
-        }
-        runCatching { existing?.close() }
-        val format = AudioFormat(sampleRateHz.toFloat(), 16, 1, true, false)
-        val info = DataLine.Info(SourceDataLine::class.java, format)
-        if (!AudioSystem.isLineSupported(info)) {
-            playbackLine = null
-            playbackRateHz = 0
-            return@withLock null
-        }
-        val created = runCatching { (AudioSystem.getLine(info) as SourceDataLine).apply { open(format); start() } }.getOrNull()
-        playbackLine = created
-        playbackRateHz = if (created != null) sampleRateHz else 0
-        if (created != null) {
-            owners.playbackStarted()
-        }
-        created
+        runCatching { replacedLine?.close() }
+        return result
     }
 }

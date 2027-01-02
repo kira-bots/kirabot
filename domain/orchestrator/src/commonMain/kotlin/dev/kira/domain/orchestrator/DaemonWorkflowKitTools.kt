@@ -42,6 +42,66 @@ val DAEMON_ADMIN_TOOL_NAMES: Set<String> = setOf(
     "daemon_kv_list",
 )
 
+const val KIND_DAEMON_ADMIN_MUTATION = "daemon.admin_mutation"
+
+private suspend fun invokeDaemonAdminMutationRpc(
+    ctx: ToolContext,
+    store: KiraStore,
+    bridge: DaemonBridgePort,
+    toolName: String,
+    args: JsonObject,
+    rpcMethod: String,
+    errCode: String,
+    displayFn: (label: String, value: JsonObject) -> String,
+    summaryFn: (label: String) -> String,
+): ToolOutcome {
+    if (!bridge.supported) return ToolOutcome.Error("daemon_unsupported", "Daemon bridge is not available.")
+    val target = resolveTargetDaemon(store, args["daemon_id"]?.jsonPrimitive?.contentOrNull) ?: return noDaemonError()
+    if (ctx.isTainted) {
+        return ToolOutcome.ProposedEffect(
+            request = EffectRequest(
+                spaceId = ctx.spaceId,
+                runId = ctx.runId,
+                kind = KIND_DAEMON_ADMIN_MUTATION,
+                tool = toolName,
+                target = "${target.label}/$rpcMethod",
+                args = buildJsonObject {
+                    put("daemon_id", target.id)
+                    put("rpc_method", rpcMethod)
+                    put("rpc_params", args)
+                },
+                trustedTarget = false,
+                autoApproveTrusted = false,
+            ),
+            displaySummary = summaryFn(target.label),
+        )
+    }
+    return when (val res = bridge.callRpc(target.id, rpcMethod, args)) {
+        is Outcome.Failure -> daemonRpcError(errCode, res.error)
+        is Outcome.Success -> ToolOutcome.Result(
+            data = res.value,
+            displayText = displayFn(target.label, res.value),
+            tainted = false,
+        )
+    }
+}
+
+fun daemonAdminMutationEffectExecutor(bridge: DaemonBridgePort): EffectExecutor = EffectExecutor { eff ->
+    val args = runCatching { daemonEffectJson.parseToJsonElement(eff.ceoJson).jsonObject["args"]?.jsonObject }.getOrNull()
+        ?: return@EffectExecutor DispatchResult.Failed("missing daemon.admin_mutation args")
+    val daemonId = args["daemon_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val rpcMethod = args["rpc_method"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val rpcParams = args["rpc_params"] as? JsonObject
+        ?: return@EffectExecutor DispatchResult.Failed("missing rpc_params")
+    if (daemonId.isBlank() || rpcMethod.isBlank()) {
+        return@EffectExecutor DispatchResult.Failed("missing daemon_id or rpc_method")
+    }
+    when (val res = bridge.callRpc(daemonId, rpcMethod, rpcParams)) {
+        is Outcome.Failure -> DispatchResult.Failed(res.error.detail ?: res.error.messageKey)
+        is Outcome.Success -> DispatchResult.Succeeded(res.value.toString().take(2_500))
+    }
+}
+
 private suspend fun invokeDaemonAdminRpc(
     store: KiraStore,
     bridge: DaemonBridgePort,
@@ -217,10 +277,25 @@ class DaemonExecStatusTool(
         ),
     )
 
-    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "workspace.exec_status", "daemon_exec_status_failed", { l, _ ->
+    override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome {
+        val action = args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty().ifEmpty { "poll" }
+        if (action == "kill") {
+            return invokeDaemonAdminMutationRpc(
+                ctx = ctx,
+                store = store,
+                bridge = bridge,
+                toolName = name,
+                args = args,
+                rpcMethod = "workspace.exec_status",
+                errCode = "daemon_exec_status_failed",
+                displayFn = { l, _ -> "Killed background exec job on $l." },
+                summaryFn = { l -> "Kill background exec job on $l" },
+            )
+        }
+        return invokeDaemonAdminRpc(store, bridge, args, "workspace.exec_status", "daemon_exec_status_failed", { l, _ ->
             "Checked background exec status on $l."
         })
+    }
 }
 
 /** 2.A: Event Triggers self-service management. */
@@ -253,7 +328,7 @@ class DaemonTriggerCreateTool(private val store: KiraStore, private val bridge: 
         required = listOf("name", "routine_id"),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "triggers.create", "daemon_trigger_create_failed", { l, _ -> "Created daemon trigger on $l." })
+        invokeDaemonAdminMutationRpc(ctx, store, bridge, name, args, "triggers.create", "daemon_trigger_create_failed", { l, _ -> "Created daemon trigger on $l." }, { l -> "Create daemon trigger on $l" })
 }
 
 class DaemonTriggerUpdateTool(private val store: KiraStore, private val bridge: DaemonBridgePort) : KiraTool {
@@ -273,7 +348,7 @@ class DaemonTriggerUpdateTool(private val store: KiraStore, private val bridge: 
         required = listOf("trigger_id"),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "triggers.update", "daemon_trigger_update_failed", { l, _ -> "Updated daemon trigger on $l." })
+        invokeDaemonAdminMutationRpc(ctx, store, bridge, name, args, "triggers.update", "daemon_trigger_update_failed", { l, _ -> "Updated daemon trigger on $l." }, { l -> "Update daemon trigger on $l" })
 }
 
 class DaemonTriggerDeleteTool(private val store: KiraStore, private val bridge: DaemonBridgePort) : KiraTool {
@@ -290,7 +365,7 @@ class DaemonTriggerDeleteTool(private val store: KiraStore, private val bridge: 
         required = listOf("trigger_id"),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "triggers.delete", "daemon_trigger_delete_failed", { l, _ -> "Deleted daemon trigger on $l." })
+        invokeDaemonAdminMutationRpc(ctx, store, bridge, name, args, "triggers.delete", "daemon_trigger_delete_failed", { l, _ -> "Deleted daemon trigger on $l." }, { l -> "Delete daemon trigger on $l" })
 }
 
 /** 2.A: Hosted MCP Server self-service management. */
@@ -322,7 +397,7 @@ class DaemonMcpAddTool(private val store: KiraStore, private val bridge: DaemonB
         required = listOf("server_id"),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "mcp.add_server", "daemon_mcp_add_failed", { l, _ -> "Added hosted MCP server on $l." })
+        invokeDaemonAdminMutationRpc(ctx, store, bridge, name, args, "mcp.add_server", "daemon_mcp_add_failed", { l, _ -> "Added hosted MCP server on $l." }, { l -> "Add hosted MCP server on $l" })
 }
 
 class DaemonMcpUpdateTool(private val store: KiraStore, private val bridge: DaemonBridgePort) : KiraTool {
@@ -353,7 +428,7 @@ class DaemonMcpUpdateTool(private val store: KiraStore, private val bridge: Daem
         required = listOf("server_id"),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "mcp.update_server", "daemon_mcp_update_failed", { l, _ -> "Updated hosted MCP server on $l." })
+        invokeDaemonAdminMutationRpc(ctx, store, bridge, name, args, "mcp.update_server", "daemon_mcp_update_failed", { l, _ -> "Updated hosted MCP server on $l." }, { l -> "Update hosted MCP server on $l" })
 }
 
 class DaemonMcpRemoveTool(private val store: KiraStore, private val bridge: DaemonBridgePort) : KiraTool {
@@ -370,7 +445,7 @@ class DaemonMcpRemoveTool(private val store: KiraStore, private val bridge: Daem
         required = listOf("server_id"),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "mcp.remove_server", "daemon_mcp_remove_failed", { l, _ -> "Removed hosted MCP server on $l." })
+        invokeDaemonAdminMutationRpc(ctx, store, bridge, name, args, "mcp.remove_server", "daemon_mcp_remove_failed", { l, _ -> "Removed hosted MCP server on $l." }, { l -> "Remove hosted MCP server on $l" })
 }
 
 class DaemonMcpStatusTool(private val store: KiraStore, private val bridge: DaemonBridgePort) : KiraTool {
@@ -407,7 +482,7 @@ class DaemonMcpResetCircuitTool(private val store: KiraStore, private val bridge
         required = listOf("server_id"),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "mcp.reset_circuit", "daemon_mcp_reset_circuit_failed", { l, _ -> "Reset hosted MCP circuit breaker on $l." })
+        invokeDaemonAdminMutationRpc(ctx, store, bridge, name, args, "mcp.reset_circuit", "daemon_mcp_reset_circuit_failed", { l, _ -> "Reset hosted MCP circuit breaker on $l." }, { l -> "Reset hosted MCP circuit breaker on $l" })
 }
 
 /** 2.A: Outbound Connectors & webhookAllowlist self-service management. */
@@ -443,7 +518,7 @@ class DaemonConnectorUpsertTool(private val store: KiraStore, private val bridge
         required = listOf("url"),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "connectors.upsert", "daemon_connector_upsert_failed", { l, _ -> "Saved outbound connector on $l." })
+        invokeDaemonAdminMutationRpc(ctx, store, bridge, name, args, "connectors.upsert", "daemon_connector_upsert_failed", { l, _ -> "Saved outbound connector on $l." }, { l -> "Save outbound connector on $l" })
 }
 
 class DaemonConnectorDeleteTool(private val store: KiraStore, private val bridge: DaemonBridgePort) : KiraTool {
@@ -460,7 +535,7 @@ class DaemonConnectorDeleteTool(private val store: KiraStore, private val bridge
         required = listOf("connector_id"),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "connectors.delete", "daemon_connector_delete_failed", { l, _ -> "Deleted outbound connector on $l." })
+        invokeDaemonAdminMutationRpc(ctx, store, bridge, name, args, "connectors.delete", "daemon_connector_delete_failed", { l, _ -> "Deleted outbound connector on $l." }, { l -> "Delete outbound connector on $l" })
 }
 
 class DaemonConnectorTestTool(private val store: KiraStore, private val bridge: DaemonBridgePort) : KiraTool {
@@ -515,7 +590,7 @@ class DaemonSecretSetTool(private val store: KiraStore, private val bridge: Daem
         required = listOf("name", "value"),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "secrets.set", "daemon_secret_set_failed", { l, _ -> "Sealed secret in daemon vault on $l." })
+        invokeDaemonAdminMutationRpc(ctx, store, bridge, name, args, "secrets.set", "daemon_secret_set_failed", { l, _ -> "Sealed secret in daemon vault on $l." }, { l -> "Store secret in daemon vault on $l" })
 }
 
 class DaemonSecretDeleteTool(private val store: KiraStore, private val bridge: DaemonBridgePort) : KiraTool {
@@ -533,7 +608,7 @@ class DaemonSecretDeleteTool(private val store: KiraStore, private val bridge: D
         required = listOf("name"),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "secrets.delete", "daemon_secret_delete_failed", { l, _ -> "Revoked secret in daemon vault on $l." })
+        invokeDaemonAdminMutationRpc(ctx, store, bridge, name, args, "secrets.delete", "daemon_secret_delete_failed", { l, _ -> "Revoked secret in daemon vault on $l." }, { l -> "Delete secret from daemon vault on $l" })
 }
 
 /** 2.F: Built-in atomic SQLite KV state store for routines & scripts. */
@@ -572,7 +647,7 @@ class DaemonKvSetTool(private val store: KiraStore, private val bridge: DaemonBr
         required = listOf("key", "value"),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "kv.set", "daemon_kv_set_failed", { l, _ -> "Saved KV entry on $l." })
+        invokeDaemonAdminMutationRpc(ctx, store, bridge, name, args, "kv.set", "daemon_kv_set_failed", { l, _ -> "Saved KV entry on $l." }, { l -> "Set KV entry on $l" })
 }
 
 class DaemonKvDeleteTool(private val store: KiraStore, private val bridge: DaemonBridgePort) : KiraTool {
@@ -590,7 +665,7 @@ class DaemonKvDeleteTool(private val store: KiraStore, private val bridge: Daemo
         required = listOf("key"),
     )
     override suspend fun invoke(ctx: ToolContext, args: JsonObject): ToolOutcome =
-        invokeDaemonAdminRpc(store, bridge, args, "kv.delete", "daemon_kv_delete_failed", { l, _ -> "Deleted KV entry on $l." })
+        invokeDaemonAdminMutationRpc(ctx, store, bridge, name, args, "kv.delete", "daemon_kv_delete_failed", { l, _ -> "Deleted KV entry on $l." }, { l -> "Delete KV entry on $l" })
 }
 
 class DaemonKvListTool(private val store: KiraStore, private val bridge: DaemonBridgePort) : KiraTool {

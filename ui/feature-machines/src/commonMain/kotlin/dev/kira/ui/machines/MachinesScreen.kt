@@ -93,6 +93,8 @@ import dev.kira.ui.designsystem.resources.daemon_ssh_password
 import dev.kira.ui.designsystem.resources.daemon_ssh_username
 import dev.kira.ui.designsystem.resources.daemon_badge_direct
 import dev.kira.ui.designsystem.resources.daemon_badge_relay
+import dev.kira.ui.designsystem.resources.machines_daemon_autonomy_off
+import dev.kira.ui.designsystem.resources.machines_daemon_autonomy_on
 import dev.kira.ui.designsystem.resources.daemon_badge_ssh_tunnel
 import dev.kira.ui.designsystem.resources.daemon_reconnect
 import dev.kira.ui.designsystem.resources.daemon_remove_message
@@ -466,7 +468,9 @@ fun MachinesScreen(
                         ) {
                             if (onToggleDaemonFullAutonomy != null) {
                                 KiraChip(
-                                    label = if (d.fullAutonomy) "Full Autonomy: On" else "Full Autonomy: Off",
+                                    label = stringResource(
+                                        if (d.fullAutonomy) Res.string.machines_daemon_autonomy_on else Res.string.machines_daemon_autonomy_off,
+                                    ),
                                     selected = d.fullAutonomy,
                                     onClick = { onToggleDaemonFullAutonomy(d.id, !d.fullAutonomy) },
                                     modifier = Modifier.testTag("machines.daemon.autonomy.${d.id}"),

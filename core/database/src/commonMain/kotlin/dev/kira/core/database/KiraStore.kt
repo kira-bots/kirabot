@@ -119,11 +119,17 @@ class KiraStore internal constructor(
     fun <T> read(block: () -> T): T = trackSlow("read") { block() }
 
     /**
-     * Runs [block] inside a single SQLite read transaction so multi-table exports (such as backups) observe
-     * a consistent point-in-time snapshot without torn parent/child rows.
+     * Runs [block] as a snapshot read for multi-table exports (such as backups). On drivers that support
+     * non-blocking `BEGIN DEFERRED` transactions ([ConcurrentReadSnapshot]), wraps [block] in a single read
+     * transaction; on Android/iOS, runs directly on the concurrent WAL reader pool without acquiring the
+     * exclusive write lock.
      */
     fun <T> readSnapshot(block: () -> T): T = trackSlow("readSnapshot") {
-        db.transactionWithResult { block() }
+        if (driver is ConcurrentReadSnapshot) {
+            db.transactionWithResult { block() }
+        } else {
+            block()
+        }
     }
 
     private inline fun <T> trackSlow(operation: String, block: () -> T): T {
@@ -148,6 +154,7 @@ class KiraStore internal constructor(
     internal fun rawDriver(): SqlDriver = driver
 
     override fun close() {
+        runCatching { egressLog.flushPending() }
         outboxSignal.close()
         driver.close()
     }

@@ -61,6 +61,7 @@ import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraSwitch
 import dev.kira.ui.designsystem.components.KiraTextField
 import dev.kira.ui.designsystem.components.KiraVectorIcon
+import dev.kira.ui.designsystem.components.UiCacheLock
 import dev.kira.ui.designsystem.components.kiraClickable
 import dev.kira.ui.kit.files.FileSaveOutcome
 import dev.kira.ui.kit.files.FileSaver
@@ -159,23 +160,24 @@ data class MessageAttachmentUi(
 
 private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "gif")
 
-/** Bounded in-memory LRU cache of decoded attachment ImageBitmaps with a 32 MB byte budget. */
+/** Thread-safe bounded in-memory LRU cache of decoded attachment ImageBitmaps with a 32 MB byte budget. */
 internal object AttachmentBitmapCache {
     private const val MAX_ENTRIES = 48
     private const val MAX_BYTES = 32L * 1024L * 1024L
+    private val lock = UiCacheLock()
     private val map = LinkedHashMap<String, ImageBitmap>()
     private var totalBytes = 0L
 
     private fun estimatedBytes(bitmap: ImageBitmap): Long =
         bitmap.width.toLong().coerceAtLeast(1L) * bitmap.height.toLong().coerceAtLeast(1L) * 4L
 
-    fun get(key: String): ImageBitmap? {
-        val existing = map.remove(key) ?: return null
+    fun get(key: String): ImageBitmap? = lock.withLock {
+        val existing = map.remove(key) ?: return@withLock null
         map[key] = existing
-        return existing
+        existing
     }
 
-    fun put(key: String, bitmap: ImageBitmap) {
+    fun put(key: String, bitmap: ImageBitmap) = lock.withLock {
         map.remove(key)?.let { prev -> totalBytes = (totalBytes - estimatedBytes(prev)).coerceAtLeast(0L) }
         val size = estimatedBytes(bitmap)
         while ((map.size >= MAX_ENTRIES || totalBytes + size > MAX_BYTES) && map.isNotEmpty()) {
@@ -187,7 +189,7 @@ internal object AttachmentBitmapCache {
         totalBytes += size
     }
 
-    fun clear() {
+    fun clear() = lock.withLock {
         map.clear()
         totalBytes = 0L
     }
@@ -246,9 +248,20 @@ internal fun PendingAttachmentsRow(
                         KiraProgress(modifier = Modifier.size(20.dp))
                     }
                 } else if (file.isImage) {
-                    val bitmap = remember(file.id, file.previewBytes?.size) {
-                        AttachmentBitmapCache.get(file.id)
-                            ?: file.previewBytes?.let(::decodeJpegToImageBitmap)?.also { AttachmentBitmapCache.put(file.id, it) }
+                    var bitmap by remember(file.id, file.previewBytes?.size) {
+                        mutableStateOf(AttachmentBitmapCache.get(file.id))
+                    }
+                    LaunchedEffect(file.id, file.previewBytes?.size) {
+                        if (bitmap == null) {
+                            val bytes = file.previewBytes
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                val decoded = withContext(Dispatchers.Default) { decodeJpegToImageBitmap(bytes) }
+                                if (decoded != null) {
+                                    AttachmentBitmapCache.put(file.id, decoded)
+                                    bitmap = decoded
+                                }
+                            }
+                        }
                     }
                     Box(
                         modifier = Modifier

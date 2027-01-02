@@ -17,6 +17,7 @@ CREATE TABLE message (
 );
 CREATE INDEX message_by_chat ON message(chat_id, created_at);
 CREATE INDEX message_by_state ON message(state);
+CREATE INDEX message_by_parent ON message(parent_id) WHERE parent_id IS NOT NULL;
 
 CREATE TABLE message_part (
     message_id TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,
@@ -31,6 +32,7 @@ CREATE TABLE message_part (
     epoch INTEGER NOT NULL,
     PRIMARY KEY (message_id, idx)
 );
+CREATE INDEX message_part_by_ref ON message_part(space_id, ref, kind) WHERE ref IS NOT NULL;
 
 CREATE TABLE attachment (
     sha256 TEXT NOT NULL,
@@ -48,6 +50,7 @@ CREATE TABLE attachment (
     epoch INTEGER NOT NULL,
     PRIMARY KEY (space_id, sha256)
 );
+CREATE INDEX attachment_by_sha256 ON attachment(sha256);
 
 insertMessage:
 INSERT INTO message(id, space_id, chat_id, parent_id, branch_root_id, version_of, role, state, route_id, client_msg_id, error_code, created_at, updated_at, lineage_id, epoch)
@@ -153,7 +156,8 @@ WHERE a.space_id = :space AND a.sha256 IN (
 ORDER BY a.sha256;
 
 setAttachmentExtractedText:
-UPDATE attachment SET extracted_text_ref = :extracted_text_ref, pages = :pages, updated_at = :now WHERE sha256 = :sha256;
+UPDATE attachment SET extracted_text_ref = :extracted_text_ref, pages = :pages, updated_at = :now
+WHERE space_id = :space_id AND sha256 = :sha256;
 
 unreferencedAttachments:
 SELECT a.* FROM attachment a

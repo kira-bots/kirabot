@@ -17,8 +17,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -26,6 +29,13 @@ import dev.kira.ui.designsystem.resources.*
 import dev.kira.ui.kit.theme.Kira
 import kotlinx.serialization.json.*
 import org.jetbrains.compose.resources.stringResource
+
+private val RichSurfaceShape = RoundedCornerShape(14.dp)
+private val RichBarShape = RoundedCornerShape(8.dp)
+private val ALLOWED_RICH_ACTIONS = setOf("copy", "prompt", "open_route", "routine_action")
+
+@Immutable
+private data class ImmutableJsonObjectList(val items: List<JsonObject>)
 
 @Composable
 fun KiraRunningPill(context: String? = null, modifier: Modifier = Modifier) {
@@ -56,23 +66,48 @@ private fun RichText(value: String, heading: Boolean = false) {
 @Composable
 private fun CodePreview(code: String) {
     val colors = Kira.colors
-    val lines = remember(code) { code.lines().take(200) }
-    Column(Modifier.fillMaxWidth().background(KiraLayers.canvas, RoundedCornerShape(14.dp)).padding(12.dp)) {
-        lines.forEach { line ->
-            val tint = when (line.firstOrNull()) {
-                '+' -> colors.success
-                '-' -> colors.danger
-                else -> colors.surface
+    val successTint = colors.success.copy(alpha = 0.14f)
+    val dangerTint = colors.danger.copy(alpha = 0.14f)
+    val formatted = remember(code, successTint, dangerTint) {
+        val lines = code.lines().take(200)
+        buildAnnotatedString {
+            lines.forEachIndexed { idx, line ->
+                val bg = when (line.firstOrNull()) {
+                    '+' -> successTint
+                    '-' -> dangerTint
+                    else -> null
+                }
+                if (bg != null) {
+                    withStyle(SpanStyle(background = bg)) { append(line) }
+                } else {
+                    append(line)
+                }
+                if (idx < lines.lastIndex) append('\n')
             }
-            Text(line, Modifier.fillMaxWidth().background(tint.copy(alpha = 0.12f)).padding(3.dp),
-                color = colors.onSurface,
-                style = Kira.typography.caption.copy(fontFamily = FontFamily.Monospace, textDirection = TextDirection.Ltr))
         }
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(KiraLayers.canvas, RichSurfaceShape)
+            .padding(12.dp),
+    ) {
+        Text(
+            text = formatted,
+            color = colors.onSurface,
+            style = Kira.typography.caption.copy(
+                fontFamily = FontFamily.Monospace,
+                textDirection = TextDirection.Ltr,
+                lineHeight = 18.sp,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
 @Composable
-private fun Fields(items: List<JsonObject>, metrics: Boolean) {
+private fun Fields(itemsHolder: ImmutableJsonObjectList, metrics: Boolean) {
+    val items = itemsHolder.items
     val clipboard = LocalClipboardManager.current
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val count = if (items.size <= 1) 1 else if (metrics) {
@@ -83,7 +118,7 @@ private fun Fields(items: List<JsonObject>, metrics: Boolean) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     group.forEach { item ->
                         val value = item.field("value")
-                        Column(Modifier.weight(1f).fillMaxHeight().background(KiraLayers.canvas, RoundedCornerShape(14.dp)).padding(12.dp),
+                        Column(Modifier.weight(1f).fillMaxHeight().background(KiraLayers.canvas, RichSurfaceShape).padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(item.field("label"), style = Kira.typography.caption, color = Kira.colors.onSurfaceVariant)
                             RichText(value, heading = metrics)
@@ -103,8 +138,8 @@ private fun Fields(items: List<JsonObject>, metrics: Boolean) {
 }
 
 @Composable
-private fun Steps(items: List<JsonObject>, checklist: Boolean) {
-    items.forEachIndexed { index, item ->
+private fun Steps(itemsHolder: ImmutableJsonObjectList, checklist: Boolean) {
+    itemsHolder.items.forEachIndexed { index, item ->
         key(index, item) {
             val status = item.field("status")
             var checked by remember(item) { mutableStateOf(item.field("checked") == "true" || status == "completed") }
@@ -168,24 +203,27 @@ internal fun RichChatCard(
             return@KiraCard
         }
         val data = part.data
-        val items = remember(part) {
-            data.rows().ifEmpty {
-                data.rows(when (part.type) {
-                    "timeline" -> "steps"
-                    "comparison" -> "columns"
-                    "summary", "key_value" -> "fields"
-                    else -> part.type
-                })
-            }
+        val itemsHolder = remember(part) {
+            ImmutableJsonObjectList(
+                data.rows().ifEmpty {
+                    data.rows(when (part.type) {
+                        "timeline" -> "steps"
+                        "comparison" -> "columns"
+                        "summary", "key_value" -> "fields"
+                        else -> part.type
+                    })
+                },
+            )
         }
+        val items = itemsHolder.items
         RichText(data.field("title"), true)
         when (part.type) {
-            "metrics" -> Fields(items, true)
+            "metrics" -> Fields(itemsHolder, true)
             "summary", "key_value", "comparison" -> {
                 RichText(data.field("body"))
-                Fields(items, false)
+                Fields(itemsHolder, false)
             }
-            "timeline", "checklist" -> Steps(items, part.type == "checklist")
+            "timeline", "checklist" -> Steps(itemsHolder, part.type == "checklist")
             "tabs" -> {
                 var tab by remember(data) { mutableIntStateOf(0) }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -207,26 +245,29 @@ internal fun RichChatCard(
             }
             "diff" -> CodePreview(data.field("code").ifBlank { data.field("diff") })
             "sparkline" -> Sparkline(data)
-            "bars" -> items.forEach { item ->
-                val p = item.field("value").toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: return@forEach
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(item.field("label"), Modifier.weight(1f), color = Kira.colors.onSurface)
-                    RichText(item.field("value") + "%")
-                }
-                Box(Modifier.fillMaxWidth().height(7.dp).background(Kira.colors.surface, RoundedCornerShape(8.dp))) {
-                    Box(Modifier.fillMaxWidth(p / 100).fillMaxHeight().background(Kira.colors.primary, RoundedCornerShape(8.dp)))
+            "bars" -> {
+                val trackColor = Kira.colors.onSurface.copy(alpha = if (Kira.colors.isDark) 0.14f else 0.10f)
+                items.forEach { item ->
+                    val p = item.field("value").toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: return@forEach
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(item.field("label"), Modifier.weight(1f), color = Kira.colors.onSurface)
+                        RichText(item.field("value") + "%")
+                    }
+                    Box(Modifier.fillMaxWidth().height(7.dp).background(trackColor, RichBarShape)) {
+                        Box(Modifier.fillMaxWidth(p / 100).fillMaxHeight().background(Kira.colors.primary, RichBarShape))
+                    }
                 }
             }
             "bug_report" -> KiraBugReportCard(data, export)
         }
         val clipboard = LocalClipboardManager.current
-        val actions = if (part.type == "actions") items else data.rows("actions")
+        val actions = remember(part, items) { if (part.type == "actions") items else data.rows("actions") }
         if (actions.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             actions.forEach { item ->
                 val type = item.field("actionType")
                 val payload = item.field("payload")
                 val label = item.field("label")
-                if (type in listOf("copy", "prompt", "open_route", "routine_action") && label.isNotBlank()) {
+                if (type in ALLOWED_RICH_ACTIONS && label.isNotBlank()) {
                     KiraButton(label, {
                         if (action != null) action(type, payload, label)
                         else if (type == "copy") clipboard.setText(AnnotatedString(payload))

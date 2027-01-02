@@ -19,6 +19,7 @@ import dev.kira.domain.voice.AudioRoute
 import dev.kira.domain.voice.PcmFrame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,10 +43,14 @@ class AndroidAudioIO(private val context: Context) : AudioIOPort {
     override val micActive: StateFlow<Boolean> = _micActive.asStateFlow()
 
     @Volatile private var capturing = false
+    private var captureLoopRunning = false
     private var activeRecorder: AudioRecord? = null
     private var activeAec: AcousticEchoCanceler? = null
     private var activeTrack: AudioTrack? = null
     private var activeTrackRateHz: Int = 0
+    private var activeWriteCount: Int = 0
+    private var playbackGeneration: Long = 0L
+    private val pendingReleaseTracks = mutableListOf<AudioTrack>()
     private var completedTrackMillis: Long = 0L
     private var trackBaselineFrames: Long = 0L
     private var queuedPlaybackMillis: Long = 0L
@@ -53,9 +58,15 @@ class AndroidAudioIO(private val context: Context) : AudioIOPort {
     private var focusHeld = false
 
     // Releases AudioTrack, restores AudioManager.MODE_NORMAL, and abandons audio focus once both
-    // capture and playback have stopped (#102).
+    // capture and playback have stopped (#102). Defers native release while any write() is on-stack.
     private val owners = AudioOwners {
-        runCatching { activeTrack?.release() }
+        activeTrack?.let { track ->
+            if (activeWriteCount > 0) {
+                pendingReleaseTracks += track
+            } else {
+                runCatching { track.release() }
+            }
+        }
         activeTrack = null
         activeTrackRateHz = 0
         completedTrackMillis = 0L
@@ -90,10 +101,16 @@ class AndroidAudioIO(private val context: Context) : AudioIOPort {
             null
         }
         lock.withLock {
+            if (captureLoopRunning || activeRecorder != null) {
+                runCatching { aec?.release() }
+                runCatching { recorder.release() }
+                return@flow
+            }
             acquireAudioFocusLocked()
             activeRecorder = recorder
             activeAec = aec
             capturing = true
+            captureLoopRunning = true
             owners.captureStarted()
         }
         refreshRoute()
@@ -108,28 +125,92 @@ class AndroidAudioIO(private val context: Context) : AudioIOPort {
                 if (read > 0) {
                     emit(PcmFrame(sampleRateHz, 1, buffer.copyOf(read), ts))
                     ts += (read.toLong() * 1000L) / (sampleRateHz.toLong() * 2L)
-                } else if (read < 0) {
+                } else {
                     break
                 }
             }
         } finally {
-            stopCapture()
+            capturing = false
+            _micActive.value = false
+            val (recToRelease, aecToRelease) = lock.withLock {
+                captureLoopRunning = false
+                val r = activeRecorder
+                val a = activeAec
+                activeRecorder = null
+                activeAec = null
+                owners.captureStopped()
+                r to a
+            }
+            runCatching { aecToRelease?.release() }
+            runCatching { recToRelease?.stop() }
+            runCatching { recToRelease?.release() }
         }
     }.flowOn(Dispatchers.IO)
 
     override suspend fun playPcm(frame: PcmFrame) = withContext(Dispatchers.IO) {
         if (frame.pcm16Le.isEmpty()) return@withContext
-        val track = ensureTrack(frame.sampleRateHz)
+        val (track, gen) = acquireTrackForWrite(frame.sampleRateHz) ?: return@withContext
         refreshRoute()
-        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-            runCatching { track.play() }
-        }
-        val written = runCatching { track.write(frame.pcm16Le, 0, frame.pcm16Le.size) }.getOrDefault(0)
-        if (written > 0 && frame.sampleRateHz > 0 && frame.channels > 0) {
-            val durMs = (written.toLong() * 1000L) / (frame.sampleRateHz.toLong() * frame.channels.toLong() * 2L)
-            lock.withLock { queuedPlaybackMillis += durMs }
+        var written = 0
+        try {
+            if (track.state == AudioTrack.STATE_INITIALIZED) {
+                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    runCatching { track.play() }
+                }
+                written = runCatching { track.write(frame.pcm16Le, 0, frame.pcm16Le.size) }.getOrDefault(0)
+            }
+        } finally {
+            val toRelease = lock.withLock {
+                if (written > 0 && frame.sampleRateHz > 0 && frame.channels > 0 && playbackGeneration == gen) {
+                    val durMs = (written.toLong() * 1000L) / (frame.sampleRateHz.toLong() * frame.channels.toLong() * 2L)
+                    queuedPlaybackMillis += durMs
+                }
+                activeWriteCount = (activeWriteCount - 1).coerceAtLeast(0)
+                if (activeWriteCount == 0 && pendingReleaseTracks.isNotEmpty()) {
+                    pendingReleaseTracks.toList().also { pendingReleaseTracks.clear() }
+                } else {
+                    emptyList()
+                }
+            }
+            toRelease.forEach { runCatching { it.release() } }
         }
         Unit
+    }
+
+    override suspend fun awaitPlaybackComplete() = withContext(Dispatchers.IO) {
+        var stalledTicks = 0
+        var lastPlayed = -1L
+        while (currentCoroutineContext().isActive) {
+            val (played, queued, hasTrack) = lock.withLock {
+                Triple(
+                    (completedTrackMillis + currentTrackPlayedMillisLocked()).coerceAtLeast(0L),
+                    queuedPlaybackMillis,
+                    activeTrack != null,
+                )
+            }
+            if (!hasTrack || queued <= 0L || played >= queued) break
+            if (played == lastPlayed) {
+                stalledTicks++
+                if (stalledTicks >= 15) break
+            } else {
+                stalledTicks = 0
+                lastPlayed = played
+            }
+            delay(40L)
+        }
+        val toRelease = lock.withLock {
+            if (activeWriteCount == 0) {
+                owners.playbackStopped()
+                if (pendingReleaseTracks.isNotEmpty()) {
+                    pendingReleaseTracks.toList().also { pendingReleaseTracks.clear() }
+                } else {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+        }
+        toRelease.forEach { runCatching { it.release() } }
     }
 
     override fun playedPlaybackMillis(): Long = lock.withLock {
@@ -138,7 +219,8 @@ class AndroidAudioIO(private val context: Context) : AudioIOPort {
     }
 
     override fun stopPlaybackNow() {
-        lock.withLock {
+        val toRelease = lock.withLock {
+            playbackGeneration++
             activeTrack?.let { track ->
                 runCatching { track.pause() }
                 runCatching { track.flush() }
@@ -148,7 +230,13 @@ class AndroidAudioIO(private val context: Context) : AudioIOPort {
             completedTrackMillis = 0L
             queuedPlaybackMillis = 0L
             owners.playbackStopped()
+            if (activeWriteCount == 0 && pendingReleaseTracks.isNotEmpty()) {
+                pendingReleaseTracks.toList().also { pendingReleaseTracks.clear() }
+            } else {
+                emptyList()
+            }
         }
+        toRelease.forEach { runCatching { it.release() } }
     }
 
     private fun currentTrackPlayedMillisLocked(): Long {
@@ -163,53 +251,82 @@ class AndroidAudioIO(private val context: Context) : AudioIOPort {
     override fun stopCapture() {
         capturing = false
         _micActive.value = false
+        var recToStop: AudioRecord? = null
+        var recToRelease: AudioRecord? = null
+        var aecToRelease: AcousticEchoCanceler? = null
         lock.withLock {
-            runCatching { activeAec?.release() }
-            activeAec = null
-            runCatching { activeRecorder?.stop() }
-            runCatching { activeRecorder?.release() }
-            activeRecorder = null
-            owners.captureStopped()
+            if (captureLoopRunning) {
+                // Only signal stop() so in-flight recorder.read() unblocks cleanly; startCapture's finally releases it.
+                recToStop = activeRecorder
+            } else {
+                aecToRelease = activeAec
+                recToRelease = activeRecorder
+                activeAec = null
+                activeRecorder = null
+                owners.captureStopped()
+            }
         }
+        runCatching { recToStop?.stop() }
+        runCatching { aecToRelease?.release() }
+        runCatching { recToRelease?.stop() }
+        runCatching { recToRelease?.release() }
     }
 
-    private fun ensureTrack(sampleRateHz: Int): AudioTrack = lock.withLock {
-        acquireAudioFocusLocked()
-        owners.playbackStarted()
-        val existing = activeTrack
-        if (existing != null && activeTrackRateHz == sampleRateHz && existing.state == AudioTrack.STATE_INITIALIZED) {
-            return@withLock existing
+    private fun acquireTrackForWrite(sampleRateHz: Int): Pair<AudioTrack, Long>? {
+        var replacedTrack: AudioTrack? = null
+        val result = lock.withLock {
+            acquireAudioFocusLocked()
+            owners.playbackStarted()
+            val existing = activeTrack
+            if (existing != null && activeTrackRateHz == sampleRateHz && existing.state == AudioTrack.STATE_INITIALIZED) {
+                activeWriteCount++
+                return@withLock existing to playbackGeneration
+            }
+            if (existing != null) {
+                completedTrackMillis += currentTrackPlayedMillisLocked()
+                trackBaselineFrames = 0L
+                if (activeWriteCount > 0) {
+                    pendingReleaseTracks += existing
+                } else {
+                    replacedTrack = existing
+                }
+            }
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRateHz,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(sampleRateHz * 2 / 25)
+            val created = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRateHz)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(minBuf * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            if (created.state != AudioTrack.STATE_INITIALIZED) {
+                runCatching { created.release() }
+                activeTrack = null
+                activeTrackRateHz = 0
+                owners.playbackStopped()
+                return@withLock null
+            }
+            activeTrack = created
+            activeTrackRateHz = sampleRateHz
+            activeWriteCount++
+            created to playbackGeneration
         }
-        if (existing != null) {
-            completedTrackMillis += currentTrackPlayedMillisLocked()
-            trackBaselineFrames = 0L
-        }
-        runCatching { existing?.release() }
-        val minBuf = AudioTrack.getMinBufferSize(
-            sampleRateHz,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(sampleRateHz * 2 / 25)
-        val created = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build(),
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRateHz)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build(),
-            )
-            .setBufferSizeInBytes(minBuf * 2)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-        activeTrack = created
-        activeTrackRateHz = sampleRateHz
-        created
+        runCatching { replacedTrack?.release() }
+        return result
     }
 
     private fun acquireAudioFocusLocked() {

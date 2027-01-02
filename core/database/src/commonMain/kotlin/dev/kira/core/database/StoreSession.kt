@@ -71,6 +71,10 @@ class StoreSession(
             // Issue #118: a cancelled open leaves the session as it found it, so the next open can run.
             current.value = now
             throw e
+        } catch (t: Throwable) {
+            current.value = State.Failed(KiraError.Storage("open: ${t::class.simpleName}"))
+            if (t is Error) throw t
+            return@withLock current.value
         }
         current.value = next
         next
@@ -100,10 +104,17 @@ class StoreSession(
         next
     }
 
-    /** Closes the store. Collectors of the store's flows must be cancelled first. */
+    /** Closes the store and destroys the in-memory key copy. Collectors of the store's flows must be cancelled first. */
     suspend fun close() = mutex.withLock {
-        (current.value as? State.Ready)?.data?.store?.close()
+        val ready = current.value as? State.Ready
         current.value = State.Closed
+        if (ready != null) {
+            try {
+                ready.data.store.close()
+            } finally {
+                ready.key.destroy()
+            }
+        }
     }
 
     private suspend fun openStore(unlockReason: String?): State = try {
@@ -121,5 +132,8 @@ class StoreSession(
         State.Failed(e.error)
     } catch (e: SecretStoreException) {
         State.Failed(KiraError.Storage("secret store: ${e.kind}"), secretKind = e.kind)
+    } catch (t: Throwable) {
+        if (t is Error) throw t
+        State.Failed(KiraError.Storage("open: ${t::class.simpleName}"))
     }
 }

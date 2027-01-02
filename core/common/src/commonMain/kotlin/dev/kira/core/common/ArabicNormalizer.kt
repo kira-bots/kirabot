@@ -12,7 +12,7 @@ object ArabicNormalizer {
     class Normalized internal constructor(val text: String, private val origin: IntArray, private val sourceLength: Int) {
         /** Index in the original text of normalized character [index]. */
         fun originalStart(index: Int): Int = when {
-            text.isEmpty() -> 0
+            text.isEmpty() || index < 0 -> 0
             index >= origin.size -> sourceLength
             else -> origin[index]
         }
@@ -26,17 +26,37 @@ object ArabicNormalizer {
     }
 
     fun normalize(text: String): Normalized {
-        val out = StringBuilder(text.length)
-        val origin = IntArray(text.length)
+        val len = text.length
+        val out = StringBuilder(len)
+        val origin = IntArray(len)
         var n = 0
-        for ((i, ch) in text.withIndex()) {
-            val mapped = SearchText.map(ch) ?: continue
+        for (i in 0 until len) {
+            val mapped = SearchText.map(text[i]) ?: continue
             out.append(mapped.lowercaseChar())
             origin[n++] = i
         }
-        return Normalized(out.toString(), origin.copyOf(n), text.length)
+        return Normalized(out.toString(), origin.copyOf(n), len)
     }
 
-    /** The normalized text only. */
-    fun normalizeText(text: String): String = normalize(text).text
+    /** The normalized text only (fast path avoids IntArray and StringBuilder allocations when unchanged). */
+    fun normalizeText(text: String): String {
+        val len = text.length
+        var firstChange = -1
+        for (i in 0 until len) {
+            val ch = text[i]
+            val mapped = SearchText.map(ch)
+            if (mapped == null || mapped.lowercaseChar() != ch) {
+                firstChange = i
+                break
+            }
+        }
+        if (firstChange < 0) return text
+        val out = StringBuilder(len)
+        if (firstChange > 0) out.append(text, 0, firstChange)
+        for (i in firstChange until len) {
+            val mapped = SearchText.map(text[i]) ?: continue
+            out.append(mapped.lowercaseChar())
+        }
+        return out.toString()
+    }
 }

@@ -55,21 +55,38 @@ class EgressLogRepository internal constructor(private val store: KiraStore) {
             }
         }
         if (batch.isEmpty()) return
-        store.writeQuiet {
-            for (e in batch) {
-                db.egressLogQueries.insertEntry(
-                    at = e.at,
-                    purpose = e.purpose,
-                    origin = e.origin,
-                    method = e.method,
-                    result = e.result,
-                    status = e.status?.toLong(),
-                    request_bytes = e.requestBytes,
-                    response_bytes = e.responseBytes,
-                    denial_reason = e.denialReason,
-                )
+        try {
+            store.writeQuiet {
+                for (e in batch) {
+                    db.egressLogQueries.insertEntry(
+                        at = e.at,
+                        purpose = e.purpose,
+                        origin = e.origin,
+                        method = e.method,
+                        result = e.result,
+                        status = e.status?.toLong(),
+                        request_bytes = e.requestBytes,
+                        response_bytes = e.responseBytes,
+                        denial_reason = e.denialReason,
+                    )
+                }
+                db.egressLogQueries.pruneExcess(MAX_STORED_ROWS)
             }
-            db.egressLogQueries.pruneExcess(MAX_STORED_ROWS)
+        } catch (t: Throwable) {
+            // Retain failed entries in front of the buffer (bounded) so transient write errors don't drop audit rows.
+            batchLock.withLock {
+                val merged = ArrayList<PendingEntry>(batch.size + pending.size)
+                merged.addAll(batch)
+                merged.addAll(pending)
+                pending.clear()
+                val cap = MAX_STORED_ROWS.toInt()
+                if (merged.size > cap) {
+                    pending.addAll(merged.subList(merged.size - cap, merged.size))
+                } else {
+                    pending.addAll(merged)
+                }
+            }
+            throw t
         }
     }
 

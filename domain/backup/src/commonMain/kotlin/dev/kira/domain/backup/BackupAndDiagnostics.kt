@@ -685,6 +685,8 @@ class BackupService(
                 )
             }
             Outcome.Success(report)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Outcome.Failure(KiraError.Storage("atomic backup restore failed: ${e::class.simpleName}"))
         }

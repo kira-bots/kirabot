@@ -85,34 +85,81 @@ fun RemoteBrowserCanvas(
     val targetDaemonFmtText = state.daemonLabel?.takeIf { it.isNotBlank() }?.let { label ->
         stringResource(Res.string.browser_target_daemon_fmt, label)
     }
+    val targetDaemon = stringResource(Res.string.browser_target_daemon)
+    val humanControlBadge = stringResource(Res.string.remote_browser_human_control_badge)
+    val passkeyTitle = stringResource(Res.string.remote_browser_passkey_title)
+    val passkeyBody = stringResource(Res.string.remote_browser_passkey_body)
+    val continueOnPhone = stringResource(Res.string.remote_browser_continue_on_phone)
+    val reasonPassword = stringResource(Res.string.remote_browser_takeover_reason_password)
+    val reasonPayment = stringResource(Res.string.remote_browser_takeover_reason_payment)
+    val reasonOtp = stringResource(Res.string.remote_browser_takeover_reason_otp)
+    val reasonCaptcha = stringResource(Res.string.remote_browser_takeover_reason_captcha)
+    val canvasContentDescription = stringResource(Res.string.remote_browser_canvas_cd)
+    val waitingForFrame = stringResource(Res.string.remote_browser_waiting_frame)
+    val textPlaceholder = stringResource(Res.string.remote_browser_text_placeholder)
+    val passwordPlaceholder = stringResource(Res.string.remote_browser_password_placeholder)
+    val maskToggleCd = stringResource(Res.string.remote_browser_mask_toggle_cd)
+    val sendText = stringResource(Res.string.remote_browser_send_text)
+    val keyBackspace = stringResource(Res.string.remote_browser_key_backspace)
+    val keyTab = stringResource(Res.string.remote_browser_key_tab)
+    val keyEnter = stringResource(Res.string.remote_browser_key_enter)
+    val doneHandBack = stringResource(Res.string.remote_browser_done_hand_back)
+    val viewportMobile = stringResource(Res.string.remote_browser_viewport_mobile)
+    val viewportDesktop = stringResource(Res.string.remote_browser_viewport_desktop)
+    val browserStrings = remember(
+        targetDaemon,
+        targetDaemonFmtText,
+        humanControlBadge,
+        passkeyTitle,
+        passkeyBody,
+        continueOnPhone,
+        reasonPassword,
+        reasonPayment,
+        reasonOtp,
+        reasonCaptcha,
+        canvasContentDescription,
+        waitingForFrame,
+        textPlaceholder,
+        passwordPlaceholder,
+        maskToggleCd,
+        sendText,
+        keyBackspace,
+        keyTab,
+        keyEnter,
+        doneHandBack,
+        viewportMobile,
+        viewportDesktop,
+    ) {
+        BrowserUiStrings(
+            targetDaemon = targetDaemon,
+            targetDaemonFmt = { label -> targetDaemonFmtText ?: label },
+            humanControlBadge = humanControlBadge,
+            passkeyTitle = passkeyTitle,
+            passkeyBody = passkeyBody,
+            continueOnPhone = continueOnPhone,
+            reasonPassword = reasonPassword,
+            reasonPayment = reasonPayment,
+            reasonOtp = reasonOtp,
+            reasonCaptcha = reasonCaptcha,
+            canvasContentDescription = canvasContentDescription,
+            waitingForFrame = waitingForFrame,
+            textPlaceholder = textPlaceholder,
+            passwordPlaceholder = passwordPlaceholder,
+            maskToggleCd = maskToggleCd,
+            sendText = sendText,
+            keyBackspace = keyBackspace,
+            keyTab = keyTab,
+            keyEnter = keyEnter,
+            doneHandBack = doneHandBack,
+            viewportMobile = viewportMobile,
+            viewportDesktop = viewportDesktop,
+        )
+    }
     dev.kira.browser.ui.RemoteBrowserCanvas(
         state = state,
         callbacks = callbacks,
         modifier = modifier,
         colors = browserColors,
-        strings = BrowserUiStrings(
-            targetDaemon = stringResource(Res.string.browser_target_daemon),
-            targetDaemonFmt = { label -> targetDaemonFmtText ?: label },
-            humanControlBadge = stringResource(Res.string.remote_browser_human_control_badge),
-            passkeyTitle = stringResource(Res.string.remote_browser_passkey_title),
-            passkeyBody = stringResource(Res.string.remote_browser_passkey_body),
-            continueOnPhone = stringResource(Res.string.remote_browser_continue_on_phone),
-            reasonPassword = stringResource(Res.string.remote_browser_takeover_reason_password),
-            reasonPayment = stringResource(Res.string.remote_browser_takeover_reason_payment),
-            reasonOtp = stringResource(Res.string.remote_browser_takeover_reason_otp),
-            reasonCaptcha = stringResource(Res.string.remote_browser_takeover_reason_captcha),
-            canvasContentDescription = stringResource(Res.string.remote_browser_canvas_cd),
-            waitingForFrame = stringResource(Res.string.remote_browser_waiting_frame),
-            textPlaceholder = stringResource(Res.string.remote_browser_text_placeholder),
-            passwordPlaceholder = stringResource(Res.string.remote_browser_password_placeholder),
-            maskToggleCd = stringResource(Res.string.remote_browser_mask_toggle_cd),
-            sendText = stringResource(Res.string.remote_browser_send_text),
-            keyBackspace = stringResource(Res.string.remote_browser_key_backspace),
-            keyTab = stringResource(Res.string.remote_browser_key_tab),
-            keyEnter = stringResource(Res.string.remote_browser_key_enter),
-            doneHandBack = stringResource(Res.string.remote_browser_done_hand_back),
-            viewportMobile = stringResource(Res.string.remote_browser_viewport_mobile),
-            viewportDesktop = stringResource(Res.string.remote_browser_viewport_desktop),
-        ),
+        strings = browserStrings,
     )
 }

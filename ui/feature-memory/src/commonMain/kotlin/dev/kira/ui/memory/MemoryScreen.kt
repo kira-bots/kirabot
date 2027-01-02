@@ -45,6 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -52,6 +55,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kira.ui.designsystem.components.KiraApprovalCard
@@ -711,6 +716,9 @@ fun MemoryScreen(
                                     )
                                 }
                             }
+                            val presentTypes = remember(state.activeMemories) {
+                                state.activeMemories.mapTo(hashSetOf()) { it.type.lowercase() }
+                            }
                             val filterItems = buildList {
                                 add(Triple("all", stringResource(Res.string.memory_filter_all, state.activeMemories.size), null as String?))
                                 add(Triple("preference", stringResource(Res.string.preferences), "memory.filter.preferences"))
@@ -723,7 +731,7 @@ fun MemoryScreen(
                                     "date" to Res.string.memory_type_date,
                                     "instruction" to Res.string.memory_type_instruction,
                                 ).forEach { (key, res) ->
-                                    if (state.activeMemories.any { it.type.equals(key, ignoreCase = true) } || categoryFilter == key) {
+                                    if (key in presentTypes || categoryFilter == key) {
                                         add(Triple(key, stringResource(res), "memory.filter.$key"))
                                     }
                                 }
@@ -783,13 +791,18 @@ fun MemoryScreen(
                                     append(it)
                                 }
                             }
-                            Row(
+                            val stripeColor = accent.copy(alpha = if (mem.pinned) 0.92f else 0.62f)
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = KiraSpacing.l)
-                                    .height(IntrinsicSize.Min)
                                     .clip(shape)
                                     .background(KiraLayers.card)
+                                    .drawBehind {
+                                        val barPx = 3.dp.toPx()
+                                        val x = if (layoutDirection == LayoutDirection.Rtl) size.width - barPx else 0f
+                                        drawRect(stripeColor, Offset(x, 0f), Size(barPx, size.height))
+                                    }
                                     .border(
                                         width = if (mem.pinned) 1.dp else 0.5.dp,
                                         color = if (mem.pinned) accent.copy(alpha = 0.45f) else KiraLayers.line,
@@ -797,17 +810,10 @@ fun MemoryScreen(
                                     )
                                     .testTag("memory.item.${mem.id}"),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(3.dp)
-                                        .fillMaxHeight()
-                                        .background(accent.copy(alpha = if (mem.pinned) 0.92f else 0.62f)),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(start = 12.dp, end = 6.dp, top = 8.dp),
+                                            .padding(start = 15.dp, end = 6.dp, top = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
@@ -837,12 +843,15 @@ fun MemoryScreen(
                                                 ),
                                                 color = accent,
                                                 maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
                                                 text = "· $headerMeta",
                                                 style = Kira.typography.caption.copy(fontSize = 11.sp),
                                                 color = Kira.colors.onSurfaceVariant,
                                                 maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
                                             )
                                             if (isLowConfidence) {
                                                 KiraStatusPill(
@@ -884,7 +893,7 @@ fun MemoryScreen(
                                                 onClick = openDetails,
                                             )
                                             .kiraActionSemantics(detailsDesc, Role.Button, onClick = openDetails)
-                                            .padding(start = 12.dp, end = 14.dp, top = 6.dp, bottom = 14.dp),
+                                            .padding(start = 15.dp, end = 14.dp, top = 6.dp, bottom = 14.dp),
                                         contentAlignment = Alignment.CenterStart,
                                     ) {
                                         Text(
@@ -897,7 +906,6 @@ fun MemoryScreen(
                                             color = Kira.colors.onSurface,
                                         )
                                     }
-                                }
                             }
                         }
                     }

@@ -237,7 +237,7 @@ fun KiraWorkLogAccordion(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (streaming) {
-                KiraProgress(modifier = Modifier.size(13.dp))
+                KiraInlineSpinner(modifier = Modifier.size(13.dp))
             } else {
                 KiraVectorIcon(kind = KiraIconKind.SPARKLES, tint = colors.primary, size = 13.dp)
             }

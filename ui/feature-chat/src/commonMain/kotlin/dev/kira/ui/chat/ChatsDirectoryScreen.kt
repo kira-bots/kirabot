@@ -77,7 +77,7 @@ import dev.kira.ui.designsystem.components.KiraMenuItem
 import dev.kira.ui.designsystem.components.KiraPillTone
 import dev.kira.ui.designsystem.components.KiraPlainIconButton
 import dev.kira.ui.designsystem.components.KiraPrimaryPillButton
-import dev.kira.ui.designsystem.components.KiraProgress
+import dev.kira.ui.designsystem.components.KiraInlineSpinner
 import dev.kira.ui.designsystem.components.KiraSheet
 import dev.kira.ui.designsystem.components.KiraRunningPill
 import dev.kira.ui.designsystem.components.KiraStatusPill
@@ -909,7 +909,7 @@ fun ChatsDirectoryScreen(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                 ) {
-                                                    KiraProgress(modifier = Modifier.size(11.dp))
+                                                    KiraInlineSpinner(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp)
                                                     Text(
                                                         text = stringResource(Res.string.chats_ai_renaming),
                                                         style = Kira.typography.caption.copy(fontSize = 10.sp),

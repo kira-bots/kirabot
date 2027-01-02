@@ -21,9 +21,11 @@ import androidx.compose.ui.unit.LayoutDirection
 import dev.kira.app.di.isolatedKira
 import dev.kira.core.testing.InMemorySecretStore
 import dev.kira.ui.chat.ActiveChatAutomationUi
+import dev.kira.ui.chat.ChatListItemUi
 import dev.kira.ui.chat.ChatMessageUi
 import dev.kira.ui.chat.ChatScreen
 import dev.kira.ui.chat.ChatScreenState
+import dev.kira.ui.chat.effectiveThreadStatus
 import dev.kira.ui.kit.i18n.LocalAppLocale
 import dev.kira.ui.kit.theme.Kira
 import dev.kira.ui.kit.theme.KiraTheme
@@ -781,6 +783,231 @@ class ScriptsAutomationsAndDetachRecoveryTest {
             controller.deleteChats(listOf(chatA.id))
             controller.ui.first { ui -> ui.chat.chats.none { it.id == chatA.id } }
             assertEquals(null, rt.store.settings.get("chat.draft.${chatA.id}"))
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun staleRunningThreadStatusAutoHealsOnStartupAndEffectiveThreadStatusGuardsIdleChats() = runTest {
+        val secrets = InMemorySecretStore()
+        val completedChatId: String
+        val interruptedChatId: String
+        val emptyStaleChatId: String
+
+        // Launch #1: Seed three chats stuck at thread_status = "running" with no active daemon/local turn.
+        val c1 = KiraAppController(isolatedKira(testPlatform(tempDir, secrets)).koin, backgroundScope)
+        try {
+            val rt1 = assertNotNull(c1.start())
+            val spaceId = rt1.store.spaces.list().first().id
+
+            val completedChat = rt1.store.chats.create(spaceId, "Stuck Completed Thread")
+            val u1 = rt1.store.messages.insertUserMessage(completedChat.id, "u-heal-1", "hi").message
+            val a1 = rt1.store.messages.startAssistant(completedChat.id, parentId = u1.id, routeId = "main", clientMsgId = "a-heal-1")
+            rt1.store.messages.reconcileDaemonTurn(a1.id, "All done!", finalState = "complete")
+            rt1.store.chats.updateThreadMeta(completedChat.id, "running", null)
+            completedChatId = completedChat.id
+
+            val interruptedChat = rt1.store.chats.create(spaceId, "Stuck Interrupted Thread")
+            val u2 = rt1.store.messages.insertUserMessage(interruptedChat.id, "u-heal-2", "run").message
+            rt1.store.messages.startAssistant(interruptedChat.id, parentId = u2.id, routeId = "main", clientMsgId = "a-heal-2")
+            rt1.store.chats.updateThreadMeta(interruptedChat.id, "running", null)
+            interruptedChatId = interruptedChat.id
+
+            val emptyStaleChat = rt1.store.chats.create(spaceId, "Stuck Empty Thread")
+            rt1.store.chats.updateThreadMeta(emptyStaleChat.id, "running", null)
+            emptyStaleChatId = emptyStaleChat.id
+        } finally {
+            c1.shutdown()
+        }
+
+        // Launch #2: Startup reconciliation MUST automatically heal all 3 stale "running" chats.
+        val c2 = KiraAppController(isolatedKira(testPlatform(tempDir, secrets)).koin, backgroundScope)
+        try {
+            val rt2 = assertNotNull(c2.start())
+            assertEquals("completed", rt2.store.chats.get(completedChatId)?.thread_status)
+            assertEquals("failed", rt2.store.chats.get(interruptedChatId)?.thread_status)
+            assertEquals("idle", rt2.store.chats.get(emptyStaleChatId)?.thread_status)
+
+            // Defensive refreshAll() healing: if a chat with a completed assistant message somehow gets
+            // marked "running" later, refreshAll() heals it to "completed" immediately.
+            rt2.store.chats.updateThreadMeta(completedChatId, "running", null)
+            c2.refreshAll()
+            val healedSnap = c2.ui.first { ui ->
+                ui.chat.chats.firstOrNull { it.id == completedChatId }?.threadStatus == "completed"
+            }
+            val healedItem = healedSnap.chat.chats.first { it.id == completedChatId }
+            assertEquals("completed", healedItem.threadStatus)
+            assertEquals("completed", effectiveThreadStatus(healedItem))
+            assertEquals("completed", rt2.store.chats.get(completedChatId)?.thread_status)
+
+            // UI guard (`effectiveThreadStatus`):
+            // - Chat WITH messages + stale threadStatus="running" + streaming=false + activeRunLabel=null -> NEVER "running"!
+            assertEquals(
+                "idle",
+                effectiveThreadStatus(
+                    ChatListItemUi(
+                        id = "stale-ui",
+                        title = "Stale",
+                        hasMessages = true,
+                        streaming = false,
+                        activeRunLabel = null,
+                        threadStatus = "running",
+                    ),
+                ),
+            )
+            // - Newly spawned EMPTY thread (`hasMessages=false`, `threadStatus="running"`) -> still shows "running".
+            assertEquals(
+                "running",
+                effectiveThreadStatus(
+                    ChatListItemUi(
+                        id = "fresh-spawn",
+                        title = "Fresh",
+                        hasMessages = false,
+                        streaming = false,
+                        activeRunLabel = null,
+                        threadStatus = "running",
+                    ),
+                ),
+            )
+        } finally {
+            c2.shutdown()
+        }
+    }
+
+    @Test
+    fun blankReplyTerminalDaemonEventClearsPersistedAndDetachedRunningState() = runTest {
+        val secrets = InMemorySecretStore()
+        val controller = KiraAppController(isolatedKira(testPlatform(tempDir, secrets)).koin, backgroundScope)
+        try {
+            val rt = assertNotNull(controller.start())
+            val spaceId = rt.store.spaces.list().first().id
+            val chat = rt.store.chats.create(spaceId, "Blank Reply Failure Thread")
+            val userMsg = rt.store.messages.insertUserMessage(chat.id, "u-blank-1", "do task").message
+            val assistantMsg = rt.store.messages.startAssistant(
+                chatId = chat.id,
+                parentId = userMsg.id,
+                routeId = "main",
+                clientMsgId = "daemon-turn:turn_blank_fail_1",
+            )
+            rt.store.chats.updateThreadMeta(chat.id, "running", null)
+            controller.registerPersistedDaemonTurnLocked(
+                rt,
+                KiraAppController.PersistedDaemonTurnEntry(
+                    assistantMsgId = assistantMsg.id,
+                    daemonId = "node_oblien",
+                    daemonLabel = "oblien",
+                    turnId = "turn_blank_fail_1",
+                    chatId = chat.id,
+                    spaceId = spaceId,
+                    triggerMsgId = userMsg.id,
+                    modelId = "gemini-4-helium",
+                ),
+            )
+            controller.draftLock.withLock {
+                controller.markDetachedDaemonTurnLocked(chat.id, assistantMsg.id, "oblien")
+            }
+
+            // Deliver a terminal daemon turn event with completely BLANK full_reply & body (e.g. cancelled/failed before tokens).
+            val targetChatId = controller.applyDaemonTurnTerminalEventLocked(
+                rt = rt,
+                daemonId = "node_oblien",
+                eventSeq = 99L,
+                spaceId = spaceId,
+                originChatId = chat.id,
+                turnId = "turn_blank_fail_1",
+                turnAssistantMsgId = assistantMsg.id,
+                turnFullReply = "",
+                body = "",
+                isFailed = true,
+                turnCanContinue = false,
+            )
+            assertEquals(chat.id, targetChatId)
+            assertTrue(
+                controller.loadPersistedDaemonTurnsLocked(rt).isEmpty(),
+                "Persisted daemon turn MUST be cleared even when terminal replyText is blank",
+            )
+            assertEquals(
+                "interrupted",
+                rt.store.messages.get(assistantMsg.id)?.state,
+                "Streaming assistant placeholder MUST transition out of streaming on blank terminal event",
+            )
+            assertEquals(
+                "failed",
+                rt.store.chats.get(chat.id)?.thread_status,
+                "Chat thread_status MUST NOT remain stuck in running after blank failed daemon turn",
+            )
+
+            controller.refreshAll()
+            val after = controller.ui.first { ui ->
+                ui.chat.chats.firstOrNull { it.id == chat.id }?.let { !it.streaming && it.activeRunLabel == null } == true
+            }
+            val item = after.chat.chats.first { it.id == chat.id }
+            assertFalse(item.streaming)
+            assertEquals(null, item.activeRunLabel)
+            assertEquals("failed", effectiveThreadStatus(item))
+        } finally {
+            controller.shutdown()
+        }
+    }
+
+    @Test
+    fun detachedDaemonTurnLabelMatchesByChatIdAndStreamingWritesDoNotSpamStoreChanges() = runTest {
+        val secrets = InMemorySecretStore()
+        val controller = KiraAppController(isolatedKira(testPlatform(tempDir, secrets)).koin, backgroundScope)
+        try {
+            val rt = assertNotNull(controller.start())
+            val spaceId = rt.store.spaces.list().first().id
+            val chat = rt.store.chats.create(spaceId, "Detached Label & Quiet Streaming Test")
+            val userMsg = rt.store.messages.insertUserMessage(chat.id, "u-quiet-1", "stream reply").message
+            val assistantMsg = rt.store.messages.startAssistant(
+                chatId = chat.id,
+                parentId = userMsg.id,
+                routeId = "main",
+                clientMsgId = "daemon-turn:turn_quiet_1",
+            )
+            val runRow = rt.store.runs.start(chat.id, userMsg.id)
+
+            // 1. Verify detached daemon turn labels resolve by chatId (fixing the historical assistantMsg.id key mismatch).
+            controller.draftLock.withLock {
+                controller.markDetachedDaemonTurnLocked(chat.id, assistantMsg.id, "oblien")
+            }
+            controller.refreshAll()
+            val detachedSnap = controller.ui.first { ui ->
+                ui.chat.chats.firstOrNull { it.id == chat.id }?.activeRunLabel == "oblien"
+            }
+            val detachedItem = detachedSnap.chat.chats.first { it.id == chat.id }
+            assertTrue(detachedItem.streaming, "Detached daemon turn must surface streaming=true in chat list")
+            assertEquals("oblien", detachedItem.activeRunLabel)
+            assertEquals("running", effectiveThreadStatus(detachedItem))
+
+            controller.draftLock.withLock {
+                controller.clearDetachedDaemonTurnLocked(assistantMsg.id)
+            }
+            controller.refreshAll()
+            val clearedSnap = controller.ui.first { ui ->
+                ui.chat.chats.firstOrNull { it.id == chat.id }?.activeRunLabel == null
+            }
+            assertFalse(clearedSnap.chat.chats.first { it.id == chat.id }.streaming)
+
+            // 2. Verify streaming checkpoints and quiet mid-turn tool/thread-meta writes emit ZERO store.changes ticks
+            //    so active daemon streaming never triggers full-DB ~30-query refreshAll() loops on iOS.
+            val changesBefore = rt.store.changes.value
+            rt.store.messages.checkpoint(assistantMsg.id, idx = 0L, kind = "text", body = "Streaming chunk 1...")
+            rt.store.messages.checkpoint(assistantMsg.id, idx = 0L, kind = "text", body = "Streaming chunk 1... chunk 2...")
+            val tc = rt.store.runs.startToolCall(runRow.id, "daemon_exec", """{"cmd":"ls"}""", tainted = false, quiet = true)
+            rt.store.runs.finishToolCall(tc.id, spaceId, "succeeded", resultPartRef = null, durationMs = 42L, quiet = true)
+            rt.store.chats.updateThreadMeta(chat.id, "completed", "Finished quietly", quiet = true)
+            assertEquals(
+                changesBefore,
+                rt.store.changes.value,
+                "Mid-turn streaming checkpoints and quiet tool/meta writes MUST NOT increment store.changes",
+            )
+            // Verify the writes actually persisted in SQLCipher despite being quiet.
+            val persistedText = rt.store.messages.parts(assistantMsg.id).firstOrNull { it.kind == "text" }?.body
+            assertEquals("Streaming chunk 1... chunk 2...", persistedText)
+            assertEquals("succeeded", rt.store.runs.toolCalls(runRow.id).firstOrNull { it.id == tc.id }?.status)
+            assertEquals("completed", rt.store.chats.get(chat.id)?.thread_status)
         } finally {
             controller.shutdown()
         }

@@ -566,7 +566,7 @@ fun KiraMessageBubble(
                     color = colors.onSurface,
                 )
                 if (isStreaming) {
-                    KiraProgress(modifier = Modifier.size(13.dp))
+                    KiraInlineSpinner(modifier = Modifier.size(13.dp))
                 }
                 if (!stateLabel.isNullOrBlank()) {
                     KiraStatusPill(
@@ -710,8 +710,10 @@ private fun AssistantRenderedContent(
             .distinctUntilChanged()
             .conflate()
             .collect { _ ->
-                // Scroll-aware backpressure: give user fling gestures full 120Hz budget.
-                val cadenceMs = if (latestScrolling()) 200L else 66L
+                // Scroll-aware backpressure: give user fling gestures full 120Hz budget, and
+                // align active non-scrolling streaming with the controller's unified ~33ms cadence
+                // (eliminating triple-timer beating/stutter).
+                val cadenceMs = if (latestScrolling()) 200L else 33L
                 val elapsed = lastCommitMark?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE
                 if (elapsed < cadenceMs) {
                     delay((cadenceMs - elapsed).coerceAtLeast(1L))

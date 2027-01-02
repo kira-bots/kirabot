@@ -164,10 +164,13 @@ class ChatRepository internal constructor(private val store: KiraStore) {
     fun listThreadsInSpace(spaceId: String, limit: Long = 200): List<Chat> =
         store.db.chatQueries.listThreadsInSpace(space_id = spaceId, limit = limit).executeAsList()
 
-    fun updateThreadMeta(id: String, threadStatus: String, summaryReceipt: String? = null) = store.write {
-        val chat = db.chatQueries.getChat(id).executeAsOneOrNull() ?: return@write
-        db.chatQueries.updateThreadMeta(thread_status = threadStatus, summary_receipt = summaryReceipt, now = now, id = id)
-        event(chat.space_id, "chat", id, "thread_meta", buildJsonObject { put("status", threadStatus) })
+    fun updateThreadMeta(id: String, threadStatus: String, summaryReceipt: String? = null, quiet: Boolean = false) {
+        val tx: (WriteScope.() -> Unit) -> Unit = if (quiet) store::writeQuiet else store::write
+        tx {
+            val chat = db.chatQueries.getChat(id).executeAsOneOrNull() ?: return@tx
+            db.chatQueries.updateThreadMeta(thread_status = threadStatus, summary_receipt = summaryReceipt, now = now, id = id)
+            event(chat.space_id, "chat", id, "thread_meta", buildJsonObject { put("status", threadStatus) })
+        }
     }
 
     fun get(id: String): Chat? = store.db.chatQueries.getChat(id).executeAsOneOrNull()
@@ -499,7 +502,7 @@ class MessageRepository internal constructor(private val store: KiraStore) {
      * Checkpoints a part of a streaming message: appends at [idx] or replaces it (the last text part grows
      * while streaming). The event records the size only; the full text is logged when the message ends.
      */
-    fun checkpoint(messageId: String, idx: Long, kind: String, body: String, ref: String? = null) = store.write {
+    fun checkpoint(messageId: String, idx: Long, kind: String, body: String, ref: String? = null) = store.writeQuiet {
         val message = requireNotNull(db.messageQueries.getMessage(messageId).executeAsOneOrNull()) { "no message $messageId" }
         check(message.state == "streaming") { "message $messageId is ${message.state}, not streaming" }
         putPart(message.space_id, messageId, idx, kind, body, ref)
@@ -724,36 +727,42 @@ class RunRepository internal constructor(private val store: KiraStore) {
 
     fun forChat(chatId: String): List<Run> = store.db.runQueries.runsForChat(chatId).executeAsList()
 
-    fun startToolCall(runId: String, tool: String, argsJson: String, tainted: Boolean): Tool_call = store.write {
-        val run = requireNotNull(db.runQueries.getRun(runId).executeAsOneOrNull()) { "no run $runId" }
-        val id = newId()
-        val taintedLong = tainted.toLong()
-        db.runQueries.insertToolCall(
-            id = id, space_id = run.space_id, run_id = runId, tool = tool, args_json = argsJson,
-            tainted = taintedLong, now = now, lineage_id = identity.lineageId, epoch = identity.epoch,
-        )
-        event(run.space_id, "tool_call", id, "create", buildJsonObject { put("run_id", runId); put("tool", tool); put("tainted", tainted) })
-        Tool_call(
-            id = id,
-            space_id = run.space_id,
-            run_id = runId,
-            tool = tool,
-            args_json = argsJson,
-            status = "running",
-            tainted = taintedLong,
-            result_part_ref = null,
-            duration_ms = null,
-            created_at = now,
-            updated_at = now,
-            lineage_id = identity.lineageId,
-            epoch = identity.epoch,
-        )
+    fun startToolCall(runId: String, tool: String, argsJson: String, tainted: Boolean, quiet: Boolean = false): Tool_call {
+        val tx: (WriteScope.() -> Tool_call) -> Tool_call = if (quiet) store::writeQuiet else store::write
+        return tx {
+            val run = requireNotNull(db.runQueries.getRun(runId).executeAsOneOrNull()) { "no run $runId" }
+            val id = newId()
+            val taintedLong = tainted.toLong()
+            db.runQueries.insertToolCall(
+                id = id, space_id = run.space_id, run_id = runId, tool = tool, args_json = argsJson,
+                tainted = taintedLong, now = now, lineage_id = identity.lineageId, epoch = identity.epoch,
+            )
+            event(run.space_id, "tool_call", id, "create", buildJsonObject { put("run_id", runId); put("tool", tool); put("tainted", tainted) })
+            Tool_call(
+                id = id,
+                space_id = run.space_id,
+                run_id = runId,
+                tool = tool,
+                args_json = argsJson,
+                status = "running",
+                tainted = taintedLong,
+                result_part_ref = null,
+                duration_ms = null,
+                created_at = now,
+                updated_at = now,
+                lineage_id = identity.lineageId,
+                epoch = identity.epoch,
+            )
+        }
     }
 
-    fun finishToolCall(id: String, spaceId: String, status: String, resultPartRef: String?, durationMs: Long?) = store.write {
-        val dbStatus = if (status in ALLOWED_TOOL_CALL_STATUSES) status else "failed"
-        db.runQueries.finishToolCall(status = dbStatus, result_part_ref = resultPartRef, duration_ms = durationMs, now = now, id = id)
-        event(spaceId, "tool_call", id, "state", buildJsonObject { put("to", dbStatus); put("duration_ms", durationMs) })
+    fun finishToolCall(id: String, spaceId: String, status: String, resultPartRef: String?, durationMs: Long?, quiet: Boolean = false) {
+        val tx: (WriteScope.() -> Unit) -> Unit = if (quiet) store::writeQuiet else store::write
+        tx {
+            val dbStatus = if (status in ALLOWED_TOOL_CALL_STATUSES) status else "failed"
+            db.runQueries.finishToolCall(status = dbStatus, result_part_ref = resultPartRef, duration_ms = durationMs, now = now, id = id)
+            event(spaceId, "tool_call", id, "state", buildJsonObject { put("to", dbStatus); put("duration_ms", durationMs) })
+        }
     }
 
     companion object {

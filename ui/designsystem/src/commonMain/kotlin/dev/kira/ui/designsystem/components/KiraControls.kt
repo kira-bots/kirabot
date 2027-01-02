@@ -9,7 +9,14 @@ import dev.kira.ui.kit.components.dismissPlatformKeyboard
 import dev.kira.ui.kit.components.kiraDismissKeyboardOnEmptyTap
 import dev.kira.ui.kit.components.kiraSheetSurfaceSizing
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +65,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -71,9 +81,11 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.kira.ui.kit.theme.Kira
 import dev.kira.ui.kit.theme.KiraRadius
+import dev.kira.ui.kit.theme.LocalKiraReducedMotion
 import io.github.apdelrahman1911.kira.ui.ExperimentalKiraUiApi
 import io.github.apdelrahman1911.kira.ui.button.AdaptiveButton
 import io.github.apdelrahman1911.kira.ui.button.AdaptiveIconButton
@@ -394,6 +406,56 @@ fun KiraSlider(
 @Composable
 fun KiraProgress(modifier: Modifier = Modifier, color: Color = Kira.colors.primary) {
     AdaptiveCircularProgressIndicator(modifier = modifier, color = color)
+}
+
+/**
+ * Lightweight pure-Compose GPU spinner for streaming rows inside [androidx.compose.foundation.lazy.LazyColumn]s.
+ * Avoids embedding native UIKit `UIActivityIndicatorView` (`UIKitView`) inside rapidly resizing or scrolling
+ * chat bubbles so iOS Skiko never takes synchronous Metal <-> CoreAnimation (`CATransaction`) frame locks.
+ */
+@Composable
+fun KiraInlineSpinner(
+    modifier: Modifier = Modifier,
+    color: Color = Kira.colors.primary,
+    strokeWidth: Dp = 1.8.dp,
+) {
+    val reducedMotion = LocalKiraReducedMotion.current
+    val angleState = if (!reducedMotion) {
+        rememberInfiniteTransition(label = "inline-spinner").animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "inline-spinner-angle",
+        )
+    } else {
+        null
+    }
+    val trackColor = color.copy(alpha = 0.20f)
+    Canvas(
+        modifier = modifier.graphicsLayer {
+            rotationZ = angleState?.value ?: 0f
+        },
+    ) {
+        val strokePx = strokeWidth.toPx()
+        val stroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+        drawArc(
+            color = trackColor,
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            style = stroke,
+        )
+        drawArc(
+            color = color,
+            startAngle = -90f,
+            sweepAngle = 250f,
+            useCenter = false,
+            style = stroke,
+        )
+    }
 }
 
 /** Prevent a platform Back event from leaving the screen underneath an open Kira presentation. */

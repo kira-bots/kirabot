@@ -90,7 +90,11 @@ fun threadStatusTone(status: String): KiraPillTone = when (status) {
 
 fun effectiveThreadStatus(chat: ChatListItemUi): String = when {
     chat.hasPendingApproval || chat.threadStatus == "waiting_approval" -> "waiting_approval"
-    chat.streaming || chat.activeRunLabel != null || chat.threadStatus == "running" -> "running"
+    chat.streaming || chat.activeRunLabel != null -> "running"
+    // Only trust persisted `threadStatus == "running"` when a newly spawned thread has not yet
+    // produced messages; once messages exist and nothing is actively streaming or detached, never
+    // let a stale DB marker surface a stuck "Running" badge.
+    chat.threadStatus == "running" && !chat.hasMessages -> "running"
     chat.threadStatus == "failed" -> "failed"
     chat.threadStatus == "completed" -> "completed"
     else -> "idle"

@@ -83,19 +83,20 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 object ActiveBranchResolver {
     private fun List<Message>.toNodes(): List<BranchMessageNode<MessageId>> = map { m ->
+        val isLive = m.state == MessageState.STREAMING || m.state == MessageState.SENDING
         BranchMessageNode(
             id = m.id,
             parentId = m.parentId,
             versionOf = m.versionOf,
             createdAt = m.createdAt,
-            isLiveTurnOrUser = m.state == MessageState.STREAMING || m.state == MessageState.SENDING || m.role == MessageRole.USER,
+            isLiveTurnOrUser = isLive || m.role == MessageRole.USER,
+            isLiveStreamingTurn = isLive,
         )
     }
 
     /** The latest continuation of a selected version, or the newest branch when no version was selected. */
     fun visible(messages: List<Message>, selected: MessageId?): List<Message> {
         if (messages.isEmpty()) return emptyList()
-        if (messages.none { it.versionOf != null }) return messages
         val byId = messages.associateBy { it.id }
         return ActiveBranchEngine.visibleIds(messages.toNodes(), selected).mapNotNull(byId::get)
     }

@@ -202,7 +202,14 @@ class OrchestrationOverheadTest {
                 assertNotNull(controller.start())
                 assertTrue(controller.configureModel(ModelSetupInput(ModelProvider.COMPATIBLE, fixture.baseUrl, "", "fixture-chat", "")))
                 val seen = ConcurrentHashMap<String, Long>()
-                val watcher = scope.launch {
+                val overlayWatcher = scope.launch {
+                    controller.liveStreamingOverlay.collect { overlay ->
+                        if (overlay.active) {
+                            overlay.text?.let { seen.putIfAbsent(it, System.nanoTime()) }
+                        }
+                    }
+                }
+                val uiWatcher = scope.launch {
                     controller.ui.collect { ui ->
                         ui.chat.messages.lastOrNull { !it.isUser }?.text?.let { seen.putIfAbsent(it, System.nanoTime()) }
                     }
@@ -225,7 +232,8 @@ class OrchestrationOverheadTest {
                         latencies += (assertNotNull(shownAt, "chunk $i of turn $turn never showed") - sent[i]) / 1_000_000
                     }
                 }
-                watcher.cancel()
+                overlayWatcher.cancel()
+                uiWatcher.cancel()
                 fixture.replyChunks = null
                 val sorted = latencies.sorted()
                 val p95 = sorted[((sorted.size * 95) / 100).coerceAtMost(sorted.size - 1)]

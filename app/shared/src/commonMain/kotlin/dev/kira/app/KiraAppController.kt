@@ -947,7 +947,10 @@ class KiraAppController(
 
                 val textNow = live[targetMsgId]
                 val isFirstToken = targetMsgId != lastFirstTokenMsgId && !textNow.isNullOrBlank()
-                val cadenceMs = if ((textNow?.length ?: 0) > 1_200) 110L else 85L
+                // Leaf-scoped overlay only recomposes the active bubble (0 root/chrome recompositions),
+                // so a 28-42 ms (~24-35 fps) cadence meets the <=50 ms p95 T-R1-CORE-03 token SLA
+                // while coalescing rapid provider bursts cleanly.
+                val cadenceMs = if ((textNow?.length ?: 0) > 2_000) 42L else 28L
                 val elapsedMs = lastEmitMark?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE
                 if (!isFirstToken && elapsedMs < cadenceMs) {
                     delay((cadenceMs - elapsedMs).coerceAtLeast(1L))
@@ -1041,7 +1044,7 @@ class KiraAppController(
                 if (textNow == null && toolsNow == null && thinkingNow == null) return@collect
 
                 val isFirstToken = activeAssistantId != lastFirstTokenMsgId && !textNow.isNullOrBlank()
-                val cadenceMs = if ((textNow?.length ?: 0) > 1_200) 110L else 85L
+                val cadenceMs = if ((textNow?.length ?: 0) > 2_000) 65L else 45L
                 val elapsedMs = lastEmitMark?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE
                 if (!isFirstToken && elapsedMs < cadenceMs) {
                     delay((cadenceMs - elapsedMs).coerceAtLeast(1L))

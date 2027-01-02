@@ -664,7 +664,7 @@ private fun ActiveSchedulesTab(
                         KiraChip(
                             label = label,
                             selected = item.notifyPolicy == wire,
-                            onClick = { if (available) onUpdateNotifyPolicy(item.daemonId, item.routineId, wire) },
+                            onClick = { if (!item.busy) onUpdateNotifyPolicy(item.daemonId, item.routineId, wire) },
                             modifier = Modifier.testTag("automations.routine.${item.routineId}.policy.$wire"),
                         )
                     }
@@ -689,7 +689,7 @@ private fun ActiveSchedulesTab(
                         KiraChip(
                             label = label,
                             selected = item.priority == wire,
-                            onClick = { if (available) onUpdateSettings(item.daemonId, item.routineId, wire, null) },
+                            onClick = { if (!item.busy) onUpdateSettings(item.daemonId, item.routineId, wire, null) },
                             modifier = Modifier.testTag("automations.routine.${item.routineId}.priority.$wire"),
                         )
                     }
@@ -710,7 +710,7 @@ private fun ActiveSchedulesTab(
                         KiraChip(
                             label = "$cap",
                             selected = item.maxStoredRuns == cap,
-                            onClick = { if (available) onUpdateSettings(item.daemonId, item.routineId, null, cap) },
+                            onClick = { if (!item.busy) onUpdateSettings(item.daemonId, item.routineId, null, cap) },
                             modifier = Modifier.testTag("automations.routine.${item.routineId}.cap.$cap"),
                         )
                     }

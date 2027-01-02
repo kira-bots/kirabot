@@ -311,6 +311,7 @@ class SevenUpgradesIntegrationTest {
                     driver.execute(null, "DROP INDEX IF EXISTS reminder_by_deleted", 0)
                     driver.execute(null, "DROP INDEX IF EXISTS life_items_by_deleted", 0)
                     driver.execute(null, "DROP INDEX IF EXISTS usage_record_by_chat_trigger", 0)
+                    driver.execute(null, "DROP INDEX IF EXISTS usage_record_by_trigger", 0)
                     driver.execute(null, "DROP INDEX IF EXISTS chat_by_space_home", 0)
                     driver.execute(null, "DROP INDEX IF EXISTS chat_by_parent", 0)
                     driver.execute(null, "DROP INDEX IF EXISTS chat_by_space_thread_status", 0)

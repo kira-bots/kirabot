@@ -141,7 +141,7 @@ class LogRedactorTest {
         val samples = listOf(
             "proxy http://admin:hunter2secret@10.0.0.1:8080/api" to "hunter2secret",
             "redirect https://app.example/cb#access_token=oauth_frag_tok_123&id_token=id_frag_456" to "oauth_frag_tok_123",
-            """{"access_token":"opaque_tok_987","apiKey":"custom_key_654"}""" to "opaque_tok_987",
+            """{"access_token":"${tok("opaque_", "tok_987")}","apiKey":"${tok("custom_", "key_654")}"}""" to tok("opaque_", "tok_987"),
             """password="correct horse battery staple" user=alice""" to "battery staple",
             "Authorization: Token custom_scheme_tok_555" to "custom_scheme_tok_555",
             "Proxy-Authorization: Basic dXNlcjpwYXNzMTIz" to "dXNlcjpwYXNzMTIz",

@@ -113,6 +113,7 @@ fun ModelSetupSheet(
     var transcriptionModelId by remember { mutableStateOf("") }
     var showProviders by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val compatible = provider == ModelProvider.COMPATIBLE
     val canSave = modelId.isNotBlank() && (if (compatible) endpoint.isNotBlank() else apiKey.isNotBlank())
@@ -122,8 +123,8 @@ fun ModelSetupSheet(
     }
 
     KiraSheet(
-        onDismiss = { if (!saving) onDismiss() },
-        canDismiss = !saving,
+        onDismiss = onDismiss,
+        canDismiss = !saving || saved,
         modifier = Modifier.testTag("model.setup.sheet"),
     ) { close ->
         Column(
@@ -292,9 +293,9 @@ fun ModelSetupSheet(
                         saving = true
                         failed = false
                         scope.launch {
-                            var saved = false
+                            var savedOk = false
                             try {
-                                saved = onSave(
+                                savedOk = onSave(
                                     ModelSetupInput(
                                         provider,
                                         endpoint.trim(),
@@ -304,7 +305,8 @@ fun ModelSetupSheet(
                                         transcriptionModelId.trim(),
                                     ),
                                 )
-                                if (saved) {
+                                if (savedOk) {
+                                    saved = true
                                     apiKey = ""
                                     close()
                                 } else {
@@ -315,7 +317,7 @@ fun ModelSetupSheet(
                             } catch (_: Exception) {
                                 failed = true
                             } finally {
-                                if (!saved) saving = false
+                                if (!savedOk) saving = false
                             }
                         }
                     }

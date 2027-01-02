@@ -1421,13 +1421,14 @@ fun KiraArtifactSheet(
                             stringColor = colors.success,
                             commentColor = colors.onSurfaceVariant,
                             numberColor = colors.warning,
+                            language = language,
                         )
                     } else {
                         AnnotatedString(content)
                     },
                     key1 = content,
                     key2 = colors.isDark,
-                    key3 = colors.primary,
+                    key3 = language,
                 ) {
                     if (content.length > SYNC_FINALIZE_THRESHOLD_CHARS) {
                         value = withContext(Dispatchers.Default) {
@@ -1437,6 +1438,7 @@ fun KiraArtifactSheet(
                                 stringColor = colors.success,
                                 commentColor = colors.onSurfaceVariant,
                                 numberColor = colors.warning,
+                                language = language,
                             )
                         }
                     }

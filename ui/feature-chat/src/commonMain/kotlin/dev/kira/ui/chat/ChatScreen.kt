@@ -1256,11 +1256,11 @@ private fun StreamingOverlayBubbleHost(
     onOpenScheduleHistory: ((daemonId: String, scheduleId: String, title: String, daemonLabel: String) -> Unit)?,
 ) {
     val overlay = liveOverlayFlow.collectAsState().value
-    val applies = overlay.active && overlay.chatId == activeChatId && overlay.messageId == msg.id
+    val applies = baseStreaming && overlay.active && overlay.chatId == activeChatId && overlay.messageId == msg.id
     val effectiveText = if (applies) overlay.text ?: msg.text else msg.text
     val effectiveReasoning = if (applies) overlay.reasoningSummary ?: msg.reasoningSummary else msg.reasoningSummary
     val effectiveTools = if (applies) overlay.toolCalls ?: msg.toolCalls else msg.toolCalls
-    val effectiveStreaming = baseStreaming || applies
+    val effectiveStreaming = baseStreaming
     KiraMessageBubble(
         roleLabel = stringResource(Res.string.chat_role_kira),
         text = effectiveText,

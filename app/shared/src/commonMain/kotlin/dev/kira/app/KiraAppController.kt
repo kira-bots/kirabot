@@ -910,18 +910,25 @@ class KiraAppController(
                 if (live.isEmpty()) {
                     lastFirstTokenMsgId = null
                     lastEmitMark = null
+                    // Keep the active overlay visible until refreshAllLocked() commits the finalized
+                    // SQLite message into `_ui` (preventing any brief revert to "" or stale 1.5s checkpoint).
+                    // Only clear immediately if `_ui` has already marked the overlaid message non-streaming.
+                    val uiChat = _ui.value.chat
                     _liveStreamingOverlay.update { cur ->
-                        if (
-                            cur.active &&
-                            (cur.messageId == null ||
-                                (cur.messageId !in daemonTurnLiveReplies.value &&
-                                    cur.messageId !in daemonTurnLiveTools.value &&
-                                    cur.messageId !in daemonTurnLiveThinking.value))
-                        ) {
-                            LiveStreamingOverlay()
-                        } else {
-                            cur
-                        }
+                        if (!cur.active) return@update cur
+                        val isDaemonOwned = cur.messageId != null && (
+                            cur.messageId in daemonTurnLiveReplies.value ||
+                                cur.messageId in daemonTurnLiveTools.value ||
+                                cur.messageId in daemonTurnLiveThinking.value
+                            )
+                        if (isDaemonOwned) return@update cur
+                        val stillStreamingInUi = cur.chatId == uiChat.activeChatId &&
+                            cur.messageId != null &&
+                            uiChat.messages.any {
+                                it.id == cur.messageId &&
+                                    (it.stateLabel == MessageState.STREAMING.wire || it.stateLabel?.startsWith("running_on_workspace:") == true)
+                            }
+                        if (stillStreamingInUi) cur else LiveStreamingOverlay()
                     }
                     return@collect
                 }
@@ -1024,12 +1031,20 @@ class KiraAppController(
                 if (liveText.isEmpty() && liveTools.isEmpty() && liveThinking.isEmpty()) {
                     lastFirstTokenMsgId = null
                     lastEmitMark = null
+                    // Keep active overlay visible until refreshAllLocked() commits the finalized message into `_ui`.
+                    val uiChat = _ui.value.chat
                     _liveStreamingOverlay.update { cur ->
-                        if (cur.active && (cur.messageId == null || cur.messageId !in rt.conversationEngine.liveReplies.value)) {
-                            LiveStreamingOverlay()
-                        } else {
-                            cur
+                        if (!cur.active) return@update cur
+                        if (cur.messageId != null && cur.messageId in rt.conversationEngine.liveReplies.value) {
+                            return@update cur
                         }
+                        val stillStreamingInUi = cur.chatId == uiChat.activeChatId &&
+                            cur.messageId != null &&
+                            uiChat.messages.any {
+                                it.id == cur.messageId &&
+                                    (it.stateLabel == MessageState.STREAMING.wire || it.stateLabel?.startsWith("running_on_workspace:") == true)
+                            }
+                        if (stillStreamingInUi) cur else LiveStreamingOverlay()
                     }
                     return@collect
                 }
@@ -3800,11 +3815,15 @@ class KiraAppController(
                 } + ("user" to text)
             val rawEffort = rt.store.settings.get("chat.thinking_effort")?.trim()?.takeIf { it.isNotEmpty() }
                 ?: rt.store.settings.get("ai.thinking_effort")?.trim()?.takeIf { it.isNotEmpty() }
-            val effort = dev.kira.domain.orchestrator.AdaptiveThinkingEffort.resolve(
-                configuredEffort = rawEffort,
-                userText = text,
-                dialect = account.dialect.wire,
-            )
+            val effort = if (recent.size <= 2) {
+                dev.kira.domain.orchestrator.AdaptiveThinkingEffort.resolve(
+                    configuredEffort = rawEffort,
+                    userText = text,
+                    dialect = account.dialect.wire,
+                )
+            } else {
+                rawEffort
+            }
             DaemonTurnPrep(
                 userMsg = insertedUser,
                 assistantMsg = startedAssistant,
@@ -4555,8 +4574,8 @@ class KiraAppController(
             daemonTurnLiveReplies.update { it - assistantMsg.id }
             daemonTurnLiveTools.update { it - assistantMsg.id }
             daemonTurnLiveThinking.update { it - assistantMsg.id }
-            clearLiveStreamingOverlay(messageId = assistantMsg.id)
             refreshAll()
+            clearLiveStreamingOverlay(messageId = assistantMsg.id)
         }
         return true
     }
@@ -5316,8 +5335,8 @@ class KiraAppController(
                 daemonTurnLiveReplies.update { it - entry.assistantMsgId }
                 daemonTurnLiveTools.update { it - entry.assistantMsgId }
                 daemonTurnLiveThinking.update { it - entry.assistantMsgId }
-                clearLiveStreamingOverlay(messageId = entry.assistantMsgId)
                 refreshAll()
+                clearLiveStreamingOverlay(messageId = entry.assistantMsgId)
             }
         }
         draftLock.withLock { activeSendJobs[entry.chatId] = reattachJob }
@@ -10104,6 +10123,30 @@ class KiraAppController(
                     routineAgentPolicy = routineAgentPolicySetting,
                 ),
             )
+        }
+        // Now that `_ui` has committed the latest SQLite snapshot, retire any stale streaming overlay
+        // whose chat changed or whose message is no longer streaming (eliminating pre-refresh blank flashes
+        // and stale overlays when another chat streams concurrently).
+        val committedChat = _ui.value.chat
+        val liveLocalNow = rt.conversationEngine.liveReplies.value
+        val liveDaemonTextNow = daemonTurnLiveReplies.value
+        val liveDaemonToolsNow = daemonTurnLiveTools.value
+        val liveDaemonThinkingNow = daemonTurnLiveThinking.value
+        _liveStreamingOverlay.update { cur ->
+            if (!cur.active) return@update cur
+            val msgId = cur.messageId
+            val sameChat = cur.chatId == committedChat.activeChatId
+            val isLiveAny = msgId != null && (
+                msgId in liveLocalNow ||
+                    msgId in liveDaemonTextNow ||
+                    msgId in liveDaemonToolsNow ||
+                    msgId in liveDaemonThinkingNow
+                )
+            val stillStreamingInUi = sameChat && msgId != null && committedChat.messages.any {
+                it.id == msgId &&
+                    (it.stateLabel == MessageState.STREAMING.wire || it.stateLabel?.startsWith("running_on_workspace:") == true)
+            }
+            if (sameChat && isLiveAny && stillStreamingInUi) cur else LiveStreamingOverlay()
         }
     }
 }

@@ -96,7 +96,7 @@ internal fun NewReminderSheet(onSave: suspend (String, String, String) -> Boolea
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     KiraSheet(
-        onDismiss = { if (!saving || saved) onDismiss() },
+        onDismiss = onDismiss,
         canDismiss = !saving || saved,
         modifier = Modifier.testTag("inbox.reminder.sheet"),
     ) { close ->

@@ -1381,11 +1381,37 @@ class KiraDaemonClient(
         return when (res) {
             is Outcome.Failure -> res
             is Outcome.Success -> {
-                val obj = runCatching { json.parseToJsonElement(res.value.body.decodeToString()).jsonObject }.getOrNull()
-                    ?: return Outcome.Failure(KiraError.ProviderUnavailable("Invalid GitHub release JSON"))
+                val httpStatus = res.value.status
+                val bodyText = res.value.body.decodeToString()
+                val obj = runCatching { json.parseToJsonElement(bodyText).jsonObject }.getOrNull()
+                if (httpStatus !in 200..299) {
+                    val ghMessage = obj?.get("message")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val reason = when {
+                        httpStatus == 403 || httpStatus == 429 ->
+                            if (ghMessage.contains("rate limit", ignoreCase = true) || httpStatus == 429) {
+                                "GitHub API rate limit exceeded (HTTP $httpStatus). Try again in a few minutes."
+                            } else {
+                                "GitHub Releases returned HTTP $httpStatus${ghMessage.takeIf { it.isNotEmpty() }?.let { ": $it" }.orEmpty()}"
+                            }
+                        httpStatus == 404 ->
+                            "No official kira-daemon release published yet (HTTP 404)."
+                        else ->
+                            "GitHub Releases returned HTTP $httpStatus${ghMessage.takeIf { it.isNotEmpty() }?.let { ": $it" }.orEmpty()}"
+                    }
+                    return Outcome.Failure(KiraError.ProviderUnavailable(reason))
+                }
+                if (obj == null) {
+                    return Outcome.Failure(KiraError.ProviderUnavailable("Invalid GitHub release JSON"))
+                }
                 val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 if (tag.isEmpty()) {
-                    return Outcome.Failure(KiraError.ProviderUnavailable("Missing tag_name in release response"))
+                    val ghMessage = obj["message"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val detail = if (ghMessage.isNotEmpty()) {
+                        "GitHub Releases error: $ghMessage"
+                    } else {
+                        "Missing tag_name in release response"
+                    }
+                    return Outcome.Failure(KiraError.ProviderUnavailable(detail))
                 }
                 val version = tag.removePrefix("daemon-v").removePrefix("v")
                 val htmlUrl = obj["html_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -2087,28 +2113,52 @@ class KiraDaemonClient(
         fun tunnelSecretRef(daemonId: String): SecretRef = SecretRef("daemon/ssh_tunnel/$daemonId")
         private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "::1")
 
-        /** Numeric semver comparison (`"0.2.2"` > `"0.2.1"`, `"0.10.0"` > `"0.2.9"`). */
-        fun isNewerVersion(candidate: String, current: String): Boolean {
-            val a = parseVersionParts(candidate)
-            val b = parseVersionParts(current)
-            if (a.isEmpty() || b.isEmpty()) return false
-            val maxLen = maxOf(a.size, b.size)
-            for (i in 0 until maxLen) {
-                val va = a.getOrElse(i) { 0 }
-                val vb = b.getOrElse(i) { 0 }
-                if (va != vb) return va > vb
+        /** SemVer 2.0.0 comparison including `-prerelease` tags (`0.2.6` > `0.2.6-rc.7` > `0.2.4-rc.3`, `rc.10` > `rc.2`). */
+        fun isNewerVersion(candidate: String, current: String): Boolean =
+            compareSemver(candidate, current) > 0
+
+        fun compareSemver(candidate: String, current: String): Int {
+            val (aCore, aPre) = parseSemver(candidate)
+            val (bCore, bPre) = parseSemver(current)
+            if (aCore.isEmpty() || bCore.isEmpty()) return 0
+            val maxCore = maxOf(aCore.size, bCore.size)
+            for (i in 0 until maxCore) {
+                val va = aCore.getOrElse(i) { 0 }
+                val vb = bCore.getOrElse(i) { 0 }
+                if (va != vb) return va.compareTo(vb)
             }
-            return false
+            if (aPre.isEmpty() && bPre.isEmpty()) return 0
+            if (aPre.isEmpty()) return 1 // stable > prerelease
+            if (bPre.isEmpty()) return -1 // prerelease < stable
+            val maxPre = maxOf(aPre.size, bPre.size)
+            for (i in 0 until maxPre) {
+                val pa = aPre.getOrNull(i) ?: return -1
+                val pb = bPre.getOrNull(i) ?: return 1
+                if (pa == pb) continue
+                val na = pa.toLongOrNull()
+                val nb = pb.toLongOrNull()
+                return when {
+                    na != null && nb != null -> na.compareTo(nb)
+                    na != null -> -1 // numeric < alphanumeric per SemVer 2.0.0
+                    nb != null -> 1
+                    else -> pa.compareTo(pb)
+                }
+            }
+            return 0
         }
 
-        private fun parseVersionParts(raw: String): List<Int> =
-            raw.trim()
+        private fun parseSemver(raw: String): Pair<List<Int>, List<String>> {
+            val clean = raw.trim()
                 .removePrefix("daemon-v")
                 .removePrefix("v")
-                .substringBefore('-')
                 .substringBefore('+')
-                .split('.')
-                .mapNotNull { it.toIntOrNull() }
+            val dash = clean.indexOf('-')
+            val coreStr = if (dash >= 0) clean.substring(0, dash) else clean
+            val preStr = if (dash >= 0) clean.substring(dash + 1) else ""
+            val core = coreStr.split('.').mapNotNull { it.toIntOrNull() }
+            val pre = if (preStr.isEmpty()) emptyList() else preStr.split('.').filter { it.isNotEmpty() }
+            return core to pre
+        }
 
         internal fun isLocalOrTailscaleHost(host: String): Boolean {
             val clean = host.trim().lowercase().trim('[', ']')

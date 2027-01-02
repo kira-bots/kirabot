@@ -435,6 +435,8 @@ class KiraAppController(
     internal val startMutex = Mutex()
     private val chatMutation = Mutex()
     private val refreshMutex = Mutex()
+    private val refreshPendingLock = dev.kira.core.common.SimpleLock()
+    private var refreshPending = false
     private val chatPreviewCache = mutableMapOf<String, Triple<Long, String, Boolean>>()
     internal val draftLock = dev.kira.core.common.SimpleLock()
     private val chatDrafts = mutableMapOf<String, String>()
@@ -919,6 +921,9 @@ class KiraAppController(
             }
         }
         scope.launch(Dispatchers.Default) {
+            var lastEmitMark: kotlin.time.TimeSource.Monotonic.ValueTimeMark? = null
+            var lastSeenLiveIds = emptySet<String>()
+            var lastToolSnapshot = emptyMap<String, Int>()
             kotlinx.coroutines.flow.combine(
                 daemonTurnLiveReplies,
                 daemonTurnLiveTools,
@@ -926,22 +931,49 @@ class KiraAppController(
             ) { liveText, liveTools, liveThinking ->
                 Triple(liveText, liveTools, liveThinking)
             }.collect { (liveText, liveTools, liveThinking) ->
-                if (liveText.isEmpty() && liveTools.isEmpty() && liveThinking.isEmpty()) return@collect
+                if (liveText.isEmpty() && liveTools.isEmpty() && liveThinking.isEmpty()) {
+                    lastSeenLiveIds = emptySet()
+                    lastToolSnapshot = emptyMap()
+                    lastEmitMark = null
+                    return@collect
+                }
                 val (activeDaemonChatIds, assistantMsgByChat) = draftLock.withLock {
                     activeDaemonTurns.keys.toSet() to daemonTurnAssistantMsgByChat.toMap()
                 }
+                val activeChatId = _ui.value.chat.activeChatId
+                if (activeChatId == null || activeChatId !in activeDaemonChatIds) return@collect
+                val activeAssistantId = assistantMsgByChat[activeChatId]
+                val isFirstForMessage = (activeAssistantId != null && activeAssistantId !in lastSeenLiveIds && !liveText[activeAssistantId].isNullOrBlank()) ||
+                    liveText.keys.any { it !in lastSeenLiveIds && !liveText[it].isNullOrBlank() }
+                val currentToolCounts = liveTools.mapValues { (_, list) -> list.size * 31 + list.count { it.status != "running" } }
+                val toolsChanged = currentToolCounts != lastToolSnapshot
+                val elapsedMs = lastEmitMark?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE
+                if (!isFirstForMessage && !toolsChanged && elapsedMs < 64L) {
+                    delay((64L - elapsedMs).coerceAtLeast(1L))
+                }
+                val latestText = daemonTurnLiveReplies.value
+                val latestTools = daemonTurnLiveTools.value
+                val latestThinking = daemonTurnLiveThinking.value
+                if (latestText.isEmpty() && latestTools.isEmpty() && latestThinking.isEmpty()) return@collect
+                lastEmitMark = kotlin.time.TimeSource.Monotonic.markNow()
+                lastSeenLiveIds = latestText.entries.filter { it.value.isNotBlank() }.map { it.key }.toSet()
+                lastToolSnapshot = latestTools.mapValues { (_, list) -> list.size * 31 + list.count { it.status != "running" } }
+                val (curActiveChatIds, curAssistantByChat) = draftLock.withLock {
+                    activeDaemonTurns.keys.toSet() to daemonTurnAssistantMsgByChat.toMap()
+                }
                 _ui.update { ui ->
-                    val activeStreaming = ui.chat.activeChatId in activeDaemonChatIds
+                    val activeStreaming = ui.chat.activeChatId in curActiveChatIds
+                    if (!activeStreaming) return@update ui
                     val messages = withLiveTurnOverlay(
                         messages = ui.chat.messages,
-                        liveText = liveText,
-                        liveTools = liveTools,
-                        liveThinking = liveThinking,
-                        allowSyntheticStreaming = activeStreaming,
-                        preferredSyntheticId = assistantMsgByChat[ui.chat.activeChatId],
+                        liveText = latestText,
+                        liveTools = latestTools,
+                        liveThinking = latestThinking,
+                        allowSyntheticStreaming = true,
+                        preferredSyntheticId = curAssistantByChat[ui.chat.activeChatId],
                     )
                     val streaming = ui.chat.streaming || activeStreaming
-                    if (messages == ui.chat.messages && streaming == ui.chat.streaming) {
+                    if (messages === ui.chat.messages && streaming == ui.chat.streaming) {
                         ui
                     } else {
                         ui.copy(chat = ui.chat.copy(messages = messages, streaming = streaming))
@@ -4231,15 +4263,18 @@ class KiraAppController(
                                 }
                                 return false
                             }
+                            val effectiveFinalReply = dto.replyText.ifBlank {
+                                buildEmptyDaemonTurnFallbackText(dto.status, dto.error)
+                            }
                             // Catch up final text immediately before transitioning out of streaming.
                             revealLock.withLock {
-                                targetReplyText = dto.replyText
-                                revealedChars = dto.replyText.length
+                                targetReplyText = effectiveFinalReply
+                                revealedChars = effectiveFinalReply.length
                                 revealFinished = true
                             }
                             revealSignal.trySend(Unit)
-                            if (dto.replyText.isNotEmpty()) {
-                                daemonTurnLiveReplies.update { it + (assistantMsg.id to dto.replyText) }
+                            if (effectiveFinalReply.isNotEmpty()) {
+                                daemonTurnLiveReplies.update { it + (assistantMsg.id to effectiveFinalReply) }
                             }
                             withContext(storeDispatcher) {
                                 // Backfill any tool events that finished before we observed their delta.
@@ -4262,18 +4297,21 @@ class KiraAppController(
                                         dbToolCallIdsByCallId[cidKey] = row.id
                                     }
                                 }
+                                val isResumableEmptyFailure = finalState == "interrupted" && dto.replyText.isBlank()
                                 val resolvedErrorCode = when {
-                                    dto.canContinue -> ConversationEngine.STEP_LIMIT_CONTINUE_CODE
+                                    dto.canContinue || isResumableEmptyFailure -> ConversationEngine.STEP_LIMIT_CONTINUE_CODE
                                     else -> dto.error?.take(120)
                                 }
-                                if (dto.canContinue && !dto.pausedReason.isNullOrBlank()) {
+                                if ((dto.canContinue || isResumableEmptyFailure) && !dto.pausedReason.isNullOrBlank()) {
                                     pausedReasonByMessageId.update { it + (assistantMsg.id to dto.pausedReason!!) }
+                                } else if (isResumableEmptyFailure && dto.error?.contains("empty response", ignoreCase = true) == true) {
+                                    pausedReasonByMessageId.update { it + (assistantMsg.id to "empty_provider_response") }
                                 } else {
                                     pausedReasonByMessageId.update { it - assistantMsg.id }
                                 }
                                 rt.store.messages.reconcileDaemonTurn(
                                     messageId = assistantMsg.id,
-                                    text = dto.replyText,
+                                    text = effectiveFinalReply,
                                     thinking = dto.thinkingText,
                                     finalState = finalState,
                                     errorCode = resolvedErrorCode,
@@ -5008,13 +5046,25 @@ class KiraAppController(
         scope.launch {
             var afterSeq = initialDto.lastDeltaSeq
             var failures = 0
+            var receivedTerminal = false
             try {
                 while (true) {
                     val res = rt.daemonClient.pollDaemonTurn(entry.daemonId, entry.turnId, afterDeltaSeq = afterSeq, waitMs = 8_000L)
                     when (res) {
                         is Outcome.Failure -> {
                             failures++
-                            if (failures >= 10) break
+                            if (failures >= 10) {
+                                draftLock.withLock { detachedDaemonTurnLabels[entry.assistantMsgId] = entry.daemonLabel }
+                                _ui.update { ui ->
+                                    if (ui.chat.activeChatId != entry.chatId) ui else ui.copy(
+                                        chat = ui.chat.copy(
+                                            issue = ChatIssue.PROVIDER_UNAVAILABLE,
+                                            issueDetail = "Lost live connection to ${entry.daemonLabel} — turn continues on workspace and will sync when reconnected.",
+                                        ),
+                                    )
+                                }
+                                break
+                            }
                             delay(500L * failures.coerceAtMost(4))
                         }
                         is Outcome.Success -> {
@@ -5072,16 +5122,32 @@ class KiraAppController(
                                 }
                             }
                             if (dto.finished) {
+                                receivedTerminal = true
                                 val finalState = when (dto.status.lowercase()) {
                                     "completed", "paused" -> "complete"
                                     "cancelled" -> "stopped"
                                     else -> "interrupted"
                                 }
-                                val errCode = if (dto.canContinue) ConversationEngine.STEP_LIMIT_CONTINUE_CODE else dto.error?.take(120)
+                                val effectiveFinalReply = dto.replyText.ifBlank {
+                                    buildEmptyDaemonTurnFallbackText(dto.status, dto.error)
+                                }
+                                val isResumableEmptyFailure = finalState == "interrupted" && dto.replyText.isBlank()
+                                val errCode = if (dto.canContinue || isResumableEmptyFailure) {
+                                    ConversationEngine.STEP_LIMIT_CONTINUE_CODE
+                                } else {
+                                    dto.error?.take(120)
+                                }
+                                if ((dto.canContinue || isResumableEmptyFailure) && !dto.pausedReason.isNullOrBlank()) {
+                                    pausedReasonByMessageId.update { it + (entry.assistantMsgId to dto.pausedReason!!) }
+                                } else if (isResumableEmptyFailure && dto.error?.contains("empty response", ignoreCase = true) == true) {
+                                    pausedReasonByMessageId.update { it + (entry.assistantMsgId to "empty_provider_response") }
+                                } else {
+                                    pausedReasonByMessageId.update { it - entry.assistantMsgId }
+                                }
                                 withContext(storeDispatcher) {
                                     rt.store.messages.reconcileDaemonTurn(
                                         messageId = entry.assistantMsgId,
-                                        text = dto.replyText,
+                                        text = effectiveFinalReply,
                                         thinking = dto.thinkingText,
                                         finalState = finalState,
                                         errorCode = errCode,
@@ -5089,6 +5155,16 @@ class KiraAppController(
                                     clearPersistedDaemonTurnLocked(rt, entry.assistantMsgId)
                                 }
                                 draftLock.withLock { detachedDaemonTurnLabels.remove(entry.assistantMsgId) }
+                                if (finalState == "interrupted" && !dto.error.isNullOrBlank()) {
+                                    _ui.update { ui ->
+                                        if (ui.chat.activeChatId != entry.chatId) ui else ui.copy(
+                                            chat = ui.chat.copy(
+                                                issue = ChatIssue.PROVIDER_UNAVAILABLE,
+                                                issueDetail = dto.error!!.take(220),
+                                            ),
+                                        )
+                                    }
+                                }
                                 runCatching { syncDaemonChatsDelta(rt) }
                                 break
                             }
@@ -5097,6 +5173,9 @@ class KiraAppController(
                 }
             } finally {
                 draftLock.withLock {
+                    if (!receivedTerminal) {
+                        detachedDaemonTurnLabels[entry.assistantMsgId] = entry.daemonLabel
+                    }
                     if (activeDaemonTurns[entry.chatId]?.second == entry.turnId) activeDaemonTurns.remove(entry.chatId)
                     if (daemonTurnAssistantMsgByChat[entry.chatId] == entry.assistantMsgId) daemonTurnAssistantMsgByChat.remove(entry.chatId)
                 }
@@ -7660,7 +7739,9 @@ class KiraAppController(
                 // or remain visible after the continuation starts or completes.
                 pausedReasonByMessageId.update { it - assistantMessageId }
                 val pausedMsg = withContext(storeDispatcher) {
-                    rt.store.messages.transition(assistantMessageId, "complete", "complete", errorCode = null)
+                    val existing = rt.store.messages.get(assistantMessageId)
+                    val curState = existing?.state ?: "complete"
+                    rt.store.messages.transition(assistantMessageId, curState, curState, errorCode = null)
                     rt.store.messages.get(assistantMessageId)
                 }
                 refreshAll()
@@ -7677,7 +7758,7 @@ class KiraAppController(
                         rt = rt,
                         sid = sid,
                         cid = cid,
-                        text = "Continue finishing the previous task right where you left off. Do not repeat completed steps.",
+                        text = "Continue finishing the previous task right where you left off. Do NOT repeat completed steps or re-run path discovery (find/ls) for paths already in context; batch remaining shell checks in daemon_workspace_exec(commands=[...]).",
                         placement = placement,
                         activeParentId = MessageId(assistantMessageId),
                         clearOptimistic = {},
@@ -7724,7 +7805,11 @@ class KiraAppController(
                     .firstOrNull { it.enabled != 0L && it.status == "online" }
                     ?: return@withContext null to emptyList()
                 val msgs = rt.store.messages.list(cid.value)
-                    .filter { it.state == "complete" }
+                    .filter { row ->
+                        row.state == "complete" &&
+                            row.client_msg_id?.startsWith("daemon-user:") != true &&
+                            row.client_msg_id?.startsWith("daemon-turn:") != true
+                    }
                     .takeLast(2)
                     .map { row ->
                         val textBody = rt.store.messages.parts(row.id)
@@ -7753,6 +7838,24 @@ class KiraAppController(
                     KiraLog.w(LogCategory.NET, "DaemonSync", "on-device sync.chat_push failed: ${pushRes.error.detail ?: pushRes.error.messageKey}")
                 }
             }
+        }
+    }
+
+    private fun buildEmptyDaemonTurnFallbackText(status: String, error: String?): String {
+        val cleanErr = error?.trim().orEmpty()
+        return when {
+            cleanErr.contains("daemon restarted", ignoreCase = true) ->
+                "The workspace daemon restarted while this turn was running. Tap Continue to resume from the last checkpoint."
+            cleanErr.contains("empty response", ignoreCase = true) ->
+                "The model provider returned an empty response with no reply. Tap Continue to retry from the last checkpoint."
+            cleanErr.isNotEmpty() ->
+                "Workspace turn failed: ${cleanErr.take(240)}"
+            status.equals("cancelled", ignoreCase = true) ->
+                "Turn was cancelled before a reply was generated."
+            status.equals("interrupted", ignoreCase = true) ->
+                "Turn was interrupted before completing. Tap Continue to resume."
+            else ->
+                "The workspace turn ended without returning a reply. Tap Continue or Retry."
         }
     }
 
@@ -8896,8 +8999,23 @@ class KiraAppController(
         backupCoordinator.restoreBackupFromFile(passphrase, open, maxBytes)
 
     // Store notifications and UI actions can both request a refresh while a snapshot is being read.
-    suspend fun refreshAll() = refreshMutex.withLock {
-        withContext(storeDispatcher) { refreshAllLocked() }
+    // Coalesce bursts so N concurrent callers waiting on refreshMutex perform at most one trailing SQLite read.
+    suspend fun refreshAll() {
+        refreshPendingLock.withLock { refreshPending = true }
+        refreshMutex.withLock {
+            while (true) {
+                val shouldRun = refreshPendingLock.withLock {
+                    if (refreshPending) {
+                        refreshPending = false
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!shouldRun) break
+                withContext(storeDispatcher) { refreshAllLocked() }
+            }
+        }
     }
 
     private suspend fun refreshAllLocked() {
@@ -9093,7 +9211,7 @@ class KiraAppController(
                     hasPairedReply = m.role.wire == "user" && m.id.value in userIdsWithReply,
                     canContinue = m.id.value == latestVisibleMessageId &&
                         m.role.wire == "assistant" &&
-                        m.state == MessageState.COMPLETE &&
+                        (m.state == MessageState.COMPLETE || m.state == MessageState.INTERRUPTED) &&
                         m.errorCode == ConversationEngine.STEP_LIMIT_CONTINUE_CODE &&
                         m.id.value !in activeContinuingIds,
                     continueHint = if (m.id.value == latestVisibleMessageId) {
@@ -9859,22 +9977,29 @@ private fun withLiveTurnOverlay(
 ): List<ChatMessageUi> {
     if (liveText.isEmpty() && liveTools.isEmpty() && liveThinking.isEmpty()) return messages
     var matchedAny = false
-    val updated = messages.map { m ->
-        if (m.stateLabel != MessageState.STREAMING.wire) return@map m
+    var mutated: MutableList<ChatMessageUi>? = null
+    for (i in messages.indices) {
+        val m = messages[i]
+        if (m.stateLabel != MessageState.STREAMING.wire) continue
         val text = liveText[m.id]
         val tools = liveTools[m.id]
         val thinking = liveThinking[m.id]
         if (text != null || tools != null || thinking != null) {
             matchedAny = true
-            m.copy(
-                text = text ?: m.text,
-                toolCalls = tools?.takeIf { it.isNotEmpty() } ?: m.toolCalls,
-                reasoningSummary = thinking?.takeIf { it.isNotBlank() } ?: m.reasoningSummary,
-            )
-        } else {
-            m
+            val nextText = text ?: m.text
+            val nextTools = tools?.takeIf { it.isNotEmpty() } ?: m.toolCalls
+            val nextThinking = thinking?.takeIf { it.isNotBlank() } ?: m.reasoningSummary
+            if (nextText != m.text || nextTools != m.toolCalls || nextThinking != m.reasoningSummary) {
+                val list = mutated ?: messages.toMutableList().also { mutated = it }
+                list[i] = m.copy(
+                    text = nextText,
+                    toolCalls = nextTools,
+                    reasoningSummary = nextThinking,
+                )
+            }
         }
     }
+    val updated: List<ChatMessageUi> = mutated ?: messages
     if (matchedAny || !allowSyntheticStreaming) return updated
     val candidateId = if (preferredSyntheticId != null) {
         preferredSyntheticId.takeIf { it in liveText || it in liveTools || it in liveThinking } ?: return updated

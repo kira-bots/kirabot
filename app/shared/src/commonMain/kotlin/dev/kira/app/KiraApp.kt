@@ -609,34 +609,40 @@ fun KiraApp(
                                     is KiraRoute.Chat -> ChatScreen(
                                         // A store that can't open is explained in the user's language; Retry reopens it.
                                         state = ui.chat,
-                                        onSelectSpace = { controller?.selectSpace(it) },
-                                        onSelectChat = { controller?.selectChat(it) },
-                                        onNewChat = { controller?.createNewChat() },
-                                        onSend = { text -> controller?.sendMessageAsync(text) },
-                                        onStop = { controller?.stopActiveTurn() },
-                                        onRetry = {
-                                            if (ui.storeIssue != null) controller?.retryStart() else controller?.retryLastTurn()
+                                        onSelectSpace = remember(controller) { { id -> controller?.selectSpace(id) } },
+                                        onSelectChat = remember(controller) { { id -> controller?.selectChat(id) } },
+                                        onNewChat = remember(controller) { { controller?.createNewChat() } },
+                                        onSend = remember(controller) { { text -> controller?.sendMessageAsync(text) } },
+                                        onStop = remember(controller) { { controller?.stopActiveTurn() } },
+                                        onRetry = remember(controller, ui.storeIssue) {
+                                            { if (ui.storeIssue != null) controller?.retryStart() else controller?.retryLastTurn() }
                                         },
                                         onOpenVoice = { navigate(KiraRoute.Voice) },
-                                        onRecoverStore = controller?.let { c -> { c.openStoreRecovery() } },
+                                        onRecoverStore = remember(controller) { controller?.let { c -> { c.openStoreRecovery() } } },
                                         onOpenSettings = { navigation = navigation.openSubscreen(KiraRoute.Settings) },
                                         onOpenSearch = { navigate(KiraRoute.Search()) },
-                                        onAttach = effectivePickers?.pickFiles?.takeIf { controller != null }?.let { pick ->
-                                            { launchAttachmentPicker(pick) }
+                                        onAttach = remember(controller, effectivePickers) {
+                                            effectivePickers?.pickFiles?.takeIf { controller != null }?.let { pick ->
+                                                { launchAttachmentPicker(pick) }
+                                            }
                                         },
-                                        onAttachCamera = effectivePickers?.pickCamera?.takeIf { controller != null }?.let { pick ->
-                                            { launchAttachmentPicker(pick) }
+                                        onAttachCamera = remember(controller, effectivePickers) {
+                                            effectivePickers?.pickCamera?.takeIf { controller != null }?.let { pick ->
+                                                { launchAttachmentPicker(pick) }
+                                            }
                                         },
-                                        onAttachPhotos = effectivePickers?.pickPhotos?.takeIf { controller != null }?.let { pick ->
-                                            { launchAttachmentPicker(pick) }
+                                        onAttachPhotos = remember(controller, effectivePickers) {
+                                            effectivePickers?.pickPhotos?.takeIf { controller != null }?.let { pick ->
+                                                { launchAttachmentPicker(pick) }
+                                            }
                                         },
                                         onOpenAppSettings = openAppSettings,
-                                        onRemoveAttachment = { controller?.removePendingAttachment(it) },
+                                        onRemoveAttachment = remember(controller) { { id -> controller?.removePendingAttachment(id) } },
                                         onOpenThread = { threadId ->
                                             controller?.selectChat(threadId)
                                             navigate(KiraRoute.Chat(threadId))
                                         },
-                                        onKeepThreadInMain = { threadId -> controller?.keepThreadInMain(threadId) },
+                                        onKeepThreadInMain = remember(controller) { { threadId -> controller?.keepThreadInMain(threadId) } },
                                         onBackToHome = if (controller != null) {
                                             {
                                                 controller.openParentChat()
@@ -645,11 +651,13 @@ fun KiraApp(
                                         } else {
                                             null
                                         },
-                                        onSharedTextUsed = { controller?.consumeSharedText() },
+                                        onSharedTextUsed = remember(controller) { { controller?.consumeSharedText() } },
                                         voiceActions = voiceActions,
-                                        onCreateSpace = controller?.let { c ->
-                                            val create: (String, Boolean) -> Unit = { name, isolated -> c.createSpace(name, isolated) }
-                                            create
+                                        onCreateSpace = remember(controller) {
+                                            controller?.let { c ->
+                                                val create: (String, Boolean) -> Unit = { name, isolated -> c.createSpace(name, isolated) }
+                                                create
+                                            }
                                         },
                                         showRecentChats = !expanded,
                                         modelPicker = ui.modelPicker,
@@ -658,25 +666,29 @@ fun KiraApp(
                                         chatActions = controller?.chatActions ?: ChatActions.None,
                                         fileSaver = fileSaver?.takeIf { controller != null },
                                         focusMessageId = route.focusMessageId,
-                                        onEditMessage = { id, text -> controller?.editMessage(id, text) },
-                                        onRegenerate = { controller?.regenerateReply(it) },
-                                        onSelectVersion = { controller?.showMessageVersion(it) },
-                                        onExcludeMessageFromContext = { id, excluded, includeReply ->
-                                            controller?.setMessageExcludedFromContext(id, excluded, includeReply)
+                                        onEditMessage = remember(controller) { { id, text -> controller?.editMessage(id, text) } },
+                                        onRegenerate = remember(controller) { { id -> controller?.regenerateReply(id) } },
+                                        onSelectVersion = remember(controller) { { id -> controller?.showMessageVersion(id) } },
+                                        onExcludeMessageFromContext = remember(controller) {
+                                            { id, excluded, includeReply ->
+                                                controller?.setMessageExcludedFromContext(id, excluded, includeReply)
+                                            }
                                         },
-                                        onDeleteMessageFromChat = { id, includeReply ->
-                                            controller?.deleteMessageFromChat(id, includeReply)
+                                        onDeleteMessageFromChat = remember(controller) {
+                                            { id, includeReply ->
+                                                controller?.deleteMessageFromChat(id, includeReply)
+                                            }
                                         },
-                                        onDraftChanged = { controller?.updateChatDraft(it) },
-                                        onFlushDraft = { controller?.flushChatDrafts() },
-                                        onCancelQueuedFollowUp = { controller?.cancelQueuedFollowUp() },
-                                        onApproveEffect = { controller?.approveEffect(it, createStandingRule = false) },
-                                        onApproveEffectAlways = { controller?.approveEffect(it, createStandingRule = true) },
-                                        onApproveEffectSession = { controller?.approveEffectSession(it) },
-                                        onEnableWorkspaceFullAutonomy = { controller?.enableWorkspaceFullAutonomy(it) },
-                                        onDenyEffect = { controller?.denyEffect(it) },
-                                        onConfirmMemory = { controller?.confirmMemory(it) },
-                                        onForgetMemory = { controller?.forgetMemory(it) },
+                                        onDraftChanged = remember(controller) { { text -> controller?.updateChatDraft(text) } },
+                                        onFlushDraft = remember(controller) { { controller?.flushChatDrafts() } },
+                                        onCancelQueuedFollowUp = remember(controller) { { controller?.cancelQueuedFollowUp() } },
+                                        onApproveEffect = remember(controller) { { id -> controller?.approveEffect(id, createStandingRule = false) } },
+                                        onApproveEffectAlways = remember(controller) { { id -> controller?.approveEffect(id, createStandingRule = true) } },
+                                        onApproveEffectSession = remember(controller) { { id -> controller?.approveEffectSession(id) } },
+                                        onEnableWorkspaceFullAutonomy = remember(controller) { { id -> controller?.enableWorkspaceFullAutonomy(id) } },
+                                        onDenyEffect = remember(controller) { { id -> controller?.denyEffect(id) } },
+                                        onConfirmMemory = remember(controller) { { id -> controller?.confirmMemory(id) } },
+                                        onForgetMemory = remember(controller) { { id -> controller?.forgetMemory(id) } },
                                         onSlashNavigate = { action ->
                                             when (action) {
                                                 "new" -> controller?.createNewChat()
@@ -690,20 +702,24 @@ fun KiraApp(
                                                 "settings" -> navigation = navigation.openSubscreen(KiraRoute.Settings)
                                             }
                                         },
-                                        resolveCitation = { cite -> controller?.resolveCitation(cite) },
-                                        onBrowserTakeControl = { controller?.takeBrowserControl() },
-                                        onBrowserReturnControl = { controller?.returnBrowserControl() },
-                                        onBrowserClose = { controller?.closeLiveBrowser() },
-                                        onBrowserSyncToWorkspace = controller?.let { c -> { c.syncBrowserSessionToWorkspace() } },
-                                        onSubmitBrowserSecret = { key, value, domain, ref, snapId ->
-                                            controller?.submitInlineBrowserSecret(key, value, domain, ref, snapId)
+                                        resolveCitation = remember(controller) { { cite -> controller?.resolveCitation(cite) } },
+                                        onBrowserTakeControl = remember(controller) { { controller?.takeBrowserControl() } },
+                                        onBrowserReturnControl = remember(controller) { { controller?.returnBrowserControl() } },
+                                        onBrowserClose = remember(controller) { { controller?.closeLiveBrowser() } },
+                                        onBrowserSyncToWorkspace = remember(controller) {
+                                            controller?.let { c -> { c.syncBrowserSessionToWorkspace() } }
                                         },
-                                        onDismissBrowserSecret = { controller?.dismissInlineBrowserSecret() },
-                                        onContinueMessage = { controller?.continueStepLimitMessage(it, marathon = false) },
-                                        onContinueUntilFinished = { controller?.continueStepLimitMessage(it, marathon = true) },
-                                        onOpenAutomations = { controller?.openAutomationsHub() },
-                                        onStopChatAutomation = { did, rid -> controller?.toggleDaemonRoutineEnabled(did, rid, false) },
-                                        onSaveMessageAsScript = { msg -> controller?.openSaveScriptFromMessage(msg) },
+                                        onSubmitBrowserSecret = remember(controller) {
+                                            { key, value, domain, ref, snapId ->
+                                                controller?.submitInlineBrowserSecret(key, value, domain, ref, snapId)
+                                            }
+                                        },
+                                        onDismissBrowserSecret = remember(controller) { { controller?.dismissInlineBrowserSecret() } },
+                                        onContinueMessage = remember(controller) { { id -> controller?.continueStepLimitMessage(id, marathon = false) } },
+                                        onContinueUntilFinished = remember(controller) { { id -> controller?.continueStepLimitMessage(id, marathon = true) } },
+                                        onOpenAutomations = remember(controller) { { controller?.openAutomationsHub() } },
+                                        onStopChatAutomation = remember(controller) { { did, rid -> controller?.toggleDaemonRoutineEnabled(did, rid, false) } },
+                                        onSaveMessageAsScript = remember(controller) { { msg -> controller?.openSaveScriptFromMessage(msg) } },
                                         onRichUiAction = { actionType, payload, label ->
                                             val normalized = actionType.trim().lowercase()
                                             when (normalized) {
@@ -738,12 +754,14 @@ fun KiraApp(
                                                 else -> Unit
                                             }
                                         },
-                                        onExportBugReportSlice = { slice ->
-                                            controller?.exportBugReportSlice(slice, fileSaver)
+                                        onExportBugReportSlice = remember(controller, fileSaver) {
+                                            { slice -> controller?.exportBugReportSlice(slice, fileSaver) }
                                         },
                                         debugReportsEnabled = showGallery,
-                                        onOpenScheduleHistory = { did, sid, title, label ->
-                                            controller?.openScheduleHistory(did, sid, title, label)
+                                        onOpenScheduleHistory = remember(controller) {
+                                            { did, sid, title, label ->
+                                                controller?.openScheduleHistory(did, sid, title, label)
+                                            }
                                         },
                                         loadAttachmentBytes = remember(controller) {
                                             { sha: String -> controller?.loadAttachmentBytes(sha) }

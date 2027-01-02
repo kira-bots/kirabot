@@ -11,6 +11,11 @@ class RichChatUiParserTest {
         assertNotEquals(first, cache.blocks("a", "BB", false))
         val partial = cache.blocks("b", "[[kira-ui]]", true)
         assertNotEquals(partial, cache.blocks("b", "[[kira-ui]]", false))
+        // Long transcripts (>65,536 chars) must also be cached so scroll recycle never re-parses them.
+        val longText = "line of long forensic output\n".repeat(3_000)
+        assertTrue(longText.length > 65_536)
+        val longFirst = cache.blocks("long", longText, false)
+        assertSame(longFirst, cache.blocks("long", longText, false))
     }
 
     @Test fun hidesEveryIncompletePrefix() {

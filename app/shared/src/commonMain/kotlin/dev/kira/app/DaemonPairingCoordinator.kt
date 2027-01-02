@@ -782,7 +782,19 @@ internal class DaemonPairingCoordinator(
             controller.draftLock.withLock { daemonUpdateMessages.remove(daemonId) }
             controller.refreshAll()
             try {
-                val targetTag = latestDaemonRelease?.tag
+                val currentRow = withContext(storeDispatcher) { rt.store.daemons.get(daemonId) }
+                val cachedRelease = latestDaemonRelease
+                if (
+                    currentRow != null &&
+                    cachedRelease != null &&
+                    !dev.kira.integrations.daemon.KiraDaemonClient.isNewerVersion(cachedRelease.version, currentRow.version)
+                ) {
+                    controller.draftLock.withLock {
+                        daemonUpdateMessages[daemonId] = "up_to_date"
+                    }
+                    return@launch
+                }
+                val targetTag = cachedRelease?.tag
                 when (val res = rt.daemonClient.selfUpdate(daemonId, targetTag)) {
                     is Outcome.Success -> {
                         val obj = res.value
@@ -809,10 +821,13 @@ internal class DaemonPairingCoordinator(
                     }
                     is Outcome.Failure -> {
                         val detail = res.error.detail.orEmpty()
-                        val msg = if (detail.contains("method_not_found", ignoreCase = true) || detail.contains("unknown RPC", ignoreCase = true)) {
-                            "manual_upgrade"
-                        } else {
-                            detail.take(140).ifBlank { "Update failed." }
+                        val msg = when {
+                            detail.contains("method_not_found", ignoreCase = true) ||
+                                detail.contains("unknown RPC", ignoreCase = true) -> "manual_upgrade"
+                            detail.contains("release_key_missing", ignoreCase = true) ||
+                                detail.contains("release_pubkey_hex", ignoreCase = true) ->
+                                "Signed OTA updates are disabled on this CI/source build (no release signing key configured on daemon)."
+                            else -> detail.take(140).ifBlank { "Update failed." }
                         }
                         controller.draftLock.withLock { daemonUpdateMessages[daemonId] = msg }
                     }

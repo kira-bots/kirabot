@@ -8,7 +8,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -38,12 +37,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -55,7 +54,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -87,7 +85,9 @@ import dev.kira.ui.markdown.parseMarkdownBlocks
 import dev.kira.ui.markdown.stripInlineCitationWireMarkers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
+import kotlin.time.TimeSource
 import org.jetbrains.compose.resources.stringResource
 
 private val UserBubbleShape = RoundedCornerShape(21.dp, 21.dp, 7.dp, 21.dp)
@@ -174,24 +174,129 @@ private fun parseScheduledDelivery(raw: String): ScheduledDeliveryMeta? {
     )
 }
 
-/** One cache per open conversation. Immutable snapshots allow concurrent readers on every target. */
+/**
+ * One cache per open conversation. Map-backed O(1) lookups with bounded LRU eviction across
+ * parsed assistant blocks (including long >64KB transcripts), inline markdown, syntax-highlighted
+ * code blocks, and structured handoff/schedule headers so LazyColumn recycling stays 60fps on iOS.
+ */
 @Stable
 class AssistantMessageCache {
-    private data class Entry(val id: String, val hash: Int, val text: String, val streaming: Boolean, val blocks: List<AssistantBlock>)
-    private val entries = MutableStateFlow<List<Entry>>(emptyList())
+    private data class BlockEntry(
+        val hash: Int,
+        val length: Int,
+        val text: String,
+        val streaming: Boolean,
+        val blocks: List<AssistantBlock>,
+    )
+    private data class CodeKey(val hash: Int, val length: Int, val isDark: Boolean)
+    private data class CodeEntry(val code: String, val highlighted: AnnotatedString)
+    private data class InlineKey(val hash: Int, val length: Int, val isRtl: Boolean, val themeBits: Long)
+    private data class InlineEntry(val raw: String, val formatted: AnnotatedString)
+
+    private val blockEntries = MutableStateFlow<Map<String, BlockEntry>>(emptyMap())
+    private val codeEntries = MutableStateFlow<Map<CodeKey, CodeEntry>>(emptyMap())
+    private val inlineEntries = MutableStateFlow<Map<InlineKey, InlineEntry>>(emptyMap())
 
     internal fun blocks(id: String, text: String, streaming: Boolean): List<AssistantBlock> {
         val hash = text.hashCode()
-        entries.value.firstOrNull {
-            it.id == id && it.streaming == streaming && it.hash == hash && it.text.length == text.length && it.text == text
-        }?.let { return it.blocks }
+        val len = text.length
+        blockEntries.value[id]?.let { existing ->
+            if (existing.streaming == streaming && existing.hash == hash && existing.length == len && existing.text == text) {
+                return existing.blocks
+            }
+        }
         val blocks = parseAssistantBlocks(text, streaming)
-        // Replace prior streaming revisions and avoid retaining oversized transcripts.
-        if (text.length <= 65_536) {
-            val entry = Entry(id, hash, text, streaming, blocks)
-            entries.update { previous -> listOf(entry) + previous.filterNot { it.id == id }.take(31) }
+        if (len <= MAX_CACHED_TEXT_CHARS) {
+            val entry = BlockEntry(hash, len, text, streaming, blocks)
+            blockEntries.update { prev ->
+                val next = LinkedHashMap<String, BlockEntry>((prev.size + 1).coerceAtMost(MAX_BLOCK_ENTRIES + 1))
+                for ((k, v) in prev) {
+                    if (k != id) next[k] = v
+                }
+                next[id] = entry
+                while (next.size > MAX_BLOCK_ENTRIES) {
+                    val oldest = next.keys.firstOrNull() ?: break
+                    next.remove(oldest)
+                }
+                next
+            }
         }
         return blocks
+    }
+
+    internal fun highlightedCode(
+        code: String,
+        isDark: Boolean,
+        keywordColor: Color,
+        stringColor: Color,
+        commentColor: Color,
+        numberColor: Color,
+    ): AnnotatedString {
+        val key = CodeKey(code.hashCode(), code.length, isDark)
+        codeEntries.value[key]?.let { existing ->
+            if (existing.code == code) return existing.highlighted
+        }
+        val rendered = highlightCode(
+            code = code,
+            keywordColor = keywordColor,
+            stringColor = stringColor,
+            commentColor = commentColor,
+            numberColor = numberColor,
+        )
+        if (code.length <= MAX_CACHED_CODE_CHARS) {
+            codeEntries.update { prev ->
+                val next = LinkedHashMap<CodeKey, CodeEntry>((prev.size + 1).coerceAtMost(MAX_CODE_ENTRIES + 1))
+                for ((k, v) in prev) {
+                    if (k != key) next[k] = v
+                }
+                next[key] = CodeEntry(code, rendered)
+                while (next.size > MAX_CODE_ENTRIES) {
+                    val oldest = next.keys.firstOrNull() ?: break
+                    next.remove(oldest)
+                }
+                next
+            }
+        }
+        return rendered
+    }
+
+    internal fun inlineMarkdown(
+        text: String,
+        inlineCodeBg: Color,
+        inlineCodeFg: Color,
+        linkColor: Color,
+        isRtl: Boolean,
+    ): AnnotatedString {
+        val themeBits = (inlineCodeBg.value.toLong() * 31L) xor (inlineCodeFg.value.toLong() * 17L) xor linkColor.value.toLong()
+        val key = InlineKey(text.hashCode(), text.length, isRtl, themeBits)
+        inlineEntries.value[key]?.let { existing ->
+            if (existing.raw == text) return existing.formatted
+        }
+        val formatted = formatInlineMarkdown(text, inlineCodeBg, inlineCodeFg, linkColor, isRtl)
+        if (text.length <= MAX_CACHED_INLINE_CHARS) {
+            inlineEntries.update { prev ->
+                val next = LinkedHashMap<InlineKey, InlineEntry>((prev.size + 1).coerceAtMost(MAX_INLINE_ENTRIES + 1))
+                for ((k, v) in prev) {
+                    if (k != key) next[k] = v
+                }
+                next[key] = InlineEntry(text, formatted)
+                while (next.size > MAX_INLINE_ENTRIES) {
+                    val oldest = next.keys.firstOrNull() ?: break
+                    next.remove(oldest)
+                }
+                next
+            }
+        }
+        return formatted
+    }
+
+    private companion object {
+        const val MAX_BLOCK_ENTRIES = 128
+        const val MAX_CACHED_TEXT_CHARS = 524_288
+        const val MAX_CODE_ENTRIES = 128
+        const val MAX_CACHED_CODE_CHARS = 131_072
+        const val MAX_INLINE_ENTRIES = 256
+        const val MAX_CACHED_INLINE_CHARS = 16_384
     }
 }
 
@@ -251,7 +356,9 @@ fun KiraMessageBubble(
     messageCache: AssistantMessageCache? = null,
 ) {
     val colors = Kira.colors
-    val handoff = remember(text) { parseAgentHandoff(text) }
+    val handoff = remember(text) {
+        if (text.startsWith("[[kira-handoff|")) parseAgentHandoff(text) else null
+    }
     val displayText = handoff?.body ?: text
 
     if (isUser) {
@@ -283,13 +390,11 @@ fun KiraMessageBubble(
                         .background(colors.navPill, UserBubbleShape)
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
-                    SelectionContainer {
-                        Text(
-                            text = displayText,
-                            style = Kira.typography.body.copy(lineHeight = 24.sp, textDirection = TextDirection.Content),
-                            color = colors.onNavPill,
-                        )
-                    }
+                    Text(
+                        text = displayText,
+                        style = Kira.typography.body.copy(lineHeight = 24.sp, textDirection = TextDirection.Content),
+                        color = colors.onNavPill,
+                    )
                 }
             }
             if (!timestampLabel.isNullOrBlank()) {
@@ -303,11 +408,12 @@ fun KiraMessageBubble(
         }
     } else {
         val isStreaming = streaming
-        val scheduled = remember(displayText) { parseScheduledDelivery(displayText) }
+        val scheduled = remember(displayText) {
+            if (displayText.startsWith("[[kira-schedule|")) parseScheduledDelivery(displayText) else null
+        }
         val markdownText = scheduled?.body ?: displayText
-        // True 80ms cadence throttle during active token streaming (never a debounce that starves fast
-        // streams!) to cut full-document Markdown parse/allocation CPU and thermal heat on iOS while
-        // keeping live text smooth and updating synchronously when streaming ends or cards update in place.
+        // Event-driven 80ms cadence throttle during active token streaming: parks with ZERO CPU wakeups
+        // while tools run or between deltas, and updates synchronously once streaming finishes.
         val latestMarkdown by rememberUpdatedState(markdownText)
         var throttledMarkdownText by remember(messageId) { mutableStateOf(markdownText) }
         if (!isStreaming && throttledMarkdownText != markdownText) {
@@ -315,13 +421,20 @@ fun KiraMessageBubble(
         }
         LaunchedEffect(messageId, isStreaming) {
             if (!isStreaming) return@LaunchedEffect
-            while (true) {
-                val current = latestMarkdown
-                if (throttledMarkdownText != current) {
-                    throttledMarkdownText = current
+            var lastUpdateMark: TimeSource.Monotonic.ValueTimeMark? = null
+            snapshotFlow { latestMarkdown }
+                .distinctUntilChanged()
+                .collect { current ->
+                    val elapsed = lastUpdateMark?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE
+                    if (elapsed < 80L) {
+                        delay((80L - elapsed).coerceAtLeast(1L))
+                    }
+                    val newest = latestMarkdown
+                    if (throttledMarkdownText != newest) {
+                        throttledMarkdownText = newest
+                    }
+                    lastUpdateMark = TimeSource.Monotonic.markNow()
                 }
-                delay(80L)
-            }
         }
         val effectiveMarkdown = if (isStreaming) throttledMarkdownText else markdownText
         val parts = remember(messageCache, messageId, effectiveMarkdown, isStreaming) {
@@ -415,53 +528,56 @@ fun KiraMessageBubble(
                 }
             }
 
-            SelectionContainer {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    parts.forEachIndexed { idx, part ->
-                        if (part !is AssistantBlock.Prose) {
-                            val card = (part as AssistantBlock.Structured).part
-                            key(messageId, idx, card) {
-                                RichChatCard(card, debugReportsEnabled, onRichUiAction, onExportBugReportSlice)
-                            }
-                            return@forEachIndexed
+            // Avoid wrapping the entire multi-block LazyColumn item in SelectionContainer:
+            // on Compose Multiplatform/iOS, SelectionRegistrar tracks every text layout across every
+            // scroll offset tick and causes severe scroll jank. Message Copy, Code Copy, and Artifact
+            // preview sheets provide direct copy/selection without per-frame scroll overhead.
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                parts.forEachIndexed { idx, part ->
+                    if (part !is AssistantBlock.Prose) {
+                        val card = (part as AssistantBlock.Structured).part
+                        key(messageId, idx, card) {
+                            RichChatCard(card, debugReportsEnabled, onRichUiAction, onExportBugReportSlice)
                         }
-                        MarkdownBlockItem(
-                            block = part.block,
-                            index = idx,
-                            inlineCodeBg = inlineCodeBg,
-                            inlineCodeFg = inlineCodeFg,
-                            linkColor = linkColor,
-                            assistantBodyStyle = assistantBodyStyle,
-                            onPreviewArtifact = onPreviewArtifact,
-                        )
+                        return@forEachIndexed
                     }
+                    MarkdownBlockItem(
+                        block = part.block,
+                        index = idx,
+                        inlineCodeBg = inlineCodeBg,
+                        inlineCodeFg = inlineCodeFg,
+                        linkColor = linkColor,
+                        assistantBodyStyle = assistantBodyStyle,
+                        onPreviewArtifact = onPreviewArtifact,
+                        messageCache = messageCache,
+                    )
+                }
 
-                    if (citations.isNotEmpty()) {
-                        FlowRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            citations.forEachIndexed { cIdx, cite ->
-                                if (onCitationClick != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .testTag("chat.citation.$cIdx")
-                                            .kiraActionSemantics(cite, Role.Button, onClick = { onCitationClick(cite) })
-                                            .kiraClickable(shape = CitationShape, role = Role.Button, onClick = { onCitationClick(cite) })
-                                            .heightIn(min = 28.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        KiraStatusPill(cite, tone = KiraPillTone.ACCENT)
-                                    }
-                                } else {
+                if (citations.isNotEmpty()) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        citations.forEachIndexed { cIdx, cite ->
+                            if (onCitationClick != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .testTag("chat.citation.$cIdx")
+                                        .kiraActionSemantics(cite, Role.Button, onClick = { onCitationClick(cite) })
+                                        .kiraClickable(shape = CitationShape, role = Role.Button, onClick = { onCitationClick(cite) })
+                                        .heightIn(min = 28.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     KiraStatusPill(cite, tone = KiraPillTone.ACCENT)
                                 }
+                            } else {
+                                KiraStatusPill(cite, tone = KiraPillTone.ACCENT)
                             }
                         }
                     }
@@ -653,13 +769,18 @@ private fun MarkdownBlockItem(
     linkColor: Color,
     assistantBodyStyle: TextStyle,
     onPreviewArtifact: ((language: String, content: String) -> Unit)?,
+    messageCache: AssistantMessageCache? = null,
 ) {
     val colors = Kira.colors
+    fun cachedInline(raw: String, isRtl: Boolean): AnnotatedString =
+        messageCache?.inlineMarkdown(raw, inlineCodeBg, inlineCodeFg, linkColor, isRtl)
+            ?: formatInlineMarkdown(raw, inlineCodeBg, inlineCodeFg, linkColor, isRtl)
+
     when (block) {
         is MarkdownBlock.Heading -> {
             val isRtl = remember(block.text) { isFirstStrongRtl(block.text) }
-            val formatted = remember(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl) {
-                formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl)
+            val formatted = remember(messageCache, block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl) {
+                cachedInline(block.text, isRtl)
             }
             CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
                 Text(
@@ -683,8 +804,8 @@ private fun MarkdownBlockItem(
         }
         is MarkdownBlock.Bullet -> {
             val isRtl = remember(block.text) { isFirstStrongRtl(block.text) }
-            val formatted = remember(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl) {
-                formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl)
+            val formatted = remember(messageCache, block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl) {
+                cachedInline(block.text, isRtl)
             }
             CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
                 Row(
@@ -714,8 +835,8 @@ private fun MarkdownBlockItem(
         }
         is MarkdownBlock.OrderedItem -> {
             val isRtl = remember(block.text) { isFirstStrongRtl(block.text) }
-            val formatted = remember(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl) {
-                formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl)
+            val formatted = remember(messageCache, block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl) {
+                cachedInline(block.text, isRtl)
             }
             CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
                 Row(
@@ -746,8 +867,8 @@ private fun MarkdownBlockItem(
         }
         is MarkdownBlock.Quote -> {
             val isRtl = remember(block.text) { isFirstStrongRtl(block.text) }
-            val formatted = remember(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl) {
-                formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl)
+            val formatted = remember(messageCache, block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl) {
+                cachedInline(block.text, isRtl)
             }
             CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
                 Row(
@@ -781,11 +902,12 @@ private fun MarkdownBlockItem(
             inlineCodeBg = inlineCodeBg,
             inlineCodeFg = inlineCodeFg,
             linkColor = linkColor,
+            messageCache = messageCache,
         )
         is MarkdownBlock.Paragraph -> {
             val isRtl = remember(block.text) { isFirstStrongRtl(block.text) }
-            val formatted = remember(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl) {
-                formatInlineMarkdown(block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl)
+            val formatted = remember(messageCache, block.text, inlineCodeBg, inlineCodeFg, linkColor, isRtl) {
+                cachedInline(block.text, isRtl)
             }
             CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
                 Text(
@@ -802,6 +924,7 @@ private fun MarkdownBlockItem(
             block = block,
             index = index,
             onPreviewArtifact = onPreviewArtifact,
+            messageCache = messageCache,
         )
     }
 }
@@ -812,6 +935,7 @@ private fun MarkdownTableBlock(
     inlineCodeBg: Color,
     inlineCodeFg: Color,
     linkColor: Color,
+    messageCache: AssistantMessageCache? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
@@ -823,103 +947,80 @@ private fun MarkdownTableBlock(
     val cellStyle = Kira.typography.caption.copy(
         textDirection = TextDirection.Content,
     )
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
     val horizontalPad = 12.dp
     val colGap = 12.dp
-    val formattedHeaders = remember(block.headers, inlineCodeBg, inlineCodeFg, linkColor) {
-        block.headers.map { formatInlineMarkdown(it, inlineCodeBg, inlineCodeFg, linkColor) }
+    val formattedHeaders = remember(messageCache, block.headers, inlineCodeBg, inlineCodeFg, linkColor) {
+        block.headers.map {
+            messageCache?.inlineMarkdown(it, inlineCodeBg, inlineCodeFg, linkColor, false)
+                ?: formatInlineMarkdown(it, inlineCodeBg, inlineCodeFg, linkColor)
+        }
     }
-    val formattedRows = remember(block.rows, block.headers.size, inlineCodeBg, inlineCodeFg, linkColor) {
+    val formattedRows = remember(messageCache, block.rows, block.headers.size, inlineCodeBg, inlineCodeFg, linkColor) {
         block.rows.map { row ->
             List(block.headers.size) { cIdx ->
-                formatInlineMarkdown(row.getOrElse(cIdx) { "" }, inlineCodeBg, inlineCodeFg, linkColor)
+                val raw = row.getOrElse(cIdx) { "" }
+                messageCache?.inlineMarkdown(raw, inlineCodeBg, inlineCodeFg, linkColor, false)
+                    ?: formatInlineMarkdown(raw, inlineCodeBg, inlineCodeFg, linkColor)
             }
         }
     }
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val availableWidth = maxWidth
-        val totalChrome = horizontalPad * 2 + colGap * (colCount - 1)
-        val usableWidth = (availableWidth - totalChrome).coerceAtLeast(104.dp)
-        val naturalWidths = remember(formattedHeaders, formattedRows, density, headerStyle, cellStyle) {
-            List(colCount) { cIdx ->
-                val headerText = formattedHeaders.getOrNull(cIdx)?.text.orEmpty()
-                var maxPx = headerText.lineSequence().maxOfOrNull { line ->
-                    measurer.measure(line, style = headerStyle, softWrap = false).size.width
-                } ?: 0
-                formattedRows.forEach { row ->
-                    val cellText = row.getOrNull(cIdx)?.text.orEmpty()
-                    val w = cellText.lineSequence().maxOfOrNull { line ->
-                        measurer.measure(line, style = cellStyle, softWrap = false).size.width
-                    } ?: 0
-                    if (w > maxPx) maxPx = w
-                }
-                with(density) { (maxPx.toDp() + 10.dp).coerceIn(72.dp, 160.dp) }
+    // Zero-subcomposition, zero-TextMeasurer column sizing: fast character-width estimation avoids
+    // Skia text shaping every cell line inside BoxWithConstraints during LazyColumn scroll on iOS.
+    val colWidths = remember(formattedHeaders, formattedRows) {
+        List(colCount) { cIdx ->
+            val headerChars = formattedHeaders.getOrNull(cIdx)?.text.orEmpty()
+                .lineSequence().maxOfOrNull { it.length } ?: 0
+            var maxChars = headerChars
+            formattedRows.forEach { row ->
+                val cellChars = row.getOrNull(cIdx)?.text.orEmpty()
+                    .lineSequence().maxOfOrNull { it.length } ?: 0
+                if (cellChars > maxChars) maxChars = cellChars
             }
+            ((maxChars * 7.2f) + 18f).dp.coerceIn(76.dp, 168.dp)
         }
-        val totalNatural = naturalWidths.fold(0.dp) { acc, w -> acc + w }
-        val colWidths = when {
-            totalNatural <= usableWidth -> {
-                val extraPerCol = (usableWidth - totalNatural) / colCount
-                naturalWidths.map { it + extraPerCol }
-            }
-            colCount <= 3 && usableWidth / colCount >= 92.dp -> {
-                val scale = usableWidth.value / totalNatural.value
-                val scaled = naturalWidths.map { (it.value * scale).dp.coerceAtLeast(80.dp) }
-                val scaledSum = scaled.fold(0.dp) { acc, w -> acc + w }
-                if (scaledSum <= usableWidth) {
-                    val rem = (usableWidth - scaledSum) / colCount
-                    scaled.map { it + rem }
-                } else {
-                    scaled
+    }
+    val totalChrome = horizontalPad * 2 + colGap * (colCount - 1)
+    val tableMinWidth = colWidths.fold(totalChrome) { acc, w -> acc + w }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(TableShape)
+            .border(1.dp, colors.borderSubtle, TableShape)
+            .horizontalScroll(rememberScrollState()),
+    ) {
+        Column(modifier = Modifier.widthIn(min = tableMinWidth)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(KiraLayers.raised)
+                    .padding(horizontal = horizontalPad, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(colGap),
+            ) {
+                formattedHeaders.forEachIndexed { cIdx, header ->
+                    Text(
+                        text = header,
+                        style = headerStyle,
+                        color = colors.onSurface,
+                        modifier = Modifier.width(colWidths[cIdx]),
+                    )
                 }
             }
-            else -> {
-                naturalWidths.map { it.coerceIn(104.dp, 160.dp) }
-            }
-        }
-        val tableWidth = maxOf(availableWidth, colWidths.fold(totalChrome) { acc, w -> acc + w })
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(TableShape)
-                .border(1.dp, colors.borderSubtle, TableShape)
-                .horizontalScroll(rememberScrollState()),
-        ) {
-            Column(modifier = Modifier.width(tableWidth)) {
+            formattedRows.forEachIndexed { rIdx, row ->
+                KiraDivider()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(KiraLayers.raised)
+                        .background(if (rIdx % 2 == 1) colors.surfaceVariant.copy(alpha = 0.4f) else Color.Transparent)
                         .padding(horizontal = horizontalPad, vertical = 7.dp),
                     horizontalArrangement = Arrangement.spacedBy(colGap),
                 ) {
-                    formattedHeaders.forEachIndexed { cIdx, header ->
+                    row.forEachIndexed { cIdx, cell ->
                         Text(
-                            text = header,
-                            style = headerStyle,
+                            text = cell,
+                            style = cellStyle,
                             color = colors.onSurface,
                             modifier = Modifier.width(colWidths[cIdx]),
                         )
-                    }
-                }
-                formattedRows.forEachIndexed { rIdx, row ->
-                    KiraDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(if (rIdx % 2 == 1) colors.surfaceVariant.copy(alpha = 0.4f) else Color.Transparent)
-                            .padding(horizontal = horizontalPad, vertical = 7.dp),
-                        horizontalArrangement = Arrangement.spacedBy(colGap),
-                    ) {
-                        row.forEachIndexed { cIdx, cell ->
-                            Text(
-                                text = cell,
-                                style = cellStyle,
-                                color = colors.onSurface,
-                                modifier = Modifier.width(colWidths[cIdx]),
-                            )
-                        }
                     }
                 }
             }
@@ -932,6 +1033,7 @@ private fun MarkdownCodeBlock(
     block: MarkdownBlock.Code,
     index: Int,
     onPreviewArtifact: ((language: String, content: String) -> Unit)?,
+    messageCache: AssistantMessageCache? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Kira.colors
@@ -943,8 +1045,15 @@ private fun MarkdownCodeBlock(
             copied = false
         }
     }
-    val highlighted = remember(block.content, colors.isDark) {
-        highlightCode(
+    val highlighted = remember(messageCache, block.content, colors.isDark) {
+        messageCache?.highlightedCode(
+            code = block.content,
+            isDark = colors.isDark,
+            keywordColor = colors.primary,
+            stringColor = colors.success,
+            commentColor = colors.onSurfaceVariant,
+            numberColor = colors.warning,
+        ) ?: highlightCode(
             code = block.content,
             keywordColor = colors.primary,
             stringColor = colors.success,

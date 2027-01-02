@@ -727,30 +727,59 @@ fun ChatScreen(
             } else {
                 val listState = rememberLazyListState()
                 val messageCache = remember(state.activeChatId, state.isIncognito) { AssistantMessageCache() }
+                // Single derived pass over state.messages (avoids repeated list scans & allocations on every tick).
+                val messageProjection = remember(state.messages) {
+                    var promptId: String? = null
+                    var replyId: String? = null
+                    val msgs = state.messages
+                    for (i in msgs.lastIndex downTo 0) {
+                        val m = msgs[i]
+                        if (m.isUser && promptId == null) promptId = m.id
+                        if (!m.isUser && replyId == null) replyId = m.id
+                        if (promptId != null && replyId != null) break
+                    }
+                    Triple(msgs.asReversed(), promptId, replyId)
+                }
+                val reversedMessages = messageProjection.first
+                val latestPrompt = messageProjection.second
+                val latestReply = messageProjection.third
                 // A search hit opens its chat at the matching message once both its messages and the floating top/bottom
                 // overlay heights have been measured (so contentPadding growth on reverseLayout doesn't push it offscreen).
                 var focused by remember(focusMessageId) { mutableStateOf(false) }
-                var seenIds by remember(state.activeChatId) { mutableStateOf(emptySet<String>()) }
+                var prevMsgCount by remember(state.activeChatId) { mutableStateOf(state.messages.size) }
+                var prevLastMsgId by remember(state.activeChatId) { mutableStateOf(state.messages.lastOrNull()?.id) }
                 val overlaysMeasured = (scrollControls || topControlsHeightPx > 0) && bottomDockHeightPx > 0
+                val latestMessagesRef = rememberUpdatedState(state.messages)
                 LaunchedEffect(state.activeChatId, state.messages.size, state.messages.lastOrNull()?.id, focusMessageId, overlaysMeasured) {
-                    val added = state.messages.filter { it.id !in seenIds }
-                    seenIds = state.messages.mapTo(HashSet()) { it.id }
+                    val msgs = latestMessagesRef.value
+                    val curCount = msgs.size
+                    val curLast = msgs.lastOrNull()
+                    val addedCount = (curCount - prevMsgCount).coerceAtLeast(0)
+                    val appendedUser = addedCount > 0 && (
+                        curLast?.isUser == true ||
+                            (addedCount > 1 && msgs.getOrNull(curCount - 2)?.isUser == true)
+                        )
+                    prevMsgCount = curCount
+                    prevLastMsgId = curLast?.id
                     if (focusMessageId != null && !focused) {
-                        val index = state.messages.asReversed().indexOfFirst { it.id == focusMessageId }
+                        val index = msgs.asReversed().indexOfFirst { it.id == focusMessageId }
                         if (index >= 0 && overlaysMeasured) {
                             listState.scrollToItem(index + if (scrollControls) 1 else 0)
                             focused = true
                         }
-                    } else if (followsNewest((listState.firstVisibleItemIndex - if (scrollControls) 1 else 0).coerceAtLeast(0), added.size, added.any { it.isUser })) {
+                    } else if (addedCount > 0 && followsNewest((listState.firstVisibleItemIndex - if (scrollControls) 1 else 0).coerceAtLeast(0), addedCount, appendedUser)) {
                         listState.scrollToItem(0)
                     }
                 }
-                val latestPrompt = state.messages.lastOrNull { it.isUser }?.id
-                val latestReply = state.messages.lastOrNull { !it.isUser }?.id
                 var expandedActions by remember(state.activeChatId, latestPrompt, latestReply) { mutableStateOf<String?>(null) }
                 val showJumpToBottom by remember(listState, scrollControls) {
                     derivedStateOf { listState.firstVisibleItemIndex > if (scrollControls) 2 else 1 }
                 }
+                val canDeleteMessages = onExcludeMessageFromContext != null || onDeleteMessageFromChat != null
+                val onCitationClickStable = remember { { cite: String -> activeCitation = cite } }
+                val onPreviewArtifactStable = remember { { lang: String, content: String -> activeArtifact = lang to content } }
+                val onOpenCostBreakdownStable = remember { { msgId: String -> activeCostBreakdownMsgId = msgId } }
+                val latestOnRegenerate = rememberUpdatedState(onRegenerate)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -761,7 +790,6 @@ fun ChatScreen(
                 ) {
                     // Content padding alone scrolls out of view. Keep the routine outside the message viewport.
                     val routineInset = if (hasRoutine && !scrollControls && !collapseControls) effectiveTopClearance else 0.dp
-                    val reversedMessages = remember(state.messages) { state.messages.asReversed() }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -783,6 +811,7 @@ fun ChatScreen(
                             // Keep the worklog visible after the lazy item is measured at its new height.
                             // Reverse layout measures from the bottom of the unobscured message area.
                             var anchorAfterResize by remember(msg.id) { mutableStateOf(false) }
+                            val latestMsg = rememberUpdatedState(msg)
                             val isVeryFirstMessage = revIdx == reversedMessages.lastIndex
                             val isNewTurnStart = msg.isUser && !isVeryFirstMessage
                             val isPrimaryActions = if (expandedActions == null) {
@@ -790,10 +819,10 @@ fun ChatScreen(
                             } else {
                                 expandedActions == msg.id
                             }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .onSizeChanged { size ->
+                            val itemMod = Modifier
+                                .fillMaxWidth()
+                                .let { base ->
+                                    if (!anchorAfterResize) base else base.onSizeChanged { size ->
                                         if (anchorAfterResize) {
                                             anchorAfterResize = false
                                             val layout = listState.layoutInfo
@@ -802,29 +831,70 @@ fun ChatScreen(
                                             listState.requestScrollToItem(index, size.height - available)
                                         }
                                     }
-                                    .padding(top = if (isNewTurnStart) 14.dp else 0.dp),
-                            ) {
+                                }
+                                .padding(top = if (isNewTurnStart) 14.dp else 0.dp)
+                            val onExpandedChangeStable = remember(msg.id) {
+                                { open: Boolean -> expandedActions = if (open) msg.id else null }
+                            }
+                            val onActionStable = remember(state.activeChatId, msg.id, msg.isUser) {
+                                {
+                                    val cur = latestMsg.value
+                                    if (cur.isUser) editing = cur else latestOnRegenerate.value(cur.id)
+                                }
+                            }
+                            val onReadAloudStable = if (voiceActions === VoiceMessageActions.None) {
+                                null
+                            } else {
+                                remember(msg.id, voiceActions) {
+                                    { voiceActions.toggleReadAloud(msg.id, latestMsg.value.text) }
+                                }
+                            }
+                            val onDeleteStable = if (canDeleteMessages) {
+                                remember(msg.id) { { deleting = latestMsg.value } }
+                            } else {
+                                null
+                            }
+                            val onReasoningExpandStable = remember(msg.id) {
+                                { anchorAfterResize = true }
+                            }
+                            val onReasoningCollapseStable = remember(msg.id, listState) {
+                                {
+                                    // In reverse layout offsets start at the bottom. A clipped top
+                                    // extends beyond viewportEndOffset, including the sticky header.
+                                    val layout = listState.layoutInfo
+                                    val item = layout.visibleItemsInfo.firstOrNull { it.key == msg.id }
+                                    if (item != null && item.offset + item.size > layout.viewportEndOffset - layout.afterContentPadding) {
+                                        anchorAfterResize = true
+                                        listState.requestScrollToItem(item.index)
+                                    }
+                                }
+                            }
+                            val attachmentsContentStable: (@Composable () -> Unit)? = remember(msg.id, msg.mediaAttachments, msg.isUser, loadAttachmentBytes) {
+                                if (msg.mediaAttachments.isEmpty()) {
+                                    null
+                                } else {
+                                    {
+                                        MessageAttachmentsGallery(
+                                            attachments = msg.mediaAttachments,
+                                            isUser = msg.isUser,
+                                            loadBytes = loadAttachmentBytes,
+                                            onOpenImage = { att, bytes -> viewerImage = att to bytes },
+                                        )
+                                    }
+                                }
+                            }
+                            Box(modifier = itemMod) {
                                 MessageActionHost(
                                     message = msg,
                                     showActions = msg.stateLabel != "streaming",
                                     expanded = expandedActions == msg.id,
-                                    onExpandedChange = { open -> expandedActions = if (open) msg.id else null },
+                                    onExpandedChange = onExpandedChangeStable,
                                     enabled = !state.streaming,
-                                    onAction = remember(state.activeChatId, msg, onRegenerate) {
-                                        { if (msg.isUser) editing = msg else onRegenerate(msg.id) }
-                                    },
+                                    onAction = onActionStable,
                                     onSelectVersion = onSelectVersion,
                                     readingAloud = state.voice.readingMessageId == msg.id,
-                                    onReadAloud = if (voiceActions === VoiceMessageActions.None) {
-                                        null
-                                    } else {
-                                        remember(msg.id, msg.text, voiceActions) { { voiceActions.toggleReadAloud(msg.id, msg.text) } }
-                                    },
-                                    onDelete = if (onExcludeMessageFromContext != null || onDeleteMessageFromChat != null) {
-                                        { deleting = msg }
-                                    } else {
-                                        null
-                                    },
+                                    onReadAloud = onReadAloudStable,
+                                    onDelete = onDeleteStable,
                                     primaryActionTags = isPrimaryActions,
                                 ) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -836,37 +906,17 @@ fun ChatScreen(
                                         citations = msg.citations,
                                         attachments = msg.attachments,
                                         timestampLabel = msg.timestampLabel?.let { localizeTimestampLabel(it) },
-                                        attachmentsContent = if (msg.mediaAttachments.isNotEmpty()) {
-                                            {
-                                                MessageAttachmentsGallery(
-                                                    attachments = msg.mediaAttachments,
-                                                    isUser = msg.isUser,
-                                                    loadBytes = loadAttachmentBytes,
-                                                    onOpenImage = { att, bytes -> viewerImage = att to bytes },
-                                                )
-                                            }
-                                        } else {
-                                            null
-                                        },
+                                        attachmentsContent = attachmentsContentStable,
                                         modifier = Modifier.testTag("chat.msg.${msg.id}"),
                                         streaming = msg.stateLabel == "streaming" || msg.stateLabel?.startsWith("running_on_workspace") == true,
                                         messageId = msg.id,
                                         messageCache = messageCache,
                                         reasoningSummary = msg.reasoningSummary,
-                                        onReasoningExpand = { anchorAfterResize = true },
-                                        onReasoningCollapse = {
-                                            // In reverse layout offsets start at the bottom. A clipped top
-                                            // extends beyond viewportEndOffset, including the sticky header.
-                                            val layout = listState.layoutInfo
-                                            val item = layout.visibleItemsInfo.firstOrNull { it.key == msg.id }
-                                            if (item != null && item.offset + item.size > layout.viewportEndOffset - layout.afterContentPadding) {
-                                                anchorAfterResize = true
-                                                listState.requestScrollToItem(item.index)
-                                            }
-                                        },
+                                        onReasoningExpand = onReasoningExpandStable,
+                                        onReasoningCollapse = onReasoningCollapseStable,
                                         toolCalls = msg.toolCalls,
-                                        onCitationClick = { activeCitation = it },
-                                        onPreviewArtifact = { lang, content -> activeArtifact = lang to content },
+                                        onCitationClick = onCitationClickStable,
+                                        onPreviewArtifact = onPreviewArtifactStable,
                                         onRichUiAction = onRichUiAction,
                                         onExportBugReportSlice = onExportBugReportSlice,
                                         debugReportsEnabled = debugReportsEnabled,
@@ -884,7 +934,7 @@ fun ChatScreen(
                                         onContinueMessage = onContinueMessage,
                                         onContinueUntilFinished = onContinueUntilFinished,
                                         onSaveMessageAsScript = onSaveMessageAsScript,
-                                        onOpenCostBreakdown = { activeCostBreakdownMsgId = it },
+                                        onOpenCostBreakdown = onOpenCostBreakdownStable,
                                     )
                                 }
                             }

@@ -417,4 +417,15 @@ class KiraDaemonClientTest {
         assertFalse(KiraDaemonClient.isLocalOrTailscaleHost("..ts.net"))
         assertFalse(KiraDaemonClient.isLocalOrTailscaleHost("evil.com"))
     }
+
+    @Test
+    fun semverComparisonHandlesPrereleasesAndPreventsDowngrades() {
+        assertTrue(KiraDaemonClient.isNewerVersion("0.2.6-rc.7", "0.2.4-rc.3"))
+        assertFalse(KiraDaemonClient.isNewerVersion("0.2.4-rc.3", "0.2.6-rc.7"))
+        assertTrue(KiraDaemonClient.isNewerVersion("0.2.6", "0.2.6-rc.7"))
+        assertFalse(KiraDaemonClient.isNewerVersion("0.2.6-rc.7", "0.2.6"))
+        assertTrue(KiraDaemonClient.isNewerVersion("0.2.6-rc.10", "0.2.6-rc.2"))
+        assertFalse(KiraDaemonClient.isNewerVersion("0.2.6-rc.2", "0.2.6-rc.10"))
+        assertFalse(KiraDaemonClient.isNewerVersion("daemon-v0.2.6-rc.7", "0.2.6-rc.7"))
+    }
 }

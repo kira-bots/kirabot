@@ -210,6 +210,8 @@ private final class SwiftPinnedExchange: @unchecked Sendable {
 
     private var connection: NWConnection?
     private var timeoutWork: DispatchWorkItem?
+    private var waitingWork: DispatchWorkItem?
+    private var lastWaitingError: String?
     private var responseData = Data()
     private var sentRequest = false
     private var finished = false
@@ -277,7 +279,11 @@ private final class SwiftPinnedExchange: @unchecked Sendable {
         let timeout = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let prefix = self.sentRequest ? "" : "CONNECT:"
-            self.finish(data: nil, error: "\(prefix)request timed out")
+            if let waitErr = self.lastWaitingError {
+                self.finish(data: nil, error: "\(prefix)connect waiting: \(waitErr)")
+            } else {
+                self.finish(data: nil, error: "\(prefix)request timed out")
+            }
         }
         self.timeoutWork = timeout
         queue.asyncAfter(deadline: .now() + .milliseconds(timeoutMillis), execute: timeout)
@@ -286,12 +292,17 @@ private final class SwiftPinnedExchange: @unchecked Sendable {
             guard let self, !self.finished else { return }
             switch state {
             case .ready:
+                self.waitingWork?.cancel()
+                self.waitingWork = nil
+                self.lastWaitingError = nil
                 guard !self.sentRequest else { return }
                 self.sentRequest = true
+                // Use isComplete: false so we do not send a premature TCP FIN (half-close)
+                // on HTTP/1.1 requests; edge servers such as api.github.com reset half-closed streams.
                 conn.send(
                     content: requestData,
                     contentContext: .defaultMessage,
-                    isComplete: true,
+                    isComplete: false,
                     completion: .contentProcessed { [weak self] error in
                         guard let self, !self.finished else { return }
                         if let error {
@@ -302,12 +313,38 @@ private final class SwiftPinnedExchange: @unchecked Sendable {
                     }
                 )
             case .waiting(let error):
+                // NWConnection `.waiting` is frequently transient on iOS (Wi-Fi/cellular handoff,
+                // Tailscale route wakeup, or DNS/path negotiation). Give it a short grace window
+                // to transition to `.ready` before failing with a clear CONNECT error.
                 if !self.sentRequest {
-                    self.finish(data: nil, error: "CONNECT:connect waiting: \(error.localizedDescription)")
+                    self.lastWaitingError = error.localizedDescription
+                    if self.waitingWork == nil {
+                        let graceMs = max(1_000, min(3_000, timeoutMillis / 2))
+                        let work = DispatchWorkItem { [weak self] in
+                            guard let self, !self.finished, !self.sentRequest else { return }
+                            let reason = self.lastWaitingError ?? error.localizedDescription
+                            self.finish(data: nil, error: "CONNECT:connect waiting: \(reason)")
+                        }
+                        self.waitingWork = work
+                        self.queue.asyncAfter(deadline: .now() + .milliseconds(graceMs), execute: work)
+                    }
                 } else if !self.responseData.isEmpty {
                     self.finish(data: self.responseData, error: nil)
                 } else {
-                    self.finish(data: nil, error: "connection waiting: \(error.localizedDescription)")
+                    self.lastWaitingError = error.localizedDescription
+                    if self.waitingWork == nil {
+                        let work = DispatchWorkItem { [weak self] in
+                            guard let self, !self.finished else { return }
+                            if !self.responseData.isEmpty {
+                                self.finish(data: self.responseData, error: nil)
+                            } else {
+                                let reason = self.lastWaitingError ?? error.localizedDescription
+                                self.finish(data: nil, error: "connection waiting: \(reason)")
+                            }
+                        }
+                        self.waitingWork = work
+                        self.queue.asyncAfter(deadline: .now() + .milliseconds(2_000), execute: work)
+                    }
                 }
             case .failed(let error):
                 if !self.sentRequest {
@@ -371,6 +408,8 @@ private final class SwiftPinnedExchange: @unchecked Sendable {
         finished = true
         timeoutWork?.cancel()
         timeoutWork = nil
+        waitingWork?.cancel()
+        waitingWork = nil
         connection?.stateUpdateHandler = nil
         connection?.cancel()
         connection = nil
@@ -381,6 +420,8 @@ private final class SwiftPinnedExchange: @unchecked Sendable {
         finished = true
         timeoutWork?.cancel()
         timeoutWork = nil
+        waitingWork?.cancel()
+        waitingWork = nil
         connection?.stateUpdateHandler = nil
         connection?.cancel()
         connection = nil

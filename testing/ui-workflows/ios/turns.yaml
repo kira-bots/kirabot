@@ -76,7 +76,7 @@
       "expect": {
         "element": {
           "selector": {
-            "label": "New chat",
+            "label": "New private chat",
             "visible": true
           },
           "state": "present"

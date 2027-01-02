@@ -928,18 +928,19 @@ private fun SavedScriptsTab(
                             onClick = { onStartEditScript(script) },
                             sizeDp = 32,
                             compact = true,
-                        modifier = Modifier.testTag("automations.script.${script.id}.edit"),
+                            modifier = Modifier.testTag("automations.script.${script.id}.edit"),
+                        )
+                    }
+                    KiraCircleIconButton(
+                        icon = KiraIconKind.DELETE,
+                        contentDescriptionText = stringResource(Res.string.remove),
+                        enabled = available,
+                        onClick = { submit(row, AutomationOperation.DELETE) { onDeleteScript(script) } },
+                        sizeDp = 32,
+                        compact = true,
+                        modifier = Modifier.testTag("automations.script.${script.id}.delete"),
                     )
                 }
-                KiraCircleIconButton(
-                    icon = KiraIconKind.DELETE,
-                    contentDescriptionText = stringResource(Res.string.remove),
-                    enabled = available,
-                    onClick = { submit(row, AutomationOperation.DELETE) { onDeleteScript(script) } },
-                    sizeDp = 32,
-                    compact = true,
-                    modifier = Modifier.testTag("automations.script.${script.id}.delete"),
-                )
             }
         }
     }

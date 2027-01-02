@@ -361,6 +361,8 @@ data class ChatMessageUi(
     val hasPairedReply: Boolean = false,
     /** True when this assistant reply paused gracefully at the step budget and can resume with 1-tap Continue. */
     val canContinue: Boolean = false,
+    /** Optional specific pause reason hint shown beneath the Continue buttons (e.g. step limit vs repeat error). */
+    val continueHint: String? = null,
 )
 
 @Immutable

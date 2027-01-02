@@ -465,6 +465,8 @@ class KiraAppController(
     private val activeSendJobs = mutableMapOf<String, Job>()
     private val bridgedApprovalChatByEffectId = mutableMapOf<String, String>()
     private val bridgedApprovalWaiters = mutableMapOf<String, CompletableDeferred<dev.kira.core.model.Effect?>>()
+    private val continuingMessageIds = MutableStateFlow<Set<String>>(emptySet())
+    private val pausedReasonByMessageId = MutableStateFlow<Map<String, String>>(emptyMap())
     private val daemonScheduleDeadlines = mutableListOf<Long>()
     private val refreshSignals = Channel<Unit>(Channel.CONFLATED)
     @Volatile
@@ -2735,6 +2737,7 @@ class KiraAppController(
                     }
                     rt.conversationEngine.awaitTurn(activeTurnChatId)
                     reportFailedReply(rt, activeTurnChatId)
+                    syncCompletedOnDeviceTurnToDaemon(rt, sid, activeTurnChatId)
                     memoryExtraction?.schedule(activeTurnChatId)
                     maybeAutoAiRename(rt, activeTurnChatId)
                 }
@@ -3768,7 +3771,8 @@ class KiraAppController(
                     ),
                 )
             }
-            put("maxSteps", if (marathon) 100 else 64)
+            put("maxSteps", if (marathon) 160 else 64)
+            if (marathon) put("marathon", true)
             if (thinkingEffort != null) put("thinkingEffort", thinkingEffort)
             put("ephemeral", placement.ephemeral)
             put("notifyPolicy", placement.notifyPolicy.wire)
@@ -4261,6 +4265,11 @@ class KiraAppController(
                                 val resolvedErrorCode = when {
                                     dto.canContinue -> ConversationEngine.STEP_LIMIT_CONTINUE_CODE
                                     else -> dto.error?.take(120)
+                                }
+                                if (dto.canContinue && !dto.pausedReason.isNullOrBlank()) {
+                                    pausedReasonByMessageId.update { it + (assistantMsg.id to dto.pausedReason!!) }
+                                } else {
+                                    pausedReasonByMessageId.update { it - assistantMsg.id }
                                 }
                                 rt.store.messages.reconcileDaemonTurn(
                                     messageId = assistantMsg.id,
@@ -7642,52 +7651,118 @@ class KiraAppController(
         val sel = conversationSelection.value
         val sid = sel.spaceId ?: return
         val cid = sel.chatId ?: return
+        if (assistantMessageId in continuingMessageIds.value) return
+        continuingMessageIds.update { it + assistantMessageId }
         val explicitRoute = modelPicker?.explicitRoute(cid.value)
         scope.launch {
-            val pausedMsg = withContext(storeDispatcher) { rt.store.messages.get(assistantMessageId) }
-            val wasDaemonTurn = pausedMsg?.client_msg_id?.startsWith("daemon-turn:") == true
-            val placement = if (wasDaemonTurn) {
-                resolveTurnPlacement(rt, cid, "Continue finishing the task", hasAttachments = false, forceOnDevice = false)
-            } else {
-                TurnPlacementDecision.OnDevice
-            }
-            if (placement is TurnPlacementDecision.Daemon) {
-                // P1-3: Create a fresh assistant turn linked to the paused assistant message so
-                // Continue never overwrites the prior turn's summary & tool events in chat_sync_events.
-                val handled = sendMessageViaDaemon(
-                    rt = rt,
-                    sid = sid,
-                    cid = cid,
-                    text = "Continue finishing the previous task right where you left off. Do not repeat completed steps.",
-                    placement = placement,
-                    activeParentId = MessageId(assistantMessageId),
-                    clearOptimistic = {},
-                    marathon = true,
-                    resumeAssistantMessageId = null,
-                )
-                if (handled) {
+            try {
+                // Immediately hide/clear the paused message's Continue state so it can never fire duplicates
+                // or remain visible after the continuation starts or completes.
+                pausedReasonByMessageId.update { it - assistantMessageId }
+                val pausedMsg = withContext(storeDispatcher) {
+                    rt.store.messages.transition(assistantMessageId, "complete", "complete", errorCode = null)
+                    rt.store.messages.get(assistantMessageId)
+                }
+                refreshAll()
+                val wasDaemonTurn = pausedMsg?.client_msg_id?.startsWith("daemon-turn:") == true
+                val placement = if (wasDaemonTurn) {
+                    resolveTurnPlacement(rt, cid, "Continue finishing the task", hasAttachments = false, forceOnDevice = false)
+                } else {
+                    TurnPlacementDecision.OnDevice
+                }
+                if (placement is TurnPlacementDecision.Daemon) {
+                    // Create a fresh assistant turn linked to the paused assistant message so
+                    // Continue never overwrites the prior turn's summary & tool events in chat_sync_events.
+                    val handled = sendMessageViaDaemon(
+                        rt = rt,
+                        sid = sid,
+                        cid = cid,
+                        text = "Continue finishing the previous task right where you left off. Do not repeat completed steps.",
+                        placement = placement,
+                        activeParentId = MessageId(assistantMessageId),
+                        clearOptimistic = {},
+                        marathon = marathon,
+                        resumeAssistantMessageId = null,
+                    )
+                    if (handled) {
+                        refreshAll()
+                        return@launch
+                    }
+                }
+                val res = chatMutation.withLock {
+                    rt.conversationEngine.continueAfterStepLimit(
+                        spaceId = sid,
+                        chatId = cid,
+                        pausedAssistantMessageId = MessageId(assistantMessageId),
+                        explicitRouteId = explicitRoute,
+                        marathon = marathon,
+                    )
+                }
+                if (res is Outcome.Success) {
+                    _ui.update { it.copy(chat = it.chat.copy(issue = null, issueDetail = null)) }
                     refreshAll()
-                    return@launch
+                    rt.conversationEngine.awaitTurn(cid)
+                    reportFailedReply(rt, cid)
+                    syncCompletedOnDeviceTurnToDaemon(rt, sid, cid)
+                    memoryExtraction?.schedule(cid)
+                }
+                refreshAll()
+            } finally {
+                continuingMessageIds.update { it - assistantMessageId }
+                refreshAll()
+            }
+        }
+    }
+
+    private fun syncCompletedOnDeviceTurnToDaemon(rt: KiraRuntime, sid: SpaceId, cid: ChatId) {
+        if (!rt.daemonClient.supported) return
+        scope.launch(Dispatchers.Default) {
+            val (daemonId, recentMsgs) = withContext(storeDispatcher) {
+                val chat = rt.store.chats.get(cid.value) ?: return@withContext null to emptyList()
+                if (chat.incognito != 0L) return@withContext null to emptyList()
+                val online = rt.store.daemons.list()
+                    .firstOrNull { it.enabled != 0L && it.status == "online" }
+                    ?: return@withContext null to emptyList()
+                val msgs = rt.store.messages.list(cid.value)
+                    .filter { it.state == "complete" }
+                    .takeLast(2)
+                    .map { row ->
+                        val textBody = rt.store.messages.parts(row.id)
+                            .filter { it.kind == "text" }
+                            .joinToString("") { it.body }
+                        SyncedChatMessageDto(
+                            spaceId = sid.value,
+                            chatId = cid.value,
+                            messageId = row.id,
+                            clientMsgId = row.client_msg_id ?: "local:${row.id}",
+                            role = row.role,
+                            text = textBody,
+                            state = row.state,
+                            parentId = row.parent_id,
+                            turnId = null,
+                            createdAt = row.created_at,
+                            updatedAt = row.updated_at,
+                        )
+                    }
+                    .filter { it.text.isNotBlank() }
+                online.id to msgs
+            }
+            if (daemonId != null && recentMsgs.isNotEmpty()) {
+                val pushRes = rt.daemonClient.pushChatSyncDelta(daemonId, recentMsgs)
+                if (pushRes is Outcome.Failure) {
+                    KiraLog.w(LogCategory.NET, "DaemonSync", "on-device sync.chat_push failed: ${pushRes.error.detail ?: pushRes.error.messageKey}")
                 }
             }
-            val res = chatMutation.withLock {
-                rt.conversationEngine.continueAfterStepLimit(
-                    spaceId = sid,
-                    chatId = cid,
-                    pausedAssistantMessageId = MessageId(assistantMessageId),
-                    explicitRouteId = explicitRoute,
-                    marathon = marathon,
-                )
-            }
-            if (res is Outcome.Success) {
-                _ui.update { it.copy(chat = it.chat.copy(issue = null, issueDetail = null)) }
-                refreshAll()
-                rt.conversationEngine.awaitTurn(cid)
-                reportFailedReply(rt, cid)
-                memoryExtraction?.schedule(cid)
-            }
-            refreshAll()
         }
+    }
+
+    private fun formatPauseReasonHint(reason: String?): String? = when (reason?.trim()?.lowercase()) {
+        "step_limit_reached" -> "Paused at step limit — tap Continue to resume or Continue until finished for marathon mode."
+        "repeat_error_breaker" -> "Paused after repeated identical tool errors — tap Continue to try a different approach."
+        "wall_clock_limit" -> "Paused at the run safety timer — tap Continue to pick up right where it left off."
+        "loop_guard" -> "Paused after repeated unchanged calls — tap Continue or send guidance."
+        "empty_provider_response" -> "Provider returned an empty response — tap Continue to retry from the last checkpoint."
+        else -> null
     }
 
     fun saveSkill(input: SkillDraftInput) {
@@ -8950,6 +9025,9 @@ class KiraAppController(
                 if (msg.role.wire == "assistant") msg.parentId?.value else null
             }.toSet()
             val excludedFromContextIds = rt.conversationEngine.excludedContextMessageIds()
+            val latestVisibleMessageId = visibleMessages.lastOrNull()?.id?.value
+            val activeContinuingIds = continuingMessageIds.value
+            val pauseReasons = pausedReasonByMessageId.value
             visibleMessages.map { m ->
                 val citations = m.parts.filter { it.kind.wire == "citation" }.map { it.ref ?: it.body }
                 val attParts = m.parts.filter { it.kind.wire == "attachment" }
@@ -9013,9 +9091,16 @@ class KiraAppController(
                     },
                     excludedFromContext = m.id.value in excludedFromContextIds,
                     hasPairedReply = m.role.wire == "user" && m.id.value in userIdsWithReply,
-                    canContinue = m.role.wire == "assistant" &&
+                    canContinue = m.id.value == latestVisibleMessageId &&
+                        m.role.wire == "assistant" &&
                         m.state == MessageState.COMPLETE &&
-                        m.errorCode == ConversationEngine.STEP_LIMIT_CONTINUE_CODE,
+                        m.errorCode == ConversationEngine.STEP_LIMIT_CONTINUE_CODE &&
+                        m.id.value !in activeContinuingIds,
+                    continueHint = if (m.id.value == latestVisibleMessageId) {
+                        formatPauseReasonHint(pauseReasons[m.id.value])
+                    } else {
+                        null
+                    },
                     versions = versions[m.id].orEmpty().map { it.value },
                     canModify = when (m.role.wire) {
                         "user" -> m.state == MessageState.COMPLETE && m.text.isNotBlank()

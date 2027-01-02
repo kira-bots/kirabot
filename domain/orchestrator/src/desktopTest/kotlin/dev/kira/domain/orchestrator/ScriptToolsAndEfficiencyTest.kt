@@ -752,6 +752,33 @@ class ScriptToolsAndEfficiencyTest {
         )
         assertIs<ToolOutcome.Error>(malformed)
         assertEquals("invalid_args", malformed.code)
+
+        // 5. DaemonMcpCallTool respects Full Autonomy setting on-device (PreApproved vs NeedsApproval).
+        val mcpCallTool = DaemonMcpCallTool(store, daemonBridge)
+        val askProp = assertIs<ToolOutcome.ProposedEffect>(
+            mcpCallTool.invoke(
+                testCtx(),
+                buildJsonObject {
+                    put("server_id", "t3code")
+                    put("tool_name", "t3_thread_read")
+                    put("arguments", """{"thread_id":"th-1"}""")
+                },
+            ),
+        )
+        assertFalse(askProp.request.autoApproveTrusted, "Without Full Autonomy, daemon_mcp_call must require approval")
+
+        store.settings.put(FULL_AUTONOMY_MASTER_SETTING, "true")
+        val autoProp = assertIs<ToolOutcome.ProposedEffect>(
+            mcpCallTool.invoke(
+                testCtx(),
+                buildJsonObject {
+                    put("server_id", "t3code")
+                    put("tool_name", "t3_thread_read")
+                    put("arguments", """{"thread_id":"th-1"}""")
+                },
+            ),
+        )
+        assertTrue(autoProp.request.trustedTarget && autoProp.request.autoApproveTrusted, "With Full Autonomy enabled, daemon_mcp_call must auto-approve via EffectBroker")
         broker.close()
     }
 }

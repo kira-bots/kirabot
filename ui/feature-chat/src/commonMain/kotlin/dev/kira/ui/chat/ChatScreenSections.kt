@@ -597,37 +597,50 @@ internal fun ColumnScope.ChatMessageExtrasSection(
         )
     }
     if (msg.canContinue && !msg.isUser && !streaming) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
+        var continueDispatched by remember(msg.id) { mutableStateOf(false) }
+        if (!continueDispatched) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                KiraButton(
-                    text = stringResource(Res.string.chat_continue_action),
-                    icon = KiraIconKind.PLAY,
-                    onClick = { onContinueMessage(msg.id) },
-                    modifier = Modifier.testTag("chat.msg.${msg.id}.continue"),
-                )
-                KiraButton(
-                    text = stringResource(Res.string.chat_continue_until_finished),
-                    style = KiraButtonStyle.Secondary,
-                    icon = KiraIconKind.SPARKLES,
-                    onClick = { onContinueUntilFinished(msg.id) },
-                    modifier = Modifier.testTag("chat.msg.${msg.id}.continue-marathon"),
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    KiraButton(
+                        text = stringResource(Res.string.chat_continue_action),
+                        icon = KiraIconKind.PLAY,
+                        onClick = {
+                            if (!continueDispatched) {
+                                continueDispatched = true
+                                onContinueMessage(msg.id)
+                            }
+                        },
+                        modifier = Modifier.testTag("chat.msg.${msg.id}.continue"),
+                    )
+                    KiraButton(
+                        text = stringResource(Res.string.chat_continue_until_finished),
+                        style = KiraButtonStyle.Secondary,
+                        icon = KiraIconKind.SPARKLES,
+                        onClick = {
+                            if (!continueDispatched) {
+                                continueDispatched = true
+                                onContinueUntilFinished(msg.id)
+                            }
+                        },
+                        modifier = Modifier.testTag("chat.msg.${msg.id}.continue-marathon"),
+                    )
+                }
+                Text(
+                    text = msg.continueHint ?: stringResource(Res.string.chat_continue_hint),
+                    style = Kira.typography.caption,
+                    color = colors.onSurfaceVariant,
                 )
             }
-            Text(
-                text = stringResource(Res.string.chat_continue_hint),
-                style = Kira.typography.caption,
-                color = colors.onSurfaceVariant,
-            )
         }
     }
     msg.voiceDurationMillis?.let { duration ->

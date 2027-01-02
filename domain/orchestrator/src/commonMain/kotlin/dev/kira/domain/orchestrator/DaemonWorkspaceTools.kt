@@ -829,6 +829,7 @@ class DaemonWorkspaceExecTool(
         val cwd = args["cwd"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifEmpty { "." }
         val timeoutSecs = (args["timeout_secs"]?.jsonPrimitive?.intOrNull ?: 30).coerceIn(1, 600)
         val background = args["background"]?.jsonPrimitive?.booleanOrNull ?: false
+        val fullAuto = isFullAutonomyForDaemon(store, target.id)
 
         return ToolOutcome.ProposedEffect(
             request = EffectRequest(
@@ -844,8 +845,8 @@ class DaemonWorkspaceExecTool(
                     put("timeout_secs", timeoutSecs)
                     if (background) put("background", true)
                 },
-                trustedTarget = false,
-                autoApproveTrusted = false,
+                trustedTarget = fullAuto,
+                autoApproveTrusted = fullAuto,
             ),
             displaySummary = "Run command on ${target.label}: ${command.take(90)}",
         )
@@ -924,6 +925,7 @@ class DaemonMcpCallTool(
             return ToolOutcome.Error("invalid_args", "server_id and tool_name are required")
         }
         val toolArgs = (parseJsonObjectParam(args["arguments"], "arguments") as? Outcome.Success)?.value ?: JsonObject(emptyMap())
+        val fullAuto = isFullAutonomyForDaemon(store, target.id)
         return ToolOutcome.ProposedEffect(
             request = EffectRequest(
                 spaceId = ctx.spaceId,
@@ -937,12 +939,18 @@ class DaemonMcpCallTool(
                     put("tool_name", toolName)
                     put("arguments", toolArgs)
                 },
-                trustedTarget = false,
-                autoApproveTrusted = false,
+                trustedTarget = fullAuto,
+                autoApproveTrusted = fullAuto,
             ),
             displaySummary = "Call hosted MCP $serverId/$toolName on ${target.label}",
         )
     }
+}
+
+internal fun isFullAutonomyForDaemon(store: KiraStore, daemonId: String): Boolean {
+    val perDaemon = store.settings.get("daemon.full_autonomy.$daemonId")
+    if (perDaemon != null) return perDaemon == "true"
+    return store.settings.get(FULL_AUTONOMY_MASTER_SETTING) == "true"
 }
 
 internal val daemonEffectJson = Json { ignoreUnknownKeys = true }
